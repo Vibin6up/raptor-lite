@@ -189,8 +189,29 @@ const EMBEDDED_SEEDS: &str = include_str!("../../../rl-p2p/seeds/mainnet.json");
 /// restore resumes at the next batch, not the start of the range. Sized
 /// to [`crate::scan::scanner::DEFENSE_WINDOW`] — the missing-tx defence's
 /// trailing re-scan — so a batch boundary never outruns the defence's
-/// coverage of the frontier it just persisted.
+/// coverage of the frontier it just persisted. Since P6-A2d the live
+/// layer closes its reported batch every [`SCAN_PERSIST_BLOCKS`] blocks
+/// instead: this stays the scanner's outer context (the defence window
+/// it is sized to) and the upper bound a reported batch can span.
 pub const SCAN_BATCH_BLOCKS: u64 = 2000;
+
+/// P6-A2d (Fable 023 / P5 report open issue 6): the scan's persistence
+/// unit — the contiguous fully-scanned frontier is reported at every
+/// `SCAN_PERSIST_BLOCKS` fully-scanned blocks (and the runtime persists
+/// it as `scanned_height`), not only at the old [`SCAN_BATCH_BLOCKS`]
+/// size or at the tip. A one-shot `rl-cli sync` cut mid-batch by its
+/// deadline or `--timeout` then keeps its last fully-scanned frontier
+/// (within ~500 blocks of the cut) instead of losing all progress back
+/// to the resume point — short polls can catch up a stale wallet (P5-G
+/// had to work around this with a 600 s catch-up sync in mainnet-spend).
+/// Only a height whose every block is fully scanned and booked may be
+/// saved — unchanged: the scanner's `complete_if_done` requires each
+/// height's matched txs delivered before it enters the frontier. Sized
+/// well below [`crate::scan::scanner::DEFENSE_WINDOW`] (2,000), so a
+/// completed scan's missing-tx defence re-covers the last four
+/// persisted frontiers — the P4-A6-F1 coverage argument holds with room
+/// to spare.
+pub const SCAN_PERSIST_BLOCKS: u64 = 500;
 
 /// Errors of the live side. No variant carries key material (AGENTS.md
 /// rule 8).
@@ -2975,8 +2996,12 @@ impl LiveNet {
     }
 
     /// Drive the open batch to its boundary: step the scanner until the
-    /// contiguous frontier covers [`SCAN_BATCH_BLOCKS`] blocks or every
-    /// pass is done, then close the batch.
+    /// contiguous frontier covers [`SCAN_PERSIST_BLOCKS`] fully-scanned
+    /// blocks or every pass is done, then close the batch. (P6-A2d: the
+    /// persistence unit is 500 blocks, not the scanner's 2,000-block
+    /// context — `scanned_height` is saved at every close, so a sync
+    /// cut mid-batch loses at most the last < 500 fully-scanned
+    /// blocks.)
     fn drive_batch(&self, sess: &mut ScanSession) -> Result<LiveScanBatch, LiveError> {
         let mut sink = BatchSink {
             events: &mut sess.events,
@@ -3002,7 +3027,14 @@ impl LiveNet {
             } else {
                 0
             };
-            if done || blocks_done >= SCAN_BATCH_BLOCKS {
+            // P6-A2d: close every `SCAN_PERSIST_BLOCKS` fully-scanned
+            // blocks (the `scanned_height` persistence unit) — not only
+            // at the scanner's 2,000-block context boundary. The
+            // frontier may overshoot the mark when a burst of
+            // out-of-order progress crosses it; the close reports the
+            // frontier as-is (a persistence ahead of the mark is safe —
+            // every block below it is fully scanned and booked).
+            if done || blocks_done >= SCAN_PERSIST_BLOCKS {
                 return Ok(self.close_batch(sess, done));
             }
         }
@@ -4869,6 +4901,7 @@ async fn handshake_all(
 mod tests {
     use super::*;
     use rl_primitives::block::BlockHash;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     /// P3-G-F1 regression: a fresh mainnet store cold-opens at the newest
     /// checkpoint (base ≈ 1,459,940) while mainnet's live ChainLock sits
@@ -5350,7 +5383,7 @@ mod tests {
         }
     }
 
-    /// Scripted peer that SERVES the whole chain on demand: every
+    /// A scripted peer that SERVES the whole chain on demand: every
     /// `request_filtered_blocks` answer is built from the chain the peer
     /// holds (dense dat heights `1..=blocks.len()`). Unlike a pre-queued
     /// peer it never drains mid-scan — a real scan peer keeps answering
@@ -5359,9 +5392,22 @@ mod tests {
     /// forever (a drained queue would zero the live-peer count exactly
     /// at the 500-block reload that lands on block 5000 and fail the
     /// scan).
+    ///
+    /// P6-A2d additions (all optional — `new()` behaves as before):
+    /// - `with_held`: one height is never served until the peer's poll
+    ///   count reaches `release_after` (the block is then injected at
+    ///   the FRONT of the queue by `next_message`) — a block not yet
+    ///   booked, stalling the contiguous frontier below it;
+    /// - `with_stop_trip`: once this peer's poll count reaches the
+    ///   shared threshold, the shared stop flag is set — the scanner
+    ///   sees it at its next batch boundary and returns `Cancelled`
+    ///   (the shape of a deadline- or `--timeout`-cut sync: rl-core's
+    ///   loop stops between batches and the last finished batch keeps
+    ///   its persisted resume point).
     struct AutoPeer {
         blocks: Vec<ReproBlock>,
         pending: std::collections::VecDeque<ScanMessage>,
+        trip: StopTrip,
     }
 
     impl AutoPeer {
@@ -5369,7 +5415,26 @@ mod tests {
             Self {
                 blocks,
                 pending: std::collections::VecDeque::new(),
+                trip: StopTrip::default(),
             }
+        }
+
+        /// P6-A2d (a/b): trip the shared stop flag when this peer's
+        /// poll count reaches the shared threshold (the test
+        /// calibrates it after an observed batch close via `pops`).
+        fn with_stop_trip(
+            mut self,
+            trip: Arc<AtomicUsize>,
+            flag: Arc<AtomicBool>,
+            pops: Arc<AtomicUsize>,
+        ) -> Self {
+            self.trip = StopTrip {
+                count: 0,
+                trip: Some(trip),
+                flag: Some(flag),
+                pops: Some(pops),
+            };
+            self
         }
 
         /// One merkleblock per requested height (the chain is dense from
@@ -5408,6 +5473,11 @@ mod tests {
         }
 
         fn next_message(&mut self) -> Option<ScanMessage> {
+            // Poll counter: one per poll, served message or not — the
+            // trip calibrates against poll rounds, so it fires
+            // deterministically even when the queue runs dry (a stalled
+            // scan polls empty peers).
+            self.trip.on_poll();
             self.pending.pop_front()
         }
 
@@ -5418,28 +5488,235 @@ mod tests {
         }
     }
 
-    /// P4-A6-F1: each open batch spans its own [`SCAN_BATCH_BLOCKS`]
-    /// blocks. Drive a real streaming session over a 5,000-block chain
-    /// and record every `drive_batch` result.
-    ///
-    /// By design (SCAN_BATCH_BLOCKS = 2,000) the batches are
-    /// 2000 / 2000 / 1000 — exactly three calls, then `done`. Before the
-    /// fix, `close_batch` advanced `next_start` but never `batch_base`,
-    /// so every call after the first saw
-    /// `frontier - batch_base + 1 >= SCAN_BATCH_BLOCKS` already true at
-    /// entry and returned after ONE `step()` — 5,001 per-round batches
-    /// instead of 3 (the P4-A6-R finding; each one is a
-    /// `persist_scanned_height` write in rl-core).
-    #[test]
-    fn batches_span_their_own_2000_blocks() {
-        let dir = std::env::temp_dir().join(format!(
-            "p4a6f1-batch-{}-{}",
+    /// P6-A2d (a/b): the deadline trip shared by a run's peers — once
+    /// one peer's poll count reaches the shared threshold (`trip`),
+    /// the shared stop flag (`flag`) is set; the scanner observes it
+    /// at its next batch boundary (a 500-height batch becoming
+    /// globally complete, or a new batch request) and cancels. `pops`
+    /// counts polls across all peers so the test can calibrate the
+    /// trip right after an observed batch close (peers are in
+    /// lockstep, so `pops / 2` is a peer's own count).
+    #[derive(Default)]
+    struct StopTrip {
+        count: usize,
+        trip: Option<Arc<AtomicUsize>>,
+        flag: Option<Arc<AtomicBool>>,
+        pops: Option<Arc<AtomicUsize>>,
+    }
+
+    impl StopTrip {
+        fn on_poll(&mut self) {
+            self.count += 1;
+            if let Some(p) = &self.pops {
+                p.fetch_add(1, Ordering::SeqCst);
+            }
+            if let (Some(f), Some(t)) = (&self.flag, &self.trip)
+                && self.count >= t.load(Ordering::SeqCst)
+            {
+                f.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// A `MerkleBlock` whose PMT lists EVERY txid of the block (full
+    /// mask — the superset match a MatchAllPeer serves).
+    fn repro_fullmask_block(b: &ReproBlock) -> MerkleBlock {
+        let mask = vec![true; b.ids.len()];
+        let pmt = PartialMerkleTree::build(&b.ids, &mask);
+        let mut e = Encoder::new();
+        pmt.encode(&mut e).unwrap();
+        let raw = e.finish();
+        let mut d = Decoder::new(&raw);
+        MerkleBlock {
+            header: repro_header_bytes(&b.header),
+            mtree: WirePmt::decode(&mut d).unwrap(),
+        }
+    }
+
+    /// P6-A2d (b): a peer that lists EVERY txid in every PMT and serves
+    /// every requested tx — the superset delivery model. Every
+    /// strategy (uncut, cut + resume) must give the same ledger no
+    /// matter how the shares partition matches, so a peer that matches
+    /// everything is the strongest such check. Its txs are rebuilt with
+    /// the same deterministic formula as [`repro_build_chain`], so the
+    /// txids line up with the chain's merkle roots.
+    struct MatchAllPeer {
+        blocks: Vec<ReproBlock>,
+        by_txid: std::collections::HashMap<Hash256, RawTx>,
+        pending: std::collections::VecDeque<ScanMessage>,
+        held: Option<u64>,
+        release_after: usize,
+        held_released: bool,
+        trip: StopTrip,
+    }
+
+    impl MatchAllPeer {
+        fn new(blocks: Vec<ReproBlock>) -> Self {
+            // Serve the txs the chain ACTUALLY holds. `repro_build_chain`
+            // gives block `idx` (0-based; dat height `idx + 1`) the two
+            // txs `repro_make_tx(idx * 1000 + i)`, so the txids at dat
+            // height `H` come from seed `(H - 1) * 1000 + i` — NOT
+            // `H * 1000` (that would be one block high: height 1's real
+            // txs, seeds 0 and 1, would be unservable and end up
+            // withheld instead of delivered).
+            let mut by_txid = std::collections::HashMap::new();
+            for (idx, b) in blocks.iter().enumerate() {
+                for i in 0..2u32 {
+                    let t = repro_make_tx((idx as u32) * 1000 + i);
+                    debug_assert_eq!(t.txid(), b.ids[i as usize]);
+                    by_txid.insert(t.txid(), t);
+                }
+            }
+            Self {
+                blocks,
+                by_txid,
+                pending: std::collections::VecDeque::new(),
+                held: None,
+                release_after: 0,
+                held_released: false,
+                trip: StopTrip::default(),
+            }
+        }
+
+        /// P6-A2d (c): withhold `held` (its PMT — its txs are owed only
+        /// through the PMT, so they are held with it) until the peer's
+        /// poll count reaches `release_after`.
+        fn with_held(mut self, held: u64, release_after: usize) -> Self {
+            self.held = Some(held);
+            self.release_after = release_after;
+            self
+        }
+
+        fn with_stop_trip(
+            mut self,
+            trip: Arc<AtomicUsize>,
+            flag: Arc<AtomicBool>,
+            pops: Arc<AtomicUsize>,
+        ) -> Self {
+            self.trip = StopTrip {
+                count: 0,
+                trip: Some(trip),
+                flag: Some(flag),
+                pops: Some(pops),
+            };
+            self
+        }
+
+        /// One full-mask merkleblock per requested height (every txid
+        /// listed — the superset match).
+        /// A held height is not served here — `next_message` injects it
+        /// once its release count is reached.
+        fn serve(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            for &h in heights {
+                if self.held == Some(h) {
+                    continue; // P6-A2d (c): not yet booked — withheld.
+                }
+                let Some(b) = self.blocks.get((h - 1) as usize) else {
+                    return Err(PeerError::Failed(format!(
+                        "match-all peer asked for height {h} it does not hold"
+                    )));
+                };
+                self.pending
+                    .push_back(ScanMessage::MerkleBlock(repro_fullmask_block(b)));
+            }
+            Ok(())
+        }
+    }
+
+    impl ScanPeer for MatchAllPeer {
+        fn load_filter(&mut self, _filter: &BloomFilter) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+            self.serve(heights)
+        }
+
+        /// The full tx for every requested txid (the superset peer
+        /// withholds nothing).
+        fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+            for t in txids {
+                if let Some(tx) = self.by_txid.get(t) {
+                    self.pending.push_back(ScanMessage::Tx(tx.clone()));
+                }
+            }
+            Ok(())
+        }
+
+        fn add_elements(&mut self, _items: &[Vec<u8>]) -> Result<(), PeerError> {
+            Ok(())
+        }
+
+        fn next_message(&mut self) -> Option<ScanMessage> {
+            // Poll counter (one per poll, served message or not) — same
+            // calibration as the AutoPeer's trip.
+            self.trip.on_poll();
+            // P6-A2d (c): release the held height on its release poll —
+            // `push_front` makes it the NEXT message, so it lands one
+            // poll after the release (a deterministic cut point).
+            if !self.held_released
+                && self.trip.count >= self.release_after
+                && let Some(h) = self.held
+                && let Some(b) = self.blocks.get((h - 1) as usize)
+            {
+                self.pending
+                    .push_front(ScanMessage::MerkleBlock(repro_fullmask_block(b)));
+                self.held_released = true;
+            }
+            self.pending.pop_front()
+        }
+
+        fn exhausted(&self) -> bool {
+            false
+        }
+    }
+
+    /// P6-A2d: clear the process-wide stop flag on every exit path —
+    /// the flag is a static (scanner.rs), so a leak would cancel
+    /// another unit test's scan.
+    struct StopFlagGuard;
+    impl Drop for StopFlagGuard {
+        fn drop(&mut self) {
+            crate::scan::scanner::set_stop_flag(None);
+        }
+    }
+
+    /// A unique temp dir for a repro scan store (the existing tests use
+    /// pid + nanos in the name; this keeps the three P6-A2d tests
+    /// uniform).
+    fn repro_temp_dir(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+    }
+
+    /// P4-A6-F1 (regression) / P6-A2d: each open batch spans its own
+    /// [`SCAN_PERSIST_BLOCKS`] blocks. Drive a real streaming session
+    /// over a 5,000-block chain and record every `drive_batch` result.
+    ///
+    /// Since P6-A2d the persistence unit is 500 blocks (the frontier is
+    /// reported — and the runtime persists `scanned_height` — at every
+    /// close), so the scan is 500 × 10: ten persist closes (500, 1000,
+    /// …, 5000) plus ONE terminal `done` batch — the frontier lands
+    /// exactly on the 5,000 mark, so pass 1 ends inside the last
+    /// close's step, and the defence + audit passes then drain without
+    /// advancing the frontier and close once more at the same height.
+    /// (Before P6-A2d they were 2000 / 2000 / 1000 — three calls, the
+    /// terminal close folded into the last one. Before the P4-A6-F1
+    /// fix, `close_batch` advanced `next_start` but never `batch_base`,
+    /// so every call after the first saw
+    /// `frontier - batch_base + 1 >= SCAN_PERSIST_BLOCKS` already true
+    /// at entry and returned after ONE `step()` — 5,001 per-round
+    /// batches instead of 10; each one is a `persist_scanned_height`
+    /// write in rl-core.)
+    #[test]
+    fn batches_span_their_own_persist_blocks() {
+        let dir = repro_temp_dir("p6a2d-batch");
         let blocks = repro_build_chain(5000); // dat heights 1..=5000
         let mut store = Store::open_cold(&dir, 1).unwrap();
         for b in &blocks {
@@ -5498,21 +5775,576 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).ok();
 
-        // Design: 5000 blocks / 2000-per-batch => exactly 3 calls
-        // (2000, 4000, 5000), the last `done`.
+        // Design: 5000 blocks / 500-per-persistence-unit => ten persist
+        // closes (500, 1000, …, 5000) plus the terminal `done` batch,
+        // which reports the same frontier (the defence + audit passes
+        // drain without advancing it).
         assert_eq!(
             batches.len(),
-            3,
-            "expected exactly 3 batch calls, got {} (per-round batches?)",
+            11,
+            "expected 10 persist closes + 1 terminal done batch, got {} (per-round batches?)",
             batches.len()
         );
+        let expected: Vec<u64> = (1..=10u64)
+            .map(|i| i * SCAN_PERSIST_BLOCKS)
+            .chain([SCAN_PERSIST_BLOCKS * 10])
+            .collect();
         assert_eq!(
             batches.iter().map(|b| b.scanned).collect::<Vec<_>>(),
-            vec![2000, 4000, 5000],
-            "batch 2 should cover 2001..=4000 and batch 3 4001..=5000"
+            expected,
+            "each batch closes at its own 500-block frontier mark"
         );
-        assert!(batches[2].done, "the last batch ends the scan");
-        assert!(!batches[0].done && !batches[1].done);
+        assert!(batches[10].done, "the last batch ends the scan");
+        assert!(batches[..10].iter().all(|b| !b.done));
+    }
+
+    /// P6-A2d (Fable 023 / P5 report open issue 6), test (a): a scan cut
+    /// by its deadline after ≥ 500 but < 2,000 blocks keeps
+    /// `scanned_height` ≥ start + 500 (the card's wording; at 1-based
+    /// dat heights the 500th block past `start` is at start + 500 − 1)
+    /// and < the cut point. A one-shot `rl-cli sync` that ends mid-batch
+    /// saved nothing before P6-A2d (only the 2,000-block batch or the
+    /// tip persisted), so short polls could never catch up a stale
+    /// wallet. Here: batch 1 persists 500; the deadline trips on the
+    /// next served message (mid-batch 2); the scanner's next batch
+    /// boundary — the [501..=1000] completion, where its stop checks
+    /// live — cancels the run. The cut lands at 1,000; the persisted
+    /// frontier is 500.
+    #[test]
+    fn deadline_cut_keeps_the_last_persist_frontier() {
+        let dir = repro_temp_dir("p6a2d-cut");
+        let blocks = repro_build_chain(3000); // dat heights 1..=3000
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        assert_eq!(store.dat.tip_height(), Some(3000));
+        let watch = WatchSet {
+            hash160s: vec![Hash160::from_stored([9u8; 20])],
+            outpoints: Vec::new(),
+        };
+        let flag = Arc::new(AtomicBool::new(false));
+        let trip = Arc::new(AtomicUsize::new(usize::MAX)); // trip later
+        let pops = Arc::new(AtomicUsize::new(0));
+        let peers: Vec<Box<dyn ScanPeer>> = vec![
+            Box::new(AutoPeer::new(blocks.clone()).with_stop_trip(
+                Arc::clone(&trip),
+                Arc::clone(&flag),
+                Arc::clone(&pops),
+            )),
+            Box::new(AutoPeer::new(blocks.clone()).with_stop_trip(
+                Arc::clone(&trip),
+                Arc::clone(&flag),
+                Arc::clone(&pops),
+            )),
+        ];
+        let scanner = Scanner::new(
+            StoreHeaders { store },
+            peers,
+            watch,
+            [9u8; 32],
+            StdRng::seed_from_u64(1),
+            Box::new(|| 1_700_000_000),
+            1,
+        )
+        .unwrap();
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let mut sess = ScanSession {
+            store_dir: dir.clone(),
+            endpoints: Vec::new(),
+            next_start: 1,
+            watch: WatchSet {
+                hash160s: vec![Hash160::from_stored([9u8; 20])],
+                outpoints: Vec::new(),
+            },
+            batch_base: 1,
+            frontier: 0,
+            events: Vec::new(),
+            handed: std::collections::HashSet::new(),
+            peer_eps: Vec::new(),
+            scanner,
+            bans_persisted: std::collections::BTreeSet::new(),
+        };
+
+        crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
+        let _guard = StopFlagGuard;
+        // Batch 1: the first 500 fully-scanned blocks close and persist.
+        let b1 = net.drive_batch(&mut sess).unwrap();
+        assert!(!b1.done);
+        assert_eq!(b1.scanned, SCAN_PERSIST_BLOCKS, "first close at 500");
+        // The deadline trips on the next served message (mid-batch 2 —
+        // after ≥ 500 blocks, before the old 2,000-block boundary).
+        trip.store(pops.load(Ordering::SeqCst) / 2 + 1, Ordering::SeqCst);
+        // Batch 2 runs until the scanner's next batch boundary, where
+        // its stop check cancels the run: the cut lands at 1,000.
+        let err = net.drive_batch(&mut sess).unwrap_err();
+        assert!(
+            matches!(err, LiveError::Cancelled),
+            "the deadline cut is a clean cancel, got {err:?}"
+        );
+        let cut = sess.scanner.progress().iter().max().copied().unwrap_or(0);
+        assert_eq!(cut, 1000, "deterministic cut at the [501..=1000] boundary");
+        assert!(
+            cut.saturating_sub(1) >= 500 && cut < 2000 + 1,
+            "cut point {cut} outside ≥ 500 / < 2,000 blocks past start"
+        );
+        // The persisted frontier (what rl-core wrote as scanned_height
+        // after batch 1): the last fully-scanned 500-block mark.
+        assert!(
+            b1.scanned >= 1 + SCAN_PERSIST_BLOCKS - 1,
+            "card: scanned_height ≥ start + 500 (500 blocks scanned past start)"
+        );
+        assert!(
+            b1.scanned < cut,
+            "persisted {} must trail the cut point {cut}",
+            b1.scanned
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-A2d, test (b): resuming from the last persisted frontier
+    /// gives a ledger byte-equal to an uncut scan of the same range.
+    ///
+    /// Cut run (the deadline shape of spv.rs's batch loop — it stops
+    /// BETWEEN batches and persists every returned batch): batch 1
+    /// closes at 500 and persists; the deadline trips on the next
+    /// poll; the in-flight batch 2 runs on to its own 500-block close
+    /// (1,000) and persists; only then does the stop flag reach the
+    /// scanner's next batch boundary — the defence-start request
+    /// after pass 1 completes — and cancel the run. The cut lands at
+    /// 1,200 (the pass-1 tip): every block fully scanned AND booked
+    /// (nothing half-written). Persisted frontiers: [500, 1000].
+    ///
+    /// Resuming from 1,001 re-scans 1001..=1200 and the ledger is
+    /// byte-equal to the uncut scan's. Under the old 2,000-block
+    /// boundary this run would persist NOTHING (1,200 < 2,000 — closes
+    /// happen only at the 2,000 mark or the tip, and the tip never
+    /// arrived): the resume would restart at 1 and redo all 1,200
+    /// blocks. That is why short polls could never catch up a stale
+    /// wallet (P5 report open issue 6; Fable 023).
+    #[test]
+    fn resume_from_persisted_frontier_matches_uncut_scan() {
+        // Ledger rows: (height, block_hash, txid, encoded tx bytes) —
+        // the wallet's booking content. `dedupe` models the txid-keyed
+        // ledger (re-delivering a booked txid is a no-op) and sorts
+        // for the byte comparison.
+        type Ledger = Vec<(u64, Hash256, Hash256, Vec<u8>)>;
+        fn collect(batch: &LiveScanBatch, ledger: &mut Ledger) {
+            for ev in &batch.events {
+                if let ScanEvent::Tx {
+                    tx,
+                    height,
+                    block_hash,
+                } = ev
+                {
+                    let mut e = Encoder::new();
+                    tx.encode(&mut e).unwrap();
+                    ledger.push((*height, *block_hash, tx.txid(), e.finish()));
+                }
+            }
+        }
+        fn dedupe(ledger: &mut Ledger) {
+            ledger.sort_by_key(|r| (r.0, r.2));
+            ledger.dedup_by(|a, b| a.2 == b.2);
+        }
+        let dir = repro_temp_dir("p6a2d-resume");
+        let blocks = repro_build_chain(1200); // dat heights 1..=1200
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        // Flush before any OTHER handle opens this dir: `append` keeps
+        // its records in the handle's buffer (the file carries a
+        // pre-grown zero tail until `flush` truncates it), and a fresh
+        // `open_cold` recovers its record count from the FILE SIZE — it
+        // would see the tail as phantom records (tip 2,048, not 1,200),
+        // and the scanner would faithfully request them.
+        store.dat.flush().unwrap();
+        assert_eq!(store.dat.tip_height(), Some(1200));
+        let watch = WatchSet {
+            hash160s: vec![Hash160::from_stored([9u8; 20])],
+            outpoints: Vec::new(),
+        };
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let fresh_session = |start: u64| -> ScanSession {
+            ScanSession {
+                store_dir: dir.clone(),
+                endpoints: Vec::new(),
+                next_start: start,
+                watch: watch.clone(),
+                batch_base: start,
+                frontier: 0,
+                events: Vec::new(),
+                handed: std::collections::HashSet::new(),
+                peer_eps: Vec::new(),
+                scanner: Scanner::new(
+                    StoreHeaders {
+                        store: Store::open_cold(&dir, 1).unwrap(),
+                    },
+                    vec![
+                        Box::new(MatchAllPeer::new(blocks.clone())) as Box<dyn ScanPeer>,
+                        Box::new(MatchAllPeer::new(blocks.clone())),
+                    ],
+                    watch.clone(),
+                    [9u8; 32],
+                    StdRng::seed_from_u64(1),
+                    Box::new(|| 1_700_000_000),
+                    start,
+                )
+                .unwrap(),
+                bans_persisted: std::collections::BTreeSet::new(),
+            }
+        };
+        let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                assert!(guard < 10_000, "scan did not finish");
+                let b = net.drive_batch(sess).unwrap();
+                collect(&b, ledger);
+                if b.done {
+                    return;
+                }
+            }
+        };
+
+        // --- reference: one uncut scan over 1..=1200 (its store drops
+        // with the session, before any other run opens one) ---
+        let ledger_ref = {
+            let mut sess = fresh_session(1);
+            let mut ledger = Vec::new();
+            drive_to_done(&net, &mut sess, &mut ledger);
+            assert_eq!(ledger.len(), 2400, "2 txs per block x 1200 blocks");
+            dedupe(&mut ledger);
+            assert_eq!(ledger.len(), 2400, "no duplicates in the uncut ledger");
+            ledger
+        };
+
+        // --- cut run: batch 1 persists 500; the deadline trips; batch 2
+        // finishes at 1000 (persists); then the cut lands ---
+        let mut ledger_cut = Vec::new();
+        let persisted = {
+            let flag = Arc::new(AtomicBool::new(false));
+            let trip = Arc::new(AtomicUsize::new(usize::MAX));
+            let pops = Arc::new(AtomicUsize::new(0));
+            let store = Store::open_cold(&dir, 1).unwrap();
+            let trip_peer = |blocks: Vec<ReproBlock>| {
+                Box::new(MatchAllPeer::new(blocks).with_stop_trip(
+                    Arc::clone(&trip),
+                    Arc::clone(&flag),
+                    Arc::clone(&pops),
+                )) as Box<dyn ScanPeer>
+            };
+            let scanner = Scanner::new(
+                StoreHeaders { store },
+                vec![trip_peer(blocks.clone()), trip_peer(blocks.clone())],
+                watch.clone(),
+                [9u8; 32],
+                StdRng::seed_from_u64(1),
+                Box::new(|| 1_700_000_000),
+                1,
+            )
+            .unwrap();
+            let mut cut_sess = ScanSession {
+                store_dir: dir.clone(),
+                endpoints: Vec::new(),
+                next_start: 1,
+                watch: watch.clone(),
+                batch_base: 1,
+                frontier: 0,
+                events: Vec::new(),
+                handed: std::collections::HashSet::new(),
+                peer_eps: Vec::new(),
+                scanner,
+                bans_persisted: std::collections::BTreeSet::new(),
+            };
+            crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
+            let _guard = StopFlagGuard; // drops at scope end: clear BEFORE resume
+
+            // Batch 1: the first 500 fully-scanned blocks close and persist.
+            let b1 = net.drive_batch(&mut cut_sess).unwrap();
+            assert!(!b1.done);
+            assert_eq!(b1.scanned, SCAN_PERSIST_BLOCKS, "first close at 500");
+            collect(&b1, &mut ledger_cut);
+            // The deadline trips on the next poll (mid-batch 2 — after
+            // >= 500 blocks, well before the old 2,000-block boundary).
+            trip.store(pops.load(Ordering::SeqCst) / 2 + 1, Ordering::SeqCst);
+            // Batch 2: the in-flight batch the deadline caught runs on
+            // to its own 500-block close and persists.
+            let b2 = net.drive_batch(&mut cut_sess).unwrap();
+            assert!(!b2.done);
+            assert_eq!(b2.scanned, 1000, "second close at 1000");
+            collect(&b2, &mut ledger_cut);
+            // Batch 3: the stop flag reaches the scanner's next batch
+            // boundary — the defence-start request after pass 1
+            // completes — and cancels the run.
+            let err = net.drive_batch(&mut cut_sess).unwrap_err();
+            assert!(
+                matches!(err, LiveError::Cancelled),
+                "the deadline cut is a clean cancel, got {err:?}"
+            );
+            let cut = cut_sess
+                .scanner
+                .progress()
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or(0);
+            assert_eq!(cut, 1200, "cut at the pass-1 tip: every block fully booked");
+            (b1.scanned, b2.scanned, cut)
+        };
+        let (b1_scanned, b2_scanned, cut) = persisted;
+        assert_eq!((b1_scanned, b2_scanned), (SCAN_PERSIST_BLOCKS, 1000));
+        assert!(
+            b2_scanned < cut,
+            "the persisted frontier must trail the cut point {cut}"
+        );
+
+        // --- resume run: from the last persisted frontier + 1 ---
+        let mut sess = fresh_session(b2_scanned + 1);
+        drive_to_done(&net, &mut sess, &mut ledger_cut);
+        dedupe(&mut ledger_cut);
+
+        // The cut + resume ledger is byte-equal to the uncut scan's.
+        assert_eq!(
+            ledger_cut, ledger_ref,
+            "resuming from the persisted frontier must reproduce the uncut ledger"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P6-A2d, test (c): a gap below the frontier (one block not yet
+    /// booked) is never skipped. Both peers hold height 600 until their
+    /// poll count reaches 900 — a slow peer: the block is simply not
+    /// confirmed/booked yet. Batch 1 closes at 500 — BELOW the gap: a
+    /// sync cut right there resumes at 501 and re-covers 600 instead of
+    /// skipping it. While 600 is unbooked the contiguous frontier
+    /// stalls at 599 (601..=900 confirm ahead of it) —
+    /// `complete_if_done` will not advance a height whose block is not
+    /// fully booked — so no persistence may jump over the gap: the
+    /// next close lands at 1,000, only once 600 is booked. The run is
+    /// cut by the deadline (as in (b)) and resumed from 501: the
+    /// ledger is byte-equal to the uncut scan's and carries 600's txs
+    /// — the gap was re-covered, never skipped.
+    #[test]
+    fn gap_below_frontier_is_never_skipped() {
+        // Ledger rows: (height, block_hash, txid, encoded tx bytes) —
+        // the wallet's booking content.
+        type Ledger = Vec<(u64, Hash256, Hash256, Vec<u8>)>;
+        fn collect(batch: &LiveScanBatch, ledger: &mut Ledger) {
+            for ev in &batch.events {
+                if let ScanEvent::Tx {
+                    tx,
+                    height,
+                    block_hash,
+                } = ev
+                {
+                    let mut e = Encoder::new();
+                    tx.encode(&mut e).unwrap();
+                    ledger.push((*height, *block_hash, tx.txid(), e.finish()));
+                }
+            }
+        }
+        fn dedupe(ledger: &mut Ledger) {
+            ledger.sort_by_key(|r| (r.0, r.2));
+            ledger.dedup_by(|a, b| a.2 == b.2);
+        }
+        let dir = repro_temp_dir("p6a2d-gap");
+        let blocks = repro_build_chain(1200); // dat heights 1..=1200
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        for b in &blocks {
+            store.append(&b.header).unwrap();
+        }
+        // Flush before any OTHER handle opens this dir — same reason as
+        // (b): an unflushed append tail would be recovered as phantom
+        // records by the fresh handles the reference and resume runs open.
+        store.dat.flush().unwrap();
+        assert_eq!(store.dat.tip_height(), Some(1200));
+        let watch = WatchSet {
+            hash160s: vec![Hash160::from_stored([9u8; 20])],
+            outpoints: Vec::new(),
+        };
+        let net = LiveNet::new(
+            Chain::Regtest,
+            &dir,
+            vec![("127.0.0.1".to_string(), 22)],
+            None,
+        )
+        .unwrap();
+        let gap = 600u64;
+        let release_after = 900usize;
+        let fresh_session = |start: u64, held: bool| -> ScanSession {
+            let mk = |held: bool| {
+                let mut peer = MatchAllPeer::new(blocks.clone());
+                if held {
+                    peer = peer.with_held(gap, release_after);
+                }
+                peer
+            };
+            ScanSession {
+                store_dir: dir.clone(),
+                endpoints: Vec::new(),
+                next_start: start,
+                watch: watch.clone(),
+                batch_base: start,
+                frontier: 0,
+                events: Vec::new(),
+                handed: std::collections::HashSet::new(),
+                peer_eps: Vec::new(),
+                scanner: Scanner::new(
+                    StoreHeaders {
+                        store: Store::open_cold(&dir, 1).unwrap(),
+                    },
+                    vec![Box::new(mk(held)) as Box<dyn ScanPeer>, Box::new(mk(held))],
+                    watch.clone(),
+                    [9u8; 32],
+                    StdRng::seed_from_u64(1),
+                    Box::new(|| 1_700_000_000),
+                    start,
+                )
+                .unwrap(),
+                bans_persisted: std::collections::BTreeSet::new(),
+            }
+        };
+        let drive_to_done = |net: &LiveNet, sess: &mut ScanSession, ledger: &mut Ledger| {
+            let mut guard = 0;
+            loop {
+                guard += 1;
+                assert!(guard < 10_000, "scan did not finish");
+                let b = net.drive_batch(sess).unwrap();
+                collect(&b, ledger);
+                if b.done {
+                    return;
+                }
+            }
+        };
+
+        // --- reference: one uncut scan over 1..=1200 (no hold) ---
+        let ledger_ref = {
+            let mut sess = fresh_session(1, false);
+            let mut ledger = Vec::new();
+            drive_to_done(&net, &mut sess, &mut ledger);
+            assert_eq!(ledger.len(), 2400, "2 txs per block x 1200 blocks");
+            dedupe(&mut ledger);
+            ledger
+        };
+
+        // --- cut run: 600 held; batch 1 persists 500 (below the gap);
+        // the deadline trips; the cut lands after 600 is booked ---
+        let mut ledger_cut = Vec::new();
+        let (b1_scanned, b2_scanned, cut) = {
+            let flag = Arc::new(AtomicBool::new(false));
+            let trip = Arc::new(AtomicUsize::new(usize::MAX));
+            let pops = Arc::new(AtomicUsize::new(0));
+            let store = Store::open_cold(&dir, 1).unwrap();
+            let held_peer = |blocks: Vec<ReproBlock>| {
+                Box::new(
+                    MatchAllPeer::new(blocks)
+                        .with_held(gap, release_after)
+                        .with_stop_trip(Arc::clone(&trip), Arc::clone(&flag), Arc::clone(&pops)),
+                ) as Box<dyn ScanPeer>
+            };
+            let scanner = Scanner::new(
+                StoreHeaders { store },
+                vec![held_peer(blocks.clone()), held_peer(blocks.clone())],
+                watch.clone(),
+                [9u8; 32],
+                StdRng::seed_from_u64(1),
+                Box::new(|| 1_700_000_000),
+                1,
+            )
+            .unwrap();
+            let mut cut_sess = ScanSession {
+                store_dir: dir.clone(),
+                endpoints: Vec::new(),
+                next_start: 1,
+                watch: watch.clone(),
+                batch_base: 1,
+                frontier: 0,
+                events: Vec::new(),
+                handed: std::collections::HashSet::new(),
+                peer_eps: Vec::new(),
+                scanner,
+                bans_persisted: std::collections::BTreeSet::new(),
+            };
+            crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
+            let _guard = StopFlagGuard; // drops at scope end: clear BEFORE resume
+
+            // Batch 1: the first 500 fully-scanned blocks close and
+            // persist — BELOW the gap.
+            let b1 = net.drive_batch(&mut cut_sess).unwrap();
+            assert!(!b1.done);
+            assert_eq!(b1.scanned, SCAN_PERSIST_BLOCKS, "first close at 500");
+            assert!(b1.scanned < gap, "batch 1 closes BELOW the gap ({gap})");
+            collect(&b1, &mut ledger_cut);
+            // The deadline trips on the next poll (after >= 500 blocks,
+            // before the old 2,000-block boundary).
+            trip.store(pops.load(Ordering::SeqCst) / 2 + 1, Ordering::SeqCst);
+            // Batch 2: the frontier stalls at 599 while 600 is
+            // unbooked (601..=900 confirm ahead of it); once 600 is
+            // booked the frontier crosses 1,000 and the close lands —
+            // only AFTER the gap is covered.
+            let b2 = net.drive_batch(&mut cut_sess).unwrap();
+            assert!(!b2.done);
+            assert_eq!(
+                b2.scanned, 1000,
+                "the next close lands at 1000, after 600 is booked"
+            );
+            collect(&b2, &mut ledger_cut);
+            // Batch 3: the stop flag reaches the scanner's next batch
+            // boundary — the defence-start request after pass 1
+            // completes — and cancels the run.
+            let err = net.drive_batch(&mut cut_sess).unwrap_err();
+            assert!(
+                matches!(err, LiveError::Cancelled),
+                "the deadline cut is a clean cancel, got {err:?}"
+            );
+            let cut = cut_sess
+                .scanner
+                .progress()
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or(0);
+            assert_eq!(cut, 1200, "cut at the pass-1 tip: every block fully booked");
+            (b1.scanned, b2.scanned, cut)
+        };
+        assert_eq!(b1_scanned, SCAN_PERSIST_BLOCKS);
+        assert!(
+            !((b1_scanned + 1)..gap).contains(&b2_scanned) || b2_scanned >= gap,
+            "no persisted frontier may sit between the first mark and the gap"
+        );
+        assert_eq!(cut, 1200);
+
+        // --- resume run: from the FIRST persisted frontier + 1 — the
+        // cut right after batch 1 resumes HERE, re-covering the held
+        // block ---
+        let mut sess = fresh_session(b1_scanned + 1, false);
+        drive_to_done(&net, &mut sess, &mut ledger_cut);
+        dedupe(&mut ledger_cut);
+
+        assert_eq!(
+            ledger_cut, ledger_ref,
+            "resuming from below the gap must re-cover it and reproduce the uncut ledger"
+        );
+        let rows_at_gap = ledger_cut.iter().filter(|r| r.0 == gap).count();
+        assert_eq!(
+            rows_at_gap, 2,
+            "height {gap}'s two txs are booked — the gap was re-covered"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// P4-G-F3 (R2's non-blocking note on F2): the first of 9 handles never
