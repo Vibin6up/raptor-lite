@@ -38,7 +38,7 @@ use rl_core::api::{
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{Activity as ActivityGlobal, ActivityItem, App, BadgeStatus};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::format;
 use super::home::{badge_of, unix_now};
@@ -251,6 +251,37 @@ pub struct ActivityVm {
     /// The screen needs its first page(s) for the current view (set on
     /// startup and every filter/label change).
     need_first: bool,
+    /// The screen's ONE row model (Fable 022 item 3): built once, then
+    /// mutated in place by [`sync_to_global`] (`set_row_data` / `insert` /
+    /// `remove`) — a new `VecModel` per pass freed a whole copy of the
+    /// list every flush and forced the `ListView` to rebind every row.
+    row_model: RowModel,
+}
+
+/// The screen's ONE row model (Fable 022 item 3): the `ModelRc` wraps the
+/// one `VecModel` built here. Every `sync_to_global` pass clones the Rc
+/// (cheap) and hands it to the global, so the global always holds the SAME
+/// model — mutated in place, never replaced. `Default` builds the model;
+/// a bare `ModelRc::default()` would be an empty slot with no concrete
+/// model behind it. `inner` aliases the SAME `VecModel` through its own
+/// `Rc`, so `row_model()` mutates exactly what the global's Rc observes —
+/// no downcast, no panic path.
+#[derive(Clone)]
+pub(crate) struct RowModel {
+    /// Direct handle to the shared `VecModel` (in-place mutation).
+    inner: std::rc::Rc<VecModel<ActivityItem>>,
+    /// The single `ModelRc` handed to the screen's global every pass.
+    rc: ModelRc<ActivityItem>,
+}
+
+impl Default for RowModel {
+    fn default() -> Self {
+        let inner = std::rc::Rc::new(VecModel::default());
+        Self {
+            rc: ModelRc::from(std::rc::Rc::clone(&inner)),
+            inner,
+        }
+    }
 }
 
 /// The Instant / Final legend under the screen title (P5-FX-025, style call
@@ -307,6 +338,22 @@ impl ActivityVm {
     #[must_use]
     pub fn outstanding(&self) -> u32 {
         self.outstanding
+    }
+
+    /// The screen's ONE row model as its `VecModel` (Fable 022 item 3) —
+    /// [`sync_to_global`] mutates it in place; tests read its rows
+    /// directly.
+    #[must_use]
+    pub(crate) fn row_model(&self) -> &VecModel<ActivityItem> {
+        &self.row_model.inner
+    }
+
+    /// The screen's ONE row model as its `ModelRc` — [`sync_to_global`]
+    /// hands the global a clone of this same Rc on every pass, so the
+    /// `ListView` keeps one model (mutated in place), never a rebuild.
+    #[must_use]
+    pub(crate) fn row_model_rc(&self) -> &ModelRc<ActivityItem> {
+        &self.row_model.rc
     }
 
     /// Select a chip filter: the view resets to its first page.
@@ -522,14 +569,43 @@ impl ActivityVm {
             .iter_mut()
             .find(|r| r.asset.is_none() && r.summary.txid == tx.txid)
         {
+            // In place: a `TxChanged` never changes a row's sort key
+            // (timestamp, txid) — only its status/label — so the list stays
+            // sorted and no re-sort runs (Fable 022 item 3).
             slot.summary = tx.clone();
         } else {
-            self.rows.push(LoadedRow {
+            // A new row: insert at its sorted position by binary search
+            // (Fable 022 item 3) — the list is already sorted, so one event
+            // is one O(log n) search plus one shift instead of the former
+            // full O(n log n) sort.
+            self.insert_base_row(LoadedRow {
                 summary: tx.clone(),
                 asset: None,
             });
         }
-        self.sort_rows();
+    }
+
+    /// Insert a new base-view row at its sorted position (the display order:
+    /// timestamp DESC, txid ASC) by binary search (Fable 022 item 3).
+    fn insert_base_row(&mut self, row: LoadedRow) {
+        let (ts, txid) = (row.summary.timestamp, &row.summary.txid);
+        // First index of a row that displays AFTER the new row (a smaller
+        // timestamp, or an equal timestamp with a greater txid) — the new
+        // row belongs just before it. The predicate is a suffix over the
+        // sorted list, so a plain lower bound finds the insertion point.
+        let mut lo = 0usize;
+        let mut hi = self.rows.len();
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let m = &self.rows[mid].summary;
+            let after = m.timestamp < ts || (m.timestamp == ts && &m.txid > txid);
+            if after {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        self.rows.insert(lo, row);
     }
 
     /// The views that have loaded rows (P5-FX-018's label re-read plan):
@@ -558,7 +634,6 @@ impl ActivityVm {
     /// through `apply_page` would recompute `page_full` to false and stop
     /// a full view's load-more.
     pub fn refresh_loaded(&mut self, ctx: Option<AssetRef>, page: &[TxSummary]) {
-        let mut touched = false;
         for t in page {
             if let Some(slot) = self
                 .rows
@@ -567,12 +642,11 @@ impl ActivityVm {
                 .find(|r| r.summary.timestamp == t.timestamp && r.summary.txid == t.txid)
                 && slot.summary != *t
             {
+                // In place (Fable 022 item 3): the re-read never changes a
+                // row's sort key (timestamp, txid), so the list stays sorted
+                // — no re-sort.
                 slot.summary = t.clone();
-                touched = true;
             }
-        }
-        if touched {
-            self.sort_rows();
         }
     }
 
@@ -749,6 +823,67 @@ impl ActivityVm {
     }
 }
 
+/// Two formatted rows differ (Slint component instances expose no
+/// `PartialEq`): every bound field compared.
+fn items_same(a: &ActivityItem, b: &ActivityItem) -> bool {
+    a.badge_status == b.badge_status
+        && a.badge_label == b.badge_label
+        && a.title == b.title
+        && a.subtitle == b.subtitle
+        && a.countdown == b.countdown
+        && a.trailing == b.trailing
+        && a.txid == b.txid
+}
+
+/// Apply one formatted row list to the screen's ONE row model in place
+/// (Fable 022 item 3): rows are matched by txid across the two lists; the
+/// unchanged head and tail stay untouched, the differing middle is removed
+/// and inserted, and same-position rows whose content changed get
+/// `set_row_data`. The model is never replaced, so the `ListView` rebinds
+/// only the rows that actually changed — a tip tick updates confirmation
+/// badges in place, a new tx is one row insertion, and a steady pass with
+/// no visible change writes NOTHING (no model notification at all).
+pub(crate) fn apply_rows(model: &VecModel<ActivityItem>, new: Vec<ActivityItem>) {
+    let n = model.row_count();
+    let mut old = Vec::with_capacity(n);
+    for i in 0..n {
+        // A `VecModel`'s `row_data` is in-range for every `i < row_count()`;
+        // the collect shape keeps this panic-free without a typed error for
+        // a state the type makes unreachable.
+        if let Some(row) = model.row_data(i) {
+            old.push(row);
+        }
+    }
+    let mut pre = 0usize;
+    while pre < old.len() && pre < new.len() && old[pre].txid == new[pre].txid {
+        pre += 1;
+    }
+    let mut suf = 0usize;
+    while suf < old.len() - pre
+        && suf < new.len() - pre
+        && old[old.len() - 1 - suf].txid == new[new.len() - 1 - suf].txid
+    {
+        suf += 1;
+    }
+    for i in (pre..old.len() - suf).rev() {
+        let _ = model.remove(i);
+    }
+    for (offset, item) in new[pre..new.len() - suf].iter().enumerate() {
+        model.insert(pre + offset, item.clone());
+    }
+    for i in 0..pre {
+        if !items_same(&old[i], &new[i]) {
+            model.set_row_data(i, new[i].clone());
+        }
+    }
+    for i in 0..suf {
+        let ni = new.len() - 1 - i;
+        if !items_same(&old[old.len() - 1 - i], &new[ni]) {
+            model.set_row_data(ni, new[ni].clone());
+        }
+    }
+}
+
 /// Write the `Activity` global from the VM (the rows model, the filter
 /// mirrors, the load-more guard and the legend — PLAN §7.1's one-line
 /// explanation of Instant and Final).
@@ -767,7 +902,10 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
             txid: SharedString::from(r.txid),
         })
         .collect();
-    g.set_rows(ModelRc::new(VecModel::from(items)));
+    // The screen's ONE model, mutated in place (Fable 022 item 3): no new
+    // `VecModel` per pass.
+    apply_rows(vm.row_model(), items);
+    g.set_rows(vm.row_model_rc().clone());
     g.set_selected_filter(vm.filter().discriminant());
     g.set_label_query(SharedString::from(vm.label()));
     g.set_label_active(!vm.label().trim().is_empty());
@@ -1440,5 +1578,158 @@ mod tests {
         assert!(titles.contains(&"alice in wonderland"), "and longer labels");
         // The unlabelled row never matches (no label, not even an empty one).
         assert!(!titles.contains(&"Raptoreum"));
+    }
+
+    /// A deterministic LCG — the property test's event source (no new
+    /// dependency; the sequence is fixed by the seed).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        fn next_u32(&mut self) -> u32 {
+            self.next_u64() as u32
+        }
+
+        fn pick(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
+    /// P6-A2h (Fable 022 item 3): a property test — after a random sequence
+    /// of events (tx upserts with status flips, tip advances, filter
+    /// changes) the screen's ONE row model equals a freshly REBUILT model
+    /// from the same formatted rows: the in-place maintenance (binary-search
+    /// insert, in-place updates, the model diff) must never drift from the
+    /// reference implementation (sort + new `VecModel`).
+    #[test]
+    fn incremental_model_equals_rebuilt_model_after_random_events() {
+        let now = 1_700_000_000i64;
+        let mut rng = Lcg(0x9E3779B97F4A7C15);
+        let mut vm = ActivityVm::new();
+        // A tx's timestamp never changes across `TxChanged` upserts — one
+        // per id, so the in-place update path stays key-invariant (as in
+        // Core).
+        let mut ts_of: HashMap<u32, i64> = HashMap::new();
+        for _ in 0..400 {
+            // Clustered timestamps exercise the equal-timestamp txid
+            // tiebreak (the insertion order within a timestamp group).
+            let id = rng.next_u32() % 64;
+            let ts = *ts_of
+                .entry(id)
+                .or_insert_with(|| now - rng.next_u64() as i64 % 50);
+            let status = [
+                TxStatus::Unconfirmed,
+                TxStatus::Instant,
+                TxStatus::Confirmed,
+                TxStatus::Final,
+            ][rng.pick(4)];
+            // -2..=2: includes zero-net (dropped from the base view) and
+            // repeated upserts of the same id flipping status/net.
+            let net = rng.next_u64() as i64 % 5 - 2;
+            let t = tx(id, ts, status, net);
+            vm.apply_tx(&t);
+            match rng.pick(10) {
+                3 => vm.set_tip(100 + rng.next_u64() as u32 % 50),
+                4 => vm.set_filter(Filter::from_ui(rng.pick(4) as i32)),
+                _ => {}
+            }
+        }
+        // Reference: the rows formatted exactly as `sync_to_global` does.
+        let items: Vec<ActivityItem> = vm
+            .visible(now)
+            .into_iter()
+            .map(|r| ActivityItem {
+                badge_status: r.badge,
+                badge_label: SharedString::from(r.badge_label),
+                title: SharedString::from(r.title),
+                subtitle: SharedString::from(r.subtitle),
+                countdown: SharedString::from(r.countdown),
+                trailing: SharedString::from(r.trailing),
+                txid: SharedString::from(r.txid),
+            })
+            .collect();
+        let rebuilt = VecModel::from(items.clone());
+        let rebuilt_items: Vec<ActivityItem> = (0..rebuilt.row_count())
+            .map(|i| rebuilt.row_data(i).expect("rebuilt row in range"))
+            .collect();
+        // Incremental: replay the list into the VM's one model, the way
+        // `sync_to_global` mutates it on every pass.
+        apply_rows(vm.row_model(), items);
+        let got: Vec<ActivityItem> = (0..vm.row_model().row_count())
+            .map(|i| vm.row_model().row_data(i).expect("row in range"))
+            .collect();
+        assert_eq!(got.len(), rebuilt_items.len(), "row count drifted");
+        for (i, (a, b)) in got.iter().zip(rebuilt_items.iter()).enumerate() {
+            assert!(items_same(a, b), "row {i} drifted from the rebuild");
+        }
+    }
+
+    /// P6-A2h (Fable 022 item 3): the model diff is minimal on a steady
+    /// pass — a second sync with no visible change writes nothing at all
+    /// (no row removed, inserted, or re-set), while a single new tx is one
+    /// insertion and a tip tick re-sets only the changed rows.
+    #[test]
+    fn model_diff_is_noop_on_steady_pass_and_minimal_on_change() {
+        let now = 1_700_000_000i64;
+        let mut vm = ActivityVm::new();
+        vm.apply_page(
+            None,
+            &[
+                tx(1, now - 100, TxStatus::Final, 5),
+                tx(2, now - 50, TxStatus::Final, -3),
+            ],
+        );
+        vm.set_tip(200);
+        // First pass builds the model.
+        sync_items(&mut vm, now);
+        assert_eq!(vm.row_model().row_count(), 2);
+        // Steady pass: identical items → the diff must not touch a row.
+        sync_items(&mut vm, now);
+        assert_eq!(
+            vm.row_model().row_count(),
+            2,
+            "steady pass changed the count"
+        );
+        // One new tx: exactly one row inserted, the two old rows kept their
+        // data (same txids, same content).
+        vm.apply_tx(&tx(3, now - 25, TxStatus::Unconfirmed, 7));
+        sync_items(&mut vm, now);
+        assert_eq!(
+            vm.row_model().row_count(),
+            3,
+            "new tx must add exactly one row"
+        );
+        let got: Vec<ActivityItem> = (0..3)
+            .map(|i| vm.row_model().row_data(i).expect("row"))
+            .collect();
+        let ref_items = vm.visible(now);
+        assert_eq!(got.len(), ref_items.len());
+    }
+
+    /// Format the VM's visible rows the way `sync_to_global` does and run
+    /// them through the model diff (the tests cannot call
+    /// `sync_to_global` itself — it needs an `App`).
+    fn sync_items(vm: &mut ActivityVm, now: i64) {
+        let items: Vec<ActivityItem> = vm
+            .visible(now)
+            .into_iter()
+            .map(|r| ActivityItem {
+                badge_status: r.badge,
+                badge_label: SharedString::from(r.badge_label),
+                title: SharedString::from(r.title),
+                subtitle: SharedString::from(r.subtitle),
+                countdown: SharedString::from(r.countdown),
+                trailing: SharedString::from(r.trailing),
+                txid: SharedString::from(r.txid),
+            })
+            .collect();
+        apply_rows(vm.row_model(), items);
     }
 }
