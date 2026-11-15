@@ -1,0 +1,6 @@
+# P6-A2d — rl-spv: scan progress survives a short sync (persist every
+# 500 fully-scanned blocks).
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/**
+.cards/P6-A2d.*
+RETRY-NOTES-p6-live.md
