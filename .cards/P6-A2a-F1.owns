@@ -1,0 +1,5 @@
+# P6-A2a-F1 — P6 baseline doc: fix the six points P6-A2a-R found. docs only, no code change.
+docs/perf/P6-BASELINE.md
+.cards/P6-A2a-F1.*
+# Predecessor P6-A2a is unmerged on this branch, so its file shows in the merge-base diff (P3-H5-F1 precedent).
+.cards/P6-A2a.owns
