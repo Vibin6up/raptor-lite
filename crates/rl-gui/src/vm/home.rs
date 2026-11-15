@@ -78,6 +78,11 @@ pub struct HomeVm {
     /// item 4): the 200 ms tick re-formats the rows' subtitles only when
     /// the minute changes — five rewrites a second would be pure churn.
     time_minute: i64,
+    /// The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): raised
+    /// when a restore/import cancel keeps the wallet (the scan PAUSED, not
+    /// stopped) and the app converges on Home; cleared by the banner's
+    /// Resume or by the resumed scan settling (`AppVm::handle_flush`).
+    paused_scan: bool,
 }
 
 impl HomeVm {
@@ -151,6 +156,20 @@ impl HomeVm {
     /// hidden when no price).
     pub fn set_fiat(&mut self, price: Option<FiatPrice>) {
         self.fiat = price;
+    }
+
+    /// Whether Home shows the "Scan paused — Resume" banner (P5-FX-004b,
+    /// Michael D5): set by `AppVm::converge_on_paused_wallet` (a cancel
+    /// that kept the wallet) and `AppVm::resume_scan`; cleared when the
+    /// resumed scan settles.
+    #[must_use]
+    pub const fn paused_scan(&self) -> bool {
+        self.paused_scan
+    }
+
+    /// Raise or clear the paused-scan banner.
+    pub fn set_paused_scan(&mut self, paused: bool) {
+        self.paused_scan = paused;
     }
 
     /// The rows' relative times need a re-format this tick (P5-FX-012 item
@@ -247,6 +266,8 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             g.set_syncing(true);
         }
     }
+    // P5-FX-004b (Michael D5): the paused-scan banner.
+    g.set_scan_paused(vm.paused_scan());
     // Decision 3: the five newest rows (already sorted + capped by the VM).
     let rows: Vec<ActivityRow> = vm
         .rows(now)

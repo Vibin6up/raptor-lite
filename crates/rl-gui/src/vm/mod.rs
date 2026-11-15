@@ -46,7 +46,7 @@ pub mod tx_detail;
 use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, atomic::Ordering, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rl_core::api::{
@@ -990,12 +990,23 @@ impl AppVm {
             self.push_toast(warning_toast(w));
         }
         // The restore screen's progress line (PLAN §7.2 decision 2): a
-        // `Sync` event drives "Restoring… <phase>" while a restore runs.
-        // The import screen rides the same line ("Importing… <phase>");
-        // each VM ignores the phase outside its own in-flight step.
+        // `Sync` event drives "Restoring… <line>" from the real numbers
+        // (P5-FX-020c) while a restore runs. The import screen rides the
+        // same line ("Importing…"); each VM ignores the sync outside its
+        // own in-flight step. P5-FX-004b item 2: when the FIRST SCAN of a
+        // created wallet settles, its screen routes on (restore → services,
+        // import → services); the Home paused-scan banner clears when the
+        // resumed scan reaches its target.
         if let Some(sync) = &flush.sync {
-            self.onboarding_restore.sync_phase(sync.phase);
-            self.onboarding_import.sync_phase(sync.phase);
+            if self.onboarding_restore.sync_progress(sync) {
+                self.finish_restore();
+            }
+            if self.onboarding_import.sync_progress(sync) {
+                self.finish_import();
+            }
+            if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
+                self.home.set_paused_scan(false);
+            }
         }
         if !flush.is_empty() {
             self.home.apply_flush(flush);
@@ -1376,21 +1387,44 @@ impl AppVm {
         }
     }
 
-    /// The "Cancel" button fired while restoring (decision 2): the scan
-    /// stops through the driver's stop flag (P5-A0-3) and the form comes
-    /// back. P5-FX-014 (Fable 014): the words + passphrase fields clear
-    /// with the cancel (the VM wiped its mirrors; the fields follow).
+    /// The "Cancel" button fired while restoring (P5-FX-004b, Fable 004
+    /// item a — Michael D5): the scan PAUSES through
+    /// `LiveDriver::cancel_scan` — never the driver's shutdown flag (a
+    /// stopped driver cannot be resumed, and it left the wallet Core
+    /// created behind the form).
+    ///
+    /// Once the vault exists the wallet is KEPT: the lock state mirrors
+    /// Core (already unlocked by `restore_wallet`), the route goes Home
+    /// and Home raises the "Scan paused — Resume" banner (`resume_scan`
+    /// continues the scan from its persisted batch). Before the vault
+    /// exists the form comes back, as before — the words + passphrase
+    /// fields clear with it (P5-FX-014); if the vault lands anyway after
+    /// that (the stale result), the UI converges on the wallet through
+    /// the same banner.
     pub fn cancel_restore(&mut self) {
         self.note_activity();
-        if self.onboarding_restore.cancel_restore() {
-            if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
-                flag.store(true, Ordering::SeqCst);
+        let outcome = self.onboarding_restore.cancel_restore();
+        match outcome {
+            onboarding_restore::CancelOutcome::None => {}
+            onboarding_restore::CancelOutcome::PreVault
+            | onboarding_restore::CancelOutcome::PostVault => {
+                // Requirement 4: the pause is queued on the command thread
+                // (mpsc) — no core/driver slot lock is taken here.
+                if let Some(h) = &self.handle {
+                    h.cancel_scan();
+                }
+                // The VM wiped its mirrors; the global fields follow
+                // (P5-FX-014: only the secret word material wipes).
+                let o = self.app.global::<OnboardingRestoreGlobal>();
+                o.set_words(SharedString::new());
+                o.set_passphrase(SharedString::new());
             }
-            let o = self.app.global::<OnboardingRestoreGlobal>();
-            o.set_words(SharedString::new());
-            o.set_passphrase(SharedString::new());
-            self.sync_all();
         }
+        if outcome == onboarding_restore::CancelOutcome::PostVault {
+            // The vault exists: converge the UI on the wallet (D5).
+            self.converge_on_paused_wallet();
+        }
+        self.sync_all();
     }
 
     /// The "Import wallet" button fired (or Return on the form): validate
@@ -1448,22 +1482,39 @@ impl AppVm {
         }
     }
 
-    /// The "Cancel" button fired while importing: the scan stops through
-    /// the driver's stop flag (P5-A0-3) and the form comes back.
-    /// P5-FX-014 (Fable 014): the WIF field clears with the cancel and its
-    /// reveal toggle goes back to masked (the name / path / xpub /
-    /// password stay for the retry).
+    /// The "Cancel" button fired while importing (P5-FX-004b, import
+    /// parity): the scan PAUSES through `LiveDriver::cancel_scan` — never
+    /// the driver's shutdown flag.
+    ///
+    /// Once the vault exists the wallet is KEPT (Michael D5): the lock
+    /// state mirrors Core, the route goes Home with the "Scan paused —
+    /// Resume" banner. Before that the form comes back — the WIF field
+    /// clears and its reveal toggle goes back to masked (P5-FX-014; the
+    /// name / path / xpub / password stay for the retry).
     pub fn cancel_import(&mut self) {
         self.note_activity();
-        if self.onboarding_import.cancel_import() {
-            if let Some(flag) = self.handle.as_ref().and_then(|h| h.stop_flag()) {
-                flag.store(true, Ordering::SeqCst);
+        let outcome = self.onboarding_import.cancel_import();
+        match outcome {
+            onboarding_import::CancelImportOutcome::None => {}
+            onboarding_import::CancelImportOutcome::PreVault
+            | onboarding_import::CancelImportOutcome::PostVault => {
+                // Requirement 4: the pause is queued on the command thread
+                // (mpsc) — no core/driver slot lock is taken here.
+                if let Some(h) = &self.handle {
+                    h.cancel_scan();
+                }
+                // P5-FX-014: the WIF is secret key material — it wipes on
+                // cancel (the VM holds no copy; the LineEdit is the field).
+                let o = self.app.global::<OnboardingImportGlobal>();
+                o.set_wif(SharedString::new());
+                o.set_wif_revealed(false);
             }
-            let o = self.app.global::<OnboardingImportGlobal>();
-            o.set_wif(SharedString::new());
-            o.set_wif_revealed(false);
-            self.sync_all();
         }
+        if outcome == onboarding_import::CancelImportOutcome::PostVault {
+            // The vault exists: converge the UI on the wallet (D5).
+            self.converge_on_paused_wallet();
+        }
+        self.sync_all();
     }
 
     /// The import flow finished (success): the route goes to the SERVICES
@@ -1563,6 +1614,35 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.router.navigate(Screen::OnboardingServices);
+    }
+
+    /// A cancel kept the wallet (P5-FX-004b, Michael D5): the vault exists
+    /// in Core — already UNLOCKED by `restore_wallet`/`import_wallet` — so
+    /// mirror it in the lock VM (its only public transition is the
+    /// unlock-result shape, the same as `finish_restore`), go Home, and
+    /// raise Home's "Scan paused — Resume" banner. The scan is PAUSED
+    /// (never stopped); the banner's Resume calls
+    /// `LiveDriver::resume_scan` and the scan continues from its last
+    /// persisted batch (P5-FX-004a), settling via the next `Sync` in
+    /// `handle_flush`.
+    pub fn converge_on_paused_wallet(&mut self) {
+        let _ = self.lock.apply_unlock(Ok(()));
+        self.home.set_paused_scan(true);
+        self.navigate(Screen::Home);
+    }
+
+    /// Home's "Scan paused — Resume" banner fired (P5-FX-004b): resume the
+    /// paused scan — queued on the command thread like cancel
+    /// (requirement 4: never takes the slot locks `restart` holds). The
+    /// banner clears here; the next `Sync` reaching its target clears it
+    /// too, so a resume that is already caught up stays converged.
+    pub fn resume_scan(&mut self) {
+        self.note_activity();
+        if let Some(h) = &self.handle {
+            h.resume_scan();
+        }
+        self.home.set_paused_scan(false);
+        self.sync_all();
     }
 
     /// The onboarding create flow finished (verify complete): the route goes
@@ -1676,39 +1756,82 @@ impl AppVm {
                     }
                 }
                 VmResult::Restore(res) => {
-                    // A restart failure leaves the request pending; take it
+                    // A restart failure left the request pending; take it
                     // either way so its SecretStrings drop.
                     self.pending_restore = None;
-                    // The typed password/confirm clear in BOTH outcomes (the
-                    // VM's SecretStrings clear inside apply_restore); on
-                    // success the words and passphrase fields clear too —
-                    // the form is going Home and its values would otherwise
-                    // linger in the global.
+                    // The typed password / confirm clears on both outcomes
+                    // (the VM's SecretString cleared inside apply_restore).
                     let o = self.app.global::<OnboardingRestoreGlobal>();
                     o.set_password(SharedString::new());
                     o.set_confirm_password(SharedString::new());
-                    let ok = self.onboarding_restore.apply_restore(res);
-                    if ok {
-                        o.set_words(SharedString::new());
-                        o.set_passphrase(SharedString::new());
-                        self.finish_restore();
+                    match self.onboarding_restore.apply_restore(res) {
+                        onboarding_restore::RestoreOutcome::ScanRunning => {
+                            // The vault exists; P5-FX-004b item 2 keeps the
+                            // screen up through the first scan — real
+                            // progress line + Cancel. The words and
+                            // passphrase fields clear now: they are no
+                            // longer needed and the form leaves on settle
+                            // or cancel (P5-FX-014 material).
+                            o.set_words(SharedString::new());
+                            o.set_passphrase(SharedString::new());
+                        }
+                        onboarding_restore::RestoreOutcome::PausedConverge => {
+                            // A cancel returned the form but the wallet
+                            // arrived anyway (Fable 004): converge on the
+                            // wallet — Home + the paused banner (the
+                            // cancel paused the scan; Resume continues it).
+                            o.set_words(SharedString::new());
+                            o.set_passphrase(SharedString::new());
+                            self.converge_on_paused_wallet();
+                        }
+                        onboarding_restore::RestoreOutcome::None => {
+                            // Failure: the form comes back (the VM holds the
+                            // error). A cancel that ran before the result
+                            // may have left the driver PAUSED — `scan_pause`
+                            // persists across scans (P5-FX-004a), so clear
+                            // it: the retry must not inherit a pause with
+                            // no banner to explain it.
+                            if let Some(h) = &self.handle {
+                                h.resume_scan();
+                            }
+                        }
                     }
                 }
                 VmResult::Import(res) => {
                     // The typed password/confirm clear in BOTH outcomes (the
-                    // VM's SecretString clears inside apply_import); on
-                    // success the source fields clear too — the WIF is a
-                    // private key (closed lane) and the form is moving to
-                    // services, where the values would only linger.
+                    // VM's SecretString clears inside apply_import).
                     let o = self.app.global::<OnboardingImportGlobal>();
                     o.set_password(SharedString::new());
                     o.set_confirm_password(SharedString::new());
-                    let ok = self.onboarding_import.apply_import(res);
-                    if ok {
-                        o.set_dump_path(SharedString::new());
-                        o.set_wif(SharedString::new());
-                        o.set_xpub(SharedString::new());
-                        self.finish_import();
+                    match self.onboarding_import.apply_import(res) {
+                        onboarding_import::ImportOutcome::ScanRunning => {
+                            // The vault exists; P5-FX-004b item 2 keeps the
+                            // screen up through the first scan (real
+                            // progress + Cancel). The SOURCE fields clear —
+                            // the WIF is secret key material (closed lane)
+                            // and the dump path / xpub have done their job.
+                            o.set_dump_path(SharedString::new());
+                            o.set_wif(SharedString::new());
+                            o.set_xpub(SharedString::new());
+                        }
+                        onboarding_import::ImportOutcome::PausedConverge => {
+                            // A cancel returned the form but the wallet
+                            // arrived anyway (Fable 004): converge on the
+                            // wallet — Home + the paused banner.
+                            o.set_dump_path(SharedString::new());
+                            o.set_wif(SharedString::new());
+                            o.set_xpub(SharedString::new());
+                            self.converge_on_paused_wallet();
+                        }
+                        onboarding_import::ImportOutcome::None => {
+                            // Failure: the form comes back (the VM holds the
+                            // error). Clear a stale pause a cancel may have
+                            // left — `scan_pause` persists across scans
+                            // (P5-FX-004a); the retry must not inherit it.
+                            if let Some(h) = &self.handle {
+                                h.resume_scan();
+                            }
+                        }
                     }
                 }
                 VmResult::SettingsLoad(res) => {
@@ -3854,6 +3977,10 @@ impl AppVm {
         o.set_word_counter(or_.word_counter().into());
         o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
         o.set_birthday_sel(or_.birthday_sel());
+        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+        // "I don't know" is selected — a full-history scan is costly, so
+        // the choice must be informed.
+        o.set_birthday_hint(or_.birthday_hint().into());
         let months: Vec<SharedString> = or_
             .month_labels()
             .into_iter()
@@ -4193,6 +4320,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>().on_see_all_requested(move || {
         with_vm(&v, |vm| vm.navigate(Screen::Activity));
     });
+    // Home "Scan paused — Resume" banner (P5-FX-004b, Michael D5): the
+    // button resumes the paused scan — queued on the command thread like
+    // cancel (never takes the slot locks `restart` holds).
+    let v = vm.clone();
+    app.global::<HomeGlobal>()
+        .on_resume_scan_requested(move || {
+            with_vm(&v, |vm| vm.resume_scan());
+        });
     // Welcome screen (P5-FX-002a item 1): the three choices are forward
     // navigation into the onboarding flows (a wallet-less start routes
     // here; Escape pops back to the welcome screen).
