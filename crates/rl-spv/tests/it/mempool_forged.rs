@@ -14,7 +14,7 @@
 //! the STORED header's height and hash — never the tip.
 //!
 //! ```sh
-//! cargo test -p rl-spv --test mempool_forged
+//! cargo test -p rl-spv --test it mempool_forged
 //! ```
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)

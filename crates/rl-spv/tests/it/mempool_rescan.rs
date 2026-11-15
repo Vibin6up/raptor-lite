@@ -16,7 +16,7 @@
 //! confirming dump when the relay misses.
 //!
 //! ```sh
-//! cargo test -p rl-spv --test mempool_rescan
+//! cargo test -p rl-spv --test it mempool_rescan
 //! ```
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
