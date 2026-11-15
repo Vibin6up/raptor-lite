@@ -1,0 +1,11 @@
+# P6-E2 — xtask: G0 runs rl-wallet's secret scan for every card, and xtask's
+# G0 catches an E2E-SKIP leak.
+#
+# card_gate gains one step in both branches (crate + tools-only):
+# `secret scan (rl-wallet)` = `cargo test -p rl-wallet --test secret_scan`,
+# skipped only for --crate rl-wallet (its tests step already runs it).
+# With --crate xtask the `tests` step captures both streams (--nocapture)
+# and fails G0 on any E2E-SKIP marker (xtask has no live tests — every hit
+# is a leak, the P5-T1-F1 shape), reusing G1's shared scanner.
+xtask/src/gate.rs
+.cards/P6-E2.*
