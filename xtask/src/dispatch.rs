@@ -47,9 +47,11 @@ pub fn bench(rest: &[String]) -> Result<(), String> {
     crate::bench::run(rest)
 }
 
-/// Packaging — P6-B1.
-pub fn dist() -> Result<(), String> {
-    Err("dist: not implemented until P6-B1 (PLAN §11 packaging)".into())
+/// Packaging — P6-B1a: `dist linux` builds rl-gui + rl-cli with
+/// `[profile.dist]` and packs them into an AppImage and a .deb under the
+/// build dir's `dist/` (PLAN §11 P6-B1).
+pub fn dist(rest: &[String]) -> Result<(), String> {
+    crate::dist::run(rest)
 }
 
 /// Appendix D upstream watchlist — P4-G-F8: diff Raptoreum Core

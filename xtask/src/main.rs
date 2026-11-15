@@ -19,7 +19,7 @@
 //!   gen-checkpoints                     dispatch → rl-spv bin gen_checkpoints (P2-A5)
 //!   gen-seeds                           dispatch → rl-p2p bin gen_seeds (P4-A2)
 //!   bench [--check]                     §2.3 budgets (P2)
-//!   dist                                packaging (P6-B1)
+//!   dist linux                        packaging: AppImage + .deb under the build dir's dist/ (P6-B1a)
 //!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
 //!   ui-shots [--screen `<name>`]           P5-T2: headless PNGs of every screen → ui-shots/ in the cargo build dir (target/ by default)
@@ -27,6 +27,7 @@
 mod bench;
 mod checks;
 mod dispatch;
+mod dist;
 mod gate;
 mod glob;
 mod paths;
@@ -206,7 +207,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "gen-checkpoints" => dispatch::run_bin("rl-spv", "gen_checkpoints", rest),
         "gen-seeds" => dispatch::run_bin("rl-p2p", "gen_seeds", rest),
         "bench" => dispatch::bench(rest),
-        "dist" => dispatch::dist(),
+        "dist" => dispatch::dist(rest),
         "upstream-watch" => {
             let _row = dispatch::upstream_watch()?;
             Ok(())

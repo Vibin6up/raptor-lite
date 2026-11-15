@@ -1,0 +1,14 @@
+#!/bin/sh
+# AppRun for the raptor-lite AppImage (P6-B1a, PLAN section 11 P6-B1).
+#
+# The AppImage runtime always runs this first. `rl-cli` dispatches to the CLI
+# binary (its args forwarded); anything else starts the GUI.
+case $0 in
+    */*) APPDIR=${0%/*} ;;
+    *) APPDIR=. ;;
+esac
+if [ "${1:-}" = "rl-cli" ]; then
+    shift
+    exec "$APPDIR/usr/bin/rl-cli" "$@"
+fi
+exec "$APPDIR/usr/bin/rl-gui" "$@"
