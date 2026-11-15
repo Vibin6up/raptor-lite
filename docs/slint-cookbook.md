@@ -17,7 +17,7 @@ it here (example + test, same card).
   in parallel). Patterns 17/19/23/24 need the event loop (timers, `invoke_from_event_loop`),
   so they live in a second binary that initializes `init_integration_test_with_mock_time`
   once per process.
-* Verify with `cargo test -p rl-gui --test ui_cookbook` and `--test ui_cookbook_event_loop`
+* Verify with `cargo test -p rl-gui --test it ui_cookbook` and `--test ui_cookbook_event_loop`
   (green as of P5-B0-3).
 
 Every pattern's window binds `Theme.min-width/-height`, `Theme.bg` and theme tokens only —
