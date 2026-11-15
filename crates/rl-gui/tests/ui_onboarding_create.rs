@@ -424,8 +424,8 @@ fn create_wallet_flow_words_verify_redaction() {
 /// (V-F2 shape): the words are injected straight into the VM (the ui_lock.rs
 /// node-less recipe), then the 24 word cells are measured at BOTH supported
 /// window sizes and must sit fully inside the window. No `Core` involved.
-// The BIP39 spec's 256-bit test vector (24 words — "letter advice cage …").
-const W24: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid";
+// The repo's allowlisted BIP39 fixture: test-vectors/keys/bip39.json vectors[6] (24 words).
+const W24: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless";
 
 fn app_on_words_step() -> Rc<rl_gui::App> {
     init_no_event_loop();

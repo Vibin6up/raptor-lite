@@ -1,0 +1,10 @@
+# P5-FX-SCAN owns — rl-gui: the seed-grid test uses the allowlisted 24-word
+# BIP39 fixture (P5-G secret scan). New tree cut at main 0bdb2c43, so the
+# owned-check diff vs the merge base is exactly this card's files.
+#
+# Only the W24 const and its comment change in ui_onboarding_create.rs; the
+# phrase itself is copied byte-for-byte from test-vectors/keys/bip39.json
+# vectors[6].mnemonic and is never pasted into comments, the commit, or the
+# card.
+crates/rl-gui/tests/ui_onboarding_create.rs
+.cards/P5-FX-SCAN.*
