@@ -16,13 +16,21 @@
 //! PLAN §5.13. [`map_status`] is the single ledger → api mapping — the
 //! ledger's `Pending` is the api's `Unconfirmed`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
+use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{FutureTx, RawTx, Txid};
-use rl_wallet::ledger::{FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus};
+use rl_wallet::ledger::{
+    FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus, change_counter,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
@@ -269,6 +277,64 @@ fn asset_ids(
 /// time) — decoded row by row so one corrupt body never sinks the list.
 type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
 
+/// One keyset page of the transactions listing (P6-A2f): the cheap filters
+/// — the inclusive `time` window (`from`/`to`), the futures keep-set, and
+/// the cursor — run in SQL in `(time DESC, txid DESC)` order, at most
+/// `count` rows. Bind order follows clause order.
+fn fetch_history_page(
+    conn: &Connection,
+    q: &HistoryQuery,
+    cursor: Option<(i64, Txid)>,
+    count: usize,
+) -> Result<Vec<RawTxRow>, CoreError> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    if let Some(from) = q.from {
+        clauses.push("time >= ?".into());
+        binds.push(Box::new(from));
+    }
+    if let Some(to) = q.to {
+        clauses.push("time <= ?".into());
+        binds.push(Box::new(to));
+    }
+    if q.futures_only {
+        // The Futures chip's keep-set (Fable 020 item 1) — the same rule
+        // as [`future_lock_txids`], read inside the listing.
+        clauses.push(
+            "txid IN (SELECT txid FROM utxos WHERE (flags & ?) != 0 AND spent_by_txid IS NULL)"
+                .into(),
+        );
+        binds.push(Box::new(FLAG_FUTURE_LOCKED as i64));
+    }
+    if let Some((c_time, c_txid)) = cursor {
+        // Strictly after the cursor in the existing order (time DESC,
+        // txid DESC) — exclusive, so a run of equal timestamps can't stall
+        // paging the way the old inclusive `to = oldest` did.
+        clauses.push("time < ? OR (time = ? AND txid < ?)".into());
+        binds.push(Box::new(c_time));
+        binds.push(Box::new(c_time));
+        binds.push(Box::new(c_txid.as_bytes().to_vec()));
+    }
+    let mut sql = String::from("SELECT txid, raw, status, height, time FROM transactions");
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+    sql.push_str(" ORDER BY time DESC, txid DESC");
+    if count != usize::MAX {
+        sql.push_str(" LIMIT ?");
+        binds.push(Box::new(count as i64));
+    }
+    let binds_refs: Vec<&dyn rusqlite::types::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
+    let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+    stmt.query_map(&binds_refs[..], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })
+    .map_err(db_err)?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(db_err)
+}
+
 /// Transaction history rows matching `q` (api.rs row 526), newest first.
 ///
 /// Fable 033 — one SQL query per call: three fixed reads regardless of
@@ -278,161 +344,134 @@ type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
 /// become in-memory joins; the status comes straight off the row the
 /// listing already returned.
 ///
-/// Filters per [`HistoryQuery`]: inclusive timestamp window (`from`/`to`
-/// against the stored `time`), exact label (the first output address found
-/// in the wallet's `address_book`), one asset — `asset_id: None` is the
-/// base-RTM view: every tx that moves RTM, including an asset tx's RTM
-/// fee and change (`Some(hex)` matches entries involving that asset,
-/// case-insensitive hex) — and the row cap.
+/// P6-A2f (fable-findings 022 item 1) — the cheap filters run *inside*
+/// [`fetch_history_page`]: the inclusive `time` window (`from`/`to`) and
+/// the futures keep-set, with the same `ORDER BY time DESC, txid DESC`.
+/// Rows are pulled in keyset pages sized to the row budget, so page 2 of
+/// a 5,000-row wallet decodes ~200 txs instead of 5,000. The expensive
+/// filters — label (a decoded output address), direction (the net sign),
+/// asset (the decoded asset legs) — can only test a decoded row, so they
+/// stay in the loop; a dropped row does not count against the budget, and
+/// the cursor advances until the page comes back short.
 pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummary>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let conn = db.conn();
     let labels = load_labels(conn)?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT txid, raw, status, height, time FROM transactions \
-             ORDER BY time DESC, txid DESC",
-        )
-        .map_err(db_err)?;
-    let rows: Vec<RawTxRow> = stmt
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })
-        .map_err(db_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_err)?;
-
-    // The per-coin facts the oracle fetched row by row, in one scan.
-    let utxo_maps = load_utxo_maps(conn)?;
-
-    // The Futures chip's keep-set (Fable 020 item 1) — one scan only when
-    // the query actually asks for it.
-    let future_txids: HashSet<Vec<u8>> = if q.futures_only {
-        future_lock_txids(conn)?
-    } else {
-        HashSet::new()
-    };
+    // The per-coin facts the oracle fetched row by row — one `utxos`
+    // scan, cached process-wide by the ledger's change counter (P6-A2f).
+    let utxo_maps = utxo_maps_cached(db)?;
 
     let limit = q.limit.map(|l| l as usize).unwrap_or(usize::MAX);
-    let mut out: Vec<TxSummary> = Vec::with_capacity(rows.len().min(limit));
-    for (txid_bytes, raw, status_text, height, time) in &rows {
-        let txid = txid_from_bytes(txid_bytes)?;
-        // Status straight off the row; a corrupt value fails exactly the
-        // way the oracle's per-row lookup did.
-        let status = match LedgerStatus::parse(status_text) {
-            Some(s) => s,
-            None => {
-                return Err(map_ledger(LedgerError::Corrupt(format!(
-                    "transactions.status {status_text:?}"
-                ))));
-            }
-        };
-        let raw_tx = decode_raw(raw, &txid)?;
-        let received = utxo_maps.received.get(txid_bytes).copied().unwrap_or(0);
-        let spent = raw_tx
-            .as_ref()
-            .map(|tx| {
-                tx.inputs.iter().fold(0u64, |sum, inp| {
-                    sum.saturating_add(
-                        utxo_maps
-                            .coins
-                            .get(&(inp.prev_out.txid.as_bytes().to_vec(), inp.prev_out.vout))
-                            .copied()
-                            .map(|a| a as u64)
-                            .unwrap_or(0),
-                    )
+    let mut cursor: Option<(i64, Txid)> = q.before;
+    let mut out: Vec<TxSummary> = Vec::with_capacity(limit.min(200));
+    // Keyset pages of `remaining` rows: the cheap filters (the `time`
+    // window, the futures keep-set) run in SQL (P6-A2f). Rows a decoded
+    // filter drops do not count against the row budget — the base RTM view
+    // hides RTM-neutral asset txs even with no asset filter — so the
+    // cursor walks forward page by page until a page comes back short.
+    while out.len() < limit {
+        let remaining = limit - out.len();
+        let rows = fetch_history_page(conn, q, cursor, remaining)?;
+        let short = rows.len() < remaining;
+        for (txid_bytes, raw, status_text, height, time) in &rows {
+            let txid = txid_from_bytes(txid_bytes)?;
+            // Status straight off the row; a corrupt value fails exactly the
+            // way the oracle's per-row lookup did.
+            let status = match LedgerStatus::parse(status_text) {
+                Some(s) => s,
+                None => {
+                    return Err(map_ledger(LedgerError::Corrupt(format!(
+                        "transactions.status {status_text:?}"
+                    ))));
+                }
+            };
+            let raw_tx = decode_raw(raw, &txid)?;
+            let received = utxo_maps.received.get(txid_bytes).copied().unwrap_or(0);
+            let spent = raw_tx
+                .as_ref()
+                .map(|tx| {
+                    tx.inputs.iter().fold(0u64, |sum, inp| {
+                        sum.saturating_add(
+                            utxo_maps
+                                .coins
+                                .get(&(inp.prev_out.txid.as_bytes().to_vec(), inp.prev_out.vout))
+                                .copied()
+                                .map(|a| a as u64)
+                                .unwrap_or(0),
+                        )
+                    })
                 })
-            })
-            .unwrap_or(0);
-        let label = raw_tx
-            .as_ref()
-            .and_then(|t| first_labeled_output(t, &rt.params, &labels));
-        let mut assets: Vec<String> = utxo_maps
-            .paid_assets
-            .get(txid_bytes)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(tx) = &raw_tx {
-            for out in &tx.outputs {
-                let s = Script::new(out.script.clone());
-                if s.is_asset_script()
-                    && let Ok(t) = s.asset_transfer()
-                {
-                    let l = t.asset_id.to_ascii_lowercase();
-                    if !assets.contains(&l) {
-                        assets.push(l);
+                .unwrap_or(0);
+            let label = raw_tx
+                .as_ref()
+                .and_then(|t| first_labeled_output(t, &rt.params, &labels));
+            let mut assets: Vec<String> = utxo_maps
+                .paid_assets
+                .get(txid_bytes)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(tx) = &raw_tx {
+                for out in &tx.outputs {
+                    let s = Script::new(out.script.clone());
+                    if s.is_asset_script()
+                        && let Ok(t) = s.asset_transfer()
+                    {
+                        let l = t.asset_id.to_ascii_lowercase();
+                        if !assets.contains(&l) {
+                            assets.push(l);
+                        }
                     }
                 }
             }
-        }
 
-        let net = received as i64 - spent as i64;
+            let net = received as i64 - spent as i64;
 
-        // Keyset cursor (Fable 020 item 3): keep only rows strictly after the
-        // cursor in the existing order (time DESC, txid DESC). Exclusive, so a
-        // run of equal timestamps can't stall paging the way the old inclusive
-        // `to = oldest` did.
-        if let Some((c_time, c_txid)) = q.before {
-            if *time > c_time {
-                continue;
+            // Label search (Fable 020 item 2): case-insensitive substring —
+            // typing "ali" finds a row labelled "Alice".
+            if let Some(want) = &q.label {
+                let needle = want.to_ascii_lowercase();
+                let hit = matches!(&label, Some(l) if l.to_ascii_lowercase().contains(&needle));
+                if !hit {
+                    continue;
+                }
             }
-            if *time == c_time && txid.as_bytes() >= c_txid.as_bytes() {
-                continue;
+            // Direction (Fable 020 item 1): the sign of `net_sats`, the GUI's
+            // Received/Sent rule — applied here so a tab reaches rows beyond the
+            // pages already loaded.
+            if let Some(dir) = q.direction {
+                match dir {
+                    Direction::Received if net <= 0 => continue,
+                    Direction::Sent if net >= 0 => continue,
+                    _ => {}
+                }
             }
-        }
-        if let Some(from) = q.from
-            && *time < from
-        {
-            continue;
-        }
-        if let Some(to) = q.to
-            && *time > to
-        {
-            continue;
-        }
-        // Label search (Fable 020 item 2): case-insensitive substring —
-        // typing "ali" finds a row labelled "Alice".
-        if let Some(want) = &q.label {
-            let needle = want.to_ascii_lowercase();
-            let hit = matches!(&label, Some(l) if l.to_ascii_lowercase().contains(&needle));
-            if !hit {
-                continue;
+            let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
+            match &q.asset_id {
+                Some(want) if involves(want) => {}
+                // Base RTM view: every tx that moves RTM — entries without an
+                // asset id, plus asset txs whose RTM legs move value (the RTM
+                // fee an asset send pays and the RTM change it returns).
+                None if assets.is_empty() || received != spent => {}
+                _ => continue,
             }
-        }
-        // Direction (Fable 020 item 1): the sign of `net_sats`, the GUI's
-        // Received/Sent rule — applied here so a tab reaches rows beyond the
-        // pages already loaded.
-        if let Some(dir) = q.direction {
-            match dir {
-                Direction::Received if net <= 0 => continue,
-                Direction::Sent if net >= 0 => continue,
-                _ => {}
-            }
-        }
-        // Futures chip (Fable 020 item 1): keep only future-lock txids.
-        if q.futures_only && !future_txids.contains(txid_bytes) {
-            continue;
-        }
-        let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
-        match &q.asset_id {
-            Some(want) if involves(want) => {}
-            // Base RTM view: every tx that moves RTM — entries without an
-            // asset id, plus asset txs whose RTM legs move value (the RTM
-            // fee an asset send pays and the RTM change it returns).
-            None if assets.is_empty() || received != spent => {}
-            _ => continue,
-        }
 
-        out.push(TxSummary {
-            txid,
-            height: height.map(|h| h as u32),
-            timestamp: *time,
-            status: map_status(status),
-            net_sats: net,
-            label,
-        });
-        if out.len() >= limit {
+            out.push(TxSummary {
+                txid,
+                height: height.map(|h| h as u32),
+                timestamp: *time,
+                status: map_status(status),
+                net_sats: net,
+                label,
+            });
+        }
+        if short {
+            break;
+        }
+        if let Some(last) = rows.last() {
+            // A full page: continue strictly after its last row.
+            cursor = Some((last.4, txid_from_bytes(&last.0)?));
+        } else {
             break;
         }
     }
@@ -611,10 +650,69 @@ fn load_utxo_maps(conn: &Connection) -> Result<UtxoMaps, CoreError> {
     Ok(maps)
 }
 
+/// Process-wide [`UtxoMaps`] cache (P6-A2f, fable-findings 022 item 1):
+/// one entry keyed by (wallet path, ledger change counter). The ledger
+/// bumps the counter inside the very transaction of every committed
+/// mutation (apply, `note_header_times`, freeze/unfreeze), so a counter
+/// read on a fresh statement matches iff the committed rows are
+/// unchanged — and the WAL snapshot that statement then sees is exactly
+/// the state the maps were built from. The label map stays per call:
+/// `address_book` is tiny, and its writers (the runtime's label API) do
+/// not bump the ledger counter.
+struct UtxoMapsCacheEntry {
+    path: PathBuf,
+    counter: u64,
+    maps: Arc<UtxoMaps>,
+}
+
+static UTXO_MAPS_CACHE: Mutex<Option<UtxoMapsCacheEntry>> = Mutex::new(None);
+
+#[cfg(test)]
+static UTXO_MAPS_HITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static UTXO_MAPS_MISSES: AtomicU64 = AtomicU64::new(0);
+
+/// Read (or rebuild) the utxo maps for `db` from the cache above.
+fn utxo_maps_cached(db: &rl_store::WalletDb) -> Result<Arc<UtxoMaps>, CoreError> {
+    let path = db.path().to_path_buf();
+    let counter = change_counter(db.conn()).map_err(map_ledger)?;
+    let mut cache = UTXO_MAPS_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = cache.as_ref()
+        && entry.path == path
+        && entry.counter == counter
+    {
+        #[cfg(test)]
+        UTXO_MAPS_HITS.fetch_add(1, Ordering::Relaxed);
+        return Ok(Arc::clone(&entry.maps));
+    }
+    #[cfg(test)]
+    UTXO_MAPS_MISSES.fetch_add(1, Ordering::Relaxed);
+    let maps = Arc::new(load_utxo_maps(db.conn())?);
+    *cache = Some(UtxoMapsCacheEntry {
+        path,
+        counter,
+        maps: Arc::clone(&maps),
+    });
+    Ok(maps)
+}
+
+#[cfg(test)]
+/// The cache hit/miss counts, reset to zero (test isolation: the cache is
+/// process-wide and other tests' wallets share the one entry slot).
+fn utxo_maps_cache_stats_reset() -> (u64, u64) {
+    (
+        UTXO_MAPS_HITS.swap(0, Ordering::Relaxed),
+        UTXO_MAPS_MISSES.swap(0, Ordering::Relaxed),
+    )
+}
+
 /// The txids the Futures chip keeps (Fable 020 item 1): a txid with an
 /// unspent future-locked utxo — the SAME rule [`futures`] applies, read
 /// straight off the `utxos` column (`flags & FLAG_FUTURE_LOCKED`,
 /// `spent_by_txid IS NULL`) so `history` need not re-open the ledger.
+/// Test-only since P6-A2f: the batched [`history`] pushes this rule into
+/// its listing query; the oracle keeps the set form.
+#[cfg(test)]
 fn future_lock_txids(conn: &Connection) -> Result<HashSet<Vec<u8>>, CoreError> {
     let mut stmt = conn
         .prepare(
@@ -1148,25 +1246,14 @@ pub(crate) fn rolled_back_txids(ledger: &Ledger, fork_height: u64) -> Result<Vec
 /// [`LedgerEvent::Tip`] apply may flip (ledger `on_tip`: depth ≥ 6 with the
 /// PoW frontier covering the 6th confirmation, or a ChainLock). Enumerated
 /// *before* the apply: afterwards a flipped row reads `Final` and the flip
-/// is invisible (the Tip twin of [`rolled_back_txids`], P5-A3-F1). The
-/// stored status text is matched through the public [`LedgerStatus::parse`]
-/// (the `db` strings are crate-private to rl-wallet).
+/// is invisible (the Tip twin of [`rolled_back_txids`], P5-A3-F1).
+///
+/// P6-A2f: delegated to [`Ledger::confirmed_txids`] — a status-filtered
+/// query served by the partial index `idx_transactions_confirmed`
+/// (migration v5), so a tip touches only the `Confirmed` rows instead of
+/// walking the whole `transactions` table (P5-A3-F1-R note b).
 pub(crate) fn confirmed_txids(ledger: &Ledger) -> Result<Vec<Txid>, CoreError> {
-    let conn = ledger.db().conn();
-    let mut stmt = conn
-        .prepare("SELECT txid, status FROM transactions ORDER BY txid")
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map(params![], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(db_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_err)?;
-    rows.into_iter()
-        .filter(|(_, status)| LedgerStatus::parse(status) == Some(LedgerStatus::Confirmed))
-        .map(|(b, _)| txid_from_bytes(&b))
-        .collect::<Result<Vec<_>, _>>()
+    ledger.confirmed_txids().map_err(map_ledger)
 }
 
 #[cfg(test)]
@@ -1635,10 +1722,14 @@ mod tests {
     /// The batched [`history`] must match the per-row [`history_oracle`]
     /// byte for byte on a 5,000-row generated ledger — labels, assets,
     /// mixed statuses and equal timestamps all in play (Fable 033).
+    /// P6-A2f adds the shapes whose cheap filters moved into SQL: `to`
+    /// with `limit`, the `from`+`to`+`limit` combination, the futures
+    /// keep-set with `to`, and a keyset-cursor page (page 2 = strictly
+    /// after page 1's last row).
     #[test]
     fn history_matches_oracle_on_5000_row_ledger() {
         let (dir, rt) = rt_with_ledger(5000, "hist");
-        let queries = [
+        let mut queries: Vec<HistoryQuery> = vec![
             HistoryQuery::default(),
             HistoryQuery {
                 label: Some("L0".into()),
@@ -1667,7 +1758,45 @@ mod tests {
                 limit: Some(100),
                 ..Default::default()
             },
+            // P6-A2f: `to` together with `limit` (the SQL window + cap).
+            HistoryQuery {
+                to: Some(T1),
+                limit: Some(7),
+                ..Default::default()
+            },
+            HistoryQuery {
+                from: Some(T0),
+                to: Some(T1),
+                limit: Some(3),
+                ..Default::default()
+            },
+            // The futures keep-set in SQL, combined with `to`.
+            HistoryQuery {
+                futures_only: true,
+                to: Some(T1),
+                ..Default::default()
+            },
         ];
+        // A keyset cursor: page 2 strictly after page 1's last row.
+        let page1 = history(
+            &rt,
+            &HistoryQuery {
+                limit: Some(7),
+                ..Default::default()
+            },
+        )
+        .expect("page 1");
+        if let Some(last) = page1.last() {
+            queries.push(HistoryQuery {
+                before: Some((last.timestamp, last.txid)),
+                limit: Some(7),
+                ..Default::default()
+            });
+            queries.push(HistoryQuery {
+                before: Some((last.timestamp, last.txid)),
+                ..Default::default()
+            });
+        }
         for q in &queries {
             let fast = history(&rt, q).expect("history");
             let old = history_oracle(&rt, q).expect("history oracle");
@@ -1699,6 +1828,106 @@ mod tests {
         let old = best(&|| history_oracle(&rt, &q).expect("history oracle"));
         eprintln!(
             "history on a 5,000-row ledger (release): batched {fast:?} vs per-row oracle {old:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-A2f cache: the utxo maps rebuild on the first call for a
+    /// (path, change counter), hit on the next unchanged call, rebuild
+    /// after a committed ledger mutation bumps the counter, and the one
+    /// entry slot evicts a different wallet.
+    #[test]
+    fn history_utxo_maps_cache_is_keyed_by_path_and_change_counter() {
+        utxo_maps_cache_stats_reset();
+        let (dir, rt) = rt_with_ledger(500, "cachemap");
+        history(&rt, &HistoryQuery::default()).expect("first call");
+        history(&rt, &HistoryQuery::default()).expect("second call");
+        let (hits, misses) = utxo_maps_cache_stats_reset();
+        assert!(
+            hits >= 1,
+            "the unchanged second call must be a hit ({hits} hits)"
+        );
+        assert!(
+            misses >= 1,
+            "the first call must have rebuilt the maps ({misses} misses)"
+        );
+
+        // A committed mutation (through a second ledger handle on the same
+        // WAL file, the app's own pattern) bumps the counter → rebuild.
+        {
+            let mut ledger = Ledger::open(dir.join("wallets").join("w.sqlite"), Params::REGTEST)
+                .expect("ledger handle");
+            ledger
+                .note_header_times(&[(400, T0)])
+                .expect("header times");
+        }
+        history(&rt, &HistoryQuery::default()).expect("call after mutation");
+        // The window since the previous reset holds exactly that one call.
+        let (hits2, misses2) = utxo_maps_cache_stats_reset();
+        assert_eq!(hits2, 0, "no hit can ride the stale entry ({hits2})");
+        assert_eq!(misses2, 1, "the bump must invalidate the entry ({misses2})");
+
+        // A second wallet misses on the path key and evicts the first.
+        let (dir2, rt2) = rt_with_ledger(10, "cachemap2");
+        history(&rt2, &HistoryQuery::default()).expect("other wallet");
+        history(&rt, &HistoryQuery::default()).expect("first wallet again");
+        let (hits3, misses3) = utxo_maps_cache_stats_reset();
+        assert_eq!(hits3, 0, "the evicted entry must not be served ({hits3})");
+        assert!(misses3 >= 2, "both wallets rebuild ({misses3})");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Timing evidence for the P6-A2f commit body (run release, ignored):
+    /// `cargo test -p rl-core --release history_page_timing_5000 -- --ignored`.
+    /// Page 1 and page 3 of a 5,000-row wallet, SQL-push-down vs the
+    /// pre-P6-A2f shape (the per-row oracle decodes every table row for
+    /// any page — the exact cost fable-findings 022 item 1 measured).
+    #[test]
+    #[ignore = "manual timing evidence for the P6-A2f commit body"]
+    fn history_page_timing_5000() {
+        let (dir, rt) = rt_with_ledger(5000, "pagetiming");
+        let best = |f: &dyn Fn() -> Vec<TxSummary>| {
+            let mut t = Duration::MAX;
+            for _ in 0..3 {
+                let s = Instant::now();
+                f();
+                t = t.min(s.elapsed());
+            }
+            t
+        };
+        let q1 = HistoryQuery {
+            limit: Some(200),
+            ..Default::default()
+        };
+        // Walk two pages so the cursor lands where page 3 starts.
+        let p1 = history(&rt, &q1).expect("page 1");
+        let c1 = p1
+            .last()
+            .map(|r| (r.timestamp, r.txid))
+            .expect("page 1 full");
+        let q2 = HistoryQuery {
+            before: Some(c1),
+            limit: Some(200),
+            ..Default::default()
+        };
+        let p2 = history(&rt, &q2).expect("page 2");
+        let c2 = p2
+            .last()
+            .map(|r| (r.timestamp, r.txid))
+            .expect("page 2 full");
+        let q3 = HistoryQuery {
+            before: Some(c2),
+            limit: Some(200),
+            ..Default::default()
+        };
+        let fast_p1 = best(&|| history(&rt, &q1).expect("page 1"));
+        let fast_p3 = best(&|| history(&rt, &q3).expect("page 3"));
+        let old_p1 = best(&|| history_oracle(&rt, &q1).expect("page 1"));
+        let old_p3 = best(&|| history_oracle(&rt, &q3).expect("page 3"));
+        eprintln!(
+            "5,000-row wallet, 200-row pages (release): page 1 {fast_p1:?} (SQL) vs {old_p1:?} \
+             (decode-all); page 3 {fast_p3:?} (SQL) vs {old_p3:?} (decode-all)"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

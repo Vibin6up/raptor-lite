@@ -123,13 +123,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 4, "v0 → v4");
+        assert_eq!(version, 5, "v0 → v5");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v4.
+    // WalletDb::open on the same file migrates idempotently and sees v5.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 4);
+    assert_eq!(db.current_version().unwrap(), 5);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -138,17 +138,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v4 = db.current_version().unwrap();
-    assert_eq!(v4, 4);
+    let v5 = db.current_version().unwrap();
+    assert_eq!(v5, 5);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 4, "double migration must stay at v4");
+    assert_eq!(again, 5, "double migration must stay at v5");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 4, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 5, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -166,7 +166,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 4);
+    assert_eq!(db.current_version().unwrap(), 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -182,7 +182,7 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v4 on open, keeping every existing row and
+/// migrates forward to v5 on open, keeping every existing row and
 /// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1, P4-A3).
 #[test]
 fn v1_to_v2_migration_keeps_existing_rows() {
@@ -228,9 +228,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 4 and keeps both rows intact.
+    // Opening migrates 1 → 5 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 4);
+    assert_eq!(db.current_version().unwrap(), 5);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -285,5 +285,114 @@ fn v1_to_v2_migration_keeps_existing_rows() {
     );
     assert!(row.asset_unique_id.is_none());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A database that only ever ran schema v4 (every wallet before P6-A2f)
+/// opens, gains the confirmed-txid index, keeps its rows, and the index
+/// actually serves the enumeration (EXPLAIN QUERY PLAN).
+#[test]
+fn v4_database_opens_and_gains_the_confirmed_index() {
+    let dir = testing::temp_dir("migv5");
+    let path = dir.join("wallet.sqlite");
+    let confirmed = [9u8; 32];
+    let final_tx = [10u8; 32];
+    let pending = [11u8; 32];
+
+    // Build a v4-only database: the v1..v4 steps recorded in the schema
+    // ledger the same way `apply` does, plus one row per status the index
+    // cares about (and two it must ignore).
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version     INTEGER NOT NULL PRIMARY KEY,
+                description TEXT    NOT NULL,
+                applied_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            )",
+            [],
+        )
+        .unwrap();
+        for m in [
+            rl_store::migrations::v1_initial::MIGRATION,
+            rl_store::migrations::v2_ledger::MIGRATION,
+            rl_store::migrations::v3_assets::MIGRATION,
+            rl_store::migrations::v4_asset_meta::MIGRATION,
+        ] {
+            (m.up)(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+                rusqlite::params![m.version, m.description],
+            )
+            .unwrap();
+        }
+        assert_eq!(rl_store::migrations::current_version(&conn).unwrap(), 4);
+
+        let insert = |txid: &[u8; 32], status: &str, height: Option<i64>| {
+            let sql = if height.is_some() {
+                "INSERT INTO transactions (txid, raw, status, height, time) \
+                 VALUES (?1, NULL, ?2, ?3, 1_700_000_000)"
+            } else {
+                "INSERT INTO transactions (txid, raw, status, height, time) \
+                 VALUES (?1, NULL, ?2, NULL, 1_700_000_000)"
+            };
+            match height {
+                Some(h) => conn
+                    .execute(sql, rusqlite::params![txid, status, h])
+                    .unwrap(),
+                None => conn.execute(sql, rusqlite::params![txid, status]).unwrap(),
+            }
+        };
+        insert(&confirmed, "Confirmed", Some(10));
+        insert(&final_tx, "Final", Some(11));
+        insert(&pending, "Pending", None);
+        drop(conn);
+    }
+
+    // Opening migrates 4 → 5, keeps every row, and creates the index.
+    let db = WalletDb::open(&path).unwrap();
+    assert_eq!(db.current_version().unwrap(), 5);
+    let rows: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 3);
+    let index: String = db
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_transactions_confirmed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(index.contains("WHERE status = 'Confirmed'"), "{index}");
+
+    // The enumeration rides the partial index (not a table scan), and the
+    // index holds exactly the one Confirmed row.
+    let mut plan_stmt = db
+        .conn()
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT txid FROM transactions \
+             WHERE status = 'Confirmed' ORDER BY txid",
+        )
+        .unwrap();
+    let plan: String = plan_stmt
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(plan.contains("idx_transactions_confirmed"), "plan: {plan}");
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT txid FROM transactions WHERE status = 'Confirmed' ORDER BY txid")
+        .unwrap();
+    let enumerated = stmt
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(enumerated, vec![confirmed.to_vec()]);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -529,9 +529,19 @@ impl Ledger {
             LedgerEvent::Conflict { txid, by } => self.on_conflict(txid, by, conn).map(|_| None),
             LedgerEvent::Dropped { txid } => self.on_drop(txid, conn).map(|_| None),
         };
+        // Bump the change counter inside the transaction before the COMMIT
+        // (P6-A2f): readers key their history utxo-map cache on it, so the
+        // bump must commit atomically with the mutation. A failed bump or
+        // commit falls through to the same ROLLBACK as a mid-handler error
+        // (no open transaction left on the shared connection).
+        let outcome = match outcome {
+            Ok(new_chain) => bump_change_counter(conn)
+                .and_then(|_| conn.execute("COMMIT", []).map_err(LedgerError::Sql))
+                .map(|_| new_chain),
+            Err(e) => Err(e),
+        };
         match outcome {
             Ok(new_chain) => {
-                conn.execute("COMMIT", [])?;
                 if let Some(chain) = new_chain {
                     self.chain = chain;
                 }
@@ -954,6 +964,29 @@ impl Ledger {
         }))
     }
 
+    /// The txids whose row is `Confirmed` — the rows a [`LedgerEvent::Tip`]
+    /// apply may flip to `Final` (the ledger's `on_tip`: depth ≥ 6 with the
+    /// PoW frontier covering the 6th confirmation, or a ChainLock).
+    /// Enumerated *before* the apply: afterwards a flipped row reads
+    /// `Final` and the flip is invisible (P5-A3-F1). Served by the partial
+    /// index `idx_transactions_confirmed` (migration v5): O(confirmed rows)
+    /// instead of a full table walk on every tip (P6-A2f, fable-findings
+    /// 022 item 1).
+    pub fn confirmed_txids(&self) -> Result<Vec<Txid>, LedgerError> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(
+            "SELECT txid FROM transactions \
+             WHERE status = 'Confirmed' ORDER BY txid",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let bytes = row?;
+            out.push(hash_from_bytes(bytes, "transactions.txid")?);
+        }
+        Ok(out)
+    }
+
     /// Every tracked coin (including spent ones, for history).
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         Self::utxo_rows(self.db.conn())
@@ -1040,7 +1073,8 @@ impl Ledger {
         // before any scan-delivered lower height — pruning the row in
         // this save would starve the following `Mined` of its block time
         // (and a restore's old blocks would fall back to the wall clock).
-        save_header_times(conn, &map, rows.iter().map(|(h, _)| *h))
+        save_header_times(conn, &map, rows.iter().map(|(h, _)| *h))?;
+        bump_change_counter(conn)
     }
 
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
@@ -1140,6 +1174,7 @@ impl Ledger {
             .execute(sql, params![txid.as_bytes().to_vec(), mask, vout as i64])
             .map_err(LedgerError::Sql)?;
         if n == 1 {
+            bump_change_counter(conn)?;
             conn.execute("COMMIT", [])?;
             Ok(())
         } else {
@@ -1783,6 +1818,12 @@ fn effective_now(headers: &BTreeMap<u64, i64>) -> i64 {
 /// comma-joined in ascending height (see [`load_header_times`]).
 const HEADER_TIMES_KEY: &str = "ledger.header_times";
 
+/// The persisted change-counter key (P6-A2f). A monotonic counter bumped by
+/// every committed ledger mutation; readers cache derived state (rl-core's
+/// `history` utxo maps) keyed by it — unchanged counter means the cached
+/// maps are still valid.
+const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
+
 /// The recorded header times (height → nTime), persisted in `settings` so a
 /// fresh process (every CLI call is one) sees what the sync process
 /// recorded.
@@ -1892,6 +1933,41 @@ fn hash_from_bytes(b: Vec<u8>, what: &str) -> Result<Txid, LedgerError> {
         Ok(arr) => Ok(Txid::from_stored(arr)),
         Err(_) => Err(LedgerError::Corrupt(format!("{what} must be 32 bytes"))),
     }
+}
+
+/// The persisted change counter (P6-A2f): a monotonic number bumped by
+/// every committed ledger mutation, so a reader (rl-core's `history`) can
+/// key its cached utxo maps on it — an unchanged counter means the cached
+/// maps still reflect the committed rows. A fresh ledger has no `settings`
+/// row yet and reads as `0`.
+pub fn change_counter(conn: &Connection) -> Result<u64, LedgerError> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![CHANGE_COUNTER_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    value
+        .parse::<u64>()
+        .map_err(|_| LedgerError::Corrupt(format!("change counter {value:?}")))
+}
+
+/// Bump the persisted change counter by one (atomic upsert-increment).
+/// Called inside the mutation's own transaction just before `COMMIT`, so
+/// the bump commits atomically with the mutation it tracks: a reader that
+/// sees the new counter also sees the mutated rows (WAL snapshot).
+fn bump_change_counter(conn: &Connection) -> Result<(), LedgerError> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET
+             value = CAST(value AS INTEGER) + 1",
+        params![CHANGE_COUNTER_KEY],
+    )?;
+    Ok(())
 }
 
 /// Back-fill `asset_amount` / `asset_unique_id` on asset rows predating
@@ -2663,5 +2739,147 @@ mod tests {
             "balances on a 5,000-row ledger (release): fast {fast:?} vs per-row oracle {old:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`Ledger::confirmed_txids`] lists exactly the `Confirmed` rows (the
+    /// Tip-flip set) in txid order, excludes every other status, and reads
+    /// empty once a covering tip flips the rows to `Final` (P6-A2f).
+    #[test]
+    fn confirmed_txids_lists_only_confirmed_rows_in_txid_order() {
+        let (dir, mut ledger) = temp_ledger("confirmed");
+        let params = ledger.params();
+        let h = [0x2Au8; 20];
+        {
+            let conn = ledger.db().conn();
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                params![addr_string(h, &params)],
+            )
+            .expect("address row");
+        }
+        // Three distinct receives (the amount keeps the txids apart).
+        let receive = |amount: u64| {
+            plain_tx(
+                vec![zero_input(0)],
+                vec![TxOut {
+                    value: amount,
+                    script: p2pkh_script(h),
+                }],
+            )
+        };
+        let tx_a = receive(1_000);
+        let tx_b = receive(2_000);
+        let tx_c = receive(3_000);
+        ledger
+            .apply(&LedgerEvent::Mined {
+                tx: tx_a.clone(),
+                height: 100,
+                block_hash: Hash256::of(b"a"),
+            })
+            .expect("mine a");
+        ledger
+            .apply(&LedgerEvent::SeenUnconfirmed {
+                tx: tx_b.clone(),
+                peers: 2,
+            })
+            .expect("see b");
+        ledger
+            .apply(&LedgerEvent::Mined {
+                tx: tx_c.clone(),
+                height: 101,
+                block_hash: Hash256::of(b"c"),
+            })
+            .expect("mine c");
+
+        let a = tx_a.txid();
+        let b = tx_b.txid();
+        let c = tx_c.txid();
+        let got = ledger.confirmed_txids().expect("confirmed");
+        assert_eq!(got.len(), 2, "the Pending row must not be listed: {got:?}");
+        assert!(!got.contains(&b), "{got:?}");
+        // txid-byte order (the SQL `ORDER BY txid`), not insertion order.
+        let mut want = vec![a, c];
+        want.sort_by(|x, y| x.as_bytes().cmp(y.as_bytes()));
+        assert_eq!(got, want, "ORDER BY txid");
+
+        // A covering tip flips both to Final — the set empties.
+        ledger
+            .apply(&LedgerEvent::Tip {
+                height: 200,
+                pow_verified_through: 200,
+                chainlocked_height: None,
+            })
+            .expect("tip");
+        let after = ledger.confirmed_txids().expect("confirmed after tip");
+        assert!(after.is_empty(), "flipped rows read Final: {after:?}");
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The persisted change counter (P6-A2f): `0` on a fresh ledger, bumped
+    /// by every committed mutation, untouched by a rolled-back one, and
+    /// surviving a reopen (every CLI call is a fresh process).
+    #[test]
+    fn change_counter_bumps_on_committed_mutations_and_persists() {
+        let (path, mut ledger) = temp_ledger("counter");
+        let params = ledger.params();
+        let h = [0x2Bu8; 20];
+        {
+            let conn = ledger.db().conn();
+            conn.execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                params![addr_string(h, &params)],
+            )
+            .expect("address row");
+        }
+        let counter = |l: &Ledger| change_counter(l.db().conn()).expect("counter");
+        assert_eq!(
+            counter(&ledger),
+            0,
+            "a fresh ledger has no settings row yet"
+        );
+
+        let tx = plain_tx(
+            vec![zero_input(0)],
+            vec![TxOut {
+                value: 1_000,
+                script: p2pkh_script(h),
+            }],
+        );
+        ledger
+            .apply(&LedgerEvent::Mined {
+                tx: tx.clone(),
+                height: 100,
+                block_hash: Hash256::of(b"t"),
+            })
+            .expect("mine");
+        assert_eq!(counter(&ledger), 1, "apply commits the bump");
+        ledger
+            .note_header_times(&[(100, 1_500_000)])
+            .expect("times");
+        assert_eq!(counter(&ledger), 2, "note_header_times bumps");
+
+        let coin = tx.txid();
+        ledger.freeze_coin(&coin, 0).expect("freeze");
+        assert_eq!(counter(&ledger), 3, "freeze bumps");
+        ledger.unfreeze_coin(&coin, 0).expect("unfreeze");
+        assert_eq!(counter(&ledger), 4, "unfreeze bumps");
+
+        // A failed mutation rolls back — the bump goes with it.
+        let unknown = Txid::of(&[0xEEu8; 32]);
+        assert!(ledger.freeze_coin(&unknown, 0).is_err(), "unknown coin");
+        assert_eq!(counter(&ledger), 4, "a rolled-back mutation does not bump");
+
+        // Persistence across a reopen.
+        drop(ledger);
+        let reopened = Ledger::open(&path, Params::REGTEST).expect("reopen");
+        assert_eq!(
+            change_counter(reopened.db().conn()).expect("counter"),
+            4,
+            "the counter persists across a reopen"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent dir"));
     }
 }
