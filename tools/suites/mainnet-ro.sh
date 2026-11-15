@@ -255,18 +255,22 @@ TEST_ENV="${RL_TEST_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"  # P
 
 SEEDS_JSON=crates/rl-p2p/seeds/mainnet.json
 CKPT_JSON=crates/rl-spv/checkpoints_mainnet.json
-BIN_P2P=target/debug/p2p_probe
-BIN_SYNC=target/debug/sync_probe
-BIN_SML=target/debug/sml_probe
-BIN_CL=target/debug/cl_probe
-BIN_SCAN=target/release/scan_probe   # watch/bloom run RELEASE (PLAN §2.3 budget
-                                     # is meaningless on a debug binary)
-BIN_RLCLI=target/debug/rl-cli        # asset_resolve runs the debug CLI (the
-                                     # section is untimed; P4F-5)
-BIN_RLCLI_RELEASE=target/release/rl-cli  # fast_restore/p2p_restore time the
-                                         # release CLI (PLAN §2.3: users run
-                                         # release builds — a debug restore
-                                         # cannot answer the budget; P5-FX-016g)
+# The cargo build dir (target/ by default): an exported CARGO_TARGET_DIR wins,
+# otherwise ask cargo itself (P6-E0: per-GPU build dirs). The BIN_* paths
+# below are built from it.
+TARGET_DIR=${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)}
+BIN_P2P=$TARGET_DIR/debug/p2p_probe
+BIN_SYNC=$TARGET_DIR/debug/sync_probe
+BIN_SML=$TARGET_DIR/debug/sml_probe
+BIN_CL=$TARGET_DIR/debug/cl_probe
+BIN_SCAN=$TARGET_DIR/release/scan_probe   # watch/bloom run RELEASE (PLAN §2.3 budget
+                                         # is meaningless on a debug binary)
+BIN_RLCLI=$TARGET_DIR/debug/rl-cli        # asset_resolve runs the debug CLI (the
+                                         # section is untimed; P4F-5)
+BIN_RLCLI_RELEASE=$TARGET_DIR/release/rl-cli  # fast_restore/p2p_restore time the
+                                             # release CLI (PLAN §2.3: users run
+                                             # release builds — a debug restore
+                                             # cannot answer the budget; P5-FX-016g)
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
 RPC_COOKIE="${RL_RPC_COOKIE:-$HOME/.cache/raptor-lite/p0-04-node/.cookie}"

@@ -3,7 +3,8 @@
 //! v0 process model: there are no long-running daemons yet, so the §2.3
 //! budgets are measured **per CLI command** with the release `rl-cli`
 //! binary (`cargo build --release -p rl-cli`, measured at
-//! `<root>/target/release/rl-cli`). `--check` is the only subcommand (the
+//! `<build dir>/release/rl-cli` — the cargo build dir, `target/` by
+//! default). `--check` is the only subcommand (the
 //! phase-2 gate invokes `dispatch::bench(&["--check"])`).
 //!
 //! | budget line         | measured how                                                      | limit |
@@ -24,8 +25,9 @@
 //!   "GUI startup trace" replaces this stand-in.
 //! - Peak RSS is exact (kernel `rusage_maxrss` via GNU time), not sampled.
 //! - The throwaway vault password for the temp wallets is the fixed literal
-//!   `benchpw`; temp dirs live under `<root>/target/bench-p2-bench*` (build
-//!   output area, gitignored) and are wiped at the start of each run. CLI
+//!   `benchpw`; temp dirs live under `<build dir>/bench-p2-bench*` (the cargo
+//!   build dir, `target/` by default — build output area, gitignored) and are
+//!   wiped at the start of each run. CLI
 //!   stdout (which carries the one-time mnemonic on `create`) is captured
 //!   and discarded — never logged (AGENTS.md rule 8).
 //! - Test-only limit overrides (the card's negative-test hook): set any of
@@ -41,6 +43,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::paths;
+use crate::target_dir;
 
 /// `rl-cli version --json` wall clock, median of 3 fresh processes (PLAN
 /// §2.3 "Cold start → UI interactive (warm DB) < 1.0 s").
@@ -215,7 +218,7 @@ pub fn check() -> Result<(), String> {
         return Ok(());
     }
     let root = paths::repo_root()?;
-    let work = root.join("target").join("bench-p2-bench");
+    let work = target_dir(&root)?.join("bench-p2-bench");
     let lines = measure(&root, &work, limits)?;
     for line in &lines {
         println!("{}", line.json_line());
@@ -249,7 +252,7 @@ fn missed_budgets(lines: &[BudgetLine]) -> Vec<&'static str> {
 /// Run all five budget scenarios under `work`; returns the lines in
 /// budget order (cold start, first address, 4× peak RSS, data dir).
 fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, String> {
-    let cli = root.join("target").join("release").join("rl-cli");
+    let cli = target_dir(root)?.join("release").join("rl-cli");
     let time_bin = PathBuf::from("/usr/bin/time");
     if !time_bin.is_file() {
         return Err(format!(
@@ -423,13 +426,12 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
     //    software renderer) against the real Home/Activity screens. The warm
     //    data dir is built in a SEPARATE process so the bench process's t0 is
     //    the true process start; the restore peak is informational only.
-    let gui = root.join("target").join("release").join("gui_bench");
+    let gui = target_dir(root)?.join("release").join("gui_bench");
     build(root, &gui, &["-p", "rl-gui"])?;
     // The warm dir is seeded by rl-core's `seed_warm_wallet` example (ledger
     // writes sit one layer below rl-core; `gui_bench` stays rl-core-only,
     // P5-A0). The seeder is idempotent — a present dir is reused.
-    let seed = root
-        .join("target")
+    let seed = target_dir(root)?
         .join("release")
         .join("examples")
         .join("seed_warm_wallet");
@@ -678,7 +680,10 @@ mod tests {
     }
 
     fn xtask_bin() -> PathBuf {
-        repo_root().join("target").join("debug").join("xtask")
+        target_dir(&repo_root())
+            .unwrap_or_else(|e| panic!("resolve the build dir: {e}"))
+            .join("debug")
+            .join("xtask")
     }
 
     fn spawn_xtask(args: &[&str], extra_env: &[(&str, &str)]) -> std::process::Output {

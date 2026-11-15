@@ -20,7 +20,8 @@
 //!   rl-core because ledger writes sit one layer below it (PLAN §4.3), so this
 //!   binary stays rl-core-only (P5-A0).
 //! - `gui_bench --data-dir <dir>` — run the bench against a ready warm dir.
-//! - `gui_bench` — same, with the default dir `<cwd>/target/gui-bench/warm`;
+//! - `gui_bench` — same, with the default dir `<build dir>/gui-bench/warm` (the
+//!   cargo build dir, `target/` by default — P6-E0);
 //!   if it is missing this process prepares it first and the cold-start figure
 //!   is then taken from the start of the measurement phase (a stderr caveat
 //!   says so; `xtask bench` preps in a separate process so its figure is the
@@ -53,7 +54,8 @@ pub const WARM_ROW_COUNT: u64 = 5_000;
 /// Wallet name for the bench (ledger file `<dir>/regtest/wallets/w.sqlite`).
 const WALLET_NAME: &str = "w";
 /// Fixed test password for the bench wallet (throwaway literal, like the
-/// `benchpw` of xtask bench; the dirs are scratch under `target/`).
+/// `benchpw` of xtask bench; the dirs are scratch under the cargo build dir,
+/// `target/` by default).
 const TEST_PASSWORD: &str = "gui-bench-pw";
 /// The canonical BIP39 test vector (all-zero entropy) for the restore
 /// sub-bench — test vocabulary only, no real key.
@@ -114,17 +116,44 @@ fn parse_args(args: &[String]) -> Result<Mode, String> {
         Some("-h") | Some("--help") => Ok(Mode::Help),
         Some(other) => Err(format!("unknown argument `{other}` — {USAGE}")),
         None => Ok(Mode::Run {
-            data_dir: default_base()
-                .map_err(|e| format!("current dir: {e}"))?
-                .join("warm"),
+            data_dir: default_base()?.join("warm"),
             default_dir: true,
         }),
     }
 }
 
-/// The bench's scratch root: `<cwd>/target/gui-bench` (build area, gitignored).
-fn default_base() -> std::io::Result<PathBuf> {
-    Ok(std::env::current_dir()?.join("target").join("gui-bench"))
+/// The bench's scratch root: `<build dir>/gui-bench` (build area, gitignored
+/// in the default `target/`).
+fn default_base() -> Result<PathBuf, String> {
+    Ok(build_dir()?.join("gui-bench"))
+}
+
+/// The cargo build dir (P6-E0): `$CARGO_TARGET_DIR` if set (a relative value
+/// resolves against the current dir), else the folder above the running exe's
+/// profile dir (`current_exe()` → `…/<build dir>/<profile>/gui_bench`).
+fn build_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(v) if !v.is_empty() => {
+            let p = PathBuf::from(v);
+            Ok(if p.is_relative() {
+                std::env::current_dir()
+                    .map_err(|e| format!("current dir: {e}"))?
+                    .join(p)
+            } else {
+                p
+            })
+        }
+        _ => {
+            let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+            let profile = exe
+                .parent()
+                .ok_or_else(|| format!("exe has no profile dir: {}", exe.display()))?;
+            Ok(profile
+                .parent()
+                .ok_or_else(|| format!("exe has no build dir: {}", profile.display()))?
+                .to_path_buf())
+        }
+    }
 }
 
 /// The wallet's ledger file (B1 layout, as in rl-core's api_gui tests).

@@ -31,7 +31,8 @@
 //!
 //! RPC goes through `curl` (no new dependency); P2P goes through the
 //! library's own transport. The result JSON is printed and written to
-//! `target/mempool_acceptance.json` for the card's acceptance comment.
+//! `mempool_acceptance.json` in the cargo build dir (`target/` by default)
+//! for the card's acceptance comment.
 //!
 //! ```sh
 //! cargo test -p rl-spv --test mempool_regtest -- --test-threads=1
@@ -852,10 +853,13 @@ fn saw_gone(events: &[MempoolEvent], txid: &Hash256) -> bool {
 /// The acceptance JSON for the card comment (one file, latest run wins per
 /// test; both runs append their own object).
 fn write_report(tag: &str, report: &Json) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("target");
+    // The cargo build dir (P6-E0): cargo sets CARGO_TARGET_TMPDIR to
+    // <build dir>/tmp at compile time, so its parent is the build dir —
+    // a custom CARGO_TARGET_DIR lands there too, not a hand-built target/.
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let _ = std::fs::create_dir_all(&path);
     let file = path.join("mempool_acceptance.json");
     let existing = std::fs::read_to_string(&file).unwrap_or_default();
