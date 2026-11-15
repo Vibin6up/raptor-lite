@@ -11,7 +11,7 @@
 //! | `cold_start_ms`     | median of 3 fresh `rl-cli version --json` processes (the "GUI row" stand-in in v0) | < 1000 ms |
 //! | `first_address_ms`  | median of 3 fresh data dirs: `create` then `address`              | < 2000 ms |
 //! | `peak_rss_*_bytes`  | peak RSS of the command itself via `/usr/bin/time -v` (`maxrss`): `create`, `restore` (313 KB dump fixture), `address`, `xpub` | < 150 MB |
-//! | `data_dir_bytes`    | total bytes of a data dir after `create` + 100 × `address`        | < 60 MB |
+//! | `data_dir_bytes`    | total bytes of a data dir after `create` + 20 × `address`        | < 60 MB |
 //!
 //! "MB" is read decimal (10^6 bytes) — the strict reading; every value on
 //! this machine is far below either reading. One JSON line per budget is
@@ -51,7 +51,7 @@ pub const FIRST_ADDRESS_LIMIT_MS: u64 = 2_000;
 /// Peak RSS per CLI command (PLAN §2.3 "RAM steady state < 150 MB"), in
 /// bytes (decimal MB).
 pub const PEAK_RSS_LIMIT_BYTES: u64 = 150_000_000;
-/// Data dir size after create + 100 `address` calls (PLAN §2.3 "Disk steady
+/// Data dir size after create + 20 `address` calls (PLAN §2.3 "Disk steady
 /// state < 60 MB"), in bytes (decimal MB).
 pub const DATA_DIR_LIMIT_BYTES: u64 = 60_000_000;
 /// GUI cold start → first rendered frame of Home on a warm data dir (PLAN
@@ -64,8 +64,13 @@ pub const GUI_RSS_LIMIT_BYTES: u64 = 150_000_000;
 /// (PLAN §2.3 "no UI-thread stall > 16 ms").
 pub const GUI_MAX_FRAME_LIMIT_MS: u64 = 16;
 
-/// Number of `address` calls in the data-dir budget scenario.
-const DATA_DIR_ADDRESS_CALLS: u32 = 100;
+/// Number of `address` calls in the data-dir budget scenario. Pinned to
+/// rl-core's `MAX_UNUSED_EXTERNAL` (20, `crates/rl-core/src/wallet_runtime.rs`,
+/// P5-FX-019a): a fresh wallet hands out exactly 20 unused receive addresses,
+/// then the 21st `address` exits 3 ("you already have 20 unused receive
+/// addresses"). The count is this bench's own scenario, so 20 measures the
+/// same steady state 100 would have.
+const DATA_DIR_ADDRESS_CALLS: u32 = 20;
 
 /// The restore RSS line uses the largest committed dump fixture (313 KB).
 const RESTORE_DUMP_FIXTURE: &str = "test-vectors/dumpwallet/hd_passphrase.txt";

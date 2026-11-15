@@ -1,0 +1,5 @@
+# P5-FX-BENCH — xtask: the data-dir bench fits the 20-unused-address brake
+# (P5-G-PF2). DATA_DIR_ADDRESS_CALLS 100 -> 20 (rl-core's MAX_UNUSED_EXTERNAL,
+# P5-FX-019a), module doc table row + DATA_DIR_LIMIT_BYTES doc updated.
+xtask/src/bench.rs
+.cards/P5-FX-BENCH.*
