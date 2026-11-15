@@ -1,0 +1,6 @@
+# P6-E1e — rl-cli + rl-store + rl-electrum: one integration-test binary each.
+crates/rl-cli/tests/**
+crates/rl-store/tests/**
+crates/rl-electrum/tests/**
+.cards/P6-E1e.*
+RETRY-NOTES-p6-tests-small.md
