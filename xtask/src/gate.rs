@@ -126,8 +126,16 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // parallel (a) loses its InstantSend lock window (the test
             // file itself says to run single-threaded). Serial unit tests
             // cost a couple of minutes at the gate; correctness wins.
+            // P6-E2: `--crate xtask` takes a different path — xtask has no
+            // live tests, so an `E2E-SKIP:` marker in its own test output
+            // is a leak, and the step captures both streams and scans them
+            // (xtask_card_tests). Every other crate keeps the plain run.
             step("tests", || {
-                cargo(&root, &["test", "-p", &c, "--", "--test-threads=1"])
+                if c == "xtask" {
+                    xtask_card_tests(&root)
+                } else {
+                    cargo(&root, &["test", "-p", &c, "--", "--test-threads=1"])
+                }
             })?;
             // Same doc gate as G1's workspace-wide `doc -D warnings`, scoped
             // to the crate: doc-comment breakage must not land on main.
@@ -139,6 +147,17 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                 checks::ignore_diff(&root, Some(card.as_str()))
             })?;
             step("vectors LOCK", || checks::lock_unchanged(&root, &card))?;
+            // P6-E2: G0 runs only the touched crate's tests, so a card in
+            // another crate could add a seed phrase or WIF fixture without
+            // its allowlist line and only G1 would find it (P5-PF; P5-G
+            // run 3). Run rl-wallet's repo-wide secret scan on every card;
+            // skipped for --crate rl-wallet, whose tests step already runs
+            // it. Takes about a minute (efficiency items 9 and 11).
+            if c != "rl-wallet" {
+                step("secret scan (rl-wallet)", || {
+                    cargo(&root, &["test", "-p", "rl-wallet", "--test", "secret_scan"])
+                })?;
+            }
             step("owned files", || checks::owned_check(&card))?;
             println!("G0 PASS ({c} @ {card})");
         }
@@ -150,6 +169,12 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             step("shellcheck", || shellcheck_owned(&root, &card))?;
             step("py-syntax", || py_syntax_owned(&root, &card))?;
             step("acceptance", || accept_card(&root, &card))?;
+            // P6-E2: same secret-scan step as the crate branch — a tools-only
+            // card can still add a fixture in another crate's tree, so the
+            // scan runs here too (there is no --crate to skip it for).
+            step("secret scan (rl-wallet)", || {
+                cargo(&root, &["test", "-p", "rl-wallet", "--test", "secret_scan"])
+            })?;
             step("owned files", || checks::owned_check(&card))?;
             println!("G0 PASS (tools-only @ {card})");
         }
@@ -281,7 +306,10 @@ fn accept_card(root: &Path, card: &str) -> Result<(), String> {
 /// the gate, a live e2e test that still skipped means it did not run, and a
 /// skipped e2e must never let G1 pass (PLAN §9.5). Card gates (G0) keep
 /// today's behaviour — a skip is allowed there; the marker is printed
-/// either way so a human reading the log sees it too.
+/// either way so a human reading the log sees it too. Exception (P6-E2):
+/// with `--crate xtask`, xtask has no live tests, so a marker in its own
+/// test output is a leak (the P5-T1-F1 shape) and the xtask card's `tests`
+/// step scans its two streams and fails G0 on any hit.
 const E2E_SKIP_MARKER: &str = "E2E-SKIP:";
 
 /// Every `E2E-SKIP:` skip in a captured test run, in order (P5-T1).
@@ -448,6 +476,87 @@ fn live_workspace_tests(root: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("failed to run cargo: {e}"))?;
     cargo_test_result(child, "cargo test --workspace")
+}
+
+/// P6-E2: the xtask card's `tests` step — `cargo test -p xtask --
+/// --test-threads=1 --nocapture` (the G1 tests-step shape, scoped to one
+/// crate), with both streams teed live into the gate output and collected.
+/// xtask has no live tests, so an `E2E-SKIP:` marker reaching its own test
+/// output is a leak (a fixture or test printing the marker without a live
+/// run — the P5-T1-F1 shape) and fails G0. The shared G1 scanner does the
+/// matching (P6-E2: reuse it, don't write a second one).
+fn xtask_card_tests(root: &Path) -> Result<(), String> {
+    let mut child = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "test",
+            "-p",
+            "xtask",
+            "--",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run cargo: {e}"))?;
+    let (so, se) = match (child.stdout.take(), child.stderr.take()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err("xtask tests: missing piped streams".to_string()),
+    };
+    // Same separate-buffer rule as `cargo_test_result` (P5-FX-027): a
+    // merged stream let a stderr marker ride mid-line and hide.
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let t_out = {
+        let b = Arc::clone(&out_buf);
+        thread::spawn(move || pump(so, b, true))
+    };
+    let t_err = {
+        let b = Arc::clone(&err_buf);
+        thread::spawn(move || pump(se, b, false))
+    };
+    let status = child.wait().map_err(|e| format!("xtask tests wait: {e}"))?;
+    let _ = t_out.join();
+    let _ = t_err.join();
+    if !status.success() {
+        return Err(format!("cargo test -p xtask exited {status}"));
+    }
+    // Fail closed (this file's rule) on a poisoned buffer: dropping the scan
+    // would let a leak through.
+    let out = {
+        let b = out_buf
+            .lock()
+            .map_err(|e| format!("xtask tests: stdout buffer poisoned: {e}"))?;
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    let err = {
+        let b = err_buf
+            .lock()
+            .map_err(|e| format!("xtask tests: stderr buffer poisoned: {e}"))?;
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    xtask_tests_skip_decision("cargo test -p xtask", &out, &err)
+}
+
+/// P6-E2: the decision behind the xtask card's `tests` step, on its captured
+/// output. xtask has no live tests, so an `E2E-SKIP:` marker anywhere in its
+/// own test output is a leak and fails G0; a clean run passes. The two
+/// streams are scanned separately (P5-FX-027: a merged stream hides a marker
+/// mid-line) with the shared G1 line-start scanner (`scan_e2e_skips`), and
+/// the failure lists the offending lines.
+fn xtask_tests_skip_decision(what: &str, stdout: &str, stderr: &str) -> Result<(), String> {
+    let mut skipped = scan_e2e_skips(stdout);
+    skipped.extend(scan_e2e_skips(stderr));
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{what}: {} E2E-SKIP marker line(s) in xtask's own test output — xtask \
+         has no live tests, so every marker is a leak:\n{}",
+        skipped.len(),
+        skipped.join("\n")
+    ))
 }
 
 pub fn workspace_gate() -> Result<(), String> {
@@ -1278,6 +1387,39 @@ test ui_send_live ... E2E-SKIP: regtest harness did not come up
                 "E2E-SKIP: regtest harness did not come up",
                 "E2E-SKIP: regtest harness did not come up"
             ]
+        );
+    }
+
+    // P6-E2: the xtask card's `tests` step decision on two fixtures — one
+    // leak line fails (listing the offending line), one clean run passes.
+    // Pure text, no live harness; the fixture strings are never printed on a
+    // passing run, so they cannot trip the gate's own scan.
+
+    #[test]
+    fn xtask_tests_step_decision_fails_on_a_leak_line() {
+        let out = "\
+Compiling xtask v0.1.0
+test gate::tests::xtask_tests_step_decision_fails_on_a_leak_line ... ok
+E2E-SKIP: gate_enforcement: fixture marker leaked
+";
+        let err = xtask_tests_skip_decision("cargo test -p xtask", out, "").unwrap_err();
+        assert!(
+            err.contains("E2E-SKIP: gate_enforcement: fixture marker leaked"),
+            "the offending line must be listed: {err}"
+        );
+    }
+
+    #[test]
+    fn xtask_tests_step_decision_passes_clean_output() {
+        let out = "\
+Compiling xtask v0.1.0
+test gate::tests::xtask_tests_step_decision_passes_clean_output ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+";
+        assert!(
+            xtask_tests_skip_decision("cargo test -p xtask", out, "").is_ok(),
+            "a clean xtask run must pass"
         );
     }
 }
