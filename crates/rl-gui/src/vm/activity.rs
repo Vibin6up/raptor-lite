@@ -10,17 +10,30 @@
 //! Data flow (PLAN §4.5): the pump's flushes carry every `TxChanged` (never
 //! collapsed — decision 3: one upsert per event, never a whole-model rebuild)
 //! plus the latest `Tip`. The list itself is paged through `Core::history`
-//! (PLAN §4.7): the VM decides WHICH queries to issue ([`ActivityVm::first_page_plan`],
-//! [`ActivityVm::next_page_plan`]); the app layer runs them on the command
-//! thread and hands each page back through [`ActivityVm::apply_page`]
-//! (decision 3: 200 rows, then more on scroll — `HistoryQuery` has no cursor,
-//! so the next page passes `to` = the oldest loaded timestamp and this model
-//! drops rows already shown).
+//! (PLAN §4.7): the VM decides WHICH queries to issue
+//! ([`ActivityVm::first_page_plan`], [`ActivityVm::next_page_plan`]) and builds
+//! each one ([`ActivityVm::page_query`]); the app layer runs them on the
+//! command thread and hands each page back through [`ActivityVm::apply_page`]
+//! (decision 3: 200 rows, then more on scroll).
+//!
+//! Fable 020 (P5-FX-020b): the chips and the search are SERVER-side now.
+//! Received/Sent pass `HistoryQuery::direction`, the Futures chip passes
+//! `futures_only`, and the label view passes the text as a case-insensitive
+//! SUBSTRING (`queries::history` semantics) — a tab reaches rows beyond the
+//! pages already loaded. Paging rides the keyset `before` cursor (the
+//! `(time, txid)` of the view's last returned row — Core orders time DESC,
+//! txid DESC, so that is the group minimum timestamp's minimum txid), never
+//! the inclusive `to`: pages can't overlap and a run of equal timestamps
+//! can't stall them. The search text is debounced 200 ms (at most one query
+//! per window, trailing edge — the P5-FX-014 `check_words` shape).
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use rl_core::Txid;
-use rl_core::api::{AssetBalance, CoreWarning, FutureLock, HistoryQuery, TxStatus, TxSummary};
+use rl_core::api::{
+    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, TxStatus, TxSummary,
+};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -33,10 +46,21 @@ use super::home::{badge_of, unix_now};
 /// One page of history (decision 3: load 200 rows, then more on scroll).
 pub const PAGE_SIZE: u32 = 200;
 
-/// The activity filters (decision 1): received/sent by the sign of `net_sats`,
-/// futures = the txids from `Core::futures`, assets = one `history` call with
+/// The search debounce window (Fable 020 item 2): at most one label query per
+/// 200 ms — the kit's `Theme.m-normal` tick, and the P5-FX-014 `check_words`
+/// cadence. A keystroke inside the window parks in the private
+/// `ActivityVm::label_pending` field; the trailing edge
+/// ([`ActivityVm::commit_pending_label`]) fires the final text once the
+/// window opens, so the last typed value is always searched.
+pub const LABEL_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// The activity filters (decision 1): received/sent by the sign of `net_sats`
+/// — passed to Core as `HistoryQuery::direction` (Fable 020 item 1, so a tab
+/// reaches rows beyond the pages already loaded), futures = the txids from
+/// `Core::futures` (passed as `futures_only` — the same utxos predicate
+/// `Core::futures` lists), assets = one `history` call with
 /// `asset_id: Some(id)` per held asset, label search through
-/// `HistoryQuery.label` (exact match — Core `queries::history` semantics).
+/// `HistoryQuery.label` (a case-insensitive SUBSTRING — Fable 020 item 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Filter {
     /// The base RTM view: every tx that moves RTM.
@@ -77,7 +101,37 @@ impl Filter {
             _ => Filter::All,
         }
     }
+
+    /// The `HistoryQuery::direction` this chip sets (Fable 020 item 1):
+    /// the sign of `net_sats`, the GUI's Received/Sent rule — `None` for
+    /// the chips that keep both directions.
+    #[must_use]
+    pub const fn direction(self) -> Option<Direction> {
+        match self {
+            Filter::Received => Some(Direction::Received),
+            Filter::Sent => Some(Direction::Sent),
+            _ => None,
+        }
+    }
+
+    /// Whether this chip sets `HistoryQuery::futures_only` (Fable 020 item
+    /// 1): keep only rows whose txid has an unspent future-locked utxo —
+    /// exactly the set [`rl_core::api::Core::futures`] lists.
+    #[must_use]
+    pub const fn futures_only(self) -> bool {
+        matches!(self, Filter::Futures)
+    }
 }
+
+/// A keyset paging cursor (Fable 020 item 3): the `(time, txid)` of a view's
+/// last returned row — the next page's `HistoryQuery::before`. Core orders
+/// history time DESC, txid DESC, so that row is the view's minimum-timestamp
+/// group's MINIMUM txid; `before` keeps rows strictly after it, so pages
+/// never overlap and a run of equal timestamps can't stall paging (the old
+/// inclusive `to = oldest` re-returned the whole shared-timestamp group).
+/// Exactly the shape of `HistoryQuery.before` — `(time, txid)`, both
+/// internal byte order.
+pub type PageCursor = (i64, Txid);
 
 /// The asset context an asset-history row was loaded under (decision 1:
 /// `TxSummary` has no asset field — the VM knows which asset the call was for).
@@ -156,17 +210,27 @@ pub struct Row {
 }
 
 /// The activity view model: the loaded rows (paged, deduplicated, sorted
-/// (timestamp desc, txid)), the active filter and label search, the futures
-/// locks + held assets for the countdowns and the assets filter, and the tip
-/// for confirmation counts.
+/// (timestamp desc, txid)), the active filter and label search (debounced),
+/// the futures locks + held assets for the countdowns and the assets filter,
+/// and the tip for confirmation counts.
 #[derive(Default)]
 pub struct ActivityVm {
     /// Every loaded row, sorted (timestamp desc, txid).
     rows: Vec<LoadedRow>,
     /// The active chip filter.
     filter: Filter,
-    /// The label search text ("" = none; overrides the chips while non-empty).
+    /// The committed label search text ("" = none; overrides the chips while
+    /// non-empty). Kept in step with Core's substring search (Fable 020 item
+    /// 2): the view filters loaded rows the same way `queries::history` does.
     label: String,
+    /// A keystroke inside the debounce window (Fable 020 item 2): the text
+    /// and WHEN it arrived — committed by [`Self::commit_pending_label`] once
+    /// [`LABEL_DEBOUNCE`] has elapsed (the trailing edge; the app's 200 ms
+    /// tick calls it, the P5-FX-014 `check_words` shape).
+    label_pending: Option<(String, Instant)>,
+    /// When the last committed label fired its query — the debounce window
+    /// anchor (at most one query per [`LABEL_DEBOUNCE`]).
+    label_last: Option<Instant>,
     /// The futures locks (`Core::futures`): the Futures filter + countdowns.
     futures: Vec<FutureLock>,
     /// The held assets (`Core::assets`): the Assets filter's pages.
@@ -180,6 +244,10 @@ pub struct ActivityVm {
     /// Whether each loaded view's last page came back full ("" = the base /
     /// label views, asset id otherwise) — only a full page may page again.
     page_full: HashMap<String, bool>,
+    /// Each loaded view's keyset cursor (Fable 020 item 3) — the `(time,
+    /// txid)` its next page's `before` takes ("", asset id, as in
+    /// [`Self::page_full`]). Cleared with the view on a filter/label change.
+    cursors: HashMap<String, Option<PageCursor>>,
     /// The screen needs its first page(s) for the current view (set on
     /// startup and every filter/label change).
     need_first: bool,
@@ -251,15 +319,57 @@ impl ActivityVm {
     }
 
     /// Set the label search ("" clears it back to the chip filter). The text
-    /// is trimmed: `HistoryQuery.label` is an EXACT match in Core
-    /// (`queries::history`), so both sides see the same string.
-    pub fn set_label(&mut self, q: impl Into<String>) {
+    /// is trimmed. Debounced (Fable 020 item 2): a call inside
+    /// [`LABEL_DEBOUNCE`] of the last committed text PARKS the value in the
+    /// private `Self::label_pending` field and returns `false` (no query, no view reset);
+    /// otherwise it commits immediately (view reset, first page due) and
+    /// returns `true` — the caller re-plans from
+    /// [`Self::first_page_plan`]. Core matches the committed text as a
+    /// case-insensitive SUBSTRING (`queries::history`), so both sides see the
+    /// same needle.
+    pub fn set_label(&mut self, q: impl Into<String>) -> bool {
         let q = q.into().trim().to_owned();
+        if self
+            .label_last
+            .is_some_and(|t| t.elapsed() < LABEL_DEBOUNCE)
+            || self.label_pending.is_some()
+        {
+            // Inside the window: park it; the trailing edge commits the
+            // FINAL text once the window opens (never an intermediate one).
+            self.label_pending = Some((q, Instant::now()));
+            return false;
+        }
         if q == self.label {
-            return;
+            return false;
         }
         self.label = q;
+        self.label_last = Some(Instant::now());
         self.reset_view();
+        true
+    }
+
+    /// The debounce's trailing edge (Fable 020 item 2): the app's 200 ms tick
+    /// calls this (the P5-FX-014 `check_words` trailing-edge shape). A parked
+    /// text that is now due commits (view reset, first page due → returns
+    /// `true`); one still inside its window stays parked, and a parked text
+    /// that equals the committed one is dropped silently — no query either
+    /// way (returns `false`).
+    #[must_use]
+    pub fn commit_pending_label(&mut self) -> bool {
+        let Some((text, at)) = self.label_pending.take() else {
+            return false;
+        };
+        if at.elapsed() < LABEL_DEBOUNCE {
+            self.label_pending = Some((text, at));
+            return false;
+        }
+        if text == self.label {
+            return false;
+        }
+        self.label = text;
+        self.label_last = Some(Instant::now());
+        self.reset_view();
+        true
     }
 
     /// The screen is being (re-)entered: make sure its current view gets its
@@ -293,25 +403,26 @@ impl ActivityVm {
     }
 
     /// The next page(s) for scrolling (decision 3): one `history` call per
-    /// view whose last page was full, `to` = that view's oldest loaded
-    /// timestamp (inclusive — the duplicate rows are dropped in
-    /// [`Self::apply_page`]).
+    /// view whose last page was full, each carrying its keyset `before`
+    /// cursor (Fable 020 item 3) — the `(time, txid)` of that view's last
+    /// returned row, so the server skips exactly what is already shown. A
+    /// view whose last page was full but added nothing made no progress
+    /// (stuck cursor) and stays out of the plan.
     #[must_use]
-    pub fn next_page_plan(&self) -> Vec<(Option<AssetRef>, Option<i64>)> {
+    pub fn next_page_plan(&self) -> Vec<(Option<AssetRef>, Option<PageCursor>)> {
         if !self.label.is_empty() || !matches!(self.filter, Filter::Assets) {
-            if self.page_full.get("").copied().unwrap_or(false)
-                && let Some(to) = self.view_oldest()
-            {
-                return vec![(None, Some(to))];
+            if self.page_full.get("").copied().unwrap_or(false) {
+                return vec![(None, self.cursors.get("").cloned().flatten())];
             }
             return Vec::new();
         }
-        let mut out: Vec<(Option<AssetRef>, Option<i64>)> = Vec::new();
+        let mut out: Vec<(Option<AssetRef>, Option<PageCursor>)> = Vec::new();
         for a in &self.assets {
-            if self.page_full.get(&a.asset_id).copied().unwrap_or(false)
-                && let Some(to) = self.asset_oldest(a)
-            {
-                out.push((Some(a.clone()), Some(to)));
+            if self.page_full.get(&a.asset_id).copied().unwrap_or(false) {
+                out.push((
+                    Some(a.clone()),
+                    self.cursors.get(&a.asset_id).cloned().flatten(),
+                ));
             }
         }
         out
@@ -323,12 +434,14 @@ impl ActivityVm {
     }
 
     /// Apply one history page (decision 3): a row already shown — same
-    /// timestamp AND same txid within the same asset context (the `to`
-    /// boundary is inclusive, so the overlap is expected) — gets the page's
+    /// timestamp AND same txid within the same asset context (a duplicate
+    /// that an in-flight `TxChanged` raced into the model) — gets the page's
     /// FRESHER summary (P5-A3-F1: a Confirmed → Final flip arrives with the
     /// page too; the first-seen state was stale), and still does not count
     /// as added (paging progress unchanged); the rest are inserted. A full
-    /// page that adds nothing makes no progress, so that view stops paging.
+    /// page that adds nothing made no progress, so that view stops paging.
+    /// The view's keyset cursor is recomputed from the loaded rows (Fable
+    /// 020 item 3) — the next page's `before`.
     pub fn apply_page(&mut self, ctx: Option<AssetRef>, page: &[TxSummary]) {
         if self.outstanding > 0 {
             self.outstanding -= 1;
@@ -357,12 +470,53 @@ impl ActivityVm {
             self.sort_rows();
         }
         let full = (page.len() as u32) >= PAGE_SIZE && added > 0;
-        self.page_full.insert(key, full);
+        self.page_full.insert(key.clone(), full);
+        self.cursors.insert(key, self.cursor_for_ctx(&ctx));
+    }
+
+    /// This view's keyset cursor (Fable 020 item 3): Core orders history
+    /// time DESC, txid DESC, so its last returned row for the view's loaded
+    /// set is the minimum-timestamp group's MINIMUM txid — `before` keeps
+    /// rows strictly after it (same timestamp: smaller txid; earlier
+    /// timestamps: all rows). `None` when the view has no loaded rows.
+    fn cursor_for_ctx(&self, ctx: &Option<AssetRef>) -> Option<PageCursor> {
+        let time = self
+            .rows
+            .iter()
+            .filter(|r| r.asset == *ctx)
+            .map(|r| r.summary.timestamp)
+            .min()?;
+        let txid = self
+            .rows
+            .iter()
+            .filter(|r| r.asset == *ctx && r.summary.timestamp == time)
+            .map(|r| r.summary.txid)
+            .min()?;
+        Some((time, txid))
     }
 
     /// A `TxChanged` update: upsert ONE base row (replace by txid, or insert)
-    /// — never a whole-model rebuild (decision 3).
+    /// — never a whole-model rebuild (decision 3). Fable 020 item 3: a
+    /// zero-net row arriving here is kept OUT of the base view, as Core's
+    /// base-view predicate does (`queries::history`: a row is base when it
+    /// moves no assets OR moves net RTM). `TxSummary` carries no asset flag
+    /// (frozen API), so the flush-side proxy is `net_sats == 0` — asset-only
+    /// rows never move RTM, and a net-0 row that moved no assets is the
+    /// degenerate case Core's query side still shows (a page loads it
+    /// normally through [`Self::apply_page`]). A row the view already showed
+    /// that goes net-zero is removed with it (the base view no longer
+    /// contains it).
     pub fn apply_tx(&mut self, tx: &TxSummary) {
+        if tx.net_sats == 0 {
+            // Keep zero-net rows out of the base view (Core's base-view
+            // predicate): drop one the view already had; ignore a fresh one.
+            self.rows
+                .retain(|r| !(r.asset.is_none() && r.summary.txid == tx.txid));
+            if self.rows.is_empty() {
+                self.cursors.insert(String::new(), None);
+            }
+            return;
+        }
         if let Some(slot) = self
             .rows
             .iter_mut()
@@ -468,9 +622,12 @@ impl ActivityVm {
     }
 
     /// The rows the current view keeps (the filter applied, unformatted).
+    /// Fable 020 item 2: the label matches a case-insensitive SUBSTRING, in
+    /// step with Core's `queries::history` — both sides run the same
+    /// predicate on the same text.
     #[must_use]
     pub fn view_rows(&self) -> Vec<&LoadedRow> {
-        let label = self.label.trim();
+        let label = self.label.trim().to_lowercase();
         let futures: HashSet<Txid> = if self.futures.is_empty() {
             HashSet::new()
         } else {
@@ -481,7 +638,12 @@ impl ActivityVm {
             .filter(|r| {
                 let base = r.asset.is_none();
                 if !label.is_empty() {
-                    return base && r.summary.label.as_deref() == Some(label);
+                    return base
+                        && r.summary
+                            .label
+                            .as_deref()
+                            .map(|l| l.to_lowercase().contains(&label))
+                            .unwrap_or(false);
                 }
                 match self.filter {
                     Filter::All => base,
@@ -549,25 +711,8 @@ impl ActivityVm {
     /// Reset the view's paging state after a filter/label change.
     fn reset_view(&mut self) {
         self.page_full.clear();
+        self.cursors.clear();
         self.need_first = true;
-    }
-
-    /// The oldest loaded timestamp in the current (base/label) view — the
-    /// next page's `to`.
-    fn view_oldest(&self) -> Option<i64> {
-        self.view_rows()
-            .into_iter()
-            .map(|r| r.summary.timestamp)
-            .min()
-    }
-
-    /// The oldest loaded timestamp of one asset's rows.
-    fn asset_oldest(&self, a: &AssetRef) -> Option<i64> {
-        self.rows
-            .iter()
-            .filter(|r| r.asset.as_ref() == Some(a))
-            .map(|r| r.summary.timestamp)
-            .min()
     }
 
     /// Sort (timestamp desc, txid) — the home screen's order.
@@ -579,36 +724,28 @@ impl ActivityVm {
                 .then_with(|| a.summary.txid.cmp(&b.summary.txid))
         });
     }
-}
 
-/// The history query for one page: `to` = the view's oldest timestamp (the
-/// first page passes `None`), the label for label views, `asset_id` for asset
-/// pages, and the page cap.
-#[must_use]
-pub fn query_for(ctx: &Option<AssetRef>, label: Option<&str>, to: Option<i64>) -> HistoryQuery {
-    match ctx {
-        Some(a) => HistoryQuery {
+    /// The `HistoryQuery` for one page of a view (Fable 020 items 1–3):
+    /// `asset_id` for asset pages; the chip's `direction` / `futures_only`
+    /// for base-view chips (the label view overrides both — Core ANDs its
+    /// `label` filter with the others, and the GUI's label view is label-ONLY);
+    /// `label` = the committed search text (Core matches a case-insensitive
+    /// substring); `before` = the keyset cursor (first page: `None`); the
+    /// page cap. `to` stays `None` — the inclusive boundary is gone.
+    #[must_use]
+    pub fn page_query(&self, ctx: &Option<AssetRef>, before: Option<PageCursor>) -> HistoryQuery {
+        let label_active = !self.label.trim().is_empty();
+        let chip = ctx.is_none() && !label_active;
+        HistoryQuery {
             from: None,
-            to,
-            label: None,
-            asset_id: Some(a.asset_id.clone()),
-            // P5-FX-020b wires these in; until then the chips stay
-            // client-side and the query runs unfiltered on them.
-            direction: None,
-            futures_only: false,
-            before: None,
+            to: None,
+            label: label_active.then(|| self.label.clone()),
+            asset_id: ctx.as_ref().map(|a| a.asset_id.clone()),
+            direction: chip.then(|| self.filter.direction()).flatten(),
+            futures_only: chip && self.filter.futures_only(),
+            before,
             limit: Some(PAGE_SIZE),
-        },
-        None => HistoryQuery {
-            from: None,
-            to,
-            label: label.map(str::to_owned),
-            asset_id: None,
-            direction: None,
-            futures_only: false,
-            before: None,
-            limit: Some(PAGE_SIZE),
-        },
+        }
     }
 }
 
@@ -706,10 +843,15 @@ mod tests {
         let sent = tx(2, 300, TxStatus::Final, -10);
         let neutral = tx(3, 200, TxStatus::Final, 0);
         let labeled = tx_labeled(4, 100, TxStatus::Final, 5, Some("alice"));
-        for t in [recv, sent, neutral, labeled] {
+        for t in [recv, sent, labeled] {
             vm.apply_tx(&t);
         }
-        // All: the base view (every base row, incl. the net-0 one).
+        // The net-0 asset-only row arrives through a PAGE (Core's base-view
+        // predicate shows a net-0 row that moved no assets), not through a
+        // `TxChanged` (Fable 020 item 3: `apply_tx` keeps zero-net rows out).
+        vm.apply_page(None, &[neutral]);
+        // All: the base view (every base row, incl. the net-0 one from the
+        // page).
         vm.set_filter(Filter::All);
         assert_eq!(vm.visible(500).len(), 4);
         // Received / Sent: the sign of net_sats (zero is neither).
@@ -721,12 +863,23 @@ mod tests {
         let v = vm.visible(500);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].trailing, "-0.0000001 RTM");
-        // Label search: exact match (Core queries::history semantics).
-        vm.set_label("alice");
+        // Label search: case-insensitive SUBSTRING (Core queries::history
+        // semantics — Fable 020 item 2). The first commit is immediate.
+        assert!(vm.set_label("alice"));
         let v = vm.visible(500);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].title, "alice");
-        vm.set_label("");
+        // Clearing inside the 200 ms window PARKS the value (the view keeps
+        // the last committed text — the debounce is doing its job)…
+        assert!(!vm.set_label(""), "inside the window: parked, no query");
+        assert_eq!(
+            vm.visible(500).len(),
+            1,
+            "the parked clear does not apply yet"
+        );
+        // …and the trailing edge commits it once the window opens.
+        std::thread::sleep(LABEL_DEBOUNCE + Duration::from_millis(10));
+        assert!(vm.commit_pending_label());
         assert_eq!(
             vm.visible(500).len(),
             1,
@@ -762,8 +915,10 @@ mod tests {
 
     #[test]
     fn paging_dedups_the_shared_boundary_timestamp() {
-        // 450 rows across pages; three share the page-boundary timestamp, so
-        // page 2's inclusive `to` re-returns them (decision 3: drop them).
+        // 450 rows across pages; three share the page-boundary timestamp. An
+        // in-flight `TxChanged` can re-return a boundary row in the next
+        // page (the keyset cursor itself never re-returns it — Fable 020
+        // item 3), so the dedupe stays (decision 3: drop them).
         let mut vm = ActivityVm::new();
         // Page 1: ts 450..254 (197 rows) + three rows AT the boundary ts 251.
         let mut page1 = Vec::new();
@@ -776,9 +931,9 @@ mod tests {
         vm.apply_page(None, &page1);
         assert_eq!(vm.loaded().len(), 200);
         assert_eq!(vm.next_page_plan().len(), 1, "a full page may page again");
-        // Page 2: the node returns ts <= 251: the three boundary rows again
-        // (dupes — same ts AND same txid as page-1's tail) plus 197 new rows
-        // at ts 250..54 = 200 again.
+        // Page 2: the three boundary rows again (dupes — same ts AND same
+        // txid as page-1's tail, raced in by a flush) plus 197 new rows at
+        // ts 250..54 = 200 again.
         let page2: Vec<TxSummary> = {
             let mut v = Vec::with_capacity(200);
             for i in 197..200u32 {
@@ -830,7 +985,7 @@ mod tests {
             !vm.next_page_plan().is_empty(),
             "a full page may page again"
         );
-        // Re-fetch the SAME page (a stuck `to`): full, but adds nothing → stop.
+        // Re-fetch the SAME page (a stuck cursor): full, but adds nothing → stop.
         vm.apply_page(None, &page);
         assert!(
             vm.next_page_plan().is_empty(),
@@ -1040,27 +1195,66 @@ mod tests {
     }
 
     #[test]
-    fn query_for_builds_each_page_shape() {
-        // First base page.
-        let q = query_for(&None, None, None);
+    fn page_query_builds_each_page_shape() {
+        // First base page (All chip): unfiltered, no cursor.
+        let vm = ActivityVm::new();
+        let q = vm.page_query(&None, None);
         assert_eq!(
-            (q.limit, q.to, q.label, q.asset_id),
-            (Some(PAGE_SIZE), None, None, None)
+            (
+                q.limit,
+                q.to,
+                q.label.as_deref(),
+                q.asset_id.as_deref(),
+                q.direction,
+                q.futures_only,
+                q.before
+            ),
+            (Some(PAGE_SIZE), None, None, None, None, false, None)
         );
-        // A later base page: `to` = the oldest loaded timestamp.
-        let q = query_for(&None, None, Some(251));
-        assert_eq!(q.to, Some(251));
-        // A label page.
-        let q = query_for(&None, Some("alice"), Some(10));
-        assert_eq!(q.label.as_deref(), Some("alice"));
-        // An asset page: the asset id, no label.
+        // The chips query Core with their direction / futures_only (Fable
+        // 020 item 1). One fresh VM per case: the debounce makes at most one
+        // label commit per 200 ms window, so each VM commits its label at
+        // most once.
+        let mut vm = ActivityVm::new();
+        vm.set_filter(Filter::Received);
+        let q = vm.page_query(&None, None);
+        assert_eq!(q.direction, Some(Direction::Received));
+        assert!(!q.futures_only);
+        vm.set_filter(Filter::Sent);
+        let q = vm.page_query(&None, None);
+        assert_eq!(q.direction, Some(Direction::Sent));
+        assert!(!q.futures_only);
+        vm.set_filter(Filter::Futures);
+        let q = vm.page_query(&None, None);
+        assert_eq!(q.direction, None);
+        assert!(q.futures_only);
+        // An asset page: the asset id; the chip's direction never applies to
+        // asset pages (they are asset views, not direction views).
         let ctx = Some(AssetRef {
             asset_id: "aaa".into(),
             name: "X".into(),
         });
-        let q = query_for(&ctx, None, Some(5));
+        let q = vm.page_query(&ctx, None);
         assert_eq!(q.asset_id.as_deref(), Some("aaa"));
         assert_eq!(q.label, None);
+        assert_eq!(q.direction, None);
+        assert!(!q.futures_only);
+        // The label view overrides the chips (Core ANDs its filters; the
+        // GUI's label view is label-only) and carries the text as-is (Core
+        // matches a case-insensitive substring).
+        let mut vm = ActivityVm::new();
+        vm.set_filter(Filter::Sent);
+        vm.set_label("ali");
+        let q = vm.page_query(&None, None);
+        assert_eq!(q.label.as_deref(), Some("ali"));
+        assert_eq!(q.direction, None, "the label view is label-only");
+        assert!(!q.futures_only);
+        // A later page carries the view's keyset cursor; cursor + label
+        // compose.
+        let cur: PageCursor = (251, tx(199, 251, TxStatus::Final, 1).txid);
+        let q = vm.page_query(&None, Some(cur));
+        assert_eq!(q.before, Some(cur));
+        assert_eq!(q.label.as_deref(), Some("ali"));
     }
 
     #[test]
@@ -1069,5 +1263,182 @@ mod tests {
             assert_eq!(Filter::from_ui(d).discriminant(), d);
         }
         assert_eq!(Filter::from_ui(99), Filter::All, "out of range → All");
+    }
+
+    /// Fable 020 item 1 (card test): the newest 200 rows are RECEIVES — the
+    /// Sent tab shows OLDER sends past them. Client-side filtering could
+    /// never reach them; the chip now queries Core with `direction`, so the
+    /// server returns them.
+    #[test]
+    fn sent_tab_reaches_sends_beyond_the_loaded_pages() {
+        let mut vm = ActivityVm::new();
+        // Page 1: 200 receives (the newest rows).
+        let page1: Vec<TxSummary> = (0..PAGE_SIZE)
+            .map(|i| tx(i, 1000 - i as i64, TxStatus::Final, 1))
+            .collect();
+        vm.apply_page(None, &page1);
+        assert_eq!(vm.loaded().len(), 200);
+        // The Sent view of what is loaded: empty (no sends among the 200).
+        vm.set_filter(Filter::Sent);
+        assert!(
+            vm.visible(2000).is_empty(),
+            "no sends among the 200 loaded receives"
+        );
+        // …but the first-page plan issues a SERVER-side query with the
+        // chip's direction — that is what reaches the older sends.
+        let plan = vm.first_page_plan();
+        assert_eq!(plan, vec![None]);
+        let q = vm.page_query(&None, None);
+        assert_eq!(q.direction, Some(Direction::Sent), "the tab queries Core");
+        // Page 2 arrives from Core: the older sends.
+        vm.apply_page(
+            None,
+            &[
+                tx(300, 400, TxStatus::Final, -100),
+                tx(301, 300, TxStatus::Final, -50),
+            ],
+        );
+        let v = vm.visible(2000);
+        assert_eq!(v.len(), 2, "the older sends show in the Sent view");
+        assert!(v.iter().all(|r| r.trailing.starts_with('-')));
+        // Paging state is per view: a partial sends page ends its paging.
+        assert!(vm.next_page_plan().is_empty());
+    }
+
+    /// Fable 020 item 3 (card test): 250 rows on ONE timestamp page fully.
+    /// Core orders (time DESC, txid DESC): page 1 is the 200 LARGEST txids,
+    /// the keyset cursor is the last row it emitted — the group's MINIMUM
+    /// txid — so page 2 is EXACTLY the remaining 50. No overlap (the old
+    /// inclusive `to` re-returned all 250 and the run never paged past it),
+    /// no stall (an equal-timestamp run can't wedge the cursor).
+    #[test]
+    fn equal_timestamp_run_pages_exactly_once() {
+        let mut vm = ActivityVm::new();
+        // All 250 rows share the timestamp; the sha256d txids are not
+        // monotone in the id, so derive the split from the actual txid
+        // order — Core emits the largest first, the smallest last.
+        let all: Vec<TxSummary> = (0..250u32)
+            .map(|i| tx(i, 1000, TxStatus::Final, 1))
+            .collect();
+        let mut by_txid = all.clone();
+        by_txid.sort_by_key(|r| r.txid); // ascending; Core emits DESC
+        let page1: Vec<TxSummary> = by_txid.split_off(50); // the 200 largest → first
+        let page2: Vec<TxSummary> = by_txid; // the 50 smallest → later
+        assert_eq!(page1.len(), 200);
+        assert_eq!(page2.len(), 50);
+
+        vm.apply_page(None, &page1);
+        assert_eq!(vm.loaded().len(), 200);
+        let plan = vm.next_page_plan();
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].0.is_none());
+        assert_eq!(
+            plan[0].1,
+            Some((1000, page1.iter().map(|r| r.txid).min().unwrap())),
+            "the cursor is the group's MINIMUM txid — the last row Core emitted"
+        );
+        // Page 2: the remaining 50 (smaller txids — strictly after the
+        // cursor in Core's order).
+        vm.apply_page(None, &page2);
+        let rows = vm.loaded();
+        assert_eq!(rows.len(), 250, "the whole run, exactly once");
+        let mut seen = HashSet::new();
+        for r in rows {
+            assert!(seen.insert((r.summary.timestamp, r.summary.txid)));
+        }
+        // Partial page → no next page (and no re-query loop on the cursor).
+        assert!(vm.next_page_plan().is_empty());
+    }
+
+    /// Fable 020 item 2 (card test): the search is debounced 200 ms — at
+    /// most one query per window, and the trailing edge commits the FINAL
+    /// typed text, never an intermediate keystroke.
+    #[test]
+    fn label_debounce_parks_then_the_trailing_edge_commits() {
+        let mut vm = ActivityVm::new();
+        // First keystroke: outside any window → commits immediately.
+        assert!(vm.set_label("a"));
+        assert_eq!(vm.label(), "a");
+        // Keystrokes inside the window park (no query, no view reset)…
+        assert!(!vm.set_label("al"), "inside the window: parked");
+        assert!(!vm.set_label("ali"), "still inside the window: reparked");
+        assert_eq!(
+            vm.label(),
+            "a",
+            "the committed text is unchanged while parked"
+        );
+        // …a too-early trailing edge stays parked…
+        assert!(!vm.commit_pending_label(), "not due yet");
+        // …and once the window opens, the FINAL text commits.
+        std::thread::sleep(LABEL_DEBOUNCE + Duration::from_millis(10));
+        assert!(vm.commit_pending_label());
+        assert_eq!(vm.label(), "ali", "the final text wins, not 'al'");
+        // A parked text equal to the committed one drops at the edge — no
+        // query, no view reset.
+        assert!(!vm.set_label("ali"), "inside the window: parked again");
+        std::thread::sleep(LABEL_DEBOUNCE + Duration::from_millis(10));
+        assert!(
+            !vm.commit_pending_label(),
+            "an identical park drops silently"
+        );
+        assert_eq!(vm.label(), "ali");
+    }
+
+    /// Fable 020 item 3 (card item): `apply_tx` keeps zero-net rows out of
+    /// the base view, as Core's base-view predicate does (`queries::history`
+    /// keeps a row when it moves no assets or moves net RTM — the flush-side
+    /// proxy for `TxSummary`, which carries no asset flag).
+    #[test]
+    fn apply_tx_keeps_zero_net_rows_out_of_the_base_view() {
+        let mut vm = ActivityVm::new();
+        // A zero-net row arriving fresh is not inserted…
+        vm.apply_tx(&tx(1, 100, TxStatus::Final, 0));
+        assert!(vm.loaded().is_empty());
+        // …a loaded row going net-zero leaves the view…
+        vm.apply_tx(&tx(2, 90, TxStatus::Final, 5));
+        assert_eq!(vm.loaded().len(), 1);
+        vm.apply_tx(&tx(2, 90, TxStatus::Final, 0));
+        assert!(vm.loaded().is_empty(), "net-zero rows leave the base view");
+        // …asset-context rows are outside the base view's rule…
+        vm.apply_page(
+            Some(AssetRef {
+                asset_id: "aaa".into(),
+                name: "X".into(),
+            }),
+            &[tx(3, 80, TxStatus::Final, 0)],
+        );
+        vm.apply_tx(&tx(3, 80, TxStatus::Final, 0));
+        assert_eq!(
+            vm.loaded().len(),
+            1,
+            "the asset row survives a zero-net flush for its txid"
+        );
+        // Non-zero flushes behave exactly as before.
+        vm.apply_tx(&tx(4, 70, TxStatus::Final, -1));
+        assert_eq!(vm.loaded().len(), 2);
+    }
+
+    /// Fable 020 item 2 (card test): "ali" finds Alice — the label view is
+    /// a case-insensitive SUBSTRING, in step with Core's `queries::history`.
+    #[test]
+    fn label_view_is_a_case_insensitive_substring() {
+        let mut vm = ActivityVm::new();
+        vm.apply_page(
+            None,
+            &[
+                tx_labeled(1, 100, TxStatus::Final, 1, Some("Alice")),
+                tx_labeled(2, 90, TxStatus::Final, -1, Some("Bob")),
+                tx_labeled(3, 80, TxStatus::Final, 1, Some("alice in wonderland")),
+                tx_labeled(4, 70, TxStatus::Final, 1, None),
+            ],
+        );
+        assert!(vm.set_label("ali"));
+        let v = vm.visible(200);
+        assert_eq!(v.len(), 2, "substring match, not exact");
+        let titles: Vec<&str> = v.iter().map(|r| r.title.as_str()).collect();
+        assert!(titles.contains(&"Alice"), "\"ali\" finds Alice");
+        assert!(titles.contains(&"alice in wonderland"), "and longer labels");
+        // The unlabelled row never matches (no label, not even an empty one).
+        assert!(!titles.contains(&"Raptoreum"));
     }
 }

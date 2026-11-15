@@ -1,27 +1,34 @@
 // Kit SyncPill (P5-B0-4, PLAN §7.3 component kit 1, decision 2): a pill that shows the
 // text the view-model gives it ("Synced · #1,458,817", "Syncing 62 %") plus a status dot
 // — `success` when synced, `instant` while syncing. All formatting lives in the VM.
+// Fable 020 item 4 (P5-FX-020b): a second detail line for the pill's REAL state —
+// the backoff's last_error under "Retrying in N s", the incomplete fact under
+// "Scan paused". Empty detail = the classic one-line pill (height unchanged).
 
 import { Theme } from "../theme.slint";
 
 export component KitSyncPill inherits Rectangle {
     in property<string> text: "Synced";
+    // The optional second line (Fable 020 item 4): "" = one-line pill.
+    in property<string> detail: "";
     in property<bool> syncing: false;
 
     // Test mirrors.
     out property<color> dot-color: dot.background;
     out property<color> pill-background: self.background;
     out property<string> pill-text: text-t.text;
+    out property<string> pill-detail: detail-t.text;
 
-    width: text-t.width + Theme.s3 * 3 + Theme.s2;
-    height: Theme.s5;
+    width: (root.detail == "" ? text-t.width : max(text-t.width, detail-t.width))
+        + Theme.s3 * 3 + Theme.s2;
+    height: root.detail == "" ? Theme.s5 : Theme.s5 + Theme.s3;
     border-radius: self.height / 2;
     background: Theme.surface;
     border-color: Theme.border;
     border-width: Theme.s1 / 2;
 
     accessible-role: AccessibleRole.content-info;
-    accessible-label: root.text;
+    accessible-label: root.detail == "" ? root.text : root.text + " — " + root.detail;
 
     dot := Rectangle {
         x: Theme.s3;
@@ -40,5 +47,18 @@ export component KitSyncPill inherits Rectangle {
         color: Theme.text;
         font-size: Theme.t-caption;
         font-weight: 500;
+    }
+
+    // The detail line (Fable 020 item 4): one caption row below the main
+    // text, muted; only visible when the VM set a detail.
+    detail-t := Text {
+        visible: root.detail != "";
+        accessible-role: none;
+        x: text-t.x;
+        y: Theme.s1 + Theme.t-caption + Theme.s1;
+        text: root.detail;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        font-weight: 400;
     }
 }

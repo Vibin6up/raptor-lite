@@ -78,10 +78,14 @@ pub struct HomeVm {
     /// item 4): the 200 ms tick re-formats the rows' subtitles only when
     /// the minute changes — five rewrites a second would be pure churn.
     time_minute: i64,
-    /// The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): raised
-    /// when a restore/import cancel keeps the wallet (the scan PAUSED, not
-    /// stopped) and the app converges on Home; cleared by the banner's
-    /// Resume or by the resumed scan settling (`AppVm::handle_flush`).
+    /// The ONE scan-paused flag (P5-FX-020d: 004b's `paused_scan` absorbs
+    /// 020b's separate `scan_paused` — the banner and the pill must agree).
+    /// Raised when a restore/import cancel keeps the wallet (the scan
+    /// PAUSED, never stopped — P5-FX-004b, Michael D5) and the app converges
+    /// on Home; cleared by the banner's Resume or when the resumed scan
+    /// settles (`AppVm::handle_flush`). It also feeds the sync pill: a
+    /// paused scan exits to `SteadyState`, so without the flag the pill
+    /// would read "Synced" for a paused wallet (Fable 020 item 4).
     paused_scan: bool,
 }
 
@@ -158,16 +162,19 @@ impl HomeVm {
         self.fiat = price;
     }
 
-    /// Whether Home shows the "Scan paused — Resume" banner (P5-FX-004b,
-    /// Michael D5): set by `AppVm::converge_on_paused_wallet` (a cancel
-    /// that kept the wallet) and `AppVm::resume_scan`; cleared when the
-    /// resumed scan settles.
+    /// Whether the wallet's scan is paused — the ONE flag behind BOTH the
+    /// "Scan paused — Resume" banner (P5-FX-004b, Michael D5) and the pill's
+    /// `"Scan paused"` state (Fable 020 item 4; P5-FX-020d merged the two).
+    /// Set by `AppVm::converge_on_paused_wallet` (a cancel that kept the
+    /// wallet); cleared by the banner's Resume or when the resumed scan
+    /// settles.
     #[must_use]
     pub const fn paused_scan(&self) -> bool {
         self.paused_scan
     }
 
-    /// Raise or clear the paused-scan banner.
+    /// Raise or clear the paused-scan flag (the banner and the pill follow
+    /// it together).
     pub fn set_paused_scan(&mut self, paused: bool) {
         self.paused_scan = paused;
     }
@@ -251,18 +258,29 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             g.set_fiat_visible(false);
         }
     }
-    // Decision 2: the pill text + dot come from SyncProgress; "Synced · #h"
-    // only in SteadyState. Fable 016 (D3): an uncovered range below the
-    // store base wins over every phase — the pill says "incomplete: …".
+    // Decision 2 + Fable 020 item 4 (P5-FX-020d: one flag for both): the
+    // pill's REAL state — the phase percent, a retry countdown with the
+    // error in the detail line, the "incomplete: …" fact, or "Scan paused"
+    // on the SAME flag that raises Home's banner; `"Synced · #h"` only in
+    // SteadyState with no pause and no uncovered range.
     match vm.sync() {
         Some(s) => {
-            let (text, syncing) =
-                format::sync_text(s.phase, s.height, s.target_height, s.uncovered_below);
+            let (text, syncing, detail) = format::sync_pill(
+                s.phase,
+                s.height,
+                s.target_height,
+                s.uncovered_below,
+                s.last_error.as_deref(),
+                s.next_retry_secs,
+                vm.paused_scan(),
+            );
             g.set_sync_text(SharedString::from(text));
+            g.set_sync_detail(SharedString::from(detail));
             g.set_syncing(syncing);
         }
         None => {
             g.set_sync_text(SharedString::from("Syncing 0 %"));
+            g.set_sync_detail(SharedString::new());
             g.set_syncing(true);
         }
     }

@@ -2067,6 +2067,20 @@ impl AppVm {
             self.words_check_throttled = false;
             self.fire_check();
         }
+        // Fable 020 item 2 (P5-FX-020b): the activity search debounce's
+        // trailing edge — a keystroke inside the 200 ms window parked its
+        // text in the VM and skipped its query; the window is now open, so
+        // commit the FINAL typed text (at most one query per window, the
+        // P5-FX-014 check_words shape).
+        if self.activity.commit_pending_label() {
+            let plan = self.activity.first_page_plan();
+            for ctx in plan {
+                self.issue_history(ctx, None);
+            }
+            if self.route() == Screen::Activity {
+                self.sync_activity();
+            }
+        }
         if any {
             self.sync_all();
         }
@@ -2309,6 +2323,16 @@ impl AppVm {
         &self.home
     }
 
+    /// The home VM, mutable (Fable 020 item 4; P5-FX-020d): the sync pill
+    /// reads its ONE `paused_scan` flag — set by a cancel that kept the
+    /// wallet — into the pill's `"Scan paused"` state, the same flag that
+    /// raises Home's banner; the node-less UI tests drive it directly (a
+    /// real pause arrives through [`Self::converge_on_paused_wallet`]).
+    #[must_use]
+    pub fn home_mut(&mut self) -> &mut home::HomeVm {
+        &mut self.home
+    }
+
     /// The onboarding services VM, mutable (the wire() callbacks mutate it).
     #[must_use]
     pub fn onboarding_services_mut(&mut self) -> &mut onboarding_services::OnboardingServicesVm {
@@ -2344,26 +2368,31 @@ impl AppVm {
     }
 
     /// The screen's `label-changed` callback (the search text; "" clears back
-    /// to the chip filter): switch to the label view, re-plan and sync.
+    /// to the chip filter). Debounced (Fable 020 item 2): a keystroke inside
+    /// the 200 ms window parks in the VM and skips its query (the view keeps
+    /// the last committed text until the trailing edge commits the FINAL
+    /// text — [`Self::pump_results`]); the sync still runs so the search
+    /// box's own state stays consistent.
     pub fn on_activity_label(&mut self, q: String) {
         self.note_activity();
-        self.activity.set_label(q);
-        let plan = self.activity.first_page_plan();
-        for ctx in plan {
-            self.issue_history(ctx, None);
+        if self.activity.set_label(q) {
+            let plan = self.activity.first_page_plan();
+            for ctx in plan {
+                self.issue_history(ctx, None);
+            }
         }
         self.sync_activity();
     }
 
     /// The screen's `load-more-requested` callback (scrolled to the end):
-    /// issue the next page for every view whose last page was full
-    /// (decision 3: `to` = the oldest loaded timestamp, duplicates dropped in
-    /// [`activity::ActivityVm::apply_page`]).
+    /// issue the next page for every view whose last page was full, each
+    /// carrying its keyset `before` cursor (Fable 020 item 3) — the server
+    /// skips exactly what is already shown.
     pub fn on_activity_load_more(&mut self) {
         self.note_activity();
         let plan = self.activity.next_page_plan();
-        for (ctx, to) in plan {
-            self.issue_history(ctx, to);
+        for (ctx, before) in plan {
+            self.issue_history(ctx, before);
         }
         self.sync_activity();
     }
@@ -2407,20 +2436,22 @@ impl AppVm {
         }
     }
 
-    /// Issue one `Core::history` query on the command thread; the page lands
-    /// through [`VmResult::ActivityPage`]. A `None` handle (node-less UI
-    /// tests) issues nothing — those tests seed rows through
+    /// Issue one history page on the command thread; the result lands
+    /// through [`VmResult::ActivityPage`]. The query is the VM's own for this
+    /// view (Fable 020 items 1–3): the chip's `direction` / `futures_only`,
+    /// the committed label, and the keyset `before` cursor (`None` = first
+    /// page) — built by [`activity::ActivityVm::page_query`]. A `None` handle
+    /// (node-less UI tests) issues nothing — those tests seed rows through
     /// [`Self::handle_flush`] / [`Self::apply_aux`].
-    fn issue_history(&mut self, ctx: Option<activity::AssetRef>, to: Option<i64>) {
+    fn issue_history(
+        &mut self,
+        ctx: Option<activity::AssetRef>,
+        before: Option<activity::PageCursor>,
+    ) {
         let Some(h) = self.handle.clone() else {
             return;
         };
-        let label = if self.activity.label().is_empty() {
-            None
-        } else {
-            Some(self.activity.label().to_owned())
-        };
-        let query = activity::query_for(&ctx, label.as_deref(), to);
+        let query = self.activity.page_query(&ctx, before);
         let asset_id = ctx.map(|a| a.asset_id);
         let tx = self.results_tx.clone();
         h.call(
@@ -2454,12 +2485,9 @@ impl AppVm {
             let Some(h) = self.handle.clone() else {
                 return;
             };
-            let label = if self.activity.label().is_empty() {
-                None
-            } else {
-                Some(self.activity.label().to_owned())
-            };
-            let query = activity::query_for(&ctx, label.as_deref(), None);
+            // The view's own query (Fable 020 items 1–3): first page
+            // (`before: None`), so the refresh re-reads what is shown.
+            let query = self.activity.page_query(&ctx, None);
             let asset_id = ctx.map(|a| a.asset_id);
             let tx = self.results_tx.clone();
             h.call(
