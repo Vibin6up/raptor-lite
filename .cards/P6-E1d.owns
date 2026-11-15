@@ -1,0 +1,5 @@
+# P6-E1d — rl-wallet + rl-p2p: one integration-test binary each (tests/it).
+crates/rl-wallet/tests/**
+crates/rl-p2p/tests/**
+.cards/P6-E1d.*
+RETRY-NOTES-p6-tests-wallet-p2p.md
