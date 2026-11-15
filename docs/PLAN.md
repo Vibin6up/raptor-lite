@@ -81,7 +81,6 @@ RPC server, Berkeley-DB wallets, Qt.
 | New wallet usable | hours–days (or bootstrap download) | < 15 s |
 | Restore from seed | full sync first | < 60 s with a birthday; < 10 min full history over P2P; < 30 s with Electrum |
 | RAM | 1–2 GB | < 150 MB |
-| Binary | ~40 MB+ Qt bundle | < 25 MB |
 
 ### 1.4 Ecosystem we can lean on
 
@@ -137,9 +136,12 @@ smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH r
 | Restore, full history, Electrum on | < 30 s | mainnet-ro suite (recorded; enforced under --nightly; see note) |
 | RAM steady state | < 150 MB RSS | bench harness; the GUI: `gui_bench` RSS after 10 s idle (a restore's peak is reported, not budgeted) |
 | Disk steady state | < 60 MB (≈ 120 MB transient during full-history restore) | bench harness |
-| GUI binary (stripped) | < 25 MB | `xtask dist` |
 | UI thread stalls | none > 16 ms | `gui_bench`: longest frame while scrolling 5,000 Activity rows |
 | Idle CPU when synced | < 1 % | bench harness |
+
+**Binary size, 11-15 (Michael):** v1 has no binary-size budget. The old "< 25 MB" row was a
+guess made while drafting this plan, never a requirement, so nothing tests for it. P6 works on speed;
+app size is for later. `xtask dist` prints the stripped size for information only.
 
 **Sync budget, 11-07 (Michael):** the mainnet-ro suite records new-wallet sync
 time against 15 s but doesn't fail on it. The same binary measured 6.2-9.4 s
