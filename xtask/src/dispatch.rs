@@ -98,7 +98,8 @@ pub fn suite(rest: &[String]) -> Result<(), String> {
 
 /// Headless GUI screenshots — P5-T2: dispatches to the rl-gui `ui_shots` bin
 /// (`cargo run -p rl-gui --bin ui_shots [args]`). `--screen <name>` renders one
-/// screen; no flag renders all. PNGs land in `target/ui-shots/`.
+/// screen; no flag renders all. PNGs land in `ui-shots/` in the cargo build
+/// dir (`target/` by default).
 pub fn ui_shots(rest: &[String]) -> Result<(), String> {
     run_bin("rl-gui", "ui_shots", rest)
 }

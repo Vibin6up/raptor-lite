@@ -879,7 +879,7 @@ fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), Stri
             cargo(&root, &["build", "--release", "-p", "rl-cli"])
         })?;
     }
-    let spend_cli = spend_cli_env(&root, existing.as_deref());
+    let spend_cli = spend_cli_env(&crate::target_dir(&root)?, existing.as_deref());
     run_suites(&phase_profile(phase), &[spend_cli], &mut rows)?;
 
     let tag_name = tag.clone().unwrap_or_else(|| format!("phase-{phase}"));
@@ -892,16 +892,12 @@ fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), Stri
 
 /// The `RL_SPEND_CLI` value the phase suites receive: an `RL_SPEND_CLI`
 /// already exported by the operator wins (`Some`); otherwise the release
-/// binary the gate just built at `<root>/target/release/rl-cli`.
-fn spend_cli_env(root: &Path, existing: Option<&str>) -> (String, String) {
+/// binary the gate just built at `<build dir>/release/rl-cli` (the cargo
+/// build dir, `target/` by default).
+fn spend_cli_env(target: &Path, existing: Option<&str>) -> (String, String) {
     let value = match existing {
         Some(v) => v.to_string(),
-        None => root
-            .join("target")
-            .join("release")
-            .join("rl-cli")
-            .display()
-            .to_string(),
+        None => target.join("release").join("rl-cli").display().to_string(),
     };
     ("RL_SPEND_CLI".to_string(), value)
 }
@@ -1004,7 +1000,7 @@ fn write_phase_report(
     s += "\n## Open issues / blocked cards\n\n(none — phase gate is green)\n";
     // P5-T3 decision 1: every PNG of the run's `ui-shots` step, copied next
     // to the report; pre-P5 phases keep the "(none)" placeholder.
-    let screenshots = screenshots_section(root)?;
+    let screenshots = screenshots_section(root, &crate::target_dir(root)?)?;
     s += &format!("\n## Screenshots (P5+)\n\n{screenshots}\n");
     s += "\n## What to try yourself (optional)\n\n    cargo xtask help\n";
     std::fs::write(reports.join(file_name), s).map_err(|e| e.to_string())?;
@@ -1012,12 +1008,13 @@ fn write_phase_report(
 }
 
 /// The "Screenshots (P5+)" section body (P5-T3 decision 1): lists every PNG
-/// from the last `ui-shots` run (`target/ui-shots/manifest.json`) and copies
+/// from the last `ui-shots` run (`<build dir>/ui-shots/manifest.json`, the
+/// cargo build dir — `target/` by default) and copies
 /// each one to `reports/p5-shots/` so the report and its images ship
 /// together. Missing manifest → `(none)` (pre-P5 phases); a present-but-
 /// malformed manifest fails closed.
-fn screenshots_section(root: &Path) -> Result<String, String> {
-    let shots_src = root.join("target").join("ui-shots");
+fn screenshots_section(root: &Path, target: &Path) -> Result<String, String> {
+    let shots_src = target.join("ui-shots");
     let manifest = shots_src.join("manifest.json");
     let Ok(text) = std::fs::read_to_string(&manifest) else {
         return Ok("(none)".into());
@@ -1102,6 +1099,7 @@ fn tag_phase(root: &Path, tag_name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn phase_two_keeps_its_three_suites() {
@@ -1185,7 +1183,7 @@ mod tests {
 
     #[test]
     fn spend_cli_env_defaults_to_the_built_release_binary() {
-        let (k, v) = spend_cli_env(Path::new("/repo"), None);
+        let (k, v) = spend_cli_env(Path::new("/repo/target"), None);
         assert_eq!(k, "RL_SPEND_CLI");
         assert_eq!(v, "/repo/target/release/rl-cli");
     }
@@ -1213,16 +1211,19 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("rl-gate-shots-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let shots = root.join("target").join("ui-shots");
+        // The synthetic build dir (the section takes it separately from the
+        // repo root — P6-E0: the build dir is cargo's, not hand-built).
+        let target = root.join("target");
+        let shots = target.join("ui-shots");
         std::fs::create_dir_all(&shots).unwrap();
         // Pre-P5 shape: no manifest at all.
-        assert_eq!(screenshots_section(&root).unwrap(), "(none)");
+        assert_eq!(screenshots_section(&root, &target).unwrap(), "(none)");
 
         // A real-shaped manifest with one screen.
         std::fs::write(shots.join("home-light-1024x700.png"), [0u8, 1, 2]).unwrap();
         let e1 = entry("home", "home-light-1024x700.png", "light");
         std::fs::write(shots.join("manifest.json"), manifest(&[&e1])).unwrap();
-        let section = screenshots_section(&root).unwrap();
+        let section = screenshots_section(&root, &target).unwrap();
         assert!(
             section.contains("`home`: home-light-1024x700.png"),
             "got: {section}"
@@ -1239,7 +1240,7 @@ mod tests {
         std::fs::write(shots.join("activity-dark-1024x700.png"), [0u8, 3, 4]).unwrap();
         let e2 = entry("activity", "activity-dark-1024x700.png", "dark");
         std::fs::write(shots.join("manifest.json"), manifest(&[&e1, &e2])).unwrap();
-        let section = screenshots_section(&root).unwrap();
+        let section = screenshots_section(&root, &target).unwrap();
         assert!(
             section.contains("`home`: home-light-1024x700.png"),
             "got: {section}"
@@ -1255,7 +1256,7 @@ mod tests {
         let e3 = entry("ghost", "gone-1024x700.png", "light");
         std::fs::write(shots.join("manifest.json"), manifest(&[&e3])).unwrap();
         assert!(
-            screenshots_section(&root).is_err(),
+            screenshots_section(&root, &target).is_err(),
             "missing PNG in manifest must fail closed"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1263,9 +1264,34 @@ mod tests {
 
     #[test]
     fn spend_cli_env_existing_export_wins() {
-        let (k, v) = spend_cli_env(Path::new("/repo"), Some("/opt/rl-cli"));
+        let (k, v) = spend_cli_env(Path::new("/repo/target"), Some("/opt/rl-cli"));
         assert_eq!(k, "RL_SPEND_CLI");
         assert_eq!(v, "/opt/rl-cli");
+    }
+
+    /// P6-E0: the build-dir helper's env branch — an absolute `CARGO_TARGET_DIR`
+    /// is used as-is for any root, a relative value resolves against `root`.
+    /// (No real `cargo metadata` in a unit test: the fallback branch needs a
+    /// workspace and runs once per xtask invocation in production.)
+    #[test]
+    fn target_dir_env_and_relative_cases() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            crate::resolve_target_dir(root, "/abs/build"),
+            PathBuf::from("/abs/build")
+        );
+        assert_eq!(
+            crate::resolve_target_dir(root, "build"),
+            PathBuf::from("/repo/build")
+        );
+        // With the env var set, `target_dir` honours it for any root — this is
+        // the per-GPU case (P6): the worker's exported `CARGO_TARGET_DIR`.
+        if let Some(v) = std::env::var("CARGO_TARGET_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            assert_eq!(crate::target_dir(root).unwrap(), PathBuf::from(&v));
+        }
     }
 
     #[test]

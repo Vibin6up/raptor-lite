@@ -1,0 +1,12 @@
+# P6-E0 — xtask, the mainnet-ro suite and the rl-gui bins find the build dir
+# through cargo (CARGO_TARGET_DIR / cargo metadata), not a hand-built target/
+# (P6 per-GPU build dirs; parent P6-E2-R also edits xtask/src/gate.rs).
+xtask/src/bench.rs
+xtask/src/gate.rs
+xtask/src/dispatch.rs
+xtask/src/main.rs
+tools/suites/mainnet-ro.sh
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-gui/src/bin/ui_shots.rs
+crates/rl-gui/src/bin/gui_bench.rs
+.cards/P6-E0.*

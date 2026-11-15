@@ -4,7 +4,8 @@
 //! Renders each screen in the registry (the `shots` module pulled in below) with Slint's
 //! software renderer — at 1024x700 and at the window minimum size read from `theme.slint`, in
 //! light and dark — and writes four PNGs per screen plus a `manifest.json` to
-//! `target/ui-shots/<name>-<theme>-<w>x<h>.png`.
+//! `<build dir>/ui-shots/<name>-<theme>-<w>x<h>.png` (the cargo build dir,
+//! `target/` by default — P6-E0). The tool prints the output dir it used.
 //!
 //! `cargo xtask ui-shots [--screen <name>]` — no flag renders every screen.
 //!
@@ -22,7 +23,36 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, WindowAdapter};
+use std::path::PathBuf;
 use std::rc::Rc;
+
+/// The cargo build dir (P6-E0): `$CARGO_TARGET_DIR` if set (a relative value
+/// resolves against the current dir), else the folder above the running exe's
+/// profile dir (`current_exe()` → `…/<build dir>/<profile>/ui_shots`).
+fn build_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(v) if !v.is_empty() => {
+            let p = PathBuf::from(v);
+            Ok(if p.is_relative() {
+                std::env::current_dir()
+                    .map_err(|e| format!("current dir: {e}"))?
+                    .join(p)
+            } else {
+                p
+            })
+        }
+        _ => {
+            let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+            let profile = exe
+                .parent()
+                .ok_or_else(|| format!("exe has no profile dir: {}", exe.display()))?;
+            Ok(profile
+                .parent()
+                .ok_or_else(|| format!("exe has no build dir: {}", profile.display()))?
+                .to_path_buf())
+        }
+    }
+}
 
 /// The software platform: hands out the single window the tool renders into.
 struct SoftwarePlatform(Rc<MinimalSoftwareWindow>);
@@ -65,11 +95,11 @@ fn main() -> Result<(), String> {
     let (min_w, min_h) = min_window_size()?;
     let sizes = [(LARGE.0, LARGE.1), (min_w, min_h)];
 
-    let dir = std::env::current_dir()
-        .map_err(|e| format!("current dir: {e}"))?
-        .join("target")
+    let dir = build_dir()
+        .map_err(|e| format!("build dir: {e}"))?
         .join("ui-shots");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    println!("ui-shots: output dir {}", dir.display());
 
     // Validate `--screen` up front against the registry so an unknown name fails fast; the
     // render loop below then just skips screens that don't match.

@@ -22,7 +22,7 @@
 //!   dist                                packaging (P6-B1)
 //!   upstream-watch                      Appendix D watchlist (develop vs pinned 458a069)
 //!   suite `<name>`                        tools/suites/`<name>`.sh (phase-gate suites)
-//!   ui-shots [--screen `<name>`]           P5-T2: headless PNGs of every screen → target/ui-shots/
+//!   ui-shots [--screen `<name>`]           P5-T2: headless PNGs of every screen → ui-shots/ in the cargo build dir (target/ by default)
 
 mod bench;
 mod checks;
@@ -34,6 +34,104 @@ mod regtest;
 mod sha256;
 mod toml;
 mod upstream;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+// ---------------------------------------------------------------------------
+// the cargo build dir (P6-E0)
+
+/// The cargo build dir for `root`: `$CARGO_TARGET_DIR` if set (a relative
+/// value is resolved against `root`), otherwise the `target_directory`
+/// reported by `cargo metadata --format-version 1 --no-deps` run in `root`.
+///
+/// Every xtask tool that needs a build artifact (binaries, screenshots,
+/// scratch dirs) resolves it through here — never by hand-joining `target/`,
+/// so a per-GPU `CARGO_TARGET_DIR` (P6) is honoured everywhere.
+pub(crate) fn target_dir(root: &Path) -> Result<PathBuf, String> {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(v) if !v.is_empty() => Ok(resolve_target_dir(root, &v.to_string_lossy())),
+        _ => metadata_target_dir(root),
+    }
+}
+
+/// Resolve a `CARGO_TARGET_DIR` value against `root`: an absolute value is
+/// used as-is, a relative one resolves against `root` (cargo's own
+/// resolution base is the workspace root).
+pub(crate) fn resolve_target_dir(root: &Path, raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_relative() {
+        root.join(p)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// Ask cargo itself where `root` builds to: the top-level `target_directory`
+/// of `cargo metadata --format-version 1 --no-deps`.
+fn metadata_target_dir(root: &Path) -> Result<PathBuf, String> {
+    let out = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cargo metadata in {}: {e}", root.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo metadata failed in {}:\n{}",
+            root.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    json_string_after(&text, "target_directory")
+        .ok_or_else(|| "cargo metadata output has no target_directory".into())
+        .map(PathBuf::from)
+}
+
+/// Extract a string field's value from `cargo metadata`'s JSON. Pure std
+/// (xtask has no dependencies): find `"field":`, then decode the following
+/// JSON string with the standard escape set.
+fn json_string_after(text: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\":");
+    let at = text.find(&needle)?;
+    let rest = &text[at + needle.len()..];
+    let start = rest.find('"')?;
+    let bytes = rest.as_bytes();
+    let mut s = String::new();
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some(s),
+            b'\\' => {
+                i += 1;
+                s.push(match *bytes.get(i)? {
+                    b'"' => '"',
+                    b'\\' => '\\',
+                    b'/' => '/',
+                    b'b' => '\u{8}',
+                    b'f' => '\u{c}',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'u' => {
+                        let hex = std::str::from_utf8(&bytes[i + 1..i + 5]).ok()?;
+                        let cp = u32::from_str_radix(hex, 16).ok()?;
+                        char::from_u32(cp)?
+                    }
+                    _ => return None,
+                });
+            }
+            _ => {
+                // consume one whole UTF-8 char (paths may be non-ASCII)
+                let ch = std::str::from_utf8(&bytes[i..]).ok()?.chars().next()?;
+                s.push(ch);
+                i += ch.len_utf8() - 1;
+            }
+        }
+        i += 1;
+    }
+    None
+}
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
