@@ -31,8 +31,8 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, 
 use zeroize::Zeroizing;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, WalletInfo,
-    WordError,
+    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, SecretString,
+    WalletInfo, WordError,
 };
 use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
@@ -210,13 +210,11 @@ impl CoreRuntime {
 
         // 256-bit entropy → 24 English words (spec 13; hdchain.cpp:92).
         let mnemonic = Mnemonic::generate_core_default().map_err(map_key)?;
-        let passphrase = req
-            .passphrase
-            .as_ref()
-            .map(|p| p.to_string())
-            .unwrap_or_default();
-        let keychain =
-            Keychain::from_mnemonic(&mnemonic, &passphrase, &self.params).map_err(map_key)?;
+        // P6-W1: the passphrase copy stays a SecretString (Zeroizing) for
+        // the whole call — wiped when the function returns.
+        let passphrase: SecretString = req.passphrase.clone().unwrap_or_default();
+        let keychain = Keychain::from_mnemonic(&mnemonic, passphrase.as_str(), &self.params)
+            .map_err(map_key)?;
         let xpub = keychain
             .xpub_for_account(DEFAULT_ACCOUNT)
             .map_err(map_key)?
@@ -225,8 +223,8 @@ impl CoreRuntime {
 
         let (db, path) = self.open_new_db(&req.name)?;
         let secrets = VaultSecrets::new(
-            words.clone().into_bytes(),
-            passphrase.into_bytes(),
+            words.as_str().as_bytes().to_vec(),
+            passphrase.as_str().as_bytes().to_vec(),
             Vec::new(),
         );
         let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
@@ -263,19 +261,21 @@ impl CoreRuntime {
         match &req.source {
             RestoreSource::Mnemonic { words, passphrase } => {
                 let m = Mnemonic::from_words(words).map_err(map_key)?;
-                let pass = passphrase
-                    .as_ref()
-                    .map(|p| p.to_string())
-                    .unwrap_or_default();
-                let keychain = Keychain::from_mnemonic(&m, &pass, &self.params).map_err(map_key)?;
+                // P6-W1: zeroizing passphrase copy (wiped on drop).
+                let pass: SecretString = passphrase.clone().unwrap_or_default();
+                let keychain =
+                    Keychain::from_mnemonic(&m, pass.as_str(), &self.params).map_err(map_key)?;
                 let xpub = keychain
                     .xpub_for_account(DEFAULT_ACCOUNT)
                     .map_err(map_key)?
                     .to_string();
 
                 let (db, path) = self.open_new_db(&req.name)?;
-                let secrets =
-                    VaultSecrets::new(m.words().into_bytes(), pass.into_bytes(), Vec::new());
+                let secrets = VaultSecrets::new(
+                    m.words().as_str().as_bytes().to_vec(),
+                    pass.as_str().as_bytes().to_vec(),
+                    Vec::new(),
+                );
                 let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
                 if let Err(e) = r {
                     discard_wallet_files(&path);
@@ -312,9 +312,12 @@ impl CoreRuntime {
             RestoreSource::DumpFile(path) => {
                 // B3's dumpwallet importer — parse BEFORE any file is created:
                 // malformed content → typed error, store untouched.
-                let bytes = std::fs::read(path).map_err(|e| {
+                let read = std::fs::read(path).map_err(|e| {
                     CoreError::Io(format!("failed to read dump file {}: {e}", path.display()))
                 })?;
+                // P6-W1: the whole dump buffer (WIFs + HD section) is
+                // Zeroizing — wiped when this arm exits.
+                let bytes = Zeroizing::new(read);
                 let res = import_dump(&bytes, &self.params).map_err(map_import)?;
 
                 // Re-encode the imported WIFs for the vault (deterministic:
@@ -329,8 +332,8 @@ impl CoreRuntime {
                     .as_ref()
                     .map(|h| {
                         (
-                            h.mnemonic.words().into_bytes(),
-                            h.passphrase.clone().into_bytes(),
+                            h.mnemonic.words().as_str().as_bytes().to_vec(),
+                            h.passphrase.as_str().as_bytes().to_vec(),
                         )
                     })
                     .unwrap_or_default();
@@ -363,7 +366,7 @@ impl CoreRuntime {
                     .hd
                     .as_ref()
                     .map(|h| {
-                        Keychain::from_mnemonic(&h.mnemonic, &h.passphrase, &self.params)
+                        Keychain::from_mnemonic(&h.mnemonic, h.passphrase.as_str(), &self.params)
                             .map_err(map_key)
                     })
                     .transpose()?;
@@ -416,10 +419,17 @@ impl CoreRuntime {
         self.materialize(secrets)
     }
 
-    /// Lock: drop every derived secret. `VaultSecrets` (and its WIF
-    /// payloads) are zeroized on drop; the keychain's extended private key is
-    /// dropped with the struct. Public material (the xpub-derived cache, gap
-    /// counters) survives by design — it is rebuildable from the xpub row.
+    /// Lock: wipe every derived secret — exactly what goes:
+    /// `VaultSecrets` zeroizes its mnemonic / passphrase / WIF payloads on
+    /// drop; `Keychain` erases its stored master scalar in place
+    /// (`non_secure_erase` in its `Drop` — secp256k1's `SecretKey` does not
+    /// zeroize on drop); every `ImportedKey` scalar — **and** the map-key
+    /// copies of the same bytes in `ImportedAccount` — is erased the same
+    /// way. Transient copies handed out by other entry points (e.g.
+    /// `export_words` results) are `Zeroizing` and wipe on their own drop.
+    /// Public material (the xpub-derived watch-only cache, gap counters,
+    /// the DB handle) survives by design — it is rebuildable from the xpub
+    /// row and the stored keys.
     pub(crate) fn lock(&mut self) {
         self.secrets = None;
         self.keychain = None;
@@ -475,10 +485,14 @@ impl CoreRuntime {
     fn materialize(&mut self, secrets: VaultSecrets) -> Result<(), CoreError> {
         let mut keychain = None;
         if !secrets.mnemonic().is_empty() {
-            let words = String::from_utf8_lossy(secrets.mnemonic());
-            let m = Mnemonic::from_words(&words).map_err(map_key)?;
-            let pass = String::from_utf8_lossy(secrets.bip39_passphrase()).into_owned();
-            keychain = Some(Keychain::from_mnemonic(&m, &pass, &self.params).map_err(map_key)?);
+            // P6-W1: the transient word/passphrase copies are Zeroizing
+            // (wiped on drop) — the keychain holds its own master copy.
+            let words = Zeroizing::new(String::from_utf8_lossy(secrets.mnemonic()).into_owned());
+            let m = Mnemonic::from_words(words.as_str()).map_err(map_key)?;
+            let pass =
+                Zeroizing::new(String::from_utf8_lossy(secrets.bip39_passphrase()).into_owned());
+            keychain =
+                Some(Keychain::from_mnemonic(&m, pass.as_str(), &self.params).map_err(map_key)?);
         }
         let mut imported = None;
         if !secrets.imported_wifs().is_empty() {

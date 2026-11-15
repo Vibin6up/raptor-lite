@@ -1227,7 +1227,8 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         return report_error(&m, a.json, EXIT_USAGE);
     }
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1275,7 +1276,7 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
     };
     let req = RestoreWallet {
         name: a.name.clone(),
-        password: SecretString::new(password),
+        password,
         source: RestoreSource::Wif(wif),
         // P5-C1-1 decision 4: v0's CLI restore carries no user date
         // (full-history birthday, as before).
@@ -1298,7 +1299,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         return report_error(&m, a.json, EXIT_USAGE);
     }
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1329,7 +1331,7 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
     };
     let req = CreateWallet {
         name: a.name.clone(),
-        password: SecretString::new(password),
+        password,
         passphrase: a
             .passphrase
             .as_deref()
@@ -1379,7 +1381,8 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         return report_error(&m, a.json, EXIT_USAGE);
     }
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1466,7 +1469,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     };
     let req = RestoreWallet {
         name: a.name.clone(),
-        password: SecretString::new(password),
+        password,
         source,
         // Fable 016 (D3): parsed and validated above (`--birthday`).
         birthday,
@@ -2756,7 +2759,8 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
@@ -2788,7 +2792,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     // Unlock first: `draft_send` needs the keychain (wrong password ->
     // exit 2 before any draft work).
     match guard
-        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
         .flatten()
     {
         Ok(()) => {}
@@ -2823,7 +2827,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         return EXIT_OK;
     }
     match guard
-        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
@@ -2854,7 +2858,8 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
@@ -2876,7 +2881,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
     // Unlock first: `sweep` needs the keychain (HD) or the imported keys
     // (wrong password -> exit 2 before any draft work).
     match guard
-        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
         .flatten()
     {
         Ok(()) => {}
@@ -2906,7 +2911,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         return EXIT_OK;
     }
     match guard
-        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
@@ -2937,7 +2942,8 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let amount_base = match parse_asset_amount(&a.amount) {
@@ -2991,7 +2997,7 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
     // Unlock first: drafting needs the keychain (wrong password -> exit 2
     // before any draft work).
     match guard
-        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
         .flatten()
     {
         Ok(()) => {}
@@ -3062,7 +3068,7 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         return EXIT_OK;
     }
     match guard
-        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
@@ -3173,7 +3179,8 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let password = match vault_password(a.password.as_deref()) {
-        Ok(p) => p,
+        // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => SecretString::new(p),
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
@@ -3231,7 +3238,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
     // Unlock first: `draft_send` needs the keychain (wrong password ->
     // exit 2 before any draft work).
     match guard
-        .run(|c, rt| rt.block_on(c.unlock(SecretString::new(password.clone()))))
+        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
         .flatten()
     {
         Ok(()) => {}
@@ -3271,7 +3278,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         return EXIT_OK;
     }
     match guard
-        .run(|c, rt| rt.block_on(c.confirm(draft.id, SecretString::new(password))))
+        .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {

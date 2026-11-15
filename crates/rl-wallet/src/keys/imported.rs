@@ -7,18 +7,23 @@
 //! (P0-06 frozen surface).
 //!
 //! Secret-handling rule (AGENTS rule 8): private key bytes never appear in
-//! `Debug`/`Display` output of any type in this module.
+//! `Debug`/`Display` output of any type in this module. P6-W1 (PLAN §6.2):
+//! every stored scalar is also erased in place on drop — secp256k1's
+//! `SecretKey` does not zeroize on drop, so both types run
+//! `non_secure_erase` in their `Drop` impls.
 
 use std::fmt;
 
 use secp256k1::SecretKey;
+use zeroize::Zeroize;
 
 use crate::keys::errors::KeyError;
 use rl_primitives::address::Address;
 use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::Params;
 
-/// A single imported private key (never printed).
+/// A single imported private key (never printed; erased in place on drop —
+/// P6-W1).
 #[derive(Clone)]
 pub struct ImportedKey {
     secret: SecretKey,
@@ -68,6 +73,21 @@ impl ImportedKey {
     pub fn address(&self, params: &Params) -> Result<String, KeyError> {
         Ok(Address::p2pkh(Hash160::from_stored(hash160(&self.public_key_bytes()))).display(params))
     }
+
+    /// Erase the stored scalar in place (idempotent); [`Drop`] runs this so
+    /// the secret is wiped when the key dies (P6-W1).
+    #[inline]
+    pub(crate) fn wipe(&mut self) {
+        // secp256k1 0.29's `SecretKey` is `Copy` and does not zeroize on
+        // drop — `non_secure_erase` is the explicit in-place wipe.
+        self.secret.non_secure_erase();
+    }
+}
+
+impl Drop for ImportedKey {
+    fn drop(&mut self) {
+        self.wipe();
+    }
 }
 
 impl fmt::Debug for ImportedKey {
@@ -89,6 +109,10 @@ impl Eq for ImportedKey {}
 
 /// The "imported" pseudo-account: a flat set of ingested keys with no
 /// derivation (spec 13 §"Imported keys").
+///
+/// Every stored scalar — each value's `SecretKey` **and** the map-key copy
+/// of the same scalar bytes — is erased in place when the account drops
+/// (P6-W1).
 #[derive(Clone)]
 pub struct ImportedAccount {
     /// Key bytes → key. BTreeMap over the scalar bytes keeps iteration
@@ -180,6 +204,26 @@ impl ImportedAccount {
     #[inline]
     pub fn is_hd(&self) -> bool {
         false
+    }
+
+    /// Erase every stored scalar — each value's `SecretKey` **and** the
+    /// map-key copy of the same bytes — in place (idempotent); [`Drop`]
+    /// runs this so nothing survives the account (P6-W1).
+    #[inline]
+    pub(crate) fn wipe_all(&mut self) {
+        // `BTreeMap` has no `drain`; `take` hands us ownership of every
+        // entry and leaves the map empty — the post-wipe state we want
+        // anyway. Zero both copies of each scalar before they go away.
+        for (mut key, mut value) in std::mem::take(&mut self.keys) {
+            value.wipe();
+            key.zeroize();
+        }
+    }
+}
+
+impl Drop for ImportedAccount {
+    fn drop(&mut self) {
+        self.wipe_all();
     }
 }
 
@@ -318,5 +362,46 @@ mod tests {
         assert!(!dbg_acc.contains(&hex), "{dbg_acc}");
         assert!(!dbg_key.contains(&hex), "{dbg_key}");
         assert!(!dbg_acc.contains("7bc04a4f"), "{dbg_acc}");
+    }
+
+    /// P6-W1 (P3 Fable F3): the `Drop` path erases the stored scalar.
+    /// Verified through the exact call `Drop` makes while the key still
+    /// lives — freed memory is never read.
+    #[test]
+    fn drop_path_erases_the_imported_secret() {
+        let mut acc = ImportedAccount::new();
+        acc.ingest(&KEY_BYTES, true).expect("ingest");
+        let k = acc.keys.values_mut().next().expect("key");
+        assert_ne!(k.bytes(), [0u8; 32]);
+        k.wipe(); // the exact call the `Drop` impl runs
+        // secp256k1 0.29 erases to its 0x01 pattern (not zero)
+        assert_eq!(k.bytes(), [1u8; 32]);
+        // idempotent
+        k.wipe();
+        assert_eq!(k.bytes(), [1u8; 32]);
+    }
+
+    /// P6-W1: `ImportedAccount`'s drop path wipes every stored scalar —
+    /// each value's `SecretKey` **and** the map-key copy of the same bytes.
+    /// The drain is observable: after the wipe the account is empty.
+    #[test]
+    fn account_drop_path_wipes_every_scalar() {
+        const C_KEY: [u8; 32] = [0x43; 32];
+        let mut acc = ImportedAccount::new();
+        acc.ingest(&KEY_BYTES, true).expect("one");
+        acc.ingest(&C_KEY, false).expect("two");
+        assert_eq!(acc.len(), 2);
+        acc.wipe_all(); // the exact call `Drop` runs: zero both copies, drain
+        assert_eq!(acc.len(), 0);
+        assert!(acc.is_empty());
+    }
+
+    /// P6-W1: dropping a fully populated account runs the wipe (no panic).
+    #[test]
+    fn account_drops_after_use() {
+        let mut acc = ImportedAccount::new();
+        acc.ingest(&KEY_BYTES, true).expect("ingest");
+        assert_eq!(acc.len(), 1);
+        drop(acc); // runs wipe_all
     }
 }

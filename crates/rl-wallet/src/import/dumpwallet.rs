@@ -43,11 +43,16 @@
 //!   computes the birthday / labels / scan ranges carried in the
 //!   [`ImportResult`] B4-1 persists (B3 itself never opens the sqlite
 //!   store).
+//!
+//! P6-W1: the parsed secrets live in `Zeroizing` storage — every
+//! `DumpKey.wif`, and `HdSection`'s `passphrase` / `seed` / `xprv`, wipe
+//! themselves when the `DumpFile` (or its section) drops.
 
 use std::collections::BTreeMap;
 
 use bitcoin::bip32::{Xpriv, Xpub};
 use secp256k1::{Secp256k1, SecretKey};
+use zeroize::Zeroizing;
 
 use crate::keys::{ImportedAccount, Keychain, Mnemonic};
 use rl_primitives::address::{Address, wif_parse};
@@ -187,8 +192,8 @@ pub enum KeyMarker {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DumpKey {
     /// The WIF-encoded private key (secret — `Debug` prints only its
-    /// length, AGENTS rule 8).
-    pub wif: String,
+    /// length, AGENTS rule 8; P6-W1: stored `Zeroizing`, wiped on drop).
+    pub wif: Zeroizing<String>,
     /// Key creation time, unix seconds (drives the birthday).
     pub time: i64,
     pub marker: KeyMarker,
@@ -245,18 +250,20 @@ pub struct DumpCounters {
     pub internal: u32,
 }
 
-/// The HD block of the dump (absent for legacy wallets).
+/// The HD block of the dump (absent for legacy wallets). P6-W1: `passphrase`,
+/// `seed` and `xprv` are `Zeroizing` — erased when the section (or the
+/// enclosing `DumpFile`) drops; `mnemonic` erases through its own `Drop`.
 #[derive(Clone)]
 pub struct HdSection {
     /// `# mnemonic:` — validated via B2's `Mnemonic` (its `Debug` is
     /// redacted).
     pub mnemonic: Mnemonic,
     /// `# mnemonic passphrase:` (may be empty — Core's default).
-    pub passphrase: String,
+    pub passphrase: Zeroizing<String>,
     /// `# HD seed:` decoded (16–64 bytes, BIP32's 128–512-bit range).
-    pub seed: Vec<u8>,
+    pub seed: Zeroizing<Vec<u8>>,
     /// `# extended private masterkey:` (secret — redacted `Debug` below).
-    pub xprv: String,
+    pub xprv: Zeroizing<String>,
     /// `# extended public masterkey:` (public material).
     pub xpub: String,
     /// One entry per counter pair, in file order (one per account).
@@ -530,9 +537,9 @@ impl Parser {
             })?;
             self.hd = Some(HdSection {
                 mnemonic,
-                passphrase: String::new(),
-                seed: Vec::new(),
-                xprv: String::new(),
+                passphrase: Zeroizing::new(String::new()),
+                seed: Zeroizing::new(Vec::new()),
+                xprv: Zeroizing::new(String::new()),
                 xpub: String::new(),
                 accounts: Vec::new(),
                 missing_accounts: Vec::new(),
@@ -548,7 +555,7 @@ impl Parser {
         }
         if let Some(rest) = line.strip_prefix("# mnemonic passphrase: ") {
             let hd = hd_at_stage(self, line_no, 1)?;
-            hd.passphrase = rest.to_string();
+            hd.passphrase = Zeroizing::new(rest.to_string());
             hd.passphrase_line = line_no;
             self.hd_stage = 2;
             self.counts.add(LineKind::MnemonicPassphrase);
@@ -566,7 +573,7 @@ impl Parser {
                     ),
                 });
             }
-            hd.seed = seed;
+            hd.seed = Zeroizing::new(seed);
             hd.seed_line = line_no;
             self.hd_stage = 3;
             self.counts.add(LineKind::HdSeed);
@@ -578,7 +585,7 @@ impl Parser {
                 line: line_no,
                 detail: e.to_string(),
             })?;
-            hd.xprv = rest.to_string();
+            hd.xprv = Zeroizing::new(rest.to_string());
             hd.xprv_line = line_no;
             self.hd_stage = 4;
             self.counts.add(LineKind::XprvMaster);
@@ -909,7 +916,7 @@ fn parse_key_line(line_no: usize, line: &str) -> Result<DumpKey, ImportError> {
         return Err(bad(line_no, "bad `# addr=` value on the key line"));
     }
     Ok(DumpKey {
-        wif: wif.to_string(),
+        wif: Zeroizing::new(wif.to_string()),
         time,
         marker,
         label,
@@ -1131,13 +1138,11 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
                 ),
             });
         }
-        let from_mnemonic =
-            Keychain::from_mnemonic(&hd.mnemonic, &hd.passphrase, params).map_err(|e| {
-                ImportError::Mnemonic {
-                    line: hd.mnemonic_line,
-                    detail: e.to_string(),
-                }
-            })?;
+        let from_mnemonic = Keychain::from_mnemonic(&hd.mnemonic, hd.passphrase.as_str(), params)
+            .map_err(|e| ImportError::Mnemonic {
+            line: hd.mnemonic_line,
+            detail: e.to_string(),
+        })?;
         if from_mnemonic.xprv() != file_xprv {
             return Err(ImportError::XKey {
                 line: hd.xprv_line,
@@ -1174,10 +1179,11 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
 
     for key in &file.keys {
         // Decode the WIF for this network (typed; no material echoed).
-        let (payload, compressed) = wif_parse(&key.wif, params).map_err(|e| ImportError::Wif {
-            line: key.line,
-            detail: e.to_string(),
-        })?;
+        let (payload, compressed) =
+            wif_parse(key.wif.as_str(), params).map_err(|e| ImportError::Wif {
+                line: key.line,
+                detail: e.to_string(),
+            })?;
         let key32: [u8; 32] = payload
             .as_slice()
             .try_into()
@@ -1383,7 +1389,7 @@ mod tests {
         let saddr = Address::p2sh(Hash160::from_stored(hash160(&script))).display(&Params::MAINNET);
         let mut out = String::new();
         out.push_str(&header());
-        out.push_str(&format!("# mnemonic: {}\n", m.words()));
+        out.push_str(&format!("# mnemonic: {}\n", m.words().as_str()));
         out.push_str("# mnemonic passphrase: \n");
         out.push('\n');
         out.push_str(&format!("# HD seed: {seed_hex}\n"));
@@ -1584,7 +1590,7 @@ mod tests {
         let xpub = kc.xpub().to_string();
         let mut out = String::new();
         out.push_str(&header());
-        out.push_str(&format!("# mnemonic: {}\n", m.words()));
+        out.push_str(&format!("# mnemonic: {}\n", m.words().as_str()));
         out.push_str("# mnemonic passphrase: \n");
         out.push('\n');
         out.push_str(&format!("# HD seed: {}\n", "aa".repeat(32)));
@@ -1786,12 +1792,12 @@ mod tests {
         assert!(!dbg_r.contains("abandon abandon"), "{dbg_r}");
         // the xprv
         let xprv = f.hd.as_ref().unwrap().xprv.clone();
-        assert!(!dbg.contains(&xprv), "{dbg}");
-        assert!(!dbg_r.contains(&xprv), "{dbg_r}");
+        assert!(!dbg.contains(xprv.as_str()), "{dbg}");
+        assert!(!dbg_r.contains(xprv.as_str()), "{dbg_r}");
         // the WIFs
         for k in &f.keys {
-            assert!(!dbg.contains(&k.wif));
-            assert!(!dbg_r.contains(&k.wif));
+            assert!(!dbg.contains(k.wif.as_str()));
+            assert!(!dbg_r.contains(k.wif.as_str()));
         }
         // the seed hex (first 8 bytes)
         let seed_prefix: String =
