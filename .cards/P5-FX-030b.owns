@@ -1,0 +1,4 @@
+# P5-FX-030b — rl-gui: journey tests through the real bootstrap and real
+# clicks (Fable 030 part 2).
+crates/rl-gui/tests/journeys.rs
+.cards/P5-FX-030b.owns
