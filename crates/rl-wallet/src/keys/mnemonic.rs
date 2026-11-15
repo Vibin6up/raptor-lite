@@ -8,7 +8,9 @@
 //!
 //! Secret-handling rule (AGENTS rule 8): neither [`Mnemonic`] nor any value in
 //! this module ever prints words, entropy or seed bytes through
-//! `Debug`/`Display`.
+//! `Debug`/`Display`. P6-W1 (PLAN §6.2): the mnemonic itself, and the
+//! buffers [`Mnemonic::words`] and [`Mnemonic::seed`] return, zeroize on
+//! drop.
 
 use std::fmt;
 use std::str::FromStr;
@@ -16,6 +18,7 @@ use std::str::FromStr;
 use bip39::{Mnemonic as Bip39Mnemonic, WordCount};
 use rand::TryRng;
 use rand::rngs::SysRng;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::keys::errors::KeyError;
 
@@ -23,6 +26,10 @@ use crate::keys::errors::KeyError;
 ///
 /// Construct with [`Mnemonic::generate`] (CSPRNG), [`Mnemonic::from_words`]
 /// (parse + checksum-validate) or [`Mnemonic::from_entropy`].
+///
+/// The stored words wipe on drop (P6-W1): `Mnemonic` implements
+/// [`ZeroizeOnDrop`] and zeroes the inner `bip39::Mnemonic` (which derives
+/// `ZeroizeOnDrop` under its `zeroize` feature).
 #[derive(Clone)]
 pub struct Mnemonic {
     inner: Bip39Mnemonic,
@@ -74,9 +81,12 @@ impl Mnemonic {
     }
 
     /// The mnemonic as a single space-separated string.
+    ///
+    /// Returns a [`Zeroizing`] wrapper (P6-W1): the copy wipes when the
+    /// caller is done with it.
     #[inline]
-    pub fn words(&self) -> String {
-        self.inner.words().collect::<Vec<_>>().join(" ")
+    pub fn words(&self) -> Zeroizing<String> {
+        Zeroizing::new(self.inner.words().collect::<Vec<_>>().join(" "))
     }
 
     /// Number of words (12 or 24 for the sizes Core uses).
@@ -96,9 +106,30 @@ impl Mnemonic {
     /// BIP39 seed — the one Raptoreum Core stores as the HD seed when
     /// `-mnemonicpassphrase` is unset (cross-checked in
     /// `test-vectors/keys/*.json`).
+    ///
+    /// Returns a [`Zeroizing`] wrapper (P6-W1): the 64 seed bytes wipe when
+    /// the caller drops them.
     #[inline]
-    pub fn seed(&self, passphrase: &str) -> [u8; 64] {
-        self.inner.to_seed(passphrase)
+    pub fn seed(&self, passphrase: &str) -> Zeroizing<[u8; 64]> {
+        Zeroizing::new(self.inner.to_seed(passphrase))
+    }
+}
+
+impl Zeroize for Mnemonic {
+    /// Wipe the stored words in place (idempotent); [`Drop`] runs this.
+    fn zeroize(&mut self) {
+        self.inner.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Mnemonic {}
+
+impl Drop for Mnemonic {
+    fn drop(&mut self) {
+        // Zero explicitly so the wipe lives in this type (the inner
+        // `bip39::Mnemonic` derives `ZeroizeOnDrop` under its `zeroize`
+        // feature, but we do not rely on the derive alone) (P6-W1).
+        self.inner.zeroize();
     }
 }
 
@@ -216,5 +247,60 @@ mod tests {
         }
         assert!(dbg.contains("12"), "{dbg}");
         assert_eq!(disp, "12-word mnemonic (english)");
+    }
+
+    /// P6-W1 (P3 Fable F3): `words()` and `seed()` hand back zeroizing
+    /// wrappers (PLAN §6.2), and running their wipe leaves all-zero buffers.
+    #[test]
+    fn words_and_seed_are_zeroizing_and_wipe() {
+        let m = Mnemonic::from_words(V12).expect("vector");
+
+        // Type pins: both accessors return Zeroizing.
+        let words: Zeroizing<String> = m.words();
+        let seed: Zeroizing<[u8; 64]> = m.seed("");
+        assert_eq!(words.as_str(), V12);
+        assert_eq!(seed.len(), 64);
+        assert!(seed.iter().any(|&b| b != 0), "seed must not be all-zero");
+
+        // The exact call each wrapper's Drop runs, on clones — the
+        // originals stay intact until they drop.
+        let mut words2 = words.clone();
+        let mut seed2 = seed.clone();
+        words2.zeroize();
+        seed2.zeroize();
+        assert!(words2.as_str().bytes().all(|b| b == 0));
+        assert!(seed2.iter().all(|&b| b == 0));
+        assert_eq!(words.as_str(), V12);
+        assert!(seed.iter().any(|&b| b != 0));
+    }
+
+    /// P6-W1: compile-time pin that the mnemonic types wipe on drop.
+    #[test]
+    fn mnemonic_is_zeroize_on_drop() {
+        fn pin<T: ZeroizeOnDrop>() {}
+        pin::<Mnemonic>();
+        pin::<Bip39Mnemonic>(); // bip39's own derive, enabled by the feature
+        pin::<Zeroizing<String>>();
+        pin::<Zeroizing<[u8; 64]>>();
+    }
+
+    /// P6-W1: the wipe the `Drop` impl runs zeroes the stored word indices
+    /// in place (verified while the value still lives — freed memory is
+    /// never read). The indices ARE the secret: a wiped mnemonic renders
+    /// only vocabulary position 0.
+    #[test]
+    fn mnemonic_zeroize_wipes_the_words_in_place() {
+        let mut m = Mnemonic::from_words(V12).expect("vector");
+        assert_eq!(m.words().as_str(), V12);
+        let before: Vec<usize> = m.inner.word_indices().collect();
+        assert!(
+            before.iter().any(|&i| i != 0),
+            "test mnemonic needs a non-zero index"
+        );
+        m.zeroize(); // the exact call `Drop` runs
+        // every stored index is now zero — no original index survives
+        let after: Vec<usize> = m.inner.word_indices().collect();
+        assert!(after.iter().all(|&i| i == 0), "indices must be wiped");
+        assert!(!m.words().as_str().contains("about"), "words must be wiped");
     }
 }

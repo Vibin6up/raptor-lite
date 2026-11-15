@@ -98,11 +98,11 @@ fn hd_passphrase_line_table() {
     // master keys present, accounts = [(2,2)]
     let hd = f.hd.as_ref().unwrap();
     assert_eq!(
-        hd.mnemonic.words(),
+        hd.mnemonic.words().as_str(),
         "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd \
          amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless"
     );
-    assert_eq!(hd.passphrase, "p2b3 vector passphrase");
+    assert_eq!(hd.passphrase.as_str(), "p2b3 vector passphrase");
     assert_eq!(hd.seed.len(), 64);
     assert!(hd.xprv.starts_with("xprv"));
     assert!(hd.xpub.starts_with("xpub"));
@@ -344,10 +344,10 @@ fn hd_counter_line_table() {
 
     let hd = f.hd.as_ref().unwrap();
     assert_eq!(
-        hd.mnemonic.words(),
+        hd.mnemonic.words().as_str(),
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
     );
-    assert_eq!(hd.passphrase, "");
+    assert_eq!(hd.passphrase.as_str(), "");
     assert_eq!(hd.seed.len(), 64);
     assert_eq!(
         hd.accounts,

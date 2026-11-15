@@ -56,7 +56,10 @@ pub struct AccountCounters {
 /// Built from a raw seed ([`Keychain::from_seed`] — the path Raptoreum Core
 /// uses when given `-hdseed`) or a mnemonic
 /// ([`Keychain::from_mnemonic`] — the default wallet path via `-mnemonic`).
-/// The root key is kept out of all `Debug` output.
+/// The root key is kept out of all `Debug` output (AGENTS rule 8) and is
+/// erased in place when the keychain drops (P6-W1): secp256k1's `SecretKey`
+/// does not zeroize on drop, so `Drop` runs `non_secure_erase` on the stored
+/// master scalar.
 #[derive(Clone)]
 pub struct Keychain {
     network: NetworkKind,
@@ -97,10 +100,16 @@ impl Keychain {
         passphrase: &str,
         params: &Params,
     ) -> Result<Self, KeyError> {
-        Self::from_seed(&m.seed(passphrase), params)
+        // The Zeroizing seed (P6-W1) is borrowed for the derivation and
+        // wiped at the end of the statement — the master copy lives on.
+        Self::from_seed(m.seed(passphrase).as_slice(), params)
     }
 
     /// The master xprv (for backup/export; never log it).
+    ///
+    /// Returns a `Copy` of the master — the copy itself is not erased
+    /// (secp256k1's `SecretKey` is `Copy` and does not zeroize on drop);
+    /// the *stored* master is erased when this keychain drops (P6-W1).
     #[inline]
     pub fn xprv(&self) -> Xpriv {
         self.master
@@ -248,6 +257,21 @@ impl Keychain {
             c.external = c.external.max(next);
         }
     }
+
+    /// Erase the stored master scalar in place (idempotent); [`Drop`] runs
+    /// this so the secret is wiped when the keychain dies (P6-W1).
+    #[inline]
+    pub(crate) fn wipe_master_secret(&mut self) {
+        // secp256k1 0.29's `SecretKey` is `Copy` and does not zeroize on
+        // drop — `non_secure_erase` is the explicit in-place wipe.
+        self.master.private_key.non_secure_erase();
+    }
+}
+
+impl Drop for Keychain {
+    fn drop(&mut self) {
+        self.wipe_master_secret();
+    }
 }
 
 impl std::fmt::Debug for Keychain {
@@ -380,5 +404,31 @@ mod tests {
     fn index_overflow_is_typed_error() {
         let kc = Keychain::from_seed(&[0u8; 64], &MAINNET).expect("master");
         assert!(matches!(kc.path(0, false, 1 << 31), Err(KeyError::XKey(_))));
+    }
+
+    /// P6-W1 (P3 Fable F3): the `Drop` impl erases the stored master scalar.
+    /// Verified through the exact call `Drop` makes while the keychain still
+    /// lives — freed memory is never read.
+    #[test]
+    fn drop_path_erases_the_stored_master_scalar() {
+        let mut kc = Keychain::from_seed(&[2u8; 32], &MAINNET).expect("master");
+        let before = kc.master.private_key.secret_bytes();
+        assert_ne!(before, [1u8; 32]);
+        kc.wipe_master_secret(); // the exact call `Drop` runs
+        // secp256k1 0.29 erases to its 0x01 pattern (not zero)
+        assert_eq!(kc.master.private_key.secret_bytes(), [1u8; 32]);
+        // idempotent
+        kc.wipe_master_secret();
+        assert_eq!(kc.master.private_key.secret_bytes(), [1u8; 32]);
+    }
+
+    /// P6-W1: dropping a keychain runs the wipe (no panic; the public face
+    /// still works up to the drop).
+    #[test]
+    fn keychain_drops_after_use() {
+        let mut kc = Keychain::from_seed(&[0u8; 64], &REGTEST).expect("master");
+        assert!(kc.xprv().to_string().starts_with("tprv"));
+        kc.advance(0, false, 0);
+        drop(kc); // runs wipe_master_secret
     }
 }

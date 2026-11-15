@@ -78,7 +78,7 @@ fn bip39_all_rows_entropy_and_seed_exact() {
         // seed with the row's passphrase (all rows use TREZOR) — exact 64 bytes
         let seed = m.seed(row["seed_passphrase"].as_str().expect("passphrase"));
         assert_eq!(
-            bytes_to_hex(&seed),
+            bytes_to_hex(seed.as_slice()),
             row["seed"].as_str().expect("seed"),
             "seed mismatch for {mnemonic}"
         );
@@ -170,7 +170,10 @@ fn check_derivation(
     // 1. mnemonic → empty-passphrase seed == node's hdseed (the ±passphrase
     //    "without" side; the "with" side is covered by the bip39.json rows).
     let m = Mnemonic::from_words(&cap.mnemonic).expect("capture mnemonic");
-    assert_eq!(bytes_to_hex(&m.seed("")), bytes_to_hex(&cap.hdseed));
+    assert_eq!(
+        bytes_to_hex(m.seed("").as_slice()),
+        bytes_to_hex(&cap.hdseed)
+    );
 
     // 2. master extended keys are byte-exact vs dumpwallet.
     let kc = Keychain::from_seed(&cap.hdseed, params).expect("keychain from hdseed");

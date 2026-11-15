@@ -1,0 +1,16 @@
+# P6-W1 — secrets zeroized past the vault boundary (P3 Fable F3).
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+# Zeroizing returns (Mnemonic::words/seed, dumpwallet buffers) need the
+# already-allowed workspace dep wired into the crate manifest.
+crates/rl-wallet/Cargo.toml
+crates/rl-wallet/src/keys/**
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-cli/src/cli.rs
+# Vector tests adjusted for the Zeroizing returns (bodies unchanged).
+crates/rl-wallet/tests/it/import_vectors.rs
+crates/rl-wallet/tests/it/keys_vectors.rs
+.cards/P6-W1.*
+RETRY-NOTES-p6-zeroize.md

@@ -26,7 +26,8 @@ bitcoin = { version = "0.32" }
 # P3-A3: `recovery` feature — recover_compact recovers the spork signer from
 # the 65-byte compact signature (spec 07; Core CPubKey::RecoverCompact).
 secp256k1 = { version = "0.29", features = ["recovery"] }
-bip39 = { version = "3.0" }
+# P6-W1: `zeroize` feature (Mnemonic zeroizes on drop).
+bip39 = { version = "3.0", features = ["zeroize"] }
 # Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
 dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
