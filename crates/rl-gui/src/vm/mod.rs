@@ -562,6 +562,11 @@ pub struct AppVm {
     app: Rc<App>,
     router: router::RouterVm,
     toasts: ToastQueue,
+    /// The screen sections' sync state (Fable 022 item 4): `sync_all`
+    /// writes a section's global only when its source changed since the
+    /// last pass (dirty) or the section's screen is current — an unrelated
+    /// result no longer rewrites every onboarding global.
+    sections: Sections,
     lock: lock::LockVm,
     /// The onboarding create flow (P5-A2-1: name+password → words → verify).
     onboarding_create: onboarding_create::OnboardingCreateVm,
@@ -654,6 +659,100 @@ pub struct AppVm {
     results_rx: mpsc::Receiver<VmResult>,
 }
 
+/// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
+/// whether its source sub-VM changed since the last pass (dirty), and how
+/// many times `sync_all` wrote its global — the counter the dirty-flag
+/// tests assert on (`AppVm::section_writes`).
+#[derive(Default)]
+struct SectionSync {
+    /// The source changed since the last write (a user action dirties
+    /// every section; a result path marks only what it touched).
+    dirty: bool,
+    /// How many times `sync_all` wrote this section's global.
+    writes: u32,
+}
+
+/// The screen sections [`AppVm::sync_all`] may write, and their sync
+/// state (Fable 022 item 4). Security and About are not here: their syncs
+/// run directly from their own callbacks and pump arms, never through
+/// `sync_all`. Settings covers BOTH settings screens (one VM feeds both
+/// globals); assets covers the Assets and AssetDetail screens (one VM).
+#[derive(Default)]
+struct Sections {
+    lock: SectionSync,
+    onboarding_create: SectionSync,
+    onboarding_restore: SectionSync,
+    onboarding_import: SectionSync,
+    onboarding_services: SectionSync,
+    home: SectionSync,
+    toast: SectionSync,
+    activity: SectionSync,
+    tx_detail: SectionSync,
+    futures: SectionSync,
+    settings: SectionSync,
+    receive: SectionSync,
+    address_book: SectionSync,
+    assets: SectionSync,
+}
+
+impl Sections {
+    /// A user action may mirror ANY section (Escape alone touches toasts,
+    /// the router, security and create), so it dirties all of them. Result
+    /// paths (`pump_results`, `handle_flush`) never go through this — they
+    /// mark only the section(s) they actually touched, so an unrelated
+    /// result rewrites nothing.
+    fn dirty_all(&mut self) {
+        self.lock.dirty = true;
+        self.onboarding_create.dirty = true;
+        self.onboarding_restore.dirty = true;
+        self.onboarding_import.dirty = true;
+        self.onboarding_services.dirty = true;
+        self.home.dirty = true;
+        self.toast.dirty = true;
+        self.activity.dirty = true;
+        self.tx_detail.dirty = true;
+        self.futures.dirty = true;
+        self.settings.dirty = true;
+        self.receive.dirty = true;
+        self.address_book.dirty = true;
+        self.assets.dirty = true;
+    }
+}
+
+/// The per-section write counters exposed for the dirty-flag tests: one
+/// counter per section of the screen sync table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionWrites {
+    /// The Lock screen.
+    pub lock: u32,
+    /// The onboarding-create screen.
+    pub onboarding_create: u32,
+    /// The onboarding-restore screen.
+    pub onboarding_restore: u32,
+    /// The onboarding-import screen.
+    pub onboarding_import: u32,
+    /// The onboarding-services screen.
+    pub onboarding_services: u32,
+    /// The Home screen.
+    pub home: u32,
+    /// The toast slot (no screen of its own).
+    pub toast: u32,
+    /// The Activity screen.
+    pub activity: u32,
+    /// The tx-detail screen.
+    pub tx_detail: u32,
+    /// The Futures screen.
+    pub futures: u32,
+    /// The settings screens (Settings + SettingsNetwork).
+    pub settings: u32,
+    /// The Receive screen.
+    pub receive: u32,
+    /// The Address-book screen.
+    pub address_book: u32,
+    /// The Assets screens (Assets + AssetDetail).
+    pub assets: u32,
+}
+
 /// Flatten [`CoreHandle::call`]'s double result: outer = command-thread
 /// transport (panic → `CoreError::Other`), inner = the Core API result.
 fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, CoreError> {
@@ -688,6 +787,7 @@ impl AppVm {
             app,
             router: router::RouterVm::start(initial),
             toasts: ToastQueue::new(),
+            sections: Sections::default(),
             lock: lock::LockVm::new(),
             onboarding_create: onboarding_create::OnboardingCreateVm::new(),
             onboarding_restore: onboarding_restore::OnboardingRestoreVm::new(),
@@ -963,6 +1063,11 @@ impl AppVm {
     /// Record user activity (resets the auto-lock idle clock).
     pub fn note_activity(&mut self) {
         self.last_activity = Instant::now();
+        // Fable 022 item 4: a user action may mirror ANY screen section,
+        // so it dirties all of them — the next `sync_all` refreshes every
+        // global exactly as before. Result paths mark only what they
+        // touched and never go through here.
+        self.sections.dirty_all();
     }
 
     /// Queue a toast (decision 2: one visible at a time).
@@ -976,6 +1081,7 @@ impl AppVm {
         if self.toasts.current().is_none() {
             let _ = self.toasts.promote();
         }
+        self.sections.toast.dirty = true;
         self.sync_toast();
     }
 
@@ -998,6 +1104,10 @@ impl AppVm {
         // import → services); the Home paused-scan banner clears when the
         // resumed scan reaches its target.
         if let Some(sync) = &flush.sync {
+            // Fable 022 item 4: a `Sync` line may drive the restore/import
+            // progress lines (and the Home pause banner) — mark them.
+            self.sections.onboarding_restore.dirty = true;
+            self.sections.onboarding_import.dirty = true;
             if self.onboarding_restore.sync_progress(sync) {
                 self.finish_restore();
             }
@@ -1006,9 +1116,17 @@ impl AppVm {
             }
             if self.home.paused_scan() && onboarding_restore::scan_settled(sync) {
                 self.home.set_paused_scan(false);
+                self.sections.home.dirty = true;
             }
         }
         if !flush.is_empty() {
+            // Fable 022 item 4: a non-empty flush feeds every one of these
+            // sub-VMs — mark exactly those sections.
+            self.sections.home.dirty = true;
+            self.sections.activity.dirty = true;
+            self.sections.tx_detail.dirty = true;
+            self.sections.futures.dirty = true;
+            self.sections.settings.dirty = true;
             self.home.apply_flush(flush);
             self.sync_home();
             // Every balance flush feeds the Send form's spendable amount
@@ -1112,6 +1230,9 @@ impl AppVm {
     /// `""` does not clear the undo stack — and the typed onboarding
     /// password fields (form input the retry keeps).
     fn clear_secret_globals(&mut self) {
+        self.sections.onboarding_create.dirty = true;
+        self.sections.onboarding_restore.dirty = true;
+        self.sections.onboarding_import.dirty = true;
         // 1 — the create words: zeroize the storage (the model rebuilds to
         // empty on the next sync — the dirty flag) and drop the model now.
         self.onboarding_create.clear_words();
@@ -1286,6 +1407,7 @@ impl AppVm {
             self.sync_all();
             return;
         };
+        self.sections.onboarding_restore.dirty = true;
         let words = self.onboarding_restore.words_snapshot();
         self.words_check_last = Some(Instant::now());
         let tx = self.results_tx.clone();
@@ -1524,6 +1646,7 @@ impl AppVm {
     /// it in the lock VM (same shape as the create/restore flow's end).
     pub fn finish_import(&mut self) {
         let _ = self.lock.apply_unlock(Ok(()));
+        self.sections.lock.dirty = true;
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1613,6 +1736,7 @@ impl AppVm {
         // The restored wallet is already unlocked in Core: mirror it in the
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
+        self.sections.lock.dirty = true;
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1627,7 +1751,9 @@ impl AppVm {
     /// `handle_flush`.
     pub fn converge_on_paused_wallet(&mut self) {
         let _ = self.lock.apply_unlock(Ok(()));
+        self.sections.lock.dirty = true;
         self.home.set_paused_scan(true);
+        self.sections.home.dirty = true;
         self.navigate(Screen::Home);
     }
 
@@ -1653,9 +1779,11 @@ impl AppVm {
     /// (decision 2).
     pub fn finish_onboarding(&mut self) {
         self.onboarding_create.confirm_leave();
+        self.sections.onboarding_create.dirty = true;
         // The created wallet is already unlocked in Core: mirror it in the
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
+        self.sections.lock.dirty = true;
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1675,6 +1803,7 @@ impl AppVm {
             any = true;
             match r {
                 VmResult::Unlock(res) => {
+                    self.sections.lock.dirty = true;
                     let ok = self.lock.apply_unlock(res);
                     self.app
                         .global::<LockGlobal>()
@@ -1703,10 +1832,12 @@ impl AppVm {
                     }
                 }
                 VmResult::Lock => {
+                    self.sections.lock.dirty = true;
                     self.lock.apply_lock();
                     self.show_lock();
                 }
                 VmResult::Create(res) => {
+                    self.sections.onboarding_create.dirty = true;
                     // The call returned: the typed password/confirm clear in
                     // BOTH outcomes (decision 2; the VM's SecretString clears
                     // inside apply_create).
@@ -1716,6 +1847,7 @@ impl AppVm {
                     let _ = self.onboarding_create.apply_create(res);
                 }
                 VmResult::CheckWords(check_gen, res) => {
+                    self.sections.onboarding_restore.dirty = true;
                     match res {
                         Ok(inner) => {
                             self.onboarding_restore.apply_check_words(check_gen, inner);
@@ -1756,6 +1888,7 @@ impl AppVm {
                     }
                 }
                 VmResult::Restore(res) => {
+                    self.sections.onboarding_restore.dirty = true;
                     // A restart failure left the request pending; take it
                     // either way so its SecretStrings drop.
                     self.pending_restore = None;
@@ -1798,6 +1931,7 @@ impl AppVm {
                     }
                 }
                 VmResult::Import(res) => {
+                    self.sections.onboarding_import.dirty = true;
                     // The typed password/confirm clear in BOTH outcomes (the
                     // VM's SecretString clears inside apply_import).
                     let o = self.app.global::<OnboardingImportGlobal>();
@@ -1835,17 +1969,20 @@ impl AppVm {
                     }
                 }
                 VmResult::SettingsLoad(res) => {
+                    self.sections.onboarding_services.dirty = true;
                     // The VM maps `NoWallet` (Fable 046) to the error line;
                     // the next pump retries the load while the screen stays
                     // showing.
                     self.onboarding_services.apply_load(res);
                 }
                 VmResult::SettingsSave(res) => {
+                    self.sections.onboarding_services.dirty = true;
                     if self.onboarding_services.apply_save(res) {
                         self.finish_services();
                     }
                 }
                 VmResult::SettingsServicesLoad(res) => {
+                    self.sections.settings.dirty = true;
                     // The shared VM maps `NoWallet` (Fable 046) to the error
                     // line; the next pump retries the load while the screen
                     // stays showing (P5-B3-1b).
@@ -1853,6 +1990,7 @@ impl AppVm {
                     self.sync_settings();
                 }
                 VmResult::SettingsServicesSave(res) => {
+                    self.sections.settings.dirty = true;
                     // A save landed (P5-B3-1b): a success resets the shared
                     // VM (its one-shot `saved` flag) and re-loads a fresh
                     // base so the section stays live for the next
@@ -1897,12 +2035,15 @@ impl AppVm {
                     self.sync_about();
                 }
                 VmResult::ActivityPage { asset_id, rows } => {
+                    self.sections.activity.dirty = true;
                     self.apply_activity_page(asset_id, &rows);
                 }
                 VmResult::ActivityLabelRefresh { asset_id, rows } => {
+                    self.sections.activity.dirty = true;
                     self.apply_activity_label_refresh(asset_id, &rows);
                 }
                 VmResult::ActivityAux { futures, assets } => {
+                    self.sections.activity.dirty = true;
                     self.apply_aux(futures, assets);
                 }
                 VmResult::ActivityError => {
@@ -1916,9 +2057,11 @@ impl AppVm {
                     });
                 }
                 VmResult::TxDetail { detail } => {
+                    self.sections.tx_detail.dirty = true;
                     self.apply_tx_detail(detail);
                 }
                 VmResult::Futures { locks, tip, nets } => {
+                    self.sections.futures.dirty = true;
                     self.apply_futures(locks, tip, nets);
                 }
                 VmResult::FuturesError => {
@@ -1931,6 +2074,7 @@ impl AppVm {
                     });
                 }
                 VmResult::Currency(res) => {
+                    self.sections.settings.dirty = true;
                     // The currency persist landed (P5-B3-1 decision 2): a
                     // failure reverts the previous value (the VM does it)
                     // and toasts. (The sender already flattened the
@@ -1944,8 +2088,12 @@ impl AppVm {
                     }
                     self.sync_settings();
                 }
-                VmResult::NetworkRestart(res) => self.on_network_restart_result(res),
+                VmResult::NetworkRestart(res) => {
+                    self.sections.settings.dirty = true;
+                    self.on_network_restart_result(res);
+                }
                 VmResult::Receive(res) => {
+                    self.sections.receive.dirty = true;
                     self.apply_receive(res);
                 }
                 VmResult::ReceiveCopy(res) => match res {
@@ -1966,27 +2114,35 @@ impl AppVm {
                     }
                 },
                 VmResult::AddressBook(res) => {
+                    self.sections.address_book.dirty = true;
                     self.apply_address_book(res);
                 }
                 VmResult::BookWrite(res) => {
+                    self.sections.address_book.dirty = true;
                     self.apply_book_write(res);
                 }
                 VmResult::TxLabel { result } => {
+                    self.sections.tx_detail.dirty = true;
                     self.apply_tx_label(result);
                 }
                 VmResult::Assets { balances, sources } => {
+                    self.sections.assets.dirty = true;
                     self.apply_assets(balances, sources);
                 }
                 VmResult::AssetsError => {
+                    self.sections.assets.dirty = true;
                     self.apply_assets_error();
                 }
                 VmResult::AssetDraft(res) => {
+                    self.sections.assets.dirty = true;
                     self.apply_asset_draft(res);
                 }
                 VmResult::AssetPreview { asset_id, outcome } => {
+                    self.sections.assets.dirty = true;
                     self.apply_asset_preview(asset_id, outcome);
                 }
                 VmResult::AssetVerify { asset_id, outcome } => {
+                    self.sections.assets.dirty = true;
                     self.apply_asset_verify(asset_id, outcome);
                 }
                 VmResult::ReviewSheetClosed => {
@@ -2034,6 +2190,7 @@ impl AppVm {
                     });
                 }
                 VmResult::HomeHistory(rows) => {
+                    self.sections.home.dirty = true;
                     // The Home seed page landed (P5-FX-012 item 1): upsert
                     // its rows into the Home VM (dedupe by txid; the
                     // `TxChanged` flushes keep upserting from then on).
@@ -2043,6 +2200,7 @@ impl AppVm {
                     self.sync_home();
                 }
                 VmResult::FiatPrice(price) => {
+                    self.sections.home.dirty = true;
                     // The fiat price landed (P5-FX-012 item 2): `None` — the
                     // services toggle off (Core made no request) or the
                     // fetch failed — hides both fiat lines (PLAN §6.10);
@@ -2073,6 +2231,7 @@ impl AppVm {
         // commit the FINAL typed text (at most one query per window, the
         // P5-FX-014 check_words shape).
         if self.activity.commit_pending_label() {
+            self.sections.activity.dirty = true;
             let plan = self.activity.first_page_plan();
             for ctx in plan {
                 self.issue_history(ctx, None);
@@ -3876,6 +4035,7 @@ impl AppVm {
     /// wouldn't return — no optimistic in-place patch); `Err` keeps the
     /// edit open for a retry and toasts.
     pub fn apply_tx_label(&mut self, result: Result<(), CoreError>) {
+        self.sections.tx_detail.dirty = true;
         match result {
             Ok(()) => {
                 self.tx_detail.finish_label_edit(true);
@@ -3937,158 +4097,237 @@ impl AppVm {
     /// every visible row on an unrelated navigation would stall large
     /// histories).
     fn sync_all(&mut self) {
-        self.app
-            .global::<RouterGlobal>()
-            .set_route(self.router.current() as i32);
+        let cur = self.router.current();
+        self.app.global::<RouterGlobal>().set_route(cur as i32);
         self.app
             .global::<RouterGlobal>()
             .set_can_go_back(self.router.can_go_back());
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
-        let g = self.app.global::<LockGlobal>();
-        g.set_error(self.lock.error().into());
-        g.set_unlock_in_flight(self.lock.unlock_in_flight());
+        //
+        // Fable 022 item 4: a section writes its global only when its
+        // source changed since the last pass (its dirty flag — a user
+        // action dirties ALL sections, a result path marks only what it
+        // touched) or the section's screen is current (a screen entry
+        // re-reads its global — the pre-flag behaviour for the screen the
+        // user is on). Security and About sync directly from their own
+        // callbacks and pump arms, never through here.
+        if self.sections.lock.dirty || cur == Screen::Lock {
+            self.sections.lock.dirty = false;
+            self.sections.lock.writes += 1;
+            let g = self.app.global::<LockGlobal>();
+            g.set_error(self.lock.error().into());
+            g.set_unlock_in_flight(self.lock.unlock_in_flight());
+        }
         // Onboarding create (P5-A2-1): step + line state. The name /
         // password / confirm fields are the USER's input — the VM never
         // writes them back here (it would stomp a half-typed value); they
         // clear only through explicit paths (the create result, leave).
-        let o = self.app.global::<OnboardingGlobal>();
-        let oc = &mut self.onboarding_create;
-        o.set_step(oc.step().discriminant());
-        o.set_step_subtitle(oc.step_subtitle().into());
-        o.set_strength_hint(oc.strength_hint().into());
-        o.set_name_error(oc.name_error().into());
-        o.set_password_error(oc.password_error().into());
-        o.set_confirm_error(oc.confirm_error().into());
-        o.set_error(oc.error().into());
-        o.set_create_in_flight(oc.create_in_flight());
-        // P5-FX-014 (Fable 014): the words model rebuilds ONLY when the
-        // seeds changed (the dirty flag) — `sync_all` runs on every pump
-        // with a result, every Escape and most callbacks, so each pass used
-        // to leave another 12–24 freed, un-wiped copies on the heap.
-        // Built straight from the zeroized storage, with no intermediate
-        // `Vec<String>`.
-        if oc.refresh_words_model() {
-            let words: Vec<SharedString> = oc
-                .words_ref()
-                .iter()
-                .map(|w| SharedString::from(w.as_str()))
-                .collect();
-            o.set_words(slint::ModelRc::from(words.as_slice()));
+        if self.sections.onboarding_create.dirty || cur == Screen::OnboardingCreate {
+            self.sections.onboarding_create.dirty = false;
+            self.sections.onboarding_create.writes += 1;
+            let o = self.app.global::<OnboardingGlobal>();
+            let oc = &mut self.onboarding_create;
+            o.set_step(oc.step().discriminant());
+            o.set_step_subtitle(oc.step_subtitle().into());
+            o.set_strength_hint(oc.strength_hint().into());
+            o.set_name_error(oc.name_error().into());
+            o.set_password_error(oc.password_error().into());
+            o.set_confirm_error(oc.confirm_error().into());
+            o.set_error(oc.error().into());
+            o.set_create_in_flight(oc.create_in_flight());
+            // P5-FX-014 (Fable 014): the words model rebuilds ONLY when the
+            // seeds changed (the dirty flag) — `sync_all` runs on every pump
+            // with a result, every Escape and most callbacks, so each pass used
+            // to leave another 12–24 freed, un-wiped copies on the heap.
+            // Built straight from the zeroized storage, with no intermediate
+            // `Vec<String>`.
+            if oc.refresh_words_model() {
+                let words: Vec<SharedString> = oc
+                    .words_ref()
+                    .iter()
+                    .map(|w| SharedString::from(w.as_str()))
+                    .collect();
+                o.set_words(slint::ModelRc::from(words.as_slice()));
+            }
+            let v = oc.verify_labels();
+            o.set_verify_labels(slint::ModelRc::from([
+                SharedString::from(v[0].as_str()),
+                SharedString::from(v[1].as_str()),
+                SharedString::from(v[2].as_str()),
+            ]));
+            o.set_wrong_slot(oc.wrong_slot().map_or(-1, |s| s as i32));
+            o.set_words_show_left(oc.words_show_left());
+            o.set_leave_ask(oc.leave_ask());
+            o.set_created(oc.created());
         }
-        let v = oc.verify_labels();
-        o.set_verify_labels(slint::ModelRc::from([
-            SharedString::from(v[0].as_str()),
-            SharedString::from(v[1].as_str()),
-            SharedString::from(v[2].as_str()),
-        ]));
-        o.set_wrong_slot(oc.wrong_slot().map_or(-1, |s| s as i32));
-        o.set_words_show_left(oc.words_show_left());
-        o.set_leave_ask(oc.leave_ask());
-        o.set_created(oc.created());
         // Onboarding restore (P5-A2-2): step + line state. As with create,
         // the name / password / confirm / words / passphrase fields are the
         // USER's input — never written back here (stomping a half-typed
         // value); they clear only through explicit paths (submit, the
         // restore result).
-        let o = self.app.global::<OnboardingRestoreGlobal>();
-        let or_ = &self.onboarding_restore;
-        o.set_step(match or_.step() {
-            onboarding_restore::Step::Form => 0,
-            onboarding_restore::Step::Restoring => 1,
-            onboarding_restore::Step::Done => 2,
-        });
-        o.set_name_error(or_.name_error().into());
-        o.set_password_error(or_.password_error().into());
-        o.set_confirm_error(or_.confirm_error().into());
-        o.set_word_error(or_.word_error().into());
-        o.set_word_counter(or_.word_counter().into());
-        o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
-        o.set_birthday_sel(or_.birthday_sel());
-        // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
-        // "I don't know" is selected — a full-history scan is costly, so
-        // the choice must be informed.
-        o.set_birthday_hint(or_.birthday_hint().into());
-        let months: Vec<SharedString> = or_
-            .month_labels()
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
-        o.set_months(slint::ModelRc::from(months.as_slice()));
-        o.set_mode_sel(match or_.mode() {
-            onboarding_restore::Mode::Private => 0,
-            onboarding_restore::Mode::Fast => 1,
-        });
-        o.set_restore_in_flight(or_.restore_in_flight());
-        o.set_error(or_.error().into());
-        o.set_progress(or_.progress().into());
-        o.set_created(or_.created());
+        if self.sections.onboarding_restore.dirty || cur == Screen::OnboardingRestore {
+            self.sections.onboarding_restore.dirty = false;
+            self.sections.onboarding_restore.writes += 1;
+            let o = self.app.global::<OnboardingRestoreGlobal>();
+            let or_ = &self.onboarding_restore;
+            o.set_step(match or_.step() {
+                onboarding_restore::Step::Form => 0,
+                onboarding_restore::Step::Restoring => 1,
+                onboarding_restore::Step::Done => 2,
+            });
+            o.set_name_error(or_.name_error().into());
+            o.set_password_error(or_.password_error().into());
+            o.set_confirm_error(or_.confirm_error().into());
+            o.set_word_error(or_.word_error().into());
+            o.set_word_counter(or_.word_counter().into());
+            o.set_word_count_sel(i32::try_from(or_.word_count_sel()).unwrap_or(12));
+            o.set_birthday_sel(or_.birthday_sel());
+            // The D3 cost hint (P5-FX-004b, Michael D3): shown only while
+            // "I don't know" is selected — a full-history scan is costly, so
+            // the choice must be informed.
+            o.set_birthday_hint(or_.birthday_hint().into());
+            let months: Vec<SharedString> = or_
+                .month_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            o.set_months(slint::ModelRc::from(months.as_slice()));
+            o.set_mode_sel(match or_.mode() {
+                onboarding_restore::Mode::Private => 0,
+                onboarding_restore::Mode::Fast => 1,
+            });
+            o.set_restore_in_flight(or_.restore_in_flight());
+            o.set_error(or_.error().into());
+            o.set_progress(or_.progress().into());
+            o.set_created(or_.created());
+        }
         // Onboarding import (P5-A2-3): step + row state. Like restore, the
         // name / password / confirm / source fields are user input — never
         // written back (they would stomp typed values); the pump clears
         // them on a successful outcome instead.
-        let o = self.app.global::<OnboardingImportGlobal>();
-        let oi = &self.onboarding_import;
-        o.set_step(oi.step().discriminant());
-        o.set_name_error(oi.name_error().into());
-        o.set_password_error(oi.password_error().into());
-        o.set_confirm_error(oi.confirm_error().into());
-        o.set_source_sel(oi.source_sel().discriminant());
-        o.set_source_error(oi.source_error().into());
-        o.set_import_in_flight(oi.import_in_flight());
-        o.set_error(oi.error().into());
-        o.set_progress(oi.progress().into());
-        o.set_created(oi.created());
-        // P5-FX-021: the xpub placeholder (chain-derived).
-        o.set_xpub_hint(oi.xpub_hint().into());
+        if self.sections.onboarding_import.dirty || cur == Screen::OnboardingImport {
+            self.sections.onboarding_import.dirty = false;
+            self.sections.onboarding_import.writes += 1;
+            let o = self.app.global::<OnboardingImportGlobal>();
+            let oi = &self.onboarding_import;
+            o.set_step(oi.step().discriminant());
+            o.set_name_error(oi.name_error().into());
+            o.set_password_error(oi.password_error().into());
+            o.set_confirm_error(oi.confirm_error().into());
+            o.set_source_sel(oi.source_sel().discriminant());
+            o.set_source_error(oi.source_error().into());
+            o.set_import_in_flight(oi.import_in_flight());
+            o.set_error(oi.error().into());
+            o.set_progress(oi.progress().into());
+            o.set_created(oi.created());
+            // P5-FX-021: the xpub placeholder (chain-derived).
+            o.set_xpub_hint(oi.xpub_hint().into());
+        }
         // Onboarding services (P5-A2-3): load state + toggle rows.
-        let o = self.app.global::<OnboardingServicesGlobal>();
-        let os = &self.onboarding_services;
-        o.set_load_state(os.load_state().discriminant());
-        o.set_fiat_price(os.fiat_price());
-        o.set_update_check(os.update_check());
-        o.set_ipfs_sel(os.ipfs_sel().discriminant());
-        o.set_error(os.error().into());
-        o.set_save_in_flight(os.save_in_flight());
-        o.set_saved(os.saved());
-        // P5-FX-021: the import's restore warnings (the import VM holds them
-        // until the next submit) — one line each on the services screen.
-        o.set_import_warnings(slint::ModelRc::from(
-            oi.warnings()
-                .iter()
-                .map(|w| SharedString::from(w.as_str()))
-                .collect::<Vec<_>>()
-                .as_slice(),
-        ));
-        o.set_has_import_warnings(!oi.warnings().is_empty());
-        self.sync_toast();
-        self.sync_home();
-        if self.router.current() == Screen::Activity {
+        if self.sections.onboarding_services.dirty || cur == Screen::OnboardingServices {
+            self.sections.onboarding_services.dirty = false;
+            self.sections.onboarding_services.writes += 1;
+            let o = self.app.global::<OnboardingServicesGlobal>();
+            let os = &self.onboarding_services;
+            o.set_load_state(os.load_state().discriminant());
+            o.set_fiat_price(os.fiat_price());
+            o.set_update_check(os.update_check());
+            o.set_ipfs_sel(os.ipfs_sel().discriminant());
+            o.set_error(os.error().into());
+            o.set_save_in_flight(os.save_in_flight());
+            o.set_saved(os.saved());
+            // P5-FX-021: the import's restore warnings (the import VM holds
+            // them until the next submit) — one line each on the services
+            // screen.
+            o.set_import_warnings(slint::ModelRc::from(
+                self.onboarding_import
+                    .warnings()
+                    .iter()
+                    .map(|w| SharedString::from(w.as_str()))
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+            ));
+            o.set_has_import_warnings(!self.onboarding_import.warnings().is_empty());
+        }
+        if self.sections.toast.dirty {
+            self.sections.toast.dirty = false;
+            self.sections.toast.writes += 1;
+            self.sync_toast();
+        }
+        if self.sections.home.dirty || cur == Screen::Home {
+            self.sections.home.dirty = false;
+            self.sections.home.writes += 1;
+            self.sync_home();
+        }
+        if self.sections.activity.dirty || cur == Screen::Activity {
+            self.sections.activity.dirty = false;
+            self.sections.activity.writes += 1;
             self.sync_activity();
         }
-        if self.router.current() == Screen::TxDetail {
+        if self.sections.tx_detail.dirty || cur == Screen::TxDetail {
+            self.sections.tx_detail.dirty = false;
+            self.sections.tx_detail.writes += 1;
             self.sync_tx_detail();
         }
-        if self.router.current() == Screen::Futures {
+        if self.sections.futures.dirty || cur == Screen::Futures {
+            self.sections.futures.dirty = false;
+            self.sections.futures.writes += 1;
             self.sync_futures();
         }
-        if self.router.current() == Screen::Settings {
-            self.sync_settings();
+        if self.sections.settings.dirty || cur == Screen::Settings || cur == Screen::SettingsNetwork
+        {
+            self.sections.settings.dirty = false;
+            self.sections.settings.writes += 1;
+            if cur == Screen::Settings {
+                self.sync_settings();
+            }
+            if cur == Screen::SettingsNetwork {
+                self.sync_network();
+            }
         }
-        if self.router.current() == Screen::SettingsNetwork {
-            self.sync_network();
-        }
-        if self.router.current() == Screen::Receive {
+        if self.sections.receive.dirty || cur == Screen::Receive {
+            self.sections.receive.dirty = false;
+            self.sections.receive.writes += 1;
             self.sync_receive();
         }
-        if self.router.current() == Screen::AddressBook {
+        if self.sections.address_book.dirty || cur == Screen::AddressBook {
+            self.sections.address_book.dirty = false;
+            self.sections.address_book.writes += 1;
             self.sync_address_book();
         }
-        if self.router.current() == Screen::Assets {
-            self.sync_assets();
+        if self.sections.assets.dirty || cur == Screen::Assets || cur == Screen::AssetDetail {
+            self.sections.assets.dirty = false;
+            self.sections.assets.writes += 1;
+            if cur == Screen::Assets {
+                self.sync_assets();
+            }
+            if cur == Screen::AssetDetail {
+                self.sync_asset_detail();
+            }
         }
-        if self.router.current() == Screen::AssetDetail {
-            self.sync_asset_detail();
+    }
+
+    /// Snapshot of the per-section global-write counters (see
+    /// [`SectionWrites`]) — a test hook for the dirty-flag tests.
+    #[must_use]
+    pub fn section_writes(&self) -> SectionWrites {
+        let s = &self.sections;
+        SectionWrites {
+            lock: s.lock.writes,
+            onboarding_create: s.onboarding_create.writes,
+            onboarding_restore: s.onboarding_restore.writes,
+            onboarding_import: s.onboarding_import.writes,
+            onboarding_services: s.onboarding_services.writes,
+            home: s.home.writes,
+            toast: s.toast.writes,
+            activity: s.activity.writes,
+            tx_detail: s.tx_detail.writes,
+            futures: s.futures.writes,
+            settings: s.settings.writes,
+            receive: s.receive.writes,
+            address_book: s.address_book.writes,
+            assets: s.assets.writes,
         }
     }
 

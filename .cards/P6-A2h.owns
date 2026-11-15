@@ -1,0 +1,7 @@
+# P6-A2h — rl-gui: Activity updates its model in place; screens write only what changed.
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_dirty_flags.rs
+.cards/P6-A2h.*
+RETRY-NOTES-p6-gui-incremental.md

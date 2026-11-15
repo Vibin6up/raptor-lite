@@ -22,6 +22,7 @@ mod ui_address_book;
 mod ui_assets;
 mod ui_components;
 mod ui_cookbook;
+mod ui_dirty_flags;
 mod ui_futures;
 mod ui_home;
 mod ui_lock;
