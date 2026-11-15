@@ -12,14 +12,19 @@
 //! Closed lane: the vault password lives in a `SecretString` end to end
 //! (manual `Debug` below redacts it, AGENTS rule 8). A valid submit hands
 //! the request to the AppVm, which fires `restore_wallet`; progress
-//! ("Importing… \<phase\>") comes from `Sync` events (`sync_phase`), and
-//! cancel stops the scan through the driver's stop flag (P5-A0-3). A
-//! successful import routes on to the services screen (decision 2:
-//! services comes after create/restore/import — `set_settings` returns
-//! `NoWallet` before a wallet exists, Fable 046).
+//! ("Importing… \<phase\>") comes from `Sync` events (`sync_progress`, real numbers, P5-FX-020c), and
+//! cancel PAUSES the scan through `LiveDriver::cancel_scan` (P5-FX-004b,
+//! Michael D5 — never the shutdown flag; once the vault exists the wallet
+//! is KEPT and the app converges on Home + the paused banner). A
+//! successful import keeps the screen up through the first scan
+//! (progress + Cancel) and then routes on to the services screen
+//! (decision 2: services comes after create/restore/import —
+//! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
 
 use rl_core::Chain;
-use rl_core::api::{CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, WalletInfo};
+use rl_core::api::{
+    CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
+};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -81,6 +86,37 @@ impl Source {
     }
 }
 
+/// The import cancel's effect (P5-FX-004b, import parity with
+/// `onboarding_restore::CancelOutcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelImportOutcome {
+    /// Nothing was importing — no-op.
+    None,
+    /// Cancelled before the vault existed: back on the form (the AppVm
+    /// wipes the WIF field; the typed form state stays for the retry).
+    PreVault,
+    /// Cancelled once the vault existed: the wallet is KEPT (Michael D5) —
+    /// the AppVm mirrors Core's unlock state, routes Home and raises the
+    /// "Scan paused — Resume" banner.
+    PostVault,
+}
+
+/// The `restore_wallet` result's effect (P5-FX-004b, import parity with
+/// `onboarding_restore::RestoreOutcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportOutcome {
+    /// A failure (or a stale one): the form owns the screen with the error.
+    None,
+    /// Success, in flight: the screen stays up through the FIRST SCAN —
+    /// the real progress line + Cancel; the services screen comes after
+    /// the scan settles.
+    ScanRunning,
+    /// A success landing after a cancel: the wallet exists (Core may
+    /// finish the vault work) — the UI converges on it (Home + the paused
+    /// banner; the cancel paused the scan, Resume continues it).
+    PausedConverge,
+}
+
 /// The import request a valid submit produces (the AppVm fires
 /// `Core::restore_wallet` with it).
 pub struct ImportRequest {
@@ -121,7 +157,11 @@ pub struct OnboardingImportVm {
     /// Step-level error (import failure / cancel note).
     error: String,
     import_in_flight: bool,
-    /// The "Importing… \\<phase\>" line (from `Sync` events).
+    /// The first scan is running (the result landed, the screen stays up
+    /// with the real progress line + Cancel — P5-FX-004b item 2; cleared
+    /// when the scan settles or a cancel leaves the screen).
+    scan_in_progress: bool,
+    /// The "Importing… \\<phase\\>" line (from `Sync` events).
     progress: String,
     created: bool,
     /// The wallet's chain (from `AppVm::set_gui_settings`, P5-FX-021): drives
@@ -149,6 +189,7 @@ impl OnboardingImportVm {
             source_error: String::new(),
             error: String::new(),
             import_in_flight: false,
+            scan_in_progress: false,
             progress: String::new(),
             created: false,
             // Production default: the config's default network. `set_gui_settings`
@@ -207,6 +248,12 @@ impl OnboardingImportVm {
     #[must_use]
     pub const fn import_in_flight(&self) -> bool {
         self.import_in_flight
+    }
+
+    /// The first scan is running (progress + Cancel stay visible).
+    #[must_use]
+    pub const fn scan_in_progress(&self) -> bool {
+        self.scan_in_progress
     }
 
     /// The "Importing… \\<phase\>" line.
@@ -337,65 +384,108 @@ impl OnboardingImportVm {
     }
 
     /// A `Sync` event reached the app (AppVm forwards the flush): drives
-    /// the "Importing… \<phase\>" line while an import is in flight.
-    pub fn sync_phase(&mut self, phase: SyncPhase) {
-        if self.step != Step::Importing {
-            return;
-        }
-        let label = match phase {
-            SyncPhase::Idle => "starting",
-            SyncPhase::Headers => "syncing headers",
-            SyncPhase::Scanning => "scanning for your history",
-            SyncPhase::SteadyState => "finishing up",
-        };
-        self.progress = format!("Importing… {label}");
-    }
-
-    /// Cancel: stop the scan (the caller also sets the driver's stop flag,
-    /// P5-A0-3) and return to the form — everything typed is kept.
-    pub fn cancel_import(&mut self) -> bool {
+    /// the "Importing…" line with the real numbers while the import (or
+    /// its first scan) runs. Returns `true` when the FIRST SCAN SETTLED
+    /// (target reached, no uncovered history — the screen routes on to
+    /// services; P5-FX-004b item 2, the settle gate is shared with the
+    /// restore screen via `onboarding_restore::scan_settled`).
+    pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         if self.step != Step::Importing {
             return false;
+        }
+        self.progress = super::onboarding_restore::progress_line("Importing…", p);
+        if self.scan_in_progress && super::onboarding_restore::scan_settled(p) {
+            self.scan_in_progress = false;
+            self.step = Step::Done;
+            self.progress.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancel fired (the Cancel button on the importing step).
+    ///
+    /// P5-FX-004b, Fable 004 item a — Michael D5: the scan PAUSES, it is
+    /// not shut down (the caller routes through `LiveDriver::cancel_scan`,
+    /// never the shutdown flag). Once the vault exists the wallet is KEPT
+    /// (`PostVault`) — the AppVm mirrors Core's unlock state, routes Home
+    /// and raises the "Scan paused — Resume" banner. Before the vault
+    /// exists the form comes back (`PreVault`; the AppVm wipes the WIF
+    /// field — the VM holds no WIF copy, P5-FX-014).
+    pub fn cancel_import(&mut self) -> CancelImportOutcome {
+        if self.step != Step::Importing {
+            return CancelImportOutcome::None;
+        }
+        if self.created || self.scan_in_progress {
+            // The vault exists: keep it (D5). The AppVm mirrors the unlock,
+            // routes Home and shows the paused banner.
+            self.scan_in_progress = false;
+            self.step = Step::Form;
+            self.progress.clear();
+            return CancelImportOutcome::PostVault;
         }
         self.step = Step::Form;
         self.import_in_flight = false;
         self.progress.clear();
         // P5-FX-014 (Fable 014): the WIF field clears on cancel (the name /
         // path / xpub / password stay for the retry — only the secret key
-        // material wipes).
+        // material wipes; the AppVm wipes the LineEdit itself).
         self.error = "import cancelled — the WIF was cleared".to_string();
-        true
+        CancelImportOutcome::PreVault
     }
 
-    /// The `restore_wallet` result: on success the wallet is created (and
-    /// already unlocked in Core — the AppVm routes on to services); on
-    /// failure the form comes back with the error, fields intact. Clears
-    /// the secret either way. A result that lands after a cancel
-    /// (`import_in_flight` already cleared) is dropped — the Core may
-    /// finish the vault work, but the UI has returned to the form.
-    pub fn apply_import(&mut self, res: Result<WalletInfo, CoreError>) -> bool {
-        if !self.import_in_flight {
-            return false; // stale (cancelled) — the form already owns the UI
-        }
+    /// The `restore_wallet` result (P5-FX-004b, import parity with
+    /// `onboarding_restore::apply_restore`): an `Ok` ALWAYS converges the
+    /// UI on the wallet Core created — even when a cancel already returned
+    /// the form (the old drop-on-stale left a live wallet behind).
+    ///
+    /// - in-flight `Ok` → [`ImportOutcome::ScanRunning`]: the screen stays
+    ///   up through the first scan (progress line + Cancel; services come
+    ///   after the scan settles);
+    /// - stale `Ok` (a cancel already returned the form) →
+    ///   [`ImportOutcome::PausedConverge`]: the AppVm mirrors the unlock,
+    ///   routes Home and shows the paused banner;
+    /// - `Err` → the form comes back with the error, fields intact
+    ///   ([`ImportOutcome::None`]).
+    ///
+    /// Clears the password either way.
+    pub fn apply_import(&mut self, res: Result<WalletInfo, CoreError>) -> ImportOutcome {
+        let in_flight = self.import_in_flight;
         self.import_in_flight = false;
         self.password.clear();
         match res {
             Ok(info) => {
                 // Keep Core's restore warnings (e.g. "2 P2SH scripts not
-                // restored (v0 has no P2SH)") so the services screen shows what
-                // the dump left behind (P5-FX-021); a clean dump is empty.
+                // restored (v0 has no P2SH)") so the services screen shows
+                // what the dump left behind (P5-FX-021); a clean dump is
+                // empty.
                 self.import_warnings = info.warnings;
                 self.created = true;
-                self.step = Step::Done;
                 self.error.clear();
-                self.progress.clear();
-                true
+                if in_flight {
+                    // The screen is still up: keep it through the first
+                    // scan (P5-FX-004b item 2).
+                    self.step = Step::Importing;
+                    self.scan_in_progress = true;
+                    if self.progress.is_empty() {
+                        self.progress = "Importing… starting".to_string();
+                    }
+                    ImportOutcome::ScanRunning
+                } else {
+                    // A cancel already returned the form: the wallet
+                    // arrived anyway — converge on it (Home + the paused
+                    // banner; the cancel paused the scan).
+                    self.step = Step::Form;
+                    self.progress.clear();
+                    ImportOutcome::PausedConverge
+                }
             }
             Err(e) => {
                 self.step = Step::Form;
                 self.progress.clear();
                 self.error = format!("import failed: {e}");
-                false
+                ImportOutcome::None
             }
         }
     }
@@ -431,6 +521,7 @@ impl fmt::Debug for OnboardingImportVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_core::api::SyncPhase;
 
     fn info(name: &str) -> WalletInfo {
         WalletInfo {
@@ -570,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn double_submit_and_stale_results_are_dropped() {
+    fn double_submit_and_stale_result_converges_on_the_wallet() {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
@@ -583,11 +674,13 @@ mod tests {
         );
 
         vm.cancel_import();
-        assert!(
-            !vm.apply_import(Ok(info("imp"))),
-            "a result after cancel is dropped"
+        assert_eq!(
+            vm.apply_import(Ok(info("imp"))),
+            ImportOutcome::PausedConverge,
+            "P5-FX-004b: a result after cancel converges on the wallet"
         );
-        assert!(!vm.created());
+        assert!(vm.created(), "UI and Core agree a wallet exists");
+        assert_eq!(vm.step(), Step::Form);
     }
 
     #[test]
@@ -597,9 +690,17 @@ mod tests {
         let _ = vm
             .begin_import("watch", "pw-a", "pw-a", "", "", "tpubABC")
             .expect("submit");
-        assert!(vm.apply_import(Ok(info("watch"))));
+        assert_eq!(
+            vm.apply_import(Ok(info("watch"))),
+            ImportOutcome::ScanRunning
+        );
         assert!(vm.created());
-        assert_eq!(vm.step(), Step::Done);
+        assert_eq!(
+            vm.step(),
+            Step::Importing,
+            "the screen stays through the first scan"
+        );
+        assert!(vm.scan_in_progress());
         assert!(vm.error().is_empty());
 
         let mut vm = OnboardingImportVm::new();
@@ -607,7 +708,10 @@ mod tests {
         let _ = vm
             .begin_import("imp", "pw-a", "pw-a", "", "garbage", "")
             .expect("submit");
-        assert!(!vm.apply_import(Err(CoreError::Other("bad WIF (base58check)".into()))));
+        assert_eq!(
+            vm.apply_import(Err(CoreError::Other("bad WIF (base58check)".into()))),
+            ImportOutcome::None
+        );
         assert_eq!(vm.step(), Step::Form);
         assert_eq!(vm.error(), "import failed: bad WIF (base58check)");
         assert!(vm.progress().is_empty());
@@ -620,9 +724,9 @@ mod tests {
         let _ = vm
             .begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
             .expect("submit");
-        vm.sync_phase(SyncPhase::Scanning);
-        assert_eq!(vm.progress(), "Importing… scanning for your history");
-        assert!(vm.cancel_import());
+        vm.sync_progress(&scan_mid());
+        assert!(vm.progress().starts_with("Importing…"));
+        assert_eq!(vm.cancel_import(), CancelImportOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.import_in_flight());
         // P5-FX-014: the WIF clears on cancel (the AppVm wipes the field;
@@ -630,13 +734,55 @@ mod tests {
         assert_eq!(vm.error(), "import cancelled — the WIF was cleared");
         assert!(!vm.created());
         // Cancel at the form is a no-op.
-        assert!(!vm.cancel_import());
+        assert_eq!(vm.cancel_import(), CancelImportOutcome::None);
+    }
+
+    /// A scripted mid-scan `SyncProgress` (P5-FX-020c numbers).
+    fn scan_mid() -> SyncProgress {
+        SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 1_000,
+            target_height: 120_000,
+            peers: 3,
+            eta_secs: Some(3_000),
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }
     }
 
     #[test]
-    fn sync_phase_ignored_outside_importing() {
+    fn sync_progress_drives_the_line_and_settles_to_services() {
         let mut vm = OnboardingImportVm::new();
-        vm.sync_phase(SyncPhase::Headers);
+        vm.source_selected(1);
+        let _ = vm
+            .begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
+            .expect("submit");
+        let mut p = scan_mid();
+        assert!(!vm.sync_progress(&p), "mid-scan does not settle");
+        assert!(
+            vm.progress().contains("1,000 of 120,000"),
+            "real numbers: {}",
+            vm.progress()
+        );
+
+        let info = info("imp");
+        assert_eq!(vm.apply_import(Ok(info)), ImportOutcome::ScanRunning);
+        assert!(vm.scan_in_progress());
+        assert!(!vm.sync_progress(&p), "still below the target");
+
+        p.phase = SyncPhase::SteadyState;
+        p.height = p.target_height;
+        assert!(vm.sync_progress(&p), "reached the target — settled");
+        assert_eq!(vm.step(), Step::Done, "services come after the scan");
+        assert!(vm.progress().is_empty());
+        assert!(!vm.sync_progress(&p), "the screen has moved on");
+    }
+
+    #[test]
+    fn sync_progress_ignored_outside_importing() {
+        let mut vm = OnboardingImportVm::new();
+        assert!(!vm.sync_progress(&scan_mid()));
         assert!(vm.progress().is_empty(), "no progress line at the form");
     }
 
@@ -689,13 +835,16 @@ mod tests {
         let _ = vm
             .begin_import("imp", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
             .expect("submit");
-        assert!(vm.apply_import(Ok(info_with_warnings(
-            "imp",
-            &[
-                "account 1 missing from the dump",
-                "2 P2SH scripts not restored (v0 has no P2SH)",
-            ]
-        ))));
+        assert_eq!(
+            vm.apply_import(Ok(info_with_warnings(
+                "imp",
+                &[
+                    "account 1 missing from the dump",
+                    "2 P2SH scripts not restored (v0 has no P2SH)",
+                ]
+            ))),
+            ImportOutcome::ScanRunning
+        );
         assert!(vm.created());
         let w = vm.warnings();
         assert_eq!(
@@ -713,7 +862,10 @@ mod tests {
         let _ = vm
             .begin_import("clean", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
             .expect("submit");
-        assert!(vm.apply_import(Ok(info("clean"))));
+        assert_eq!(
+            vm.apply_import(Ok(info("clean"))),
+            ImportOutcome::ScanRunning
+        );
         assert!(vm.warnings().is_empty(), "a clean dump has no warnings");
     }
 }

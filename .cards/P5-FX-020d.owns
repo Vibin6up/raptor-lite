@@ -1,0 +1,18 @@
+# P5-FX-020d — rl-gui: one scan-paused flag drives Home's banner and the
+# sync pill (004b meets 020b).
+#
+# Rides [P5-FX-020b] on the same branch (swarm/p5-fx-activity): the gate
+# diffs the whole branch vs the merge base with main, so 020b's files are
+# declared here too (its .owns, kept for the merge). 004b landed in main
+# via the merge (f323cbda) — its files are not part of this diff.
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/ui/components/sync-pill.slint
+crates/rl-gui/tests/ui_activity.rs
+crates/rl-gui/tests/ui_home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/home.slint
+.cards/P5-FX-020d.*
+.cards/P5-FX-020b.*
+RETRY-NOTES-p5-fx-activity.md

@@ -36,7 +36,7 @@ use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
-use rl_gui::vm::onboarding_import::OnboardingImportVm;
+use rl_gui::vm::onboarding_import::{OnboardingImportVm, Step};
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -390,12 +390,27 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let v = vm.lock().expect("vm lock");
         assert!(v.onboarding_import().created());
         assert!(!v.onboarding_import().import_in_flight());
+        // P5-FX-004b parity with the restore flow: the import screen stays
+        // up through the first scan (progress line + Cancel), and the route
+        // reaches services when the scan settles. Node-less the scan never
+        // settles, so the import itself lands (wallet file in dir) while the
+        // screen stays on the Importing step.
+        assert_eq!(
+            v.route(),
+            Screen::OnboardingImport,
+            "the screen stays up while the first scan runs (P5-FX-004b parity)"
+        );
+        assert_eq!(
+            v.onboarding_import().step(),
+            Step::Importing,
+            "the importing step shows the progress line"
+        );
+        assert_eq!(
+            v.onboarding_import().progress(),
+            "Importing… starting",
+            "the progress placeholder before the first Sync lands"
+        );
     }
-    assert_eq!(
-        app.get_route_mirror(),
-        Screen::OnboardingServices.discriminant(),
-        "the import lands on the services screen"
-    );
     assert!(
         dir.join("regtest")
             .join("wallets")
@@ -431,7 +446,19 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
 
     // 9. (f) The services screen with a wallet: the retrying auto-load
     //    lands now (the wallet exists), and a toggle round-trips through
-    //    `Core::set_settings` — Done routes Home once the save lands.
+    //    `Core::set_settings` — Done routes Home once the save lands. The
+    //    import screen stays up until the scan settles (P5-FX-004b parity),
+    //    which node-less it never does — so the user leaves via the back
+    //    stack (the scan keeps running in the background).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.escape();
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingServices.discriminant(),
+        "the back stack returns to the services screen"
+    );
     pump_until(&vm, |v| {
         v.onboarding_services().load_state() == LoadState::Loaded
     });

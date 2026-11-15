@@ -13,7 +13,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
-use rl_core::api::{Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary};
+use rl_core::api::{
+    Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary, WalletInfo,
+};
 use rl_core::{BlockHash, Txid};
 use rl_gui::events::{UiFlush, snapshot_to_flush};
 use rl_gui::vm::router::Screen;
@@ -381,9 +383,10 @@ fn sync_pill_incomplete_reports_the_uncovered_range() {
     assert_eq!(home().get_sync_detail().as_str(), "");
 }
 
-/// Fable 020 item 4 (card test): "Scan paused" while `scan_paused` is set —
-/// a paused scan exits to `SteadyState`, so without the flag the pill would
-/// read "Synced" for a paused wallet.
+/// Fable 020 item 4 (card test): "Scan paused" while the ONE `paused_scan`
+/// flag is set (P5-FX-020d merged it with the banner's flag) — a paused
+/// scan exits to `SteadyState`, so without the flag the pill would read
+/// "Synced" for a paused wallet.
 #[test]
 fn sync_pill_paused_beats_a_steady_state_phase() {
     let (app, vm) = app_on_home();
@@ -405,9 +408,10 @@ fn sync_pill_paused_beats_a_steady_state_phase() {
     });
     assert_eq!(home().get_sync_text().as_str(), "Synced · #500");
 
-    // …then the scan pauses (in production the driver's `scan_paused` fact
-    // carries it — P5-FX-004b; the test seam sets the VM flag directly).
-    vm.lock().expect("vm lock").home_mut().set_scan_paused(true);
+    // …then the scan pauses (in production the cancel that kept the wallet
+    // raises the same flag through `converge_on_paused_wallet` — P5-FX-004b;
+    // the test seam sets the VM flag directly).
+    vm.lock().expect("vm lock").home_mut().set_paused_scan(true);
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         sync: Some(SyncProgress {
             phase: SyncPhase::SteadyState,
@@ -433,7 +437,7 @@ fn sync_pill_paused_beats_a_steady_state_phase() {
     vm.lock()
         .expect("vm lock")
         .home_mut()
-        .set_scan_paused(false);
+        .set_paused_scan(false);
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         sync: Some(SyncProgress {
             phase: SyncPhase::SteadyState,
@@ -448,4 +452,132 @@ fn sync_pill_paused_beats_a_steady_state_phase() {
         ..Default::default()
     });
     assert_eq!(home().get_sync_text().as_str(), "Synced · #500");
+}
+
+/// P5-FX-020d (card test): the ONE `paused_scan` flag drives the banner and
+/// the sync pill together. A cancel that keeps the wallet converges Home
+/// with the "Scan paused — Resume" banner AND the pill reading "Scan paused"
+/// (the paused scan exits to `SteadyState`, which alone would read "Synced");
+/// the unsettled steady state must NOT auto-clear the flag; Resume clears
+/// both at once; the resumed scan settling leaves both clear.
+#[test]
+fn one_paused_flag_drives_banner_and_pill_together() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingRestore,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    let home = || app.global::<rl_gui::Home>();
+
+    // A sync flush with one phase at a known height / target.
+    let flush_sync = |phase: SyncPhase, height: u32, target: u32| {
+        vm.lock().expect("vm lock").handle_flush(&UiFlush {
+            sync: Some(SyncProgress {
+                phase,
+                height,
+                target_height: target,
+                peers: 1,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        });
+    };
+
+    // 1. A restore is in flight and its first scan is running — the
+    // production drain applies the same two VM calls (`apply_restore(Ok)`
+    // on a request that is still in flight keeps the screen up through the
+    // scan, P5-FX-004b item 2).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let o = v.onboarding_restore_mut();
+        o.words_edited(
+            "abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon about",
+        );
+        let gen = o.begin_check().expect("a 12-word phrase checks");
+        o.apply_check_words(gen, Ok(()));
+        assert!(o.begin_restore("paused-test", "pw", "pw", "").is_some());
+        assert_eq!(
+            o.apply_restore(Ok(WalletInfo {
+                name: "paused-test".to_owned(),
+                created_at: 0,
+                words: None,
+                xpub: None,
+                warnings: vec![],
+            })),
+            vm::onboarding_restore::RestoreOutcome::ScanRunning,
+            "the screen stays up through the first scan"
+        );
+    }
+    // The scan reports 300 of a 500 target.
+    flush_sync(SyncPhase::Scanning, 300, 500);
+    assert_eq!(home().get_sync_text().as_str(), "Syncing 60 %");
+    assert!(!home().get_scan_paused(), "no banner before the cancel");
+
+    // 2. Cancel KEEPS the wallet (D5): converge Home with the banner. The
+    // paused scan exits to `SteadyState` at its stop height — below its
+    // target, so the settle-clear must NOT fire.
+    vm.lock().expect("vm lock").cancel_restore();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the convergence routes Home"
+    );
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(v.home().paused_scan(), "the ONE flag is raised");
+    }
+    flush_sync(SyncPhase::SteadyState, 300, 500);
+    assert!(home().get_scan_paused(), "the banner is up");
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "Scan paused",
+        "the pill says paused, not 'Synced · #300'"
+    );
+    assert!(!home().get_syncing(), "the dot goes idle while paused");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(
+            v.home().paused_scan(),
+            "the unsettled steady state must not auto-clear the flag"
+        );
+    }
+
+    // 3. Resume (the banner's button fires exactly this — wire()): the flag
+    // clears and the banner and the pill come back together; the scan
+    // continues from its persisted batch.
+    vm.lock().expect("vm lock").resume_scan();
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.home().paused_scan(), "the flag cleared");
+    }
+    assert!(!home().get_scan_paused(), "the banner is gone");
+    flush_sync(SyncPhase::Scanning, 400, 500);
+    assert_eq!(
+        home().get_sync_text().as_str(),
+        "Syncing 80 %",
+        "the resumed scan's real progress is back"
+    );
+
+    // 4. The resumed scan settles: "Synced · #500", the flag stays clear
+    // (the settle-clear is the belt-and-braces path).
+    flush_sync(SyncPhase::SteadyState, 500, 500);
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #500");
+    assert!(!home().get_scan_paused(), "no banner once settled");
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.home().paused_scan(), "the flag stays clear");
+    }
 }

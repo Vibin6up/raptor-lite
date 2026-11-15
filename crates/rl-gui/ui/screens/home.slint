@@ -41,6 +41,11 @@ export global Home {
     // "" = the one-line pill.
     in property<string> sync-detail: "";
     in property<bool> syncing: true;
+    // The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): true after
+    // a restore/import cancel kept the wallet — the scan is PAUSED (never
+    // stopped) and Home shows the banner until Resume continues it or the
+    // resumed scan settles (the VM clears it on the next settled Sync).
+    in property<bool> scan-paused: false;
     // The five newest history rows, (timestamp desc, txid) — the VM owns the list.
     in property<[ActivityRow]> rows;
     // Fired by the Send / Receive buttons (forward navigation — the VM pushes
@@ -50,6 +55,10 @@ export global Home {
     // Fired by the "See all" link next to "Recent activity" (P5-FX-002a
     // item 3 — forward navigation to the full Activity screen).
     callback see-all-requested;
+    // Fired by the "Resume" button on the scan-paused banner (P5-FX-004b):
+    // the VM queues `LiveDriver::resume_scan` on the command thread (it
+    // never takes the slot locks `restart` holds — requirement 4).
+    callback resume-scan-requested;
 }
 
 export component HomeScreen inherits Rectangle {
@@ -97,6 +106,53 @@ export component HomeScreen inherits Rectangle {
                     // backoff error / the incomplete fact); "" = one line.
                     detail: Home.sync-detail;
                     syncing: Home.syncing;
+                }
+            }
+
+            // Scan paused banner (P5-FX-004b, Michael D5): a restore/import
+            // cancel keeps the wallet and PAUSES the scan — Home shows this
+            // row until Resume continues it (or the resumed scan settles,
+            // which clears the flag via the next Sync). It collapses to 0
+            // when hidden: in 1.18.1 a `visible: false` item keeps its
+            // layout space, so the height binds to the flag.
+            pause-banner := Rectangle {
+                horizontal-stretch: 1;
+                height: Home.scan-paused ? Theme.s7 : 0;
+                border-radius: Theme.r-md;
+                background: Theme.surface;
+                border-color: Theme.warning;
+                border-width: Theme.s1 / 2;
+                visible: Home.scan-paused;
+
+                HorizontalLayout {
+                    x: Theme.s3;
+                    y: 0;
+                    width: parent.width - Theme.s6;
+                    height: parent.height;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "Scan paused";
+                        color: Theme.warning;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Scan paused";
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.s1;
+                    }
+
+                    resume-btn := KitButton {
+                        text: "Resume";
+                        secondary: true;
+                        clicked => {
+                            Home.resume-scan-requested();
+                        }
+                    }
                 }
             }
 

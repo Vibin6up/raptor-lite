@@ -428,9 +428,11 @@ impl CoreHandle {
         }
     }
 
-    /// The driver's cancel flag (P5-A0-3): setting it makes the startup and
-    /// scan loops abort a running restore scan (the onboarding Cancel
-    /// button, PLAN §7.2). `None` once the driver is stopped.
+    /// The driver's stop flag (P5-A0-3): setting it stops the driver —
+    /// **not** how a restore/import cancel works anymore (P5-FX-004b:
+    /// [`Self::cancel_scan`] pauses the scan and keeps the wallet; the
+    /// stop flag stays the app-shutdown path). `None` once the driver is
+    /// stopped.
     pub fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
         self.inner
             .driver
@@ -438,6 +440,77 @@ impl CoreHandle {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|d| d.stop_flag())
+    }
+
+    /// Pause the wallet scan (P5-FX-004b, Fable 004 item a — Michael D5):
+    /// `LiveDriver::cancel_scan` stops the scan after its current batch —
+    /// the wallet is KEPT, the driver keeps running, and nothing scans
+    /// until [`Self::resume_scan`]. Never the driver's shutdown flag (a
+    /// stopped driver cannot be resumed).
+    ///
+    /// P5-FX-004b requirement 4: queued on the command thread like
+    /// [`Self::call`] — the caller only sends on the mpsc channel, so it
+    /// never takes the core/driver slot locks that [`Self::restart`]
+    /// holds across its bounded joins.
+    pub fn cancel_scan(&self) {
+        let inner = Arc::clone(&self.inner);
+        if self
+            .inner
+            .cmd_tx
+            .send(Cmd::Call(Box::new(move || {
+                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(d) = guard.as_ref() {
+                    d.cancel_scan();
+                }
+            })))
+            .is_err()
+        {
+            tracing::error!("cancel_scan: command thread gone");
+        }
+    }
+
+    /// Resume a paused scan (the "Scan paused — Resume" banner's Resume,
+    /// P5-FX-004b): `LiveDriver::resume_scan` — the scan continues from
+    /// its persisted batch (P5-FX-004a). Same command-thread queueing as
+    /// [`Self::cancel_scan`] (requirement 4).
+    pub fn resume_scan(&self) {
+        let inner = Arc::clone(&self.inner);
+        if self
+            .inner
+            .cmd_tx
+            .send(Cmd::Call(Box::new(move || {
+                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(d) = guard.as_ref() {
+                    d.resume_scan();
+                }
+            })))
+            .is_err()
+        {
+            tracing::error!("resume_scan: command thread gone");
+        }
+    }
+
+    /// Whether the driver's scan is currently paused (test / UI
+    /// convergence, P5-FX-004b): reported through `on_done` on the
+    /// command thread. Reports `false` when there is no driver or the
+    /// command thread is gone.
+    pub fn scan_paused(&self, on_done: impl FnOnce(bool) + Send + 'static) {
+        let inner = Arc::clone(&self.inner);
+        if self
+            .inner
+            .cmd_tx
+            .send(Cmd::Call(Box::new(move || {
+                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                let v = guard.as_ref().is_some_and(LiveDriver::scan_paused);
+                on_done(v);
+            })))
+            .is_err()
+        {
+            // A dead command thread can never deliver the report; the
+            // caller's convergence loop keeps polling (same contract as
+            // [`Self::call`], whose send-error branch logs and drops).
+            tracing::error!("scan_paused: command thread gone");
+        }
     }
 
     /// Stop (PLAN §4.5): take the `Core` and the driver, drain the command

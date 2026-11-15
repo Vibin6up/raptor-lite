@@ -18,12 +18,18 @@
 //! Mode (PLAN §7.2): Private restores on the running Core (P2P only); Fast
 //! first restarts it with the Electrum fast path on (decision 2 —
 //! `fast_restore_config` in `vm/mod.rs`), then restores. Progress
-//! ("Restoring… \<phase\>") comes from `Sync` events (`sync_phase`); cancel
-//! stops the scan through the driver's stop flag (P5-A0-3) and returns to
+//! ("Restoring… \<phase\>") comes from the real `Sync` numbers
+//! (`sync_progress`, P5-FX-020c); once the vault exists the screen stays up
+//! through the FIRST scan (the real line + Cancel — P5-FX-004b item 2) and
+//! routes on only when that scan settles. Cancel PAUSES the scan through
+//! `LiveDriver::cancel_scan` (never the shutdown flag — P5-FX-004b): once
+//! the vault exists it KEEPS the wallet (the UI converges on it: Home + the
+//! "Scan paused — Resume" banner, Michael D5); before that it returns to
 //! the form — the words + passphrase fields clear with it (P5-FX-014).
 
 use rl_core::api::{
-    CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, WalletInfo, WordError,
+    CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
+    WordError,
 };
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,6 +54,39 @@ pub enum Mode {
     Private = 0,
     /// Electrum verified fast restore: the Core restarts with Electrum on.
     Fast = 1,
+}
+
+/// What a Cancel did (P5-FX-004b, Fable 004 item a — Michael D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// No restore was in flight — nothing to cancel.
+    None,
+    /// Cancelled before the vault exists: the form came back (words
+    /// wiped, as before). The caller pauses the scan anyway — it is
+    /// checked at the first batch, and there may not be a scan yet.
+    PreVault,
+    /// Cancelled once the vault exists: the wallet is KEPT. The caller
+    /// mirrors Core's unlock state in the lock VM, routes Home and raises
+    /// the "Scan paused — Resume" banner (the scan stays paused until
+    /// Resume, `LiveDriver::resume_scan`).
+    PostVault,
+}
+
+/// What applying a restore result did (P5-FX-004b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// Dropped: a stale failure, or no flight. The form owns the UI (the
+    /// error is set on the VM where it applies).
+    None,
+    /// The vault was created and the first scan still runs: the restore
+    /// screen STAYS UP — the real progress line + Cancel (P5-FX-020c
+    /// numbers) — until the scan reaches steady state.
+    ScanRunning,
+    /// A cancel already returned the form and the wallet arrived anyway:
+    /// the UI converges on the EXISTING wallet (the AppVm mirrors the
+    /// unlock, routes Home and shows the paused banner — the cancel
+    /// paused the scan, and Resume continues it).
+    PausedConverge,
 }
 
 /// A calendar month: `year` plus `month` (1 = January … 12 = December).
@@ -262,6 +301,11 @@ pub struct OnboardingRestoreVm {
     birthday_sel: i32,
     mode: Mode,
     restore_in_flight: bool,
+    /// The first scan of the created wallet is still running on this
+    /// screen (progress line + Cancel up — P5-FX-004b item 2). Set when
+    /// the vault result lands with the screen still up; cleared when the
+    /// scan settles (route on) or a cancel leaves the screen.
+    scan_in_progress: bool,
     error: String,
     /// The "Restoring… \<phase\>" line (from `Sync` events).
     progress: String,
@@ -299,6 +343,7 @@ impl OnboardingRestoreVm {
             birthday_sel: 0,
             mode: Mode::Private,
             restore_in_flight: false,
+            scan_in_progress: false,
             error: String::new(),
             progress: String::new(),
             created: false,
@@ -340,6 +385,19 @@ impl OnboardingRestoreVm {
         month_labels(self.now)
     }
 
+    /// The cost line under the birthday picker for the "I don't know
+    /// (full history)" pick (P5-FX-004b item 3 — Michael D3): the option
+    /// itself says what full-history scanning costs. Empty for a picked
+    /// month (the birthday bounds the scan — no cost line needed).
+    #[must_use]
+    pub fn birthday_hint(&self) -> &'static str {
+        if self.birthday_sel == 0 {
+            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+        } else {
+            ""
+        }
+    }
+
     pub fn word_error(&self) -> &str {
         &self.word_error
     }
@@ -354,6 +412,12 @@ impl OnboardingRestoreVm {
 
     pub fn restore_in_flight(&self) -> bool {
         self.restore_in_flight
+    }
+
+    /// The first scan of a created wallet is still running on this screen
+    /// (the progress line + Cancel are up — P5-FX-004b item 2).
+    pub fn scan_in_progress(&self) -> bool {
+        self.scan_in_progress
     }
 
     pub fn error(&self) -> &str {
@@ -601,19 +665,25 @@ impl OnboardingRestoreVm {
         None
     }
 
-    /// A `Sync` event reached the app (AppVm forwards `UiFlush`): drives the
-    /// "Restoring… \<phase\>" line while a restore is in flight.
-    pub fn sync_phase(&mut self, phase: SyncPhase) {
+    /// A real `Sync` reached the app (AppVm forwards the `UiFlush`):
+    /// drives the "Restoring… \<line\>" line from the numbers
+    /// (P5-FX-020c). While the screen is up for the FIRST scan of a
+    /// created wallet (`scan_in_progress`), the line tracks the scan and
+    /// the screen routes on once it settles — returns `true` on that tick
+    /// (the AppVm routes Home… services; P5-FX-004b item 2).
+    pub fn sync_progress(&mut self, p: &SyncProgress) -> bool {
         if self.step != Step::Restoring {
-            return;
+            return false;
         }
-        let label = match phase {
-            SyncPhase::Idle => "starting",
-            SyncPhase::Headers => "syncing headers",
-            SyncPhase::Scanning => "scanning for your history",
-            SyncPhase::SteadyState => "finishing up",
-        };
-        self.progress = format!("Restoring… {label}");
+        self.progress = progress_line("Restoring…", p);
+        if self.scan_in_progress && scan_settled(p) {
+            self.scan_in_progress = false;
+            self.step = Step::Done;
+            self.progress.clear();
+            true
+        } else {
+            false
+        }
     }
 
     /// Wipe the typed phrase and passphrase (P5-FX-014 / Fable 014 —
@@ -633,21 +703,40 @@ impl OnboardingRestoreVm {
         self.refresh_word_counter();
     }
 
-    /// Cancel: stop the scan (the caller also sets the driver's stop flag,
-    /// P5-A0-3) and return to the form. P5-FX-014 (Fable 014): the words
-    /// and passphrase fields are CLEARED on cancel (the password stays —
-    /// only the secret word material wipes; a FAILED restore keeps its
-    /// fields for the retry).
-    pub fn cancel_restore(&mut self) -> bool {
+    /// Cancel fired (the Cancel button on the restoring step).
+    ///
+    /// P5-FX-004b, Fable 004 item a — Michael D5: the scan PAUSES, it is
+    /// not shut down (the caller routes through `LiveDriver::cancel_scan`,
+    /// never the shutdown flag). Once the vault exists the wallet is KEPT
+    /// (`PostVault`) — the AppVm mirrors Core's unlock state, routes Home
+    /// and raises the "Scan paused — Resume" banner. Before the vault
+    /// exists the form comes back, exactly as before (`PreVault`).
+    /// P5-FX-014 (Fable 014): the words and passphrase fields are
+    /// CLEARED on cancel either way (the password stays — only the secret
+    /// word material wipes).
+    pub fn cancel_restore(&mut self) -> CancelOutcome {
         if self.step != Step::Restoring {
-            return false;
+            return CancelOutcome::None;
         }
+        if self.scan_in_progress {
+            // The vault exists: keep it (D5). The screen leaves through
+            // the AppVm (unlock mirror + Home + the paused banner); the
+            // form state resets to a clean form in case the screen is
+            // revisited.
+            self.scan_in_progress = false;
+            self.step = Step::Form;
+            self.progress.clear();
+            self.error.clear();
+            self.wipe_words();
+            return CancelOutcome::PostVault;
+        }
+        // Before the vault exists: return to the form, as before.
         self.step = Step::Form;
         self.restore_in_flight = false;
         self.progress.clear();
         self.wipe_words();
         self.error = "restore cancelled — your words were cleared".to_string();
-        true
+        CancelOutcome::PreVault
     }
 
     /// An in-flight `check_words` could not run (transport failure): clear
@@ -660,33 +749,56 @@ impl OnboardingRestoreVm {
         }
     }
 
-    /// The `restore_wallet` result: on success the wallet is created (and
-    /// already unlocked in Core — the VM routes Home); on failure the form
-    /// comes back with the error, words intact. Clears the secrets either
-    /// way (mirrors `onboarding_create::apply_create`). A result that lands
-    /// after a cancel (`restore_in_flight` already cleared) is dropped —
-    /// the Core may finish the vault work, but the UI has returned to the
-    /// form and the user's words are still there.
-    pub fn apply_restore(&mut self, res: Result<WalletInfo, CoreError>) -> bool {
-        if !self.restore_in_flight {
-            return false; // stale (cancelled) — the form already owns the UI
-        }
+    /// The `restore_wallet` result (P5-FX-004b): an `Ok` ALWAYS converges
+    /// the UI on the wallet Core created — even when a cancel already
+    /// returned the form. The old drop-on-stale left a live wallet behind
+    /// (the next restore then hit "a wallet already exists").
+    ///
+    /// - in-flight `Ok` → [`RestoreOutcome::ScanRunning`]: the screen
+    ///   stays up through the first scan (progress line + Cancel);
+    /// - stale `Ok` (a cancel already returned the form) →
+    ///   [`RestoreOutcome::PausedConverge`]: the AppVm mirrors the unlock,
+    ///   routes Home and shows the paused banner (the cancel paused the
+    ///   scan; Resume continues it);
+    /// - `Err` → the form comes back with the error, as before
+    ///   ([`RestoreOutcome::None`]).
+    ///
+    /// Clears the secrets either way (mirrors `onboarding_create::apply_create`).
+    pub fn apply_restore(&mut self, res: Result<WalletInfo, CoreError>) -> RestoreOutcome {
+        let in_flight = self.restore_in_flight;
         self.restore_in_flight = false;
         self.password.clear();
         self.passphrase.clear();
         match res {
             Ok(_info) => {
+                // The vault exists in Core — converge the UI on it.
                 self.created = true;
-                self.step = Step::Done;
                 self.error.clear();
-                self.progress.clear();
-                true
+                if in_flight {
+                    // The screen is still up: keep it through the first
+                    // scan — the real progress line + Cancel (P5-FX-020c
+                    // numbers, P5-FX-004b item 2).
+                    self.step = Step::Restoring;
+                    self.scan_in_progress = true;
+                    if self.progress.is_empty() {
+                        self.progress = "Restoring… starting".to_string();
+                    }
+                    RestoreOutcome::ScanRunning
+                } else {
+                    // A cancel already returned the form (words wiped);
+                    // the wallet arrived anyway: the AppVm mirrors the
+                    // unlock, routes Home and shows the paused banner
+                    // (P5-FX-004b, Michael D5).
+                    self.step = Step::Form;
+                    self.progress.clear();
+                    RestoreOutcome::PausedConverge
+                }
             }
             Err(e) => {
                 self.step = Step::Form;
                 self.progress.clear();
                 self.error = format!("restore failed: {e}");
-                false
+                RestoreOutcome::None
             }
         }
     }
@@ -717,6 +829,49 @@ impl fmt::Debug for OnboardingRestoreVm {
             .field("created", &self.created)
             .finish()
     }
+}
+
+/// The restore/import screen's progress line from a real
+/// `SyncProgress` (P5-FX-020c numbers, P5-FX-004b item 2): the phase
+/// label, the scanned height against the target (grouped), and the ETA
+/// once Core has a rate (`humanize_secs` carries its "in …" prefix).
+#[must_use]
+pub fn progress_line(prefix: &str, p: &SyncProgress) -> String {
+    let base = match p.phase {
+        SyncPhase::Idle => format!("{prefix} starting"),
+        SyncPhase::Headers => format!(
+            "{prefix} syncing headers — {} of {}",
+            super::format::group_digits(u64::from(p.height)),
+            super::format::group_digits(u64::from(p.target_height)),
+        ),
+        SyncPhase::Scanning => format!(
+            "{prefix} scanning for your history — {} of {}",
+            super::format::group_digits(u64::from(p.height)),
+            super::format::group_digits(u64::from(p.target_height)),
+        ),
+        SyncPhase::SteadyState => format!("{prefix} finishing up"),
+    };
+    match p.eta_secs {
+        Some(secs) if p.phase == SyncPhase::Scanning => {
+            format!(
+                "{base} · {}",
+                super::format::humanize_secs(i64::try_from(secs).unwrap_or(0))
+            )
+        }
+        _ => base,
+    }
+}
+
+/// The "first scan done" gate (P5-FX-004b item 2): the latest sync has
+/// reached its target with no uncovered range below the store base
+/// (Fable 016 D3 — `uncovered_below` set means the wallet is NOT synced,
+/// whatever the height says). A PAUSED scan never reports settled: its
+/// last emission sits at a finished batch (height < target), and the
+/// steady-state marker after a pause is only reachable after the screen
+/// has left (a cancel routes Home first).
+#[must_use]
+pub fn scan_settled(p: &SyncProgress) -> bool {
+    p.uncovered_below.is_none() && p.height >= p.target_height
 }
 
 #[cfg(test)]
@@ -909,7 +1064,12 @@ mod tests {
     }
 
     #[test]
-    fn restore_result_after_cancel_is_dropped() {
+    fn stale_result_after_cancel_converges_on_the_wallet() {
+        // P5-FX-004b: the Core may finish the vault work AFTER a cancel.
+        // The old drop-on-stale left the wallet behind (the next restore
+        // hit "a wallet already exists"); now the UI converges on the
+        // wallet that exists — the AppVm mirrors the unlock, routes Home
+        // and shows the paused banner (the cancel paused the scan).
         let mut vm = vm_with_phrase(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         );
@@ -917,22 +1077,46 @@ mod tests {
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
         vm.begin_restore("main", "pw-12345", "pw-12345", "")
             .expect("submit");
-        assert!(vm.cancel_restore());
-        // The Core may finish the vault work after the cancel: the result
-        // must not route the app anywhere (the form owns the UI again).
-        assert!(!vm.apply_restore(Ok(WalletInfo {
-            name: "main".to_string(),
-            created_at: 0,
-            words: None,
-            xpub: None,
-            warnings: Vec::new(),
-        })));
+        assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
-        assert!(!vm.created());
-        // P5-FX-014: the cancel wiped the phrase (the stale-result guard is
-        // the point of this test — the wipe is a side effect of the cancel).
+        // P5-FX-014: the cancel wiped the phrase (the wipe is a side
+        // effect of the cancel).
         assert_eq!(vm.word_count_typed(), 0, "the words were cleared on cancel");
         assert!(!vm.words_ok());
+        // The result lands after the cancel: it converges, not drops.
+        assert_eq!(
+            vm.apply_restore(Ok(WalletInfo {
+                name: "main".to_string(),
+                created_at: 0,
+                words: None,
+                xpub: None,
+                warnings: Vec::new(),
+            })),
+            RestoreOutcome::PausedConverge
+        );
+        assert!(vm.created(), "UI and Core agree a wallet exists");
+        assert_eq!(vm.step(), Step::Form, "the form owns the screen again");
+    }
+
+    #[test]
+    fn stale_failure_after_cancel_reports_the_error() {
+        // The vault never existed (the restore failed on the driver): the
+        // stale failure goes to the form with its error, as before.
+        let mut vm = vm_with_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        );
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        vm.begin_restore("main", "pw-12345", "pw-12345", "")
+            .expect("submit");
+        assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
+        assert_eq!(
+            vm.apply_restore(Err(CoreError::NotStarted)),
+            RestoreOutcome::None
+        );
+        assert!(!vm.created());
+        assert_eq!(vm.step(), Step::Form);
+        assert!(vm.error().contains("restore failed"));
     }
 
     #[test]
@@ -1000,7 +1184,7 @@ mod tests {
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
         assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
-        assert!(vm.cancel_restore());
+        assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.restore_in_flight());
         assert!(vm.error().contains("cancelled"));
@@ -1023,10 +1207,162 @@ mod tests {
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
         assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
-        assert!(!vm.apply_restore(Err(CoreError::NotStarted)));
+        assert_eq!(
+            vm.apply_restore(Err(CoreError::NotStarted)),
+            RestoreOutcome::None
+        );
         assert_eq!(vm.step(), Step::Form);
         assert!(vm.error().contains("restore failed"));
         assert!(vm.words_ok(), "the words must survive a failed restore");
+    }
+
+    #[test]
+    fn cancel_before_the_result_keeps_the_form() {
+        // P5-FX-004b card test 2: cancel before the vault exists → back on
+        // the form (words wiped, as before).
+        let mut vm = vm_with_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        );
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+            .expect("submit");
+        assert_eq!(vm.step(), Step::Restoring);
+        assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
+        assert_eq!(vm.step(), Step::Form);
+        assert!(!vm.restore_in_flight());
+        assert_eq!(vm.word_count_typed(), 0);
+    }
+
+    #[test]
+    fn cancel_once_the_vault_exists_keeps_the_wallet() {
+        // P5-FX-004b card test 1 (VM side, Michael D5): the result landed
+        // (vault exists, first scan running on the screen) and the user
+        // cancels → PostVault: the wallet is KEPT (`created` stays), the
+        // screen leaves through the AppVm (Home + the paused banner), the
+        // form resets clean.
+        let mut vm = vm_with_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        );
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+            .expect("submit");
+        let info = WalletInfo {
+            name: "m".to_string(),
+            created_at: 0,
+            words: None,
+            xpub: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+        assert!(vm.scan_in_progress());
+        assert!(vm.created());
+        assert_eq!(vm.cancel_restore(), CancelOutcome::PostVault);
+        assert_eq!(vm.step(), Step::Form);
+        assert!(!vm.scan_in_progress());
+        assert!(vm.created(), "the wallet is kept — not deleted");
+        assert_eq!(vm.word_count_typed(), 0, "words wiped on cancel");
+        // A second cancel with nothing in flight does nothing.
+        assert_eq!(vm.cancel_restore(), CancelOutcome::None);
+    }
+
+    #[test]
+    fn scripted_sync_drives_the_line_and_settles() {
+        // P5-FX-004b card test 3: the restore screen shows progress from a
+        // scripted `Sync` (real numbers, P5-FX-020c) and routes on only
+        // when the first scan settles.
+        let mut vm = vm_with_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        );
+        vm.begin_check();
+        vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
+        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+            .expect("submit");
+        let info = WalletInfo {
+            name: "m".to_string(),
+            created_at: 0,
+            words: None,
+            xpub: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(vm.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+        assert_eq!(vm.progress(), "Restoring… starting");
+
+        let mut p = SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 1_000,
+            target_height: 120_000,
+            peers: 3,
+            eta_secs: Some(4_200),
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        };
+        assert!(!vm.sync_progress(&p), "mid-scan does not settle");
+        assert_eq!(
+            vm.progress(),
+            "Restoring… scanning for your history — 1,000 of 120,000 · in 1 h 10 min"
+        );
+
+        p.phase = SyncPhase::Headers;
+        p.height = 500;
+        assert!(!vm.sync_progress(&p));
+        assert_eq!(vm.progress(), "Restoring… syncing headers — 500 of 120,000");
+
+        // An uncovered range below the store base blocks the settle gate,
+        // whatever the heights say (Fable 016 D3).
+        p.phase = SyncPhase::SteadyState;
+        p.height = 120_000;
+        p.uncovered_below = Some(12);
+        assert!(!vm.sync_progress(&p), "uncovered history is not settled");
+        assert_eq!(vm.step(), Step::Restoring);
+
+        p.uncovered_below = None;
+        assert!(vm.sync_progress(&p), "reached the target — settled");
+        assert!(!vm.scan_in_progress());
+        assert_eq!(vm.step(), Step::Done);
+        assert!(vm.progress().is_empty());
+        // A further sync after the route-on is ignored (screen moved on).
+        assert!(!vm.sync_progress(&p));
+    }
+
+    #[test]
+    fn full_history_option_says_what_it_costs() {
+        // P5-FX-004b card test 4 (Michael D3): the "I don't know (full
+        // history)" row carries its cost; a picked month does not.
+        let mut vm = OnboardingRestoreVm::with_now(NOW);
+        assert_eq!(
+            vm.birthday_hint(),
+            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+        );
+        vm.birthday_selected(1); // the current month
+        assert_eq!(vm.birthday_hint(), "");
+        vm.birthday_selected(0); // back to "I don't know"
+        assert_eq!(
+            vm.birthday_hint(),
+            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+        );
+    }
+
+    #[test]
+    fn scan_settled_requires_target_and_full_coverage() {
+        let p = SyncProgress {
+            phase: SyncPhase::Scanning,
+            height: 9,
+            target_height: 10,
+            peers: 1,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        };
+        assert!(!scan_settled(&p), "below the target is not settled");
+        let mut q = p;
+        q.height = 10;
+        assert!(scan_settled(&q));
+        q.uncovered_below = Some(1);
+        assert!(!scan_settled(&q), "uncovered history is not settled");
     }
 
     #[test]

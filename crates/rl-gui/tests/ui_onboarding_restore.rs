@@ -14,14 +14,21 @@
 //!                              history)
 //!   (e) Fast                → the mode pick, and `fast_restore_config`
 //!                              flips Electrum on with the gui.toml servers
-//!   (f) cancel during scan  → the scan stops through the driver's stop
-//!                              flag (P5-A0-3), the form comes back with the
-//!                              words fields wiped (P5-FX-014; the password
-//!                              stays), and the stale result
-//!                              (the vault work may have finished in Core)
-//!                              is dropped by the in-flight guard
-//!   (g) the Fast success    → the Core restarts with Electrum on + the
-//!                              servers, the restore lands, route goes to
+//!   (f) cancel during scan  → the scan PAUSES through `LiveDriver::cancel_scan`
+//!                              (P5-FX-004b, D5 — never the shutdown flag).
+//!                              While the result is still in flight the form
+//!                              comes back with the words field wiped
+//!                              (P5-FX-014; the password stays); when the
+//!                              stale result lands (the vault work may have
+//!                              finished in Core), the UI converges on the
+//!                              wallet — route Home, the "Scan paused —
+//!                              Resume" banner, the lock mirrors the unlock —
+//!                              and Resume continues the scan from its
+//!                              persisted batch (P5-FX-004a)
+//!   (g) the Fast success    → back on the restore screen (back stack), the
+//!                              phrase re-typed, the Core restarts with
+//!                              Electrum on + the servers, the restore lands
+//!                              and the first scan settles, route reaches
 //!                              the services screen (P5-FX-002a item 5)
 //!
 //! (f) runs BEFORE (g): v0 holds one wallet per data dir, and (f)'s
@@ -41,7 +48,7 @@ use rl_core::Chain;
 use rl_core::api::CoreConfig;
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
-use rl_gui::vm::onboarding_restore::Mode;
+use rl_gui::vm::onboarding_restore::{Mode, Step};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
@@ -172,8 +179,8 @@ fn flush() {
 
 /// Wait for the cancelled restore's Core-side wallet file (the vault work
 /// finishes regardless — Cancel stops the SCAN, not the vault), then pump
-/// a further second so the stale result reaches the channel and is dropped
-/// by the in-flight guard.
+/// a further second so the stale result reaches the channel and converges
+/// on the wallet (P5-FX-004b: route Home + the paused banner).
 fn drain_stale(vm: &Rc<Mutex<AppVm>>, wallet_file: &Path) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -318,6 +325,12 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             None,
             "\"I don't know\" = full history"
         );
+        // D3 (P5-FX-004b item 3): the full-history option says what it
+        // costs — the VM's line rides the screen's hint property.
+        assert_eq!(
+            v.onboarding_restore().birthday_hint(),
+            "Scans from the first block: about 118 MB of headers and roughly 40 minutes."
+        );
         let labels = v.onboarding_restore().month_labels();
         assert_eq!(labels[0], "I don't know");
         assert_eq!(
@@ -327,6 +340,10 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         );
         first_month = labels[1].clone();
     }
+    // The cost line is on screen while "I don't know" is selected.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
+        .next()
+        .expect("the full-history cost line is visible for the sel-0 pick");
     let month_row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
         .next()
         .expect("the current-month row (visible in the bounded list)");
@@ -340,8 +357,18 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             Some(birthday_oracle(year, month)),
             "the midnight of the day before that month's first day"
         );
+        // The birthday bounds the scan — the cost line is no longer needed.
+        assert_eq!(v.onboarding_restore().birthday_hint(), "");
     }
     assert_eq!(g().get_birthday_sel(), 1);
+    // The cost line left the tree once a month is picked (it collapses to
+    // zero height + `visible: false`, which the test backend skips).
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
+            .next()
+            .is_none(),
+        "the cost line hides once a month is picked"
+    );
 
     // 7. (e) Fast: the mode row selects it, and the restart config flips
     //    Electrum on with the base (gui.toml) servers riding along.
@@ -365,12 +392,14 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     );
     assert_eq!(fast_cfg.data_dir, dir2, "the restart lands on the base dir");
 
-    // 8. (f) Cancel during the scan: Private (no restart delay), submit,
-    //    cancel IMMEDIATELY. The scan stops through the driver's stop flag
-    //    (P5-A0-3); the form comes back with the words + passphrase fields
-    //    wiped (P5-FX-014 — the password stays), and the stale result — the
-    //    vault work may have finished in Core — is dropped by the in-flight
-    //    guard: the route never reaches services.
+    // 8. (f) Cancel during the scan (P5-FX-004b, D5): Private (no restart
+    //    delay), submit, cancel IMMEDIATELY. Cancel PAUSES the scan
+    //    (`LiveDriver::cancel_scan` — never the shutdown flag). The vault
+    //    work may finish in Core meanwhile (Cancel stops the SCAN, not the
+    //    vault): when the stale result lands, the UI converges on the
+    //    wallet — route Home, the "Scan paused — Resume" banner, the lock
+    //    mirrors the unlock — and Resume continues the scan from its
+    //    persisted batch (P5-FX-004a).
     let private = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
         .next()
         .expect("the Private row");
@@ -411,7 +440,9 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         "the typed password clears when the call is in flight"
     );
 
-    // Cancel immediately (no pump between the two clicks).
+    // Cancel immediately (no pump between the two clicks): the result has
+    // not landed yet, so the form comes back first — the words are wiped
+    // (P5-FX-014; the password stays) and no convergence has run.
     let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
         .next()
         .expect("the Cancel button");
@@ -434,12 +465,13 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     assert_eq!(
         app.get_route_mirror(),
         Screen::OnboardingRestore.discriminant(),
-        "cancel does not route services"
+        "convergence waits for the stale result"
     );
 
-    // The Core may have finished the vault work meanwhile (Cancel stops the
-    // scan, not the vault): wait for its wallet file, then drain — the
-    // stale Ok must be dropped by the guard, not applied.
+    // The Core finishes the vault work regardless: wait for its wallet
+    // file, then drain — the stale Ok CONVERGES on the wallet (Fable 004,
+    // the old drop-on-stale left a live wallet behind the form): route
+    // Home, the paused banner, the lock mirrors Core's unlock.
     drain_stale(
         &vm,
         &dir1
@@ -450,9 +482,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     {
         let v = vm.lock().expect("vm lock");
         assert!(
-            !v.onboarding_restore().created(),
-            "the stale result did not count as created"
+            v.onboarding_restore().created(),
+            "the UI and Core agree the wallet exists"
         );
+        assert!(v.is_unlocked(), "the lock mirrors Core's unlock state");
+        assert!(v.home().paused_scan(), "Home carries the paused banner");
         assert_eq!(
             v.onboarding_restore().words_snapshot().as_str(),
             "",
@@ -461,12 +495,87 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     }
     assert_eq!(
         app.get_route_mirror(),
-        Screen::OnboardingRestore.discriminant(),
-        "the stale result never routed services"
+        Screen::Home.discriminant(),
+        "the convergence routes Home"
+    );
+    let home_g = || app.global::<rl_gui::Home>();
+    assert!(home_g().get_scan_paused(), "the banner is visible on Home");
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Scan paused")
+        .next()
+        .expect("the paused banner row is on screen");
+    let resume_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Resume")
+        .next()
+        .expect("the banner's Resume button");
+
+    // The driver reports the pause through the command thread (requirement
+    // 4: queued like `call`, off the locks `restart` holds): cancel landed
+    // before the report.
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    handle.scan_paused(move |b| {
+        let _ = tx.send(b);
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("scan_paused answers"),
+        "the scan is paused in the driver"
     );
 
-    // 9. (g) The Fast success: the Core restarts (Electrum on + the servers)
-    //    and the restore lands in the fresh dir — decision 2's full E2E.
+    // Resume (D5): the banner clears and the scan continues from its
+    // persisted batch.
+    resume_btn.mock_single_click(PointerEventButton::Left);
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.home().paused_scan(), "the banner cleared");
+        assert!(v.is_unlocked(), "the wallet stays unlocked");
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "Resume stays on Home"
+    );
+    assert!(!home_g().get_scan_paused(), "the banner row is gone");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Resume")
+            .next()
+            .is_none(),
+        "no banner element left in the tree"
+    );
+    let (tx2, rx2) = std::sync::mpsc::channel::<bool>();
+    handle.scan_paused(move |b| {
+        let _ = tx2.send(b);
+    });
+    assert!(
+        !rx2.recv_timeout(Duration::from_secs(10))
+            .expect("scan_paused answers"),
+        "the pause was lifted — the scan continues"
+    );
+
+    // 9. (g) The Fast success: the back stack returns to the restore
+    //    screen (the convergence pushed Home over it), the phrase is
+    //    re-typed (the cancel wiped it), and the Fast submit restarts the
+    //    Core (Electrum on + the gui.toml servers, base dir dir2) — the
+    //    restore lands and the screen stays up through the first scan
+    //    (item 2: progress line + Cancel); node-less the scan never
+    //    settles, so the route only moves on settle (the scripted-Sync
+    //    unit tests pin that path).
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.escape(); // the back stack pops: Home → the restore screen
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the back stack returns to the restore form"
+    );
+    {
+        let v = vm.lock().expect("vm lock");
+        assert_eq!(
+            v.onboarding_restore().mode(),
+            Mode::Private,
+            "(f) left the mode on Private"
+        );
+    }
+    // The success phase needs the Fast restart: switch the mode row back.
     fast.mock_single_click(PointerEventButton::Left);
     {
         let v = vm.lock().expect("vm lock");
@@ -487,17 +596,40 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         1,
         "the Fast submit moves to the restoring step"
     );
-    pump_until(&vm, |v| v.onboarding_restore().created());
+    // P5-FX-004b item 2: the screen stays up through the first scan — the
+    // real progress line (P5-FX-020c) and the Cancel — and the route
+    // reaches services when the scan settles. Node-less, the restarted
+    // Core's scan never makes progress (no peers to sync with): the restore
+    // itself lands (the wallet file in dir2) while the screen stays on the
+    // Restoring step with the progress line and a live Cancel — the
+    // contract of item 2; a settled scan (with peers) would route on
+    // settle (P5-FX-002a item 5), which the scripted-Sync unit tests pin.
+    pump_until(&vm, |v| {
+        v.onboarding_restore().created() && !v.onboarding_restore().restore_in_flight()
+    });
     {
         let v = vm.lock().expect("vm lock");
         assert!(v.onboarding_restore().created());
         assert!(!v.onboarding_restore().restore_in_flight());
+        assert_eq!(
+            v.route(),
+            Screen::OnboardingRestore,
+            "the screen stays up while the first scan runs (item 2)"
+        );
+        assert_eq!(
+            v.onboarding_restore().step(),
+            Step::Restoring,
+            "the restoring step shows the progress line"
+        );
+        assert_eq!(
+            v.onboarding_restore().progress(),
+            "Restoring… starting",
+            "the progress placeholder before the first Sync lands"
+        );
     }
-    assert_eq!(
-        app.get_route_mirror(),
-        Screen::OnboardingServices.discriminant(),
-        "the restore lands on the services screen (P5-FX-002a item 5)"
-    );
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .next()
+        .expect("the Cancel is still on the restore screen while the scan runs");
     assert!(
         dir2.join("regtest")
             .join("wallets")
