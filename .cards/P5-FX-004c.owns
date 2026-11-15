@@ -1,0 +1,8 @@
+# P5-FX-004c — rl-core + rl-spv: the cancel lane broke rl-gui's live
+# bootstrap (a regression from P5-FX-004a/020c)
+crates/rl-core/src/spv.rs
+crates/rl-core/src/driver.rs
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-core/tests/midseq_wallet.rs
+.cards/P5-FX-004c.*
+RETRY-NOTES-p5-fx-cancel-fix.md
