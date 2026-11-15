@@ -13,7 +13,7 @@
 //! Scripted peers, no node (same `ScriptedPeer` pattern as `mempool_forged.rs`).
 //!
 //! ```sh
-//! cargo test -p rl-spv --test mempool_bad_lock
+//! cargo test -p rl-spv --test it mempool_bad_lock
 //! ```
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
