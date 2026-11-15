@@ -410,12 +410,14 @@ fn sync_pill_paused_beats_a_steady_state_phase() {
 
     // …then the scan pauses (in production the cancel that kept the wallet
     // raises the same flag through `converge_on_paused_wallet` — P5-FX-004b;
-    // the test seam sets the VM flag directly).
+    // the test seam sets the VM flag directly). The paused scan exits to
+    // `SteadyState` at its STOP height — below its target, so the flush is
+    // not "settled" and the settle-clear leaves the flag up.
     vm.lock().expect("vm lock").home_mut().set_paused_scan(true);
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         sync: Some(SyncProgress {
             phase: SyncPhase::SteadyState,
-            height: 500,
+            height: 300,
             target_height: 500,
             peers: 1,
             eta_secs: None,
@@ -506,8 +508,8 @@ fn one_paused_flag_drives_banner_and_pill_together() {
             "abandon abandon abandon abandon abandon abandon abandon abandon \
              abandon abandon abandon about",
         );
-        let gen = o.begin_check().expect("a 12-word phrase checks");
-        o.apply_check_words(gen, Ok(()));
+        let check_gen = o.begin_check().expect("a 12-word phrase checks");
+        o.apply_check_words(check_gen, Ok(()));
         assert!(o.begin_restore("paused-test", "pw", "pw", "").is_some());
         assert_eq!(
             o.apply_restore(Ok(WalletInfo {

@@ -48,8 +48,8 @@ pub const PAGE_SIZE: u32 = 200;
 
 /// The search debounce window (Fable 020 item 2): at most one label query per
 /// 200 ms — the kit's `Theme.m-normal` tick, and the P5-FX-014 `check_words`
-/// cadence. A keystroke inside the window parks in
-/// [`ActivityVm::label_pending`]; the trailing edge
+/// cadence. A keystroke inside the window parks in the private
+/// `ActivityVm::label_pending` field; the trailing edge
 /// ([`ActivityVm::commit_pending_label`]) fires the final text once the
 /// window opens, so the last typed value is always searched.
 pub const LABEL_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -320,8 +320,8 @@ impl ActivityVm {
 
     /// Set the label search ("" clears it back to the chip filter). The text
     /// is trimmed. Debounced (Fable 020 item 2): a call inside
-    /// [`LABEL_DEBOUNCE`] of the last committed text PARKS the value in
-    /// [`Self::label_pending`] and returns `false` (no query, no view reset);
+    /// [`LABEL_DEBOUNCE`] of the last committed text PARKS the value in the
+    /// private `Self::label_pending` field and returns `false` (no query, no view reset);
     /// otherwise it commits immediately (view reset, first page due) and
     /// returns `true` — the caller re-plans from
     /// [`Self::first_page_plan`]. Core matches the committed text as a
