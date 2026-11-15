@@ -1,0 +1,11 @@
+# P6-B1a — cargo xtask dist linux: AppImage and .deb
+#
+# Everything dist/ produces (AppImage, .deb, staging dirs) lives under the
+# build dir's dist/, never in the repo tree, so no glob is needed for it.
+xtask/src/dist.rs
+xtask/src/main.rs
+xtask/src/dispatch.rs
+Cargo.toml
+packaging/linux/**
+.cards/P6-B1a.*
+RETRY-NOTES-p6-dist.md

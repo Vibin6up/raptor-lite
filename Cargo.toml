@@ -93,3 +93,14 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Packaging builds only (`cargo xtask dist linux`, P6-B1a; PLAN §11 P6-B1):
+# same as release but with thin LTO, one codegen unit and a stripped binary —
+# runtime speed is the goal, and no debug symbols ride along in the AppImage
+# or .deb. The gate's release builds are untouched. v1 has no binary-size
+# budget (PLAN §2.3 note, Michael 11-15): dist prints the sizes, checks nothing.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

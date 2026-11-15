@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Raptor Lite
+Comment=Raptoreum light (SPV) wallet
+Exec=rl-gui
+Icon=raptor-lite
+Terminal=false
+Categories=Office;Finance;
