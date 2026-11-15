@@ -1,0 +1,39 @@
+//! One integration-test binary per crate (P6-E1b): every non-live rl-gui
+//! test file lives here as a module, so the crate's dependency graph is
+//! linked once instead of once per file.
+//!
+//! The files that stay separate at the `tests/` root need their own
+//! process: the live-harness family (`ui_assets_live`, `ui_onboarding_live`,
+//! `ui_send_live`, and `bootstrap`, which drives its harness through xtask
+//! child processes) runs a regtest node; `ui_cookbook_event_loop` and
+//! `ui_theme` each set the Slint platform once per process; and
+//! `ui_settings` needs a Core slot that no earlier test may hold — the
+//! slot is process-wide (one `Core` per process) and the merged
+//! `ui_security` tests leave theirs running until process exit, so the
+//! next Core-starting test in this binary panics with "core is already
+//! started".
+
+mod config;
+mod core_handle;
+mod format;
+mod journeys;
+mod ui_activity;
+mod ui_address_book;
+mod ui_assets;
+mod ui_components;
+mod ui_cookbook;
+mod ui_futures;
+mod ui_home;
+mod ui_lock;
+mod ui_nav;
+mod ui_onboarding_create;
+mod ui_onboarding_import;
+mod ui_onboarding_restore;
+mod ui_receive;
+mod ui_router;
+mod ui_security;
+mod ui_send_form;
+mod ui_send_review;
+mod ui_start_error;
+mod ui_tx_detail;
+mod uri;

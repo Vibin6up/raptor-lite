@@ -1,0 +1,5 @@
+# P6-E1b — rl-gui: one integration-test binary (tests/it).
+crates/rl-gui/tests/**
+docs/slint-cookbook.md
+.cards/P6-E1b.*
+RETRY-NOTES-p6-tests-gui.md
