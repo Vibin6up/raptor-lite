@@ -30,6 +30,16 @@
 //!                              Electrum on + the servers, the restore lands
 //!                              and the first scan settles, route reaches
 //!                              the services screen (P5-FX-002a item 5)
+//!   (h) the futures note  → P5-FX-016i (Michael's 11-14 call): under the
+//!                              Private / Fast rows a caption warns that
+//!                              Private can miss futures and asset txs
+//!                              older than about a day — present for
+//!                              whichever mode is selected, with its
+//!                              exact text, inside the scroll content and
+//!                              unclipped at 1024×700 and 480×360 (the
+//!                              screen scrolls since T6; the minimum-size
+//!                              check wheel-scrolls the Flickable to the
+//!                              bottom first)
 //!
 //! (f) runs BEFORE (g): v0 holds one wallet per data dir, and (f)'s
 //! Core-side vault work creates the first one — so the base config the
@@ -257,10 +267,18 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     // its own scrollbar indicator shows — Theme.scrollbar-thumb, 2 px wide,
     // inside the card's 64 px track (the fluent bar's 8 %-alpha thumb is
     // unreadable in dark).
+    //
+    // The window is given ROOM for the whole form (1024×900, the ui_receive /
+    // ui_onboarding_import precedent) rather than the 1024×700 default:
+    // P5-FX-016i's futures note adds a line under the Private/Fast rows, and
+    // at 700 the "Restore wallet" button then sits below the Flickable's fold
+    // — where the testing backend reports it clipped and the flow's
+    // unscrolled click misses it. (The 480×360 / 1024×700 folded layouts are
+    // verified by the futures_note_unclipped_at_* tests below, which scroll.)
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 700.0,
+            height: 900.0,
         }));
     flush();
     let bday_thumb = ElementHandle::find_by_element_id(
@@ -381,6 +399,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         assert_eq!(v.onboarding_restore().mode(), Mode::Fast);
     }
     assert_eq!(g().get_mode_sel(), 1);
+    // (h) P5-FX-016i: the futures note sits under the rows for WHICHEVER
+    //    mode is selected (Fast here).
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+        .next()
+        .expect("the futures note under the mode rows (Fast selected)");
     let fast_cfg = AppVm::fast_restore_config(&cfg(dir2.clone(), servers.clone(), false));
     assert!(
         fast_cfg.electrum_enabled,
@@ -408,6 +431,10 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         let v = vm.lock().expect("vm lock");
         assert_eq!(v.onboarding_restore().mode(), Mode::Private);
     }
+    // (h) the same note still shows with Private selected.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+        .next()
+        .expect("the futures note under the mode rows (Private selected)");
     let name = ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
         .next()
         .expect("the name field");
@@ -652,4 +679,116 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir1);
     let _ = std::fs::remove_dir_all(&dir2);
+}
+
+// ── P5-FX-016i: the private-mode futures note ───────────────────────────────
+
+/// (h) The exact sentence under the Private / Fast rows (Michael's 11-14
+/// call: Core never puts tx types 6-10 in filtered blocks, so a P2P
+/// restore only catches them through RL's full-block catch-up — about a
+/// day old at most; Fast sees them via Electrum).
+const FUTURES_NOTE: &str = "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+
+/// A layout-only app on the restore screen (NO Core: the note's presence
+/// and geometry don't depend on the handle, and the process's one global
+/// Core slot stays the flow test's).
+fn note_app() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600),
+        Screen::OnboardingRestore,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant()
+    );
+    (app, vm)
+}
+
+/// (h) The note at one window size: present with the exact sentence, full
+/// form width, and fully inside the scroll viewport (unclipped). The form
+/// overflows the small window, so when the note sits below the fold the
+/// Flickable is wheel-scrolled to the bottom first (negative delta scrolls
+/// down in 1.18; the screen scrolls since T6, so the note lives in the
+/// scroll content — `steps-scroll`'s column — not beside it).
+fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: window_w,
+            height: window_h,
+        }));
+    flush();
+    let scroll =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    let form = ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::form")
+        .next()
+        .expect("the form step");
+    let mut note = None;
+    for _ in 0..20 {
+        note = ElementHandle::find_by_accessible_label(app.as_ref(), "Private mode futures note")
+            .next();
+        if note.is_some() {
+            break;
+        }
+        scroll.scroll(0.0, -500.0);
+        flush();
+    }
+    let note = note.expect("the futures note (after scrolling to the bottom)");
+    assert_eq!(
+        note.accessible_value().as_deref(),
+        Some(FUTURES_NOTE),
+        "the note carries the exact sentence"
+    );
+    let p = note.absolute_position();
+    let s = note.size();
+    // Full form width (the fast-note shape) — no horizontal clip.
+    let fsz = form.size();
+    assert!(
+        (s.width - fsz.width).abs() <= 1.0,
+        "full form width: note {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
+    );
+    assert!(
+        p.x >= 0.0,
+        "note left edge {p:?} clipped left of the window"
+    );
+    assert!(
+        p.x + s.width <= window_w,
+        "note right edge {:.1} clipped past the window edge ({window_w:.0}) at {window_w:.0}x{window_h:.0}",
+        p.x + s.width
+    );
+    // Fully inside the scroll viewport: the note sits in the Flickable's
+    // content (below the title) and nothing cuts it at the fold.
+    let sp = scroll.absolute_position();
+    let ssz = scroll.size();
+    let note_top = p.y;
+    let note_bottom = p.y + s.height;
+    assert!(
+        note_top >= sp.y - 0.5 && note_bottom <= sp.y + ssz.height + 0.5,
+        "note spans {note_top:.0}..{note_bottom:.0}, outside the scroll viewport {:.0}..{:.0} at {window_w:.0}x{window_h:.0}",
+        sp.y,
+        sp.y + ssz.height
+    );
+}
+
+#[test]
+fn futures_note_unclipped_at_default_size() {
+    let (app, _vm) = note_app();
+    assert_futures_note(&app, 1024.0, 700.0);
+}
+
+#[test]
+fn futures_note_unclipped_at_minimum_size() {
+    let (app, _vm) = note_app();
+    assert_futures_note(&app, 480.0, 360.0);
 }

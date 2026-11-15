@@ -391,6 +391,27 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             accessible-label: "Fast mode privacy note";
                         }
 
+                        // P5-FX-016i (Michael's 11-14 call, "A for now"): Core
+                        // never puts tx types 6-10 (futures, asset txs) in
+                        // filtered blocks, so a Private (P2P) restore catches
+                        // them only through RL's full-block catch-up — anything
+                        // older than about a day is missed, and a coin an old
+                        // future spent still reads spendable. The note shows
+                        // under the rows for WHICHEVER mode is selected and
+                        // points such wallets at Fast (Electrum, verified).
+                        // word-wrap like `err-t`: the sentence outgrows the
+                        // 480 px form on one line.
+                        futures-note := Text {
+                            text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Private mode futures note";
+                            accessible-value: self.text;
+                        }
+
                         // Only present with an error — `if`, not `visible:`, so the
                         // clean form keeps its compact height (no phantom row).
                         if OnboardingRestore.error != "" : err-t := Text {
