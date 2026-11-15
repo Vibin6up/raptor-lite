@@ -1,0 +1,10 @@
+# P6-A2f — rl-core: history filters and pages in SQL; confirmed txids by status.
+crates/rl-core/src/queries.rs
+crates/rl-wallet/src/ledger/**
+crates/rl-store/src/migrations/**
+crates/rl-store/tests/it/migrations.rs
+# Migration 5 moves the migrated schema version 4 → 5; the asset-meta
+# integration tests pin the migrated version (two one-line asserts):
+crates/rl-core/tests/it/asset_meta.rs
+.cards/P6-A2f.*
+RETRY-NOTES-p6-history-sql.md

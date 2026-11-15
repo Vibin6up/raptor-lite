@@ -9,6 +9,7 @@ pub mod v1_initial;
 pub mod v2_ledger;
 pub mod v3_assets;
 pub mod v4_asset_meta;
+pub mod v5_tx_status;
 
 use rusqlite::Connection;
 
@@ -29,6 +30,7 @@ pub const MIGRATIONS: &[Migration] = &[
     v2_ledger::MIGRATION,
     v3_assets::MIGRATION,
     v4_asset_meta::MIGRATION,
+    v5_tx_status::MIGRATION,
 ];
 
 const SCHEMA_VERSION_DDL: &str = "
