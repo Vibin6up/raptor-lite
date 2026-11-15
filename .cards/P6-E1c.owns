@@ -1,0 +1,4 @@
+# P6-E1c — rl-core: one integration-test binary (tests/it).
+crates/rl-core/tests/**
+.cards/P6-E1c.*
+RETRY-NOTES-p6-tests-core.md
