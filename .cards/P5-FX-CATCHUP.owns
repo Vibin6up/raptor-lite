@@ -1,0 +1,10 @@
+# P5-FX-CATCHUP owns — mainnet-spend: one long catch-up sync before the 20 s polls
+# (P5-G-PF2). New tree cut at main cc82bb2a, so the owned-check diff vs the
+# merge base is exactly this card's files.
+#
+# The suite gets SYNC_CATCHUP_S=600 (one catch-up sync per run, after the
+# preflight guards and before the first faucet send) plus the selftest's
+# check K re-aimed at the caps log: first line 600 s, later lines keep their
+# own caps (the future wait stays 600 s, the other waits 20 s).
+tools/suites/mainnet-spend.sh
+.cards/P5-FX-CATCHUP.*

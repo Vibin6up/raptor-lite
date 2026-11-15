@@ -213,6 +213,12 @@ RAPTOR_LITE_ID="5b53dae749f1f06a62407d18805791974af67a798f4353f064ed183215198352
 RAPTOR_LITE_UNITS="0.12345678" # decimals 8 — exercises all 8 decimals
 RUN_DEADLINE_S=5400            # 90-minute run budget
 SYNC_STEP_S=20                 # per-`sync` timeout cap (exit 5 tolerated)
+SYNC_CATCHUP_S=600             # the one long catch-up sync per run (P5-G-PF2, 11-15): a 20 s poll
+                               # can't catch up a stale wallet — rl-spv saves scanned_height only per
+                               # full SCAN_BATCH_BLOCKS (2000) batch or at the tip, so the whole tail
+                               # must scan inside ONE sync (run 902: ~1,800 blocks behind; an uncapped
+                               # sync on a copy reached synced in 97 s). Called once per run, after the
+                               # preflight guards and before the first faucet send.
 SYNC_FUTURE_STEP_S=600         # the future wait's per-`sync` cap: the hidden-tx catch-up that books a
                                # future runs only after steady state (rl-cli steady_round), and on
                                # mainnet a 20 s one-shot sync can end before it (S2 run 3, 11-05)
@@ -1641,9 +1647,14 @@ STUB_CLI_PY
         grep -q '^future send$' "$WORK/K-cli.log"; check "K: rl-cli future send ran" $?
         if [ "$(grep -c '^future list$' "$WORK/K-cli.log")" -ge 2 ]; then RC=0; else RC=1; fi
         check "K: rl-cli future list polled for the trigger" "$RC"
-        grep -q '^600s$' "$WORK/K-sync-caps.log"; \
+        # P5-FX-CATCHUP (P5-G-PF2): the first sync of the run is the one long
+        # catch-up sync (600 s cap); every later sync keeps its own cap —
+        # the future wait stays at 600 s, the other waits at 20 s.
+        [ "$(head -n1 "$WORK/K-sync-caps.log")" = "600s" ]; \
+            check "K: the first sync is the one long catch-up sync (600 s cap)" $?
+        tail -n +2 "$WORK/K-sync-caps.log" | grep -q '^600s$'; \
             check "K: the future wait syncs with the 600 s cap" $?
-        grep -q '^20s$' "$WORK/K-sync-caps.log"; \
+        tail -n +2 "$WORK/K-sync-caps.log" | grep -q '^20s$'; \
             check "K: the other waits keep the 20 s cap" $?
         grep -q '^asset send$' "$WORK/K-cli.log"; \
             check "K: no asset send (faucet holds none -> SKIP)" $((1 - $?))
@@ -2931,6 +2942,14 @@ wallet_ensure
 # setting both modes is refused as such.
 future_done_check
 resume_check
+# P5-G-PF2 (P5-FX-CATCHUP): the one long catch-up sync of the run — after the
+# preflight guards, before the first faucet send (receive_test). The wallet
+# can be days stale; a 20 s poll ends before its scan finishes and saves
+# nothing (scan progress is saved per 2000-block batch or at the tip), so the
+# whole tail must scan inside this one sync. Its result is handled by
+# sync_once exactly like every other poll (exit 5 tolerated; hard errors and
+# a stuck phase fail_top).
+sync_once "$SYNC_CATCHUP_S"
 receive_test
 send_test
 future_step
