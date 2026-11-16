@@ -905,6 +905,16 @@ pub struct SpvRuntime {
     /// standalone runtimes (tests) stay 0, so `LowPeers` never fires
     /// for them (`connected < 0` is impossible).
     peer_limit: u32,
+    /// P6-A2g (Fable 022 item 2): the open scan batch — the txids
+    /// booked since [`Self::apply_scan_batch`] opened it. While `Some`,
+    /// [`Self::apply_ledger`] still applies each event but defers the
+    /// balance computation and every emission to the batch's close: one
+    /// `BalanceChanged` per batch instead of one per booked tx (a
+    /// restore booking n txs did n full balance computations and pushed
+    /// 2n events through the channel). `None` outside a batch — and on
+    /// every exit of `apply_scan_batch`, including an error mid-batch
+    /// (the partial batch is flushed best-effort first).
+    scan_batch: Option<Vec<Txid>>,
 }
 
 /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
@@ -1011,6 +1021,7 @@ impl SpvRuntime {
             low_peers_dip: false,
             last_rebroadcast: None,
             peer_limit: 0,
+            scan_batch: None,
         }
     }
 
@@ -1603,9 +1614,9 @@ impl SpvRuntime {
                         // set; an equal-or-ahead restore clears it
                         // (nothing is left unchecked).
                         self.persist_catchup_unchecked();
-                        for ev in &events {
-                            self.on_event(ev.clone())?;
-                        }
+                        // P6-A2g: one balance computation for the whole
+                        // proven history (fable 022 item 2).
+                        self.apply_scan_batch(&events)?;
                         scanned = resume;
                     } else {
                         for pass in 0..SCAN_GROWTH_MAX_PASSES {
@@ -1683,9 +1694,10 @@ impl SpvRuntime {
                                         }
                                     }
                                 }
-                                for ev in &sc.events {
-                                    self.on_event(ev.clone())?;
-                                }
+                                // P6-A2g: one balance computation per batch
+                                // (fable 022 item 2) — the per-tx emissions
+                                // ride the batch's close.
+                                self.apply_scan_batch(&sc.events)?;
                                 // Persist the batch's resume point: the
                                 // batch's highest fully-scanned height,
                                 // capped below the lowest withheld height
@@ -3468,9 +3480,10 @@ impl SpvRuntime {
                         for h in &more[before..] {
                             wallet.mark_paid(h).map_err(Self::map_side)?;
                         }
-                        for ev in &sc.events {
-                            self.on_event(ev.clone())?;
-                        }
+                        // P6-A2g: one balance computation per batch
+                        // (fable 022 item 2) — the per-tx emissions ride
+                        // the batch's close.
+                        self.apply_scan_batch(&sc.events)?;
                         // The same resume persistence as the side's scan
                         // step: the batch's highest fully-scanned height,
                         // capped below the lowest withheld height seen so
@@ -4143,6 +4156,15 @@ impl SpvRuntime {
     /// our blocks — not just when the height drops or a same-height hash
     /// differs.
     pub fn on_event(&mut self, ev: SpvEvent) -> Result<(), CoreError> {
+        // P6-A2g (Fable 022 item 2): only a `ScanTx` joins an open scan
+        // batch — anything else closes it first (a batch is open only
+        // inside `apply_scan_batch`, and the side hands a batch nothing
+        // but ScanTx/ScanWarning/ScanDone; this keeps a batch that a
+        // future caller leaves half-open from swallowing this event's
+        // own emissions).
+        if self.scan_batch.is_some() && !matches!(ev, SpvEvent::ScanTx { .. }) {
+            self.flush_scan_batch()?;
+        }
         match ev {
             SpvEvent::Tip {
                 height,
@@ -4466,12 +4488,27 @@ impl SpvRuntime {
         // P5-A3-F1: the rows this Tip may flip, read BEFORE the apply —
         // afterwards a flipped row reads Final and the flip is invisible
         // (same reason the reorg captures `rolled_back_txids` pre-apply).
-        let tip_flips = if matches!(ev, LedgerEvent::Tip { .. }) {
+        // Never open inside a scan batch (batches carry no `Tip`) — the
+        // guard only keeps that impossible case from paying for the read.
+        let tip_flips = if matches!(ev, LedgerEvent::Tip { .. }) && self.scan_batch.is_none() {
             Some(crate::queries::confirmed_txids(l)?)
         } else {
             None
         };
         l.apply(ev).map_err(map_ledger)?;
+        // P6-A2g (Fable 022 item 2): inside an open scan batch the ledger
+        // apply still runs per event, but the balance computation and every
+        // emission defer to the batch's close — one `BalanceChanged` per
+        // batch instead of one per booked tx. The txid is remembered for
+        // the closing `TxChanged` pass (summaries read AFTER all of the
+        // batch's applies, so a row a later tx touched carries its final
+        // state).
+        if let Some(batch) = &mut self.scan_batch {
+            if let Some(id) = txid {
+                batch.push(id);
+            }
+            return Ok(());
+        }
         // The mutable borrow above ends at `l.apply` (NLL), so the reads below
         // may run under a shared borrow: a `&self` helper may then run alongside
         // the shared `l` borrow (a live `&mut self.ledger` would exclude every
@@ -4509,6 +4546,81 @@ impl SpvRuntime {
         // nothing flips.
         if let Some(ids) = tip_flips {
             self.emit_rolled(&ids, &|s| s.status != crate::api::TxStatus::Confirmed);
+        }
+        Ok(())
+    }
+
+    /// P6-A2g (Fable 022 item 2): apply one whole scan batch — every
+    /// event's ledger effect first, then ONE balance computation and ONE
+    /// `BalanceChanged` for the whole batch. One `TxChanged` is kept per
+    /// booked tx (PLAN §4.5: never collapsed); they are emitted in
+    /// delivery order after the balance, so a subscriber that has seen
+    /// any of them can read the matching balances back from the cached
+    /// snapshot (the events.rs invariant — each `TxChanged` is preceded
+    /// by the `BalanceChanged` describing the state it carries).
+    ///
+    /// The batch's events are exactly what the side hands `scan_batch`
+    /// (ScanTx / ScanWarning / ScanDone; `Progress` ticks are filtered
+    /// out in `live.rs`), so no other event kind can interleave: the
+    /// `on_event` guard closes an open batch for anything else anyway.
+    /// On an error mid-batch the partial batch is flushed best-effort
+    /// before the error propagates, so no batch is ever left open and
+    /// the next event keeps emitting normally.
+    pub(crate) fn apply_scan_batch(&mut self, events: &[SpvEvent]) -> Result<(), CoreError> {
+        // A nested call is a programming error; flush the outer batch
+        // first so this one still ends with its single balance event.
+        if self.scan_batch.is_some() {
+            self.flush_scan_batch()?;
+        }
+        self.scan_batch = Some(Vec::new());
+        for ev in events {
+            if let Err(e) = self.on_event(ev.clone()) {
+                // Best-effort: emit whatever the partial batch applied
+                // before the error propagates (a flush failure loses at
+                // most events for a batch whose apply already failed).
+                let _ = self.flush_scan_batch();
+                return Err(e);
+            }
+        }
+        self.flush_scan_batch()
+    }
+
+    /// Close an open scan batch (P6-A2g): the deferred emissions land
+    /// here — the batch's one `BalanceChanged`, then one `TxChanged` per
+    /// booked tx. An empty batch (no `ScanTx` delivered) emits nothing:
+    /// the per-event path would not have computed a balance either.
+    fn flush_scan_batch(&mut self) -> Result<(), CoreError> {
+        let Some(txids) = self.scan_batch.take() else {
+            return Ok(());
+        };
+        if txids.is_empty() {
+            return Ok(());
+        };
+        let Some(l) = &self.ledger else {
+            return Ok(());
+        };
+        // The shared borrow above lasts to the end of the function, so
+        // the sibling-field clones happen while it is live (the mutable
+        // phase is over — same NLL note as `apply_ledger`).
+        let b = l.balances().map_err(map_ledger)?;
+        let bus = self.bus.clone();
+        let plain = self.events.clone();
+        send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
+        // One `TxChanged` per booked tx, delivery order. The
+        // `has_tx_row` gate mirrors `apply_ledger`'s (P4-A7, B4-R2 N1):
+        // a tx whose apply created no row reads no summary.
+        for id in &txids {
+            if !self.has_tx_row(id) {
+                continue;
+            }
+            match crate::queries::summary_for(l, id) {
+                Ok(s) => send_ev(bus.as_ref(), &plain, Event::TxChanged(s)),
+                Err(e) => send_ev(
+                    bus.as_ref(),
+                    &plain,
+                    Event::Warning(CoreWarning::Message(format!("event summary read: {e}"))),
+                ),
+            }
         }
         Ok(())
     }
@@ -6696,5 +6808,351 @@ pub(crate) mod tests {
             Some(TxStatus::Confirmed),
             "an extension is not a reorg: the row at 15 stays Confirmed"
         );
+    }
+
+    // -- P6-A2g: one balance computation and one BalanceChanged per batch --
+
+    /// One deterministic wallet-receiving tx (pays the watched p2pkh
+    /// `h`): distinct `value` per tx so every `TxSummary` differs.
+    fn batch_test_tx(h: [u8; 20], value: u64) -> RawTx {
+        use rl_primitives::tx::TxOut;
+        let mut script = vec![0x76, 0xa9, 0x14];
+        script.extend_from_slice(&h);
+        script.extend_from_slice(&[0x88, 0xac]);
+        RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut { script, value }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    /// A standalone runtime on its own temp-dir wallet: the watched
+    /// address row inserted, the ledger open (the same harness shape as
+    /// `seen_without_row_does_not_warn`).
+    fn batch_test_runtime(
+        tag: &str,
+        net: &Params,
+    ) -> (PathBuf, SpvRuntime, broadcast::Receiver<Event>) {
+        use rl_primitives::address::Address;
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-a2g-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let h = [9u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(net);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), *net).expect("ledger creates");
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                params![&addr],
+            )
+            .expect("address row inserts");
+        let (sender, receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+        (dir, rt, receiver)
+    }
+
+    fn batch_test_events(n: usize) -> Vec<SpvEvent> {
+        let h = [9u8; 20];
+        (0..n)
+            .map(|i| {
+                let height = 100 + i as u64;
+                SpvEvent::ScanTx {
+                    tx: batch_test_tx(h, 1_000 + i as u64),
+                    height,
+                    block_hash: Hash256::of(&height.to_le_bytes()),
+                }
+            })
+            .collect()
+    }
+
+    fn batch_test_drain(rx: &mut broadcast::Receiver<Event>) -> (Vec<Event>, u64) {
+        let mut out = Vec::new();
+        let mut lagged = 0u64;
+        loop {
+            match rx.try_recv() {
+                Ok(ev) => out.push(ev),
+                Err(broadcast::error::TryRecvError::Lagged(n)) => lagged += n,
+                Err(_) => break,
+            }
+        }
+        (out, lagged)
+    }
+
+    /// Replaces every `YYYY-MM-DDTHH:MM:SSZ` stamp (the only wall-clock
+    /// value the ledger persists — `settings.updated_at`) with a fixed
+    /// marker so two byte-identical restores written in different
+    /// seconds compare equal.
+    fn batch_test_normalize_ts(bytes: &[u8]) -> Vec<u8> {
+        const MARKER: &[u8] = b"1970-01-01T00:00:00Z";
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 20 <= bytes.len() && batch_test_is_iso_stamp(bytes, i) {
+                out.extend_from_slice(MARKER);
+                i += 20;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn batch_test_is_iso_stamp(b: &[u8], i: usize) -> bool {
+        let d = |o: usize| (b[i + o] as char).is_ascii_digit();
+        d(0) && d(1)
+            && d(2)
+            && d(3)
+            && b[i + 4] == b'-'
+            && d(5)
+            && d(6)
+            && b[i + 7] == b'-'
+            && d(8)
+            && d(9)
+            && b[i + 10] == b'T'
+            && d(11)
+            && d(12)
+            && b[i + 13] == b':'
+            && d(14)
+            && d(15)
+            && b[i + 16] == b':'
+            && d(17)
+            && d(18)
+            && b[i + 19] == b'Z'
+    }
+
+    /// P6-A2g (Fable 022 item 2): a scan batch computes the balances
+    /// ONCE (one `BalanceChanged`) while keeping one `TxChanged` per
+    /// booked tx. Two runtimes book the same scripted restore — one
+    /// event-by-event (the pre-P6-A2g shape, still served by `on_event`)
+    /// and one through `apply_scan_batch` — and must agree: the same
+    /// multiset of `TxChanged` payloads, the batched run's single
+    /// `BalanceChanged` equal to the per-event run's LAST one, and the
+    /// ledger files byte-identical after the restore.
+    #[test]
+    fn scan_batch_one_balance_same_tx_multiset() {
+        use crate::api::{Balances, TxSummary};
+        const N: usize = 25;
+        let net = Params::for_chain(Chain::Regtest);
+        let (dir_a, mut rt_a, mut rx_a) = batch_test_runtime("per-event", &net);
+        let (dir_b, mut rt_b, mut rx_b) = batch_test_runtime("batched", &net);
+        let events = batch_test_events(N);
+
+        // A: the per-event shape — one `on_event` per booked tx, each
+        // with its own balance computation (the pre-P6-A2g behaviour).
+        for ev in &events {
+            rt_a.on_event(ev.clone()).expect("per-event apply");
+        }
+        // B: the batched path — the applies per tx, the emissions at
+        // the batch's close.
+        rt_b.apply_scan_batch(&events).expect("batched apply");
+
+        let (evs_a, lag_a) = batch_test_drain(&mut rx_a);
+        let (evs_b, lag_b) = batch_test_drain(&mut rx_b);
+        assert_eq!(
+            lag_a, 0,
+            "25 txs x 2 events fit the 64-slot channel without lag"
+        );
+        assert_eq!(
+            lag_b, 0,
+            "25 txs + 1 balance fit the 64-slot channel without lag"
+        );
+
+        let tcs = |evs: &[Event]| -> Vec<TxSummary> {
+            evs.iter()
+                .filter_map(|ev| match ev {
+                    Event::TxChanged(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let bcs = |evs: &[Event]| -> Vec<Balances> {
+            evs.iter()
+                .filter_map(|ev| match ev {
+                    Event::BalanceChanged(b) => Some(*b),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (tcs_a, tcs_b) = (tcs(&evs_a), tcs(&evs_b));
+        let (bcs_a, bcs_b) = (bcs(&evs_a), bcs(&evs_b));
+
+        assert_eq!(tcs_a.len(), N, "per-event run: one TxChanged per booked tx");
+        assert_eq!(
+            tcs_b.len(),
+            N,
+            "batched run: one TxChanged per booked tx (never collapsed)"
+        );
+        assert_eq!(
+            bcs_a.len(),
+            N,
+            "per-event run: a balance per booked tx (the old cost)"
+        );
+        assert_eq!(
+            bcs_b.len(),
+            1,
+            "batched run: exactly one balance per scan batch"
+        );
+        assert!(
+            !evs_b.iter().any(|ev| matches!(ev, Event::Warning(_))),
+            "the batched run surfaced a warning; got {evs_b:?}"
+        );
+        assert_eq!(
+            tcs_a, tcs_b,
+            "same multiset of TxChanged (payload and delivery order)"
+        );
+        assert_eq!(
+            bcs_b[0],
+            *bcs_a
+                .last()
+                .expect("the per-event run emitted a final balance"),
+            "the batch's BalanceChanged equals the old run's last one"
+        );
+
+        // Ledger bytes identical after the scripted restore: the
+        // batched path defers only READS and EMISSIONS, so both ledgers
+        // ran the same write sequence — checkpoint both and compare.
+        // `settings.updated_at` carries wall-clock seconds (`strftime
+        // (...,'now')`), so the raw comparison would flake across a
+        // second boundary; normalize every ISO-8601 stamp first (nothing
+        // else in the db has that shape — `confirmed_time` is an
+        // INTEGER unix ts).
+        rt_a.ledger()
+            .expect("runtime a keeps its ledger")
+            .db()
+            .checkpoint()
+            .expect("a checkpoints");
+        rt_b.ledger()
+            .expect("runtime b keeps its ledger")
+            .db()
+            .checkpoint()
+            .expect("b checkpoints");
+        let norm = |p: &std::path::Path| {
+            batch_test_normalize_ts(
+                &std::fs::read(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display())),
+            )
+        };
+        assert_eq!(
+            norm(&dir_a.join("wallet.sqlite")),
+            norm(&dir_b.join("wallet.sqlite")),
+            "ledger bytes identical after the scripted restore"
+        );
+        let wal = |p: &std::path::Path| std::fs::read(p).ok().map(|v| batch_test_normalize_ts(&v));
+        assert_eq!(
+            wal(&dir_a.join("wallet.sqlite-wal")),
+            wal(&dir_b.join("wallet.sqlite-wal")),
+            "the WALs match too"
+        );
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// Timing evidence for the P6-A2g commit body (run release,
+    /// ignored): `cargo test -p rl-core --release scan_batch_restore_timing_5000 -- --ignored --nocapture`.
+    /// A warm 5,000-row wallet books a scripted restore of 5,000 scan
+    /// txs — per event (the pre-P6-A2g cost: a full balance computation
+    /// per booked tx, growing with the wallet) and batched (one
+    /// computation per batch).
+    #[test]
+    #[ignore = "manual timing evidence for the P6-A2g commit body"]
+    fn scan_batch_restore_timing_5000() {
+        const ROWS: usize = 5_000;
+        let net = Params::for_chain(Chain::Regtest);
+
+        // The warm base: both wallets already hold `ROWS` booked rows,
+        // seeded through a ledger handle on the runtime's own database
+        // (closed first — the queries.rs `rt_with_ledger` shape).
+        let seed = |tag: &str| -> PathBuf {
+            let (dir, rt, _rx) = batch_test_runtime(tag, &net);
+            drop(rt); // closes the empty ledger
+            let mut ledger =
+                Ledger::create(dir.join("wallet.sqlite"), net).expect("seeder reopens");
+            for i in 0..ROWS {
+                let height = 1_000 + i as u64;
+                ledger
+                    .apply(&LedgerEvent::Mined {
+                        tx: batch_test_tx([9u8; 20], 1_000_000 + i as u64),
+                        height,
+                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    })
+                    .expect("seed books");
+            }
+            dir
+        };
+        let dir_a = seed("timing-a");
+        let dir_b = seed("timing-b");
+
+        // The scripted restore: `ROWS` fresh scan txs over the warm base.
+        let events = batch_test_events(ROWS);
+        let make_rt = |dir: &PathBuf| -> (SpvRuntime, broadcast::Receiver<Event>) {
+            let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger reopens");
+            let (sender, receiver) = broadcast::channel(64);
+            (
+                SpvRuntime::new(
+                    Chain::Regtest,
+                    Arc::new(NullSide),
+                    None,
+                    sender,
+                    Box::new(|| 1_000_000),
+                    Some(ledger),
+                ),
+                receiver,
+            )
+        };
+        let (mut rt_a, mut rx_a) = make_rt(&dir_a);
+        let (mut rt_b, mut rx_b) = make_rt(&dir_b);
+
+        let start = Instant::now();
+        for ev in &events {
+            rt_a.on_event(ev.clone()).expect("per-event restore");
+        }
+        let per_event = start.elapsed();
+        let (evs_a, lag_a) = batch_test_drain(&mut rx_a);
+        let n_a = evs_a.len();
+
+        let start = Instant::now();
+        rt_b.apply_scan_batch(&events).expect("batched restore");
+        let batched = start.elapsed();
+        let (evs_b, lag_b) = batch_test_drain(&mut rx_b);
+        let n_b = evs_b.len();
+
+        // `received + lagged == emitted` (the 64-slot channel keeps only
+        // its tail for a draining-never receiver — the probe identity).
+        let total_a = ROWS * 2;
+        let total_b = ROWS + 1;
+        assert_eq!(
+            n_a + lag_a as usize,
+            total_a,
+            "per-event shape emits 2 x {ROWS} events (balance + summary per tx)"
+        );
+        assert_eq!(
+            n_b + lag_b as usize,
+            total_b,
+            "batched shape emits {ROWS} TxChanged + 1 BalanceChanged"
+        );
+        eprintln!(
+            "restore of {ROWS} txs on a warm {ROWS}-row ledger (release): per-event {per_event:?} ({total_a} events emitted) vs batched {batched:?} ({total_b} events emitted)"
+        );
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }

@@ -18,6 +18,17 @@ use crate::api::{CoreConfig, CoreError, Event, SyncPhase, SyncProgress};
 use crate::events::EventBus;
 use crate::wallet_runtime::CoreRuntime;
 
+/// The broadcast channel capacity behind `Core::subscribe` (P6-A2g, Fable
+/// 022 item 2): one scan batch covers at most `rl_spv::live::SCAN_BATCH_BLOCKS`
+/// fully-scanned blocks and emits one `TxChanged` per wallet tx it books
+/// (never collapsed, PLAN §4.5) plus the batch's single `BalanceChanged`.
+/// Twice the batch's block count bounds its event set for up to two wallet
+/// txs per block, so a whole batch reaches a briefly-behind subscriber
+/// without a `Lagged` (which would make the pump ask for a snapshot and
+/// recompute the balances the batch already emitted). tokio allocates
+/// channel slots on demand, so the bound costs nothing while quiet.
+const EVENT_CHANNEL_CAPACITY: usize = (rl_spv::live::SCAN_BATCH_BLOCKS as usize) * 2;
+
 /// The one process-wide slot; poisoned locks are recovered (a dropped
 /// guard holding no secret is harmless to re-take).
 static SLOT: Mutex<Option<CoreRuntime>> = Mutex::new(None);
@@ -142,7 +153,7 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
         }
     };
 
-    let events = Arc::new(EventBus::new(64));
+    let events = Arc::new(EventBus::new(EVENT_CHANNEL_CAPACITY));
 
     // First sync state (PLAN §5.2): idle until peers land (the P3 cards).
     // Published through the bus before it moves into the runtime, so the
@@ -414,5 +425,41 @@ mod gen_guard_tests {
         shutdown();
         test_reset();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod p6_a2g_tests {
+    use super::*;
+    use crate::api::Balances;
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    /// P6-A2g (Fable 022 item 2): the channel must hold a whole scan
+    /// batch's event set — `SCAN_BATCH_BLOCKS`+1 events (one per booked
+    /// tx plus the batch's single `BalanceChanged`) — with a subscriber
+    /// that never drains: no `Lagged` over the burst. Red if the
+    /// capacity ever drops below that bound.
+    #[test]
+    fn channel_holds_a_full_scan_batch() {
+        let bus = EventBus::new(EVENT_CHANNEL_CAPACITY);
+        let mut rx = bus.subscribe();
+        let burst = (rl_spv::live::SCAN_BATCH_BLOCKS as usize) + 1;
+        for _ in 0..burst {
+            bus.emit(Event::BalanceChanged(Balances::default()));
+        }
+        let mut lagged: u64 = 0;
+        let mut received = 0usize;
+        loop {
+            match rx.try_recv() {
+                Ok(_) => received += 1,
+                Err(TryRecvError::Lagged(n)) => lagged += n,
+                Err(_) => break,
+            }
+        }
+        assert_eq!(
+            lagged, 0,
+            "a full scan-batch burst ({burst} events) must not lag a subscriber"
+        );
+        assert_eq!(received, burst, "the burst reaches the subscriber whole");
     }
 }

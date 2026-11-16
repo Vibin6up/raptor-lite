@@ -1,0 +1,5 @@
+# P6-A2g — rl-core: one balance computation and one BalanceChanged per scan batch
+crates/rl-core/src/spv.rs
+crates/rl-core/src/core.rs
+.cards/P6-A2g.*
+RETRY-NOTES-p6-batch-events.md
