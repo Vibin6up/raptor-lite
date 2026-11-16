@@ -978,6 +978,28 @@ fn round(deadline: Option<Instant>, clock: &dyn RetryClock) {
 /// never inside a tokio context; IO + timers enabled like the CLI's
 /// guard runtime — the fetcher dials peers).
 fn catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
+    // P5-A0-F2 parity with the pump's other seams: a restart landed
+    // while this thread was running — the slot holds ANOTHER Core's
+    // runtime, so act on nothing instead of planning and fetching
+    // against it.
+    if crate::spv::stale_driver_thread() {
+        return Ok(0);
+    }
+    // P6-A2b item 1: peek the plan BEFORE building the small runtime —
+    // an empty plan (no spv yet, or no heights left to fetch) opens no
+    // connection, so a quiet round's catch-up costs nothing. A
+    // non-empty plan takes the exact old path (ensure_spv →
+    // spv_catch_up_hidden); the plan's catch-up warning (the gap over
+    // the full-block window) is emitted by the peek, once.
+    let has_plan = crate::core::with_runtime(|rt| {
+        let Some(spv) = rt.spv.as_mut() else {
+            return Ok(false);
+        };
+        Ok(!spv.plan_hidden_catchup()?.heights.is_empty())
+    })?;
+    if !has_plan {
+        return Ok(0);
+    }
     let rt = small_runtime()?;
     rt.block_on(spv_catch_up_hidden(deadline))
 }

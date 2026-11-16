@@ -52,11 +52,12 @@ use rl_primitives::tx::Txid;
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::LiveNet;
 use rl_spv::mempool::watch::MempoolEvent;
+use rl_spv::peers::{AddressStore, Endpoint, PeerRecord, SqliteAddressStore};
 use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::store::Store;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 type Json = serde_json::Value;
@@ -499,18 +500,30 @@ fn new_watched_address(faucet: &Node) -> (String, rl_primitives::hash::Hash160) 
 /// process ends.
 struct ScriptedPeer {
     addr: (String, u16),
+    /// The height announced on each NEW handshake (P6-A2b: the
+    /// detection test flips it while the wallet sits idle).
+    height: Arc<AtomicU32>,
     handshakes: Arc<AtomicUsize>,
     rounds: Arc<AtomicUsize>,
 }
 
 impl ScriptedPeer {
     fn on(host: &str, starting_height: u32, delay: Duration) -> Self {
+        Self::on_height(host, Arc::new(AtomicU32::new(starting_height)), delay)
+    }
+
+    /// As [`Self::on`] but with a DYNAMIC announced height: the peer
+    /// loads it on every handshake, so a test can flip one peer's tip
+    /// mid-run (P6-A2b detection — a new tip announced while the wallet
+    /// is idle must still be caught by the rotating probe).
+    fn on_height(host: &str, height: Arc<AtomicU32>, delay: Duration) -> Self {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let rounds = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&handshakes);
         let round_count = Arc::clone(&rounds);
         let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
         let host = host.to_string();
+        let height_self = Arc::clone(&height);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -524,7 +537,9 @@ impl ScriptedPeer {
                     let (stream, _) = listener.accept().await.expect("accept");
                     let cfg = HandshakeConfig {
                         magic: PrimParams::REGTEST.magic,
-                        starting_height: starting_height as i32,
+                        // P6-A2b: read per connection — the test flips
+                        // the height while the wallet is idle.
+                        starting_height: height.load(Ordering::SeqCst) as i32,
                         ..HandshakeConfig::new(PrimParams::REGTEST.magic)
                     };
                     let mut hs = Handshake::new(Transport::Direct(stream), cfg);
@@ -593,6 +608,7 @@ impl ScriptedPeer {
         let addr = rx.recv().expect("peer bound");
         Self {
             addr: (addr.ip().to_string(), addr.port()),
+            height: height_self,
             handshakes,
             rounds,
         }
@@ -1713,5 +1729,182 @@ fn a_header_pass_reuses_a_fresh_tip_probe() {
         b.round_handshake_count(),
         1,
         "three passes after one probe open no further connections (peer B)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P6-A2b: the steady tip probe — rotating subset, widening, counter
+// ---------------------------------------------------------------------------
+
+/// The round's completed handshakes since `prev`, polled until stable —
+/// the peer counts its handshake a scheduling tick after the client
+/// side's `peer_tips` returns (a condition wait, not a fixed sleep).
+fn stable_round_connects(peers: &[ScriptedPeer], prev: &[usize]) -> usize {
+    let delta = |peers: &[ScriptedPeer]| -> usize {
+        peers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p.round_handshake_count() - prev[i])
+            .sum()
+    };
+    let mut last = delta(peers);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        let cur = delta(peers);
+        if cur == last {
+            return cur;
+        }
+        last = cur;
+    }
+    last
+}
+
+/// P6-A2b card test (tip half of items 2 + 3): a steady round probes a
+/// ROTATING SUBSET of its peers, never all of them. Six scripted peers
+/// sit across three loopback /16s (127.0/127.1/127.2 — `pick_slots`'
+/// per-/16 cap of two keeps all six in the ordered list) and announce
+/// the stored tip (0), so every round is quiet: each one handshakes
+/// exactly the 3-window (tip agreement's floor) — 3 connects/round,
+/// 36/min over a quiet minute — where BEFORE this card every round
+/// re-handshaked all six endpoints (12 × 6 = 72/min). A tip announced
+/// by one peer is still detected within its rotation window (at most
+/// `len / 3` = 4 rounds here); the round that saw a NEW tip widens the
+/// NEXT round to all endpoints, and the round after a QUIET wide round
+/// narrows back to the window. Scripted: no regtest env needed.
+#[test]
+fn steady_tip_probe_rotates_a_subset_and_widens() {
+    let dir = fresh_dir();
+    // Three loopback /16s × 2 peers: enough diversity to rotate (≥ 2
+    // distinct /16 groups), and the per-/16 cap keeps all six slots.
+    let mut peers: Vec<ScriptedPeer> = Vec::new();
+    for host in ["127.0.0.1", "127.1.0.1", "127.2.0.1"] {
+        for _ in 0..2 {
+            peers.push(ScriptedPeer::on_height(
+                host,
+                Arc::new(AtomicU32::new(0)),
+                Duration::ZERO,
+            ));
+        }
+    }
+    // Distinct seeded scores → a DETERMINISTIC ordered list (score
+    // descending, no tie shuffle): peers[0]..peers[5] highest → lowest,
+    // so the deviator (peers[5]) sits LAST.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    {
+        let mut book = SqliteAddressStore::open(&dir.join("chain.sqlite"))
+            .unwrap_or_else(|e| panic!("address book open: {e}"));
+        let records: Vec<PeerRecord> = peers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let endpoint = Endpoint {
+                    host: p.addr.0.clone(),
+                    port: p.addr.1,
+                };
+                PeerRecord {
+                    endpoint,
+                    services: 1,
+                    score: (peers.len() - i) as f64,
+                    first_seen: now,
+                    last_handshake: 0,
+                    banned_until: None,
+                    ban_reason: None,
+                }
+            })
+            .collect();
+        book.save(&records)
+            .unwrap_or_else(|e| panic!("address book save: {e}"));
+    }
+
+    let net = LiveNet::new(
+        Chain::Regtest,
+        &dir,
+        peers.iter().map(|p| p.addr.clone()).collect(),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+
+    // The quiet minute: 12 rounds × the 3-window = 3 connects/round,
+    // 36 total. BEFORE P6-A2b every round re-handshaked all six
+    // endpoints (12 × 6 = 72).
+    let mut prev: Vec<usize> = peers.iter().map(|p| p.round_handshake_count()).collect();
+    let mut quiet_total = 0usize;
+    for _ in 0..12 {
+        assert_eq!(
+            net.peer_tips().unwrap(),
+            Some(0),
+            "a quiet round announces nothing new"
+        );
+        let round = stable_round_connects(&peers, &prev);
+        prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+        assert!(
+            round <= 3,
+            "a quiet round probes the 3-window, not all 6 endpoints (got {round})"
+        );
+        quiet_total += round;
+    }
+    assert!(
+        quiet_total <= 36,
+        "the quiet minute opens ≤ 36 connects (pre-fix: 72 — got {quiet_total})"
+    );
+
+    // Detection: the LAST peer in the ordered list announces a tip 7
+    // above the stored 0. Its rotation window reaches it within 4
+    // rounds; the detecting round is still the NARROW window.
+    peers[5].height.store(7, Ordering::SeqCst);
+    let mut detected = false;
+    for _ in 0..4 {
+        let got = net.peer_tips().unwrap();
+        let round = stable_round_connects(&peers, &prev);
+        prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+        if got == Some(7) {
+            assert!(!detected, "the tip was detected in an earlier round");
+            assert_eq!(round, 3, "the detecting round is the narrow window");
+            detected = true;
+        } else {
+            assert_eq!(got, Some(0), "no new tip yet");
+            assert_eq!(round, 3, "the pre-detection rounds are narrow");
+        }
+    }
+    assert!(
+        detected,
+        "a new tip on one peer is detected within the rotation window (≤ 4 rounds)"
+    );
+
+    // The round after a non-quiet one WIDENS: all six endpoints, still
+    // seeing the 7 (it is above the stored tip, so the round stays
+    // non-quiet and the next one is wide too).
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+    assert_eq!(got, Some(7), "the widened round still sees the new tip");
+    assert_eq!(round, 6, "the widened round probes every endpoint");
+
+    // The deviator falls back to the stored tip: the still-wide round
+    // goes QUIET (all 0, in agreement) and narrows the NEXT one back
+    // to the window.
+    peers[5].height.store(0, Ordering::SeqCst);
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+    assert_eq!(
+        got,
+        Some(0),
+        "the reset is observed on the still-wide round"
+    );
+    assert_eq!(
+        round, 6,
+        "the reset round is wide (the previous one disagreed)"
+    );
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    assert_eq!(got, Some(0), "back to quiet");
+    assert_eq!(
+        round, 3,
+        "a quiet wide round narrows the next one back to the window"
     );
 }
