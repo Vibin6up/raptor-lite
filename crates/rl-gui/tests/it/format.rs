@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rl_core::Txid;
-use rl_core::api::{FiatPrice, FutureLock, SyncPhase};
+use rl_core::api::{FiatPrice, FutureDirection, FutureLock, SyncPhase};
 use rl_gui::vm::format::{
     SATS_PER_RTM, amount_string, countdown, fiat_line, group_digits, net_amount, relative_time,
     rtm_amount, sync_percent, sync_text,
@@ -27,6 +27,8 @@ fn lock(
         confirmed_height,
         confirmed_time,
         spendable,
+        direction: FutureDirection::Incoming,
+        recipient: None,
     }
 }
 

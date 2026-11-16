@@ -1651,7 +1651,99 @@ fn scenario_6_offline_receive(nodes: &[Node], dir_a: &str, addr_a: &str, endpoin
 // ---------------------------------------------------------------------------
 // entry
 
-/// All six scenarios against one live harness (or the `$FUTURES_ONLY`
+/// P6-FUT-1 — outgoing futures list. A locks `FUTURE_SATS` (10 RTM) for
+/// B's address AND locks `FAUCET_FUTURE_SATS` (5 RTM) for a fresh
+/// address of its own; both confirm. A's `future list` shows the first
+/// as ONE `Outgoing` row — recipient B's address, the amount, the
+/// countdown data from the confirming block, never spendable (not A's
+/// coin) — while the self future stays a single `Incoming` row (A's
+/// coin, no recipient). B syncs and sees the same txid as `Incoming`
+/// on its side (the watch set comes from B's imported address in the
+/// `addresses` table).
+fn scenario_7_outgoing(nodes: &[Node], dir_a: &str, addr_b: &str, dir_b: &str, endpoints: &str) {
+    // Scenario 6's mature send spends A's WHOLE confirmed balance plus
+    // 2.5 RTM of the matured future coin — no matter how much A was
+    // funded earlier, it arrives with ~2.5 RTM of change, too little for
+    // S7's 10 + 5 RTM futures. Top A up first, exactly as scenario 5 did
+    // after scenario 4's drain.
+    let fund_addr = receive(dir_a);
+    let fund_txid = fund(&fund_addr, FUND_RTM);
+    // The top-up must be confirmed before the send (P4-T5-F1).
+    mine_tx(&[&fund_txid]);
+    sync(dir_a, endpoints);
+    assert!(
+        balance_field(dir_a, "confirmed_sats") >= FUND_RTM.parse::<u64>().unwrap() * 100_000_000,
+        "the S7 top-up must be confirmed before the send: {}",
+        balance(dir_a)
+    );
+
+    // A locks 10 RTM for B — a future this wallet SENT for someone else.
+    let (txid, _fee) = future_send(nodes, dir_a, addr_b, FUTURE_SATS, &["--after-blocks", "3"]);
+    wait_mempool(nodes, &txid, "the S7 outgoing future");
+    mine_tx(&[&txid]);
+
+    // A locks 5 RTM for itself — A's coin; it must stay one Incoming row.
+    let own_addr = receive(dir_a);
+    let (self_txid, _fee) = future_send(
+        nodes,
+        dir_a,
+        own_addr.as_str(),
+        FAUCET_FUTURE_SATS,
+        &["--after-blocks", "2"],
+    );
+    wait_mempool(nodes, &self_txid, "the S7 self future");
+    mine_tx(&[&self_txid]);
+    sync(dir_a, endpoints);
+
+    let tip = node_tip(nodes);
+
+    // The outgoing row: direction outgoing, recipient = B's address, the
+    // amount, countdown from the confirming block, never spendable by A.
+    let out = lock_for(dir_a, &txid);
+    assert_eq!(out["direction"], json!("outgoing"), "{out}");
+    assert_eq!(out["recipient"].as_str(), Some(addr_b), "{out}");
+    assert_eq!(out["amount_sats"].as_u64(), Some(FUTURE_SATS), "{out}");
+    assert_eq!(out["maturity"].as_i64(), Some(3), "{out}");
+    assert_eq!(out["spendable"], Value::Bool(false), "{out}");
+    let h_out = out["confirmed_height"]
+        .as_u64()
+        .expect("confirmed height: {out}");
+    // The same countdown formula as the incoming rows (scenario 4 pins
+    // 2 at depth 0): (h + 3) − (tip + 1).
+    assert_eq!(
+        out["countdown"]["blocks_left"].as_u64(),
+        Some(3u64.saturating_sub(tip - h_out + 1)),
+        "{out} tip={tip}"
+    );
+
+    // The self future: one Incoming row (A's coin), no recipient.
+    let self_lock = lock_for(dir_a, &self_txid);
+    assert_eq!(self_lock["direction"], json!("incoming"), "{self_lock}");
+    assert_eq!(self_lock["recipient"], Value::Null, "{self_lock}");
+    assert_eq!(
+        self_lock["amount_sats"].as_u64(),
+        Some(FAUCET_FUTURE_SATS),
+        "{self_lock}"
+    );
+    assert!(
+        self_lock["spendable"].as_bool() == Some(false),
+        "{self_lock}"
+    );
+
+    // The receiver's side: B's wallet lists the same txid as INCOMING.
+    sync(dir_b, endpoints);
+    let b_lock = wait_lock(dir_b, &txid);
+    assert_eq!(b_lock["direction"], json!("incoming"), "{b_lock}");
+    assert_eq!(b_lock["recipient"], Value::Null, "{b_lock}");
+    assert_eq!(
+        b_lock["amount_sats"].as_u64(),
+        Some(FUTURE_SATS),
+        "{b_lock}"
+    );
+    assert!(b_lock["spendable"].as_bool() == Some(false), "{b_lock}");
+}
+
+/// All seven scenarios against one live harness (or the `$FUTURES_ONLY`
 /// subset). Without a live env json the test prints an `E2E-SKIP:` marker
 /// and passes — bring one up with `cargo xtask regtest up`.
 #[test]
@@ -1713,9 +1805,9 @@ fn e2e_futures_scenarios() {
     // Top the faucet up FIRST so the funding below always has spendable
     // source coins (coinbases take 100 confirmations to mature).
     top_up_faucet(&nodes);
-    // Fund A enough for four 10 RTM future payments (scenarios
-    // 2/1/4/5) plus their miner fees; scenario 3's 5 RTM future is paid
-    // by the faucet.
+    // Fund A enough for the 10 RTM futures of scenarios 2/1/4/5 and their
+    // miner fees (scenarios 5 and 7 top A up themselves, after the
+    // drains); scenario 3's 5 RTM future is paid by the faucet.
     // `fund` only lands the tx in the mempool (IS-locked, unconfirmed), and
     // `top_up_faucet` may have mined nothing (faucet already topped up) — so
     // mine explicitly to confirm the funding before the sync below (the
@@ -1755,6 +1847,9 @@ fn e2e_futures_scenarios() {
     }
     if want(6) {
         scenario_6_offline_receive(&nodes, &dir_a, &addr_a, &endpoints);
+    }
+    if want(7) {
+        scenario_7_outgoing(&nodes, &dir_a, &addr_b, &dir_b, &endpoints);
     }
 
     // Leave the harness as found: full mode (never changed here), fresh
