@@ -9,8 +9,10 @@
 //! `ConfigError`: the user wrote that file, so failing loudly beats
 //! silently running on the wrong network.
 //!
-//! The data dir itself is resolved like the CLI's (PLAN §4.6): `$RL_DATA_DIR`,
-//! else `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`.
+//! The data dir itself is resolved by rl-core's one resolver (PLAN §4.6,
+//! Fable 021 item 3): a non-empty `$RL_DATA_DIR`, else `%APPDATA%\RaptorLite`
+//! on Windows, else `$XDG_DATA_HOME/raptorlite`, else
+//! `~/.local/share/raptorlite`.
 
 use std::path::{Path, PathBuf};
 
@@ -82,8 +84,10 @@ pub struct GuiConfig {
 /// Loading `gui.toml` failed (a missing file or key is NOT an error).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    /// The default data dir cannot be resolved (no `$HOME`).
-    NoHome,
+    /// The default data dir cannot be resolved (`$RL_DATA_DIR` unset or empty,
+    /// and the platform base dir missing: `$APPDATA` on Windows,
+    /// `$XDG_DATA_HOME` or `$HOME` elsewhere).
+    NoBaseDir,
     /// The file exists but is not valid TOML.
     Parse(String),
     /// `network` is not `mainnet`/`main`/`regtest`.
@@ -97,11 +101,12 @@ pub enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigError::NoHome => {
-                write!(
-                    f,
-                    "cannot resolve the data dir: set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME"
-                )
+            ConfigError::NoBaseDir => {
+                #[cfg(windows)]
+                let hint = "set $RL_DATA_DIR or $APPDATA";
+                #[cfg(not(windows))]
+                let hint = "set $RL_DATA_DIR, $XDG_DATA_HOME or $HOME";
+                write!(f, "cannot resolve the data dir: {hint}")
             }
             ConfigError::Parse(m) => write!(f, "gui.toml is not valid TOML: {m}"),
             ConfigError::UnknownNetwork(n) => {
@@ -307,23 +312,12 @@ impl GuiConfig {
     }
 }
 
-/// The default data dir (PLAN §4.6, mirroring `rl-cli`'s `resolve_data_dir`):
-/// `$RL_DATA_DIR`, else `$XDG_DATA_HOME/raptorlite`, else
-/// `~/.local/share/raptorlite`.
+/// The default data dir (PLAN §4.6): rl-core's single shared resolver
+/// ([`rl_core::data_dir::resolve_data_dir`]), so the GUI and the CLI agree
+/// — a non-empty `$RL_DATA_DIR`, else `%APPDATA%\RaptorLite` on Windows,
+/// else `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`.
 pub fn resolve_data_dir() -> Result<PathBuf, ConfigError> {
-    if let Some(p) = nonempty_env("RL_DATA_DIR") {
-        return Ok(PathBuf::from(p));
-    }
-    if let Some(p) = nonempty_env("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(p).join("raptorlite"));
-    }
-    std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(".local/share/raptorlite"))
-        .map_err(|_| ConfigError::NoHome)
-}
-
-fn nonempty_env(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|s| !s.is_empty())
+    rl_core::data_dir::resolve_data_dir().map_err(|_| ConfigError::NoBaseDir)
 }
 
 /// `network`: `mainnet`/`main` → mainnet, `regtest` → regtest; absent → the

@@ -1943,9 +1943,12 @@ impl ReviewDoor for CoreDoor {
 
     /// Save the payee label (P5-FX-009): fire-and-forget — the send
     /// already confirmed, so the outcome never surfaces to the UI.
+    /// P6-BOOK-1 contract change: the replace flag — `true` keeps the
+    /// pre-BOOK-2 silent-upsert behaviour (the ask-first confirm lands
+    /// with P6-BOOK-2).
     fn set_label(&self, address: Address, label: String) {
         self.handle.call(
-            move |core, rt| rt.block_on(core.set_label(address, Some(label))),
+            move |core, rt| rt.block_on(core.set_label(address, Some(label), true)),
             |_| {},
         );
     }

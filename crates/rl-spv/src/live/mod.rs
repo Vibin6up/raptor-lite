@@ -45,7 +45,7 @@ pub mod verifier;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -119,8 +119,8 @@ use crate::sporks::fetch::fetch_sporks;
 use crate::store::headers_dat;
 use crate::store::{Checkpoint, CheckpointTable, Store, U256};
 use crate::sync::{
-    GhostRiderHasher, PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError, SyncMode,
-    TcpSegmentFetcher, TipAgreement,
+    GhostRiderHasher, MIN_TIP_PEERS, PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError,
+    SyncMode, TcpSegmentFetcher, TipAgreement,
 };
 
 /// Core's `MAX_HEADERS_RESULTS` (spec 10) — the fork-probe walk bound:
@@ -150,6 +150,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// one pump round the gap is milliseconds; the window only guards a
 /// stale probe from an older round leaking into a fresh call.
 const PROBE_REUSE_SECS: u32 = 60;
+/// P6-A2b item 2: the steady tip probe's quiet-round width — a cyclic
+/// window of [`MIN_TIP_PEERS`] endpoints (tip agreement's floor: three
+/// responders on distinct /16 groups). `pick_slots` caps any /16 at two
+/// peers, so ANY three endpoints from its output span ≥ 2 distinct /16
+/// groups — the window never probes fewer than agreement needs.
+const PROBE_SUBSET: usize = MIN_TIP_PEERS;
+/// P6-A2b item 2: the spread (in blocks) between the highest and lowest
+/// announced tip that still counts as "the responders agree" — tip
+/// agreement's eligibility band (`tip_agreement.rs`: eligible peers
+/// spread by ≤ 2 blocks). A wider spread widens the next round to all
+/// endpoints.
+const PROBE_SPREAD: u64 = 2;
 /// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
 /// multi-megabyte on mainnet).
 pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -976,6 +988,17 @@ pub struct LiveNet {
     /// grows, rebuilt when the base or tip hash moves (a fork follow).
     /// Quiet rounds reuse it without decoding a single header.
     mempool_index: Mutex<Option<Arc<MempoolCache>>>,
+    /// P6-A2b item 2: the tip probe's widening flag — a round whose
+    /// responders disagreed (spread > [`PROBE_SPREAD`]), or that saw a
+    /// new tip above the stored one, widens the NEXT round to all
+    /// endpoints (and only that round: a quiet wide round narrows again).
+    probe_wide: AtomicBool,
+    /// P6-A2b item 2: the tip probe's rotation counter — each quiet
+    /// round probes a cyclic window of [`PROBE_SUBSET`] endpoints
+    /// starting here, so with `N` endpoints every endpoint is probed
+    /// within `N / PROBE_SUBSET` quiet rounds without one round
+    /// re-handshaking the whole list.
+    probe_round: AtomicU64,
 }
 
 /// A cached tip probe (P4F-13, Fable F020): unix-seconds timestamp plus
@@ -1981,6 +2004,8 @@ impl LiveNet {
             cover_from: AtomicU64::new(u64::MAX),
             smartnodes: Mutex::new(None),
             mempool_index: Mutex::new(None),
+            probe_wide: AtomicBool::new(false),
+            probe_round: AtomicU64::new(0),
         })
     }
 
@@ -2645,14 +2670,23 @@ impl LiveNet {
             .unwrap_or(0)
     }
 
-    /// A lightweight tip probe (P4-A4-1): handshake the ordered endpoints
-    /// and return the highest tip any peer ANNOUNCED (the version
-    /// message's starting height) — `None` when no peer answered. No
-    /// header fetch: the caller compares the result against
-    /// [`Self::tip_height`] and runs [`Self::headers`] only when a new
-    /// tip was announced or its fallback timer fired.
+    /// A lightweight tip probe (P4-A4-1): handshake endpoints and return
+    /// the highest tip any peer ANNOUNCED (the version message's starting
+    /// height) — `None` when no peer answered. No header fetch: the
+    /// caller compares the result against [`Self::tip_height`] and runs
+    /// [`Self::headers`] only when a new tip was announced or its
+    /// fallback timer fired.
+    ///
+    /// P6-A2b item 2: a quiet round probes a ROTATING subset
+    /// (`probe_endpoints` — a cyclic window of `PROBE_SUBSET`, tip
+    /// agreement's floor, so the probe never falls below what agreement
+    /// needs) instead of every endpoint; a round whose responders
+    /// disagree (spread > `PROBE_SPREAD`) or that saw a NEW tip widens
+    /// the next round to all endpoints. Detection is unchanged: the pump
+    /// still advances on any announced tip above the stored one, and the
+    /// widened round restores the all-endpoint view.
     pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
-        let eps = self.ordered_endpoints();
+        let eps = self.probe_endpoints();
         let results = self
             .rt
             .block_on(handshake_all(&self.params, &eps, self.proxy));
@@ -2661,7 +2695,53 @@ impl LiveNet {
         // on pass 1 instead of dialing every peer again.
         *self.last_probe.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((now_unix(), results.to_vec()));
-        Ok(results.iter().filter_map(|(_, h, _)| *h).max())
+        let announced: Vec<u64> = results.iter().filter_map(|(_, h, _)| *h).collect();
+        // P6-A2b item 2: widen the NEXT round when this one was not
+        // quiet — fewer than the agreement floor answered, the
+        // responders DISAGREE (spread > [`PROBE_SPREAD`]: a tip the
+        // subset caught out of step with the rest), or a NEW tip was
+        // announced above the stored one.
+        let quiet = match (announced.iter().max(), announced.iter().min()) {
+            (Some(&hi), Some(&lo)) => {
+                announced.len() >= MIN_TIP_PEERS
+                    && hi <= self.tip_height()
+                    && hi - lo <= PROBE_SPREAD
+            }
+            _ => false,
+        };
+        if !quiet {
+            self.probe_wide.store(true, Ordering::SeqCst);
+        }
+        Ok(announced.into_iter().max())
+    }
+
+    /// P6-A2b item 2: the endpoints this probe round handshakes. A
+    /// widened round (the previous one disagreed or saw a new tip) — or
+    /// a pool too small to rotate (≤ [`PROBE_SUBSET`], or fewer than two
+    /// distinct /16 groups, e.g. a loopback harness cluster: no
+    /// diversity to rotate across) — probes ALL endpoints, exactly as
+    /// before. Otherwise a quiet round probes a cyclic window of
+    /// [`PROBE_SUBSET`] starting at the rotation counter: with
+    /// `pick_slots`' per-/16 cap (two peers) any three span ≥ 2 distinct
+    /// groups, so the window never probes fewer than tip agreement
+    /// needs, and every endpoint is probed within `len / PROBE_SUBSET`
+    /// quiet rounds.
+    fn probe_endpoints(&self) -> Vec<Endpoint> {
+        let eps = self.ordered_endpoints();
+        if eps.len() <= PROBE_SUBSET {
+            return eps;
+        }
+        let groups: BTreeSet<u64> = eps.iter().map(|e| sixteen_key(&e.host)).collect();
+        if groups.len() < 2 {
+            return eps;
+        }
+        if self.probe_wide.swap(false, Ordering::SeqCst) {
+            return eps;
+        }
+        let start = (self.probe_round.fetch_add(1, Ordering::SeqCst) % eps.len() as u64) as usize;
+        (0..PROBE_SUBSET)
+            .map(|k| eps[(start + k) % eps.len()].clone())
+            .collect()
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
@@ -4402,26 +4482,58 @@ impl LiveNet {
             // results instead of opening one more connection per peer.
             // Passes 2+ always dial: they exist because pass 1 did not
             // converge, so its handshake round is spent.
+            // P6-A2b item 2: the quiet round's probe handshakes a
+            // ROTATING SUBSET of the pass's endpoints, so the cache
+            // covers `eps` only partially — SUPERSET reuse: take every
+            // fresh (< [`PROBE_REUSE_SECS`]) cached handshake whose
+            // endpoint is in the round, and dial exactly the rest. A
+            // widened probe (or a too-small / single-/16 pool, which
+            // probes everything) cached the whole list and dials none.
             let cached = if pass == 1 {
                 let g = self.last_probe.lock().unwrap_or_else(|p| p.into_inner());
                 g.as_ref()
-                    .filter(|(ts, c)| {
-                        now.saturating_sub(*ts) < PROBE_REUSE_SECS && same_endpoints(&eps, c)
-                    })
+                    .filter(|(ts, _)| now.saturating_sub(*ts) < PROBE_REUSE_SECS)
                     .map(|(_, c)| c.clone())
             } else {
                 None
             };
-            let results = match cached {
+            let (results, reused, dialed) = match cached {
                 Some(c) => {
-                    eprintln!("live: pass {pass}: reusing the round's tip-probe handshakes");
-                    c
+                    let key = |e: &Endpoint| (e.host.clone(), e.port);
+                    let in_cache: Vec<(Endpoint, Option<u64>, u64)> = c
+                        .into_iter()
+                        .filter(|(ep, _, _)| eps.iter().any(|e| key(e) == key(ep)))
+                        .collect();
+                    let missing: Vec<Endpoint> = eps
+                        .iter()
+                        .filter(|e| !in_cache.iter().any(|(ce, _, _)| key(ce) == key(e)))
+                        .cloned()
+                        .collect();
+                    if in_cache.is_empty() {
+                        let r = handshake_all(&self.params, &eps, self.proxy).await;
+                        (r, 0, eps.len())
+                    } else {
+                        let fresh = handshake_all(&self.params, &missing, self.proxy).await;
+                        let reused_n = in_cache.len();
+                        (
+                            in_cache.into_iter().chain(fresh).collect(),
+                            reused_n,
+                            missing.len(),
+                        )
+                    }
                 }
                 None => {
-                    eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
-                    handshake_all(&self.params, &eps, self.proxy).await
+                    let r = handshake_all(&self.params, &eps, self.proxy).await;
+                    (r, 0, eps.len())
                 }
             };
+            if reused > 0 {
+                eprintln!(
+                    "live: pass {pass}: reusing {reused} tip-probe handshakes, dialing {dialed} more"
+                );
+            } else {
+                eprintln!("live: pass {pass}: handshaking {} peers", dialed);
+            }
             // P5-FX-016g: keep the round's raw handshakes for the scan
             // phase's dial list — fastest responders first (probe parity,
             // P4-G-F4). Cached pass-1 results carry the probe's own
@@ -4881,20 +4993,6 @@ pub async fn handshake_grace_pass(
         }
     }
     out
-}
-
-/// P4F-13 (Fable F020): the probe's cached endpoints cover exactly the
-/// pass's current endpoint set (order-insensitive — `ordered_endpoints`
-/// re-sorts across passes while the peer set itself is unchanged).
-/// `Endpoint` is `Eq` but neither `Ord` nor `Hash`, so compare the
-/// sorted (host, port) key multisets.
-fn same_endpoints(eps: &[Endpoint], cached: &[(Endpoint, Option<u64>, u64)]) -> bool {
-    let key = |e: &Endpoint| (e.host.clone(), e.port);
-    let mut a: Vec<(String, u16)> = eps.iter().map(key).collect();
-    let mut b: Vec<(String, u16)> = cached.iter().map(|(ep, _, _)| key(ep)).collect();
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
 }
 
 /// Handshake the ordered endpoint list concurrently; return (endpoint,

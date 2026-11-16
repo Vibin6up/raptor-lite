@@ -795,7 +795,7 @@ async fn cache_survives_restart_and_short_circuits() {
         let db = WalletDb::create(&path).expect("wallet db");
         assert_eq!(
             db.current_version().unwrap(),
-            5,
+            6,
             "migrations applied (asset meta is #4)"
         );
         let res = resolve(
@@ -815,7 +815,7 @@ async fn cache_survives_restart_and_short_circuits() {
 
     // Second "process": the row is back.
     let db = WalletDb::open(&path).expect("reopens");
-    assert_eq!(db.current_version().unwrap(), 5);
+    assert_eq!(db.current_version().unwrap(), 6);
     let row = cache_get(db.conn(), &f.id_hex)
         .expect("cache read")
         .expect("row survives the restart");

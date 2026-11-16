@@ -1775,6 +1775,14 @@ impl SpvRuntime {
                         // is lifted. The withheld warnings defer to the
                         // next scan (the cap persists them either way).
                     } else {
+                        // P6-A2m: before the final cap, resolve the
+                        // withheld list against the full blocks it names
+                        // — a served false positive drops off (the resume
+                        // point then reaches the scan's tip), a served
+                        // payment is booked and stays capped, an
+                        // unserved height keeps the cap (the safe
+                        // default).
+                        self.resolve_withheld(wallet, &mut withheld)?;
                         // P3-H7 (Fable F20): a payment the peers withheld is
                         // not forgotten — one warning per txid, and the
                         // persisted resume point caps BELOW the lowest
@@ -1963,8 +1971,10 @@ impl SpvRuntime {
 
     /// PLAN §5.4 scan start (P3-B4-7). Priority:
     /// 1. `scanned_height` + 1 — resume after the last clean scan;
-    /// 2. an import's `birthday` — resolved to the highest stored header
-    ///    with `time ≤ birthday`;
+    /// 2. the wallet's `birthday` — a restore/import's user-given or
+    ///    derived value, or a created wallet's creation time minus the
+    ///    two-hour TIMESTAMP_WINDOW (P6-A2n) — resolved to the highest
+    ///    stored header with `time ≤ birthday`;
     /// 3. `scan_from` — written at wallet creation (newest checkpoint for
     ///    a created wallet, 1 for a restore);
     /// 4. neither key present → 1 (full scan).
@@ -1980,8 +1990,8 @@ impl SpvRuntime {
                     if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
                         return h + 1;
                     }
-                    // An import's birthday resolves to the newest stored
-                    // header with time ≤ birthday; a birthday older than
+                    // A birthday resolves to the newest stored header
+                    // with time ≤ birthday; a birthday older than
                     // everything cached (or no headers to resolve
                     // against) falls through to `scan_from`.
                     if let Some(birthday) = get("birthday").and_then(|s| s.parse::<u64>().ok())
@@ -4116,6 +4126,189 @@ impl SpvRuntime {
         // that fetched the whole tail clears the key.
         self.persist_catchup_unchecked();
         Ok(confirmed)
+    }
+
+    /// P6-A2m: end-of-scan resolution of the withheld list — P3-H7's
+    /// cap must not turn the designed 2 % bloom false positives (PLAN
+    /// §3.11/§5.8) into a whole-range rescan tax on every launch of an
+    /// already-synced wallet: a month of history yields many FPs, and
+    /// any whose bytes a pruned peer cannot serve land in `withheld`
+    /// and pin the resume point near the scan base (a full rescan at
+    /// every start).
+    ///
+    /// After a clean scan, each height that still holds a withheld
+    /// `(txid, height)` fetches that one full block on the hidden-tx
+    /// catch-up path (P5 F4/F5/F6: the [`HiddenBlockFetcher`] over the
+    /// wired peers, proved against the stored header's merkle root by
+    /// [`verify_full_block`]) and the tx is classified locally:
+    /// - pays or spends watched material: a genuine withheld payment —
+    ///   book it (`Mined` at the stored height) and keep it in the list
+    ///   (the cap and the warning stand; F20 intact, the next sync
+    ///   re-asks it);
+    /// - present but unrelated: a false positive — drop it, so the
+    ///   persisted resume point reaches the scan's tip;
+    /// - no endpoint served the block (or it fails verification): keep
+    ///   every entry at that height — the safe default.
+    ///
+    /// Best-effort like the catch-up pass: no fetcher or chain dir
+    /// (standalone test runtimes) leaves the list untouched — the cap
+    /// then applies exactly as P3-H7 designed it — and the list is
+    /// committed only after the whole pass, so a mid-pass error leaves
+    /// the original (capped) state in place. Never runs while the scan
+    /// is paused.
+    fn resolve_withheld(
+        &mut self,
+        wallet: &impl WalletWatch,
+        withheld: &mut Vec<(Hash256, u64)>,
+    ) -> Result<(), CoreError> {
+        if withheld.is_empty() || rl_spv::scan::scanner::scan_paused() {
+            return Ok(());
+        }
+        let Some(fetcher) = self.hidden_fetcher.clone() else {
+            return Ok(());
+        };
+        let Some(dir) = self.chain_dir.clone() else {
+            return Ok(());
+        };
+        // One fetch per distinct withheld height; the stored header hash
+        // is the fetch key (the same plan shape as `plan_hidden_catchup`).
+        let mut heights: BTreeSet<u64> = BTreeSet::new();
+        for (_, h) in withheld.iter() {
+            heights.insert(*h);
+        }
+        let pool = rl_spv::live::shared_store::SharedStore::for_dir(&dir);
+        let mut plan: Vec<(u64, Hash256)> = Vec::new();
+        for h in heights {
+            let Some(raw) = pool.with_store(|st| st.dat.raw_at(h)).ok().flatten() else {
+                // No stored header at that height: nothing to verify a
+                // block against — keep the entries (the cap stands).
+                continue;
+            };
+            let Ok(hdr) = BlockHeader::decode(&mut Decoder::new(&raw)) else {
+                continue;
+            };
+            plan.push((h, hdr.hash()));
+        }
+        if plan.is_empty() {
+            return Ok(());
+        }
+        // The driver's small-runtime seam (P3-B4-9 item 3): never inside
+        // a tokio context — startup runs on the driver's plain thread,
+        // the same shape as the catch-up pass' `block_on`.
+        let rt = crate::driver::small_runtime()
+            .map_err(|e| CoreError::Other(format!("scan-resolve: {e}")))?;
+        let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
+            let mut out = Vec::with_capacity(plan.len());
+            for chunk in plan.chunks(HIDDEN_FETCH_BATCH) {
+                let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
+                let results = fetcher.fetch_many(&hashes).await;
+                for ((height, hash), result) in chunk.iter().zip(results) {
+                    match result {
+                        Ok(block) => out.push((*height, *hash, Some(block))),
+                        Err(e) => {
+                            // endpoint + height only (rule 8): the height
+                            // stays unresolved — the cap stands for it.
+                            eprintln!("scan-resolve: {e} (height {height})");
+                        }
+                    }
+                }
+            }
+            out
+        });
+        let mut survivors: Vec<(Hash256, u64)> = Vec::new();
+        let mut dropped = 0usize;
+        let mut booked = 0usize;
+        for (height, block_hash) in plan.iter() {
+            let Some(block) = fetched
+                .iter()
+                .find(|(h, _, _)| h == height)
+                .and_then(|(_, _, b)| b.as_ref())
+            else {
+                // No endpoint served the block: the safe default — every
+                // withheld entry at this height stays under the cap.
+                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                continue;
+            };
+            // Decoded INSIDE the pool's handle (a `raw_at` byte slice
+            // cannot outlive the call).
+            let Some(root) = pool
+                .with_store(|st| {
+                    let raw = st.dat.raw_at(*height)?;
+                    let hdr = BlockHeader::decode(&mut Decoder::new(&raw)).ok()?;
+                    Some(hdr.merkle_root)
+                })
+                .ok()
+                .flatten()
+            else {
+                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                continue;
+            };
+            if let Err(e) = verify_full_block(block, root) {
+                eprintln!(
+                    "scan-resolve: height {height}: block failed verification ({e:?}); the cap stands"
+                );
+                survivors.extend(withheld.iter().filter(|(_, h)| h == height).cloned());
+                continue;
+            }
+            for (txid, h) in withheld.iter().filter(|(_, hh)| hh == height).cloned() {
+                let Some(tx) = block.transactions.iter().find(|t| t.txid() == txid) else {
+                    // PMT-verified yet absent from its own verified block
+                    // (the stored header no longer matches the chain):
+                    // treat it as unserved — the cap stands.
+                    survivors.push((txid, h));
+                    continue;
+                };
+                if !self.watches(tx) {
+                    // Served and unrelated: the bloom false positive the
+                    // filter is designed for (2 % by default) — drop it;
+                    // it caps nothing.
+                    dropped += 1;
+                    continue;
+                }
+                // A genuine withheld payment: the bytes arrived. Book it
+                // exactly like a hidden-catch-up find (P4-B1-F6 decision
+                // 3) and keep it withheld — the cap and the warning stand
+                // (F20 intact), and the next sync re-asks it.
+                self.note_verified_header_time(h, *block_hash)?;
+                // The batch loop's order: the paid-address rows persist
+                // BEFORE the booking (P5-A0-F3).
+                let mut seen: Vec<Hash160> = Vec::new();
+                for out in &tx.outputs {
+                    if let Some(hh) = Self::payout_hash160(&out.script)
+                        && self.watch.hash160s.contains(&hh)
+                        && !seen.contains(&hh)
+                    {
+                        seen.push(hh);
+                    }
+                }
+                for hh in &seen {
+                    wallet.mark_paid(hh).map_err(Self::map_side)?;
+                }
+                let already = self
+                    .ledger
+                    .as_ref()
+                    .and_then(|l| l.status_of(&tx.txid()).ok())
+                    .flatten();
+                if !matches!(already, Some(TxStatus::Confirmed) | Some(TxStatus::Final)) {
+                    self.apply_ledger(&LedgerEvent::Mined {
+                        tx: tx.clone(),
+                        height: h,
+                        block_hash: *block_hash,
+                    })?;
+                    booked += 1;
+                }
+                survivors.push((txid, h));
+            }
+        }
+        if dropped > 0 || booked > 0 {
+            eprintln!(
+                "scan-resolve: {booked} withheld payment(s) booked from full blocks, \
+                 {dropped} false positive(s) dropped, {} kept",
+                survivors.len()
+            );
+        }
+        *withheld = survivors;
+        Ok(())
     }
 
     /// An address was used: extend the gap window (spec 13), refresh the

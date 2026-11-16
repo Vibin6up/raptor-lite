@@ -1,0 +1,9 @@
+# P6-A2l-F1 — merge main into the asset_resolve branch, keeping both sections of mainnet-ro.sh
+# The merge resolution itself is tools/suites/mainnet-ro.sh (four additive regions:
+# ASR_LOG_KEEP + NW_SYNC_TIMEOUT_S/NW_BUDGET_MS config, the stub rl-cli comment,
+# selftest_asset_resolve + selftest_new_wallet, the selftest call list). The union
+# also covers predecessor card P6-A2l riding this branch: the owned-check diff vs
+# the merge base includes that commit's .cards/P6-A2l.owns.
+tools/suites/mainnet-ro.sh
+.cards/P6-A2l-F1.*
+.cards/P6-A2l.*

@@ -1,22 +1,21 @@
 //! Futures screen (P5-B1-4, PLAN §7.2): incoming and outgoing future locks
 //! with the unlock rule in words and a countdown (Fable 040).
 //!
-//! The VM holds the `Core::futures` locks, each lock's creating-tx net (from
-//! `Core::tx_detail` — a send, net < 0, is an outgoing lock WE created;
-//! anything else is an incoming lock paying us), the latest tip (the height
+//! The VM holds the `Core::futures` locks, the latest tip (the height
 //! countdown reference) and the wall-clock time (the time countdown
-//! reference, ticked by the screen's Timer). Formatting lives here and in
-//! [`super::format`] (the countdown itself — P5-B1-2); no logic in
-//! `ui/screens/futures.slint` (PLAN §7 rule 1).
+//! reference, ticked by the screen's Timer). Direction is the lock's own
+//! [`rl_core::api::FutureDirection`] (P6-FUT-1): `Outgoing` rows are futures
+//! this wallet sent for another address (the recipient is shown, short form
+//! with the full address on hover) and `Incoming` rows are our locked coins
+//! (as before). Formatting lives here and in [`super::format`] (the
+//! countdown itself — P5-B1-2); no logic in `ui/screens/futures.slint`
+//! (PLAN §7 rule 1).
 //!
 //! "Ready" is `FutureLock::spendable` — Core's flag, never recomputed here
 //! (Fable 040). While `confirmed_height` is `None` the row shows "waiting
 //! for confirmation" with no countdown (the format helper decides).
 
-use std::collections::HashMap;
-
-use rl_core::Txid;
-use rl_core::api::FutureLock;
+use rl_core::api::{FutureDirection, FutureLock};
 
 use crate::vm::{format, home, router::Screen};
 use crate::{App, FutureRow, Futures as FuturesGlobal};
@@ -30,6 +29,12 @@ use slint::VecModel;
 pub struct FuturesRowView {
     /// The locked amount ("1.5 RTM").
     pub amount: String,
+    /// The recipient in short form (`"RM8DtK…Qg5UFh"`) — an outgoing row
+    /// only; `""` for incoming (the coin pays one of our own addresses).
+    pub recipient: String,
+    /// The recipient's full display address — an outgoing row only; the
+    /// screen shows it on hover. `""` for incoming.
+    pub recipient_full: String,
     /// The unlock rule in words ([`rule_text`]).
     pub rule: String,
     /// The countdown text ([`format::countdown`] — "Spendable" from the flag).
@@ -39,23 +44,22 @@ pub struct FuturesRowView {
 /// The screen view: the two sections (incoming, outgoing).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FuturesView {
-    /// Locks paying this wallet, created by someone else (net ≥ 0 or unknown).
+    /// Locks paying this wallet (`FutureDirection::Incoming`).
     pub incoming: Vec<FuturesRowView>,
-    /// Locks created by this wallet's own future send (net < 0).
+    /// Futures this wallet sent for another address
+    /// (`FutureDirection::Outgoing`; P6-FUT-1).
     pub outgoing: Vec<FuturesRowView>,
 }
 
-/// The screen VM (P5-B1-4): the locks, each creating-tx net (the direction),
-/// the tip and the wall clock.
+/// The screen VM (P5-B1-4): the locks (each carrying its
+/// [`FutureDirection`] and, for outgoing rows, its recipient), the tip and
+/// the wall clock.
 #[derive(Debug)]
 pub struct FuturesVm {
     /// The route this screen occupies.
     _screen: Screen,
     /// The ledger's future locks (`Core::futures`, Core's txid order).
     locks: Vec<FutureLock>,
-    /// Each lock's creating-tx net (`Core::tx_detail`); absent = unknown →
-    /// incoming (conservative: the coin pays this wallet either way).
-    nets: HashMap<Txid, i64>,
     /// The last seen tip height (the height-countdown reference).
     tip_height: Option<u32>,
     /// The wall-clock time in Unix seconds (the time-countdown reference).
@@ -71,18 +75,16 @@ impl FuturesVm {
         Self {
             _screen: Screen::Futures,
             locks: Vec::new(),
-            nets: HashMap::new(),
             tip_height: None,
             now: home::unix_now(),
             last_view: FuturesView::default(),
         }
     }
 
-    /// The locks plus their creating-tx nets (the fetch result's shape; the
-    /// node-less UI tests feed the same data straight in).
-    pub fn set_locks(&mut self, locks: Vec<FutureLock>, nets: HashMap<Txid, i64>) {
+    /// The locks (the fetch result's shape; the node-less UI tests feed the
+    /// same data straight in).
+    pub fn set_locks(&mut self, locks: Vec<FutureLock>) {
         self.locks = locks;
-        self.nets = nets;
     }
 
     /// The latest tip (the height-countdown reference; a `Tip` flush).
@@ -112,20 +114,28 @@ impl FuturesVm {
         self.tip_height
     }
 
-    /// The two sections (Core's txid order preserved within each).
+    /// The two sections (Core's txid order preserved within each; the
+    /// split is the lock's own [`FutureDirection`] — P6-FUT-1).
     #[must_use]
     pub fn view(&self) -> FuturesView {
         let mut incoming = Vec::new();
         let mut outgoing = Vec::new();
         for l in &self.locks {
+            // An outgoing row is a future WE sent for another address: name
+            // the recipient (short form + full for hover); incoming rows pay
+            // one of our own addresses and carry none.
+            let (recipient, recipient_full) = match &l.recipient {
+                Some(addr) => (recipient_short(addr), addr.clone()),
+                None => (String::new(), String::new()),
+            };
             let row = FuturesRowView {
                 amount: format::amount_string(l.amount_sats),
+                recipient,
+                recipient_full,
                 rule: rule_text(l),
                 countdown: format::countdown(l, self.tip_height, self.now),
             };
-            // An outgoing lock is one WE created: the creating tx is our own
-            // send (net < 0). Everything else pays this wallet → incoming.
-            if self.nets.get(&l.txid).is_some_and(|n| *n < 0) {
+            if matches!(l.direction, FutureDirection::Outgoing) {
                 outgoing.push(row);
             } else {
                 incoming.push(row);
@@ -139,6 +149,22 @@ impl Default for FuturesVm {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The recipient's short display form (P6-FUT-2): the first six and the last
+/// six characters around an ellipsis — `RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh`
+/// becomes `RM8DtK…Qg5UFh` (the row's line; the full address shows on
+/// hover). Addresses under 14 characters are returned unchanged (shortening
+/// them would hide more than it saves).
+#[must_use]
+pub fn recipient_short(addr: &str) -> String {
+    let chars: Vec<char> = addr.chars().collect();
+    if chars.len() < 14 {
+        return addr.to_owned();
+    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 6..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 /// The unlock rule in words (decision 1 + Fable 040: both triggers count
@@ -211,6 +237,8 @@ fn rows_model(rows: &[FuturesRowView]) -> ModelRc<FutureRow> {
         rows.iter()
             .map(|r| FutureRow {
                 amount: SharedString::from(r.amount.as_str()),
+                recipient: SharedString::from(r.recipient.as_str()),
+                recipient_full: SharedString::from(r.recipient_full.as_str()),
                 rule: SharedString::from(r.rule.as_str()),
                 countdown: SharedString::from(r.countdown.as_str()),
             })
@@ -221,6 +249,8 @@ fn rows_model(rows: &[FuturesRowView]) -> ModelRc<FutureRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_core::Txid;
+    use rl_core::api::FutureDirection;
 
     fn txid(n: u8) -> Txid {
         let mut b = [0u8; 32];
@@ -245,17 +275,43 @@ mod tests {
             confirmed_height,
             confirmed_time,
             spendable,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         }
     }
 
     fn vm_with(locks: Vec<FutureLock>, tip: Option<u32>, now: i64) -> FuturesVm {
         let mut vm = FuturesVm::new();
-        vm.set_locks(locks, HashMap::new());
+        vm.set_locks(locks);
         if let Some(t) = tip {
             vm.set_tip(t);
         }
         vm.set_now(now);
         vm
+    }
+
+    /// An outgoing lock fixture (P6-FUT-2): a future sent FOR another
+    /// address — direction Outgoing, its recipient set, never spendable.
+    fn outgoing(
+        tx: u8,
+        amount_sats: u64,
+        maturity: Option<i32>,
+        lock_time: Option<i32>,
+        confirmed_height: Option<u32>,
+        confirmed_time: Option<i64>,
+        recipient: &str,
+    ) -> FutureLock {
+        FutureLock {
+            txid: txid(tx),
+            amount_sats,
+            maturity,
+            lock_time,
+            confirmed_height,
+            confirmed_time,
+            spendable: false,
+            direction: FutureDirection::Outgoing,
+            recipient: Some(recipient.to_owned()),
+        }
     }
 
     // ── rule text (decision 1) ───────────────────────────────────────────────
@@ -451,25 +507,23 @@ mod tests {
         assert_eq!(vm.view().incoming[0].countdown, "Spendable");
     }
 
-    // ── the incoming/outgoing split ──────────────────────────────────────────
+    // ── the incoming/outgoing split (P6-FUT-2: the direction field) ─────────
 
     #[test]
-    fn outgoing_is_our_own_future_send() {
-        let mut nets = HashMap::new();
-        nets.insert(txid(1), -200_000_000i64); // our send → outgoing
-        nets.insert(txid(2), 150_000_000i64); // their lock pays us → incoming
-        let mut vm = FuturesVm::new();
-        vm.set_locks(
+    fn outgoing_is_the_direction_field() {
+        let vm = vm_with(
             vec![
-                lock(
+                // Our own future send → outgoing (the recipient is named).
+                outgoing(
                     1,
                     200_000_000,
                     Some(10),
                     None,
                     Some(100),
                     Some(1_700_000_000),
-                    false,
+                    "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
                 ),
+                // Their lock pays us → incoming.
                 lock(
                     2,
                     150_000_000,
@@ -479,7 +533,7 @@ mod tests {
                     Some(1_700_000_000),
                     false,
                 ),
-                // No net known (unknown creating tx) → incoming, conservative.
+                // A self future stays incoming (one Incoming row — P6-FUT-1).
                 lock(
                     3,
                     50_000_000,
@@ -490,14 +544,71 @@ mod tests {
                     false,
                 ),
             ],
-            nets,
+            Some(105),
+            1_700_001_000,
         );
         let v = vm.view();
-        assert_eq!(v.outgoing.len(), 1);
+        assert_eq!(v.outgoing.len(), 1, "only the Outgoing row lands there");
         assert_eq!(v.outgoing[0].amount, "2 RTM");
         assert_eq!(v.incoming.len(), 2);
         assert_eq!(v.incoming[0].amount, "1.5 RTM");
         assert_eq!(v.incoming[1].amount, "0.5 RTM");
+    }
+
+    #[test]
+    fn outgoing_row_carries_the_recipient() {
+        let vm = vm_with(
+            vec![outgoing(
+                1,
+                200_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(1_700_000_000),
+                "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+            )],
+            Some(105),
+            1_700_001_000,
+        );
+        let v = vm.view();
+        assert_eq!(v.outgoing[0].recipient, "RM8DtK…Qg5UFh", "short form");
+        assert_eq!(
+            v.outgoing[0].recipient_full, "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+            "the full address for hover"
+        );
+        assert_eq!(v.outgoing[0].countdown, "in 5 blocks");
+    }
+
+    #[test]
+    fn incoming_row_has_no_recipient() {
+        let vm = vm_with(
+            vec![lock(
+                1,
+                150_000_000,
+                Some(10),
+                None,
+                Some(100),
+                Some(1_700_000_000),
+                false,
+            )],
+            Some(105),
+            1_700_001_000,
+        );
+        let v = vm.view();
+        assert_eq!(v.incoming[0].recipient, "", "");
+        assert_eq!(v.incoming[0].recipient_full, "", "");
+    }
+
+    #[test]
+    fn recipient_short_form() {
+        assert_eq!(
+            recipient_short("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh"),
+            "RM8DtK…Qg5UFh"
+        );
+        // Under 14 characters: unchanged.
+        assert_eq!(recipient_short("RMyShortAddr"), "RMyShortAddr");
+        // Exactly 14: shortened (head 6 + ellipsis + tail 6).
+        assert_eq!(recipient_short("12345678901234"), "123456…901234");
     }
 
     #[test]

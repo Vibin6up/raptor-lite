@@ -1,9 +1,12 @@
 //! Futures screen UI test (P5-B1-4, PLAN §7.2): a height-locked and a
 //! time-locked fake lock render the right rule text; `confirmed_height` 100,
 //! `maturity` 10 at tip 105 shows "5 blocks"; an unconfirmed lock shows the
-//! waiting state; the countdown changes when the fake tip advances; and an
-//! outgoing lock (our own future send — creating-tx net < 0) lands in the
-//! outgoing section while a received one stays incoming.
+//! waiting state; the countdown changes when the fake tip advances; and the
+//! incoming/outgoing split is each lock's own `FutureDirection` (P6-FUT-1/2):
+//! an outgoing row lands in the outgoing section carrying its recipient
+//! (short form + full for hover), an incoming row carries none. Also: a
+//! matured incoming lock shows "Spendable", and an incoming-only wallet shows
+//! an empty Outgoing section.
 //!
 //! Node-less: the screen never talks to a `Core` itself — the fetch arrives
 //! through the pump's `VmResult`s, so the tests feed it straight into the
@@ -12,14 +15,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Txid;
-use rl_core::api::FutureLock;
+use rl_core::api::{FutureDirection, FutureLock};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -34,15 +36,19 @@ fn txid(n: u8) -> Txid {
     Txid::from_stored(b)
 }
 
-/// A future lock fixture (`confirmed_height`/`confirmed_time` `None` =
-/// unconfirmed — the "waiting for confirmation" state).
-fn lock(
+/// The full lock fixture: every field, so the section tests can pick any
+/// combination of spendable / direction / recipient.
+#[allow(clippy::too_many_arguments)] // 9-field fixture; the wrappers below keep call sites small
+fn lock_full(
     tx: u8,
     amount_sats: u64,
     maturity: Option<i32>,
     lock_time: Option<i32>,
     confirmed_height: Option<u32>,
     confirmed_time: Option<i64>,
+    spendable: bool,
+    direction: FutureDirection,
+    recipient: Option<String>,
 ) -> FutureLock {
     FutureLock {
         txid: txid(tx),
@@ -51,8 +57,79 @@ fn lock(
         lock_time,
         confirmed_height,
         confirmed_time,
-        spendable: false,
+        spendable,
+        direction,
+        recipient,
     }
+}
+
+/// A future lock fixture (`confirmed_height`/`confirmed_time` `None` =
+/// unconfirmed — the "waiting for confirmation" state): incoming, not
+/// spendable, no recipient.
+fn lock(
+    tx: u8,
+    amount_sats: u64,
+    maturity: Option<i32>,
+    lock_time: Option<i32>,
+    confirmed_height: Option<u32>,
+    confirmed_time: Option<i64>,
+) -> FutureLock {
+    lock_full(
+        tx,
+        amount_sats,
+        maturity,
+        lock_time,
+        confirmed_height,
+        confirmed_time,
+        false,
+        FutureDirection::Incoming,
+        None,
+    )
+}
+
+/// An outgoing lock fixture (P6-FUT-2): a future sent FOR another address —
+/// direction Outgoing, its recipient set, never spendable by us.
+fn outgoing(
+    tx: u8,
+    amount_sats: u64,
+    maturity: Option<i32>,
+    lock_time: Option<i32>,
+    confirmed_height: Option<u32>,
+    confirmed_time: Option<i64>,
+    recipient: &str,
+) -> FutureLock {
+    lock_full(
+        tx,
+        amount_sats,
+        maturity,
+        lock_time,
+        confirmed_height,
+        confirmed_time,
+        false,
+        FutureDirection::Outgoing,
+        Some(recipient.to_owned()),
+    )
+}
+
+/// A matured incoming lock: the ledger's flag says spendable (a trigger has
+/// fired at the current tip).
+fn spendable_incoming(
+    tx: u8,
+    amount_sats: u64,
+    maturity: Option<i32>,
+    confirmed_height: Option<u32>,
+) -> FutureLock {
+    lock_full(
+        tx,
+        amount_sats,
+        maturity,
+        None,
+        confirmed_height,
+        Some(1_700_000_000),
+        true,
+        FutureDirection::Incoming,
+        None,
+    )
 }
 
 fn tip_flush(height: u32) -> UiFlush {
@@ -90,8 +167,9 @@ fn app_on_futures() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     (app, vm)
 }
 
-/// One section of the screen as strings: `(amount, rule, countdown)` per row.
-fn section(app: &rl_gui::App, outgoing: bool) -> Vec<(String, String, String)> {
+/// One section of the screen as strings: `(amount, recipient, recipient_full,
+/// rule, countdown)` per row.
+fn section(app: &rl_gui::App, outgoing: bool) -> Vec<(String, String, String, String, String)> {
     let g = app.global::<rl_gui::Futures>();
     let model = if outgoing {
         g.get_outgoing()
@@ -103,6 +181,8 @@ fn section(app: &rl_gui::App, outgoing: bool) -> Vec<(String, String, String)> {
         let r = model.row_data(i).expect("the row exists");
         out.push((
             r.amount.as_str().to_owned(),
+            r.recipient.as_str().to_owned(),
+            r.recipient_full.as_str().to_owned(),
             r.rule.as_str().to_owned(),
             r.countdown.as_str().to_owned(),
         ));
@@ -129,17 +209,17 @@ fn height_lock_renders_rule_and_countdown() {
             Some(1_700_000_000),
         )],
         105,
-        HashMap::new(),
     );
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
     assert_eq!(incoming[0].0, "1.5 RTM", "the amount renders");
     assert_eq!(
-        incoming[0].1, "Unlocks 10 blocks after confirmation",
+        incoming[0].3, "Unlocks 10 blocks after confirmation",
         "the height rule in words"
     );
-    assert_eq!(incoming[0].2, "in 5 blocks", "10 − (105 − 100) blocks left");
+    assert_eq!(incoming[0].4, "in 5 blocks", "10 − (105 − 100) blocks left");
+    assert_eq!(incoming[0].1, "", "an incoming row names no recipient");
     assert!(section(&app, true).is_empty(), "no outgoing rows yet");
 }
 
@@ -163,17 +243,16 @@ fn time_lock_renders_rule_and_countdown() {
             Some(now - 3600),
         )],
         105,
-        HashMap::new(),
     );
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
     assert_eq!(incoming[0].0, "2 RTM", "the amount renders");
     assert_eq!(
-        incoming[0].1, "Unlocks 1 d after confirmation",
+        incoming[0].3, "Unlocks 1 d after confirmation",
         "the time rule in words"
     );
-    assert_eq!(incoming[0].2, "in 23 h", "86400 − 3600 s left ≈ 23 h");
+    assert_eq!(incoming[0].4, "in 23 h", "86400 − 3600 s left ≈ 23 h");
 }
 
 // ── 3. an unconfirmed lock waits (no countdown until confirmation) ─────────
@@ -183,17 +262,15 @@ fn unconfirmed_lock_shows_waiting_state() {
     let (app, vm) = app_on_futures();
 
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    vm.lock().expect("vm lock").apply_futures(
-        vec![lock(3, 50_000_000, Some(5), None, None, None)],
-        105,
-        HashMap::new(),
-    );
+    vm.lock()
+        .expect("vm lock")
+        .apply_futures(vec![lock(3, 50_000_000, Some(5), None, None, None)], 105);
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1);
-    assert_eq!(incoming[0].1, "Unlocks 5 blocks after confirmation");
+    assert_eq!(incoming[0].3, "Unlocks 5 blocks after confirmation");
     assert_eq!(
-        incoming[0].2, "waiting for confirmation",
+        incoming[0].4, "waiting for confirmation",
         "no countdown before the confirming block"
     );
 }
@@ -215,78 +292,142 @@ fn countdown_changes_when_tip_advances() {
             Some(1_700_000_000),
         )],
         105,
-        HashMap::new(),
     );
-    assert_eq!(section(&app, false)[0].2, "in 5 blocks");
+    assert_eq!(section(&app, false)[0].4, "in 5 blocks");
 
     // One more block mined: the height countdown drops by one.
     vm.lock().expect("vm lock").handle_flush(&tip_flush(106));
-    assert_eq!(section(&app, false)[0].2, "in 4 blocks");
+    assert_eq!(section(&app, false)[0].4, "in 4 blocks");
 
     // …and again (the singular form — P5-A3-F1 decision 5).
     vm.lock().expect("vm lock").handle_flush(&tip_flush(109));
-    assert_eq!(section(&app, false)[0].2, "in 1 block");
+    assert_eq!(section(&app, false)[0].4, "in 1 block");
 }
 
-// ── 5. the incoming/outgoing split (creating-tx net decides) ───────────────
+// ── 5. happy path: both sections, the split is the direction field ─────────
 
 #[test]
-fn outgoing_split_by_creating_tx_net() {
+fn both_sections_happy_path() {
     let (app, vm) = app_on_futures();
 
-    let mut nets = HashMap::new();
-    nets.insert(txid(1), -200_000_000i64); // our own future send → outgoing
-    nets.insert(txid(2), 150_000_000i64); // their lock pays us → incoming
+    // The time lock's countdown is against the REAL wall clock (the VM's
+    // reference starts at construction — test 2's pattern): confirm it one
+    // hour ago so 23 h remain of the 24 h window.
+    let now = rl_gui::vm::home::unix_now();
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
     vm.lock().expect("vm lock").apply_futures(
         vec![
-            lock(
+            // Our future sent FOR another address → outgoing, names the
+            // recipient (short form + full for hover).
+            outgoing(
                 1,
                 200_000_000,
                 Some(10),
                 None,
                 Some(100),
-                Some(1_700_000_000),
+                Some(now),
+                "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
             ),
+            // Their lock pays us → incoming (no recipient).
             lock(
                 2,
                 150_000_000,
                 None,
                 Some(86_400),
                 Some(100),
-                Some(1_700_000_000),
+                Some(now - 3600),
             ),
-            // Net unknown (absent) → incoming, conservative.
-            lock(3, 50_000_000, Some(1), None, Some(100), Some(1_700_000_000)),
         ],
         105,
-        nets,
     );
 
     let outgoing = section(&app, true);
-    assert_eq!(outgoing.len(), 1, "only our own send is outgoing");
+    assert_eq!(outgoing.len(), 1, "one outgoing row");
     assert_eq!(outgoing[0].0, "2 RTM");
+    assert_eq!(
+        outgoing[0].1, "RM8DtK…Qg5UFh",
+        "the recipient in short form"
+    );
+    assert_eq!(
+        outgoing[0].2, "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+        "the full address for hover"
+    );
+    assert_eq!(
+        outgoing[0].3, "Unlocks 10 blocks after confirmation",
+        "the unlock rule"
+    );
+    assert_eq!(
+        outgoing[0].4, "in 5 blocks",
+        "countdown from the confirming block"
+    );
 
     let incoming = section(&app, false);
-    assert_eq!(
-        incoming.len(),
-        2,
-        "received + unknown-nets locks stay incoming"
-    );
+    assert_eq!(incoming.len(), 1, "one incoming row");
     assert_eq!(incoming[0].0, "1.5 RTM");
-    assert_eq!(incoming[1].0, "0.5 RTM");
+    assert_eq!(incoming[0].1, "", "incoming names no recipient");
+    assert_eq!(incoming[0].3, "Unlocks 1 d after confirmation");
+    assert_eq!(incoming[0].4, "in 23 h");
 }
 
-// ── 6. an empty wallet: both sections show their empty state ───────────────
+// ── 6. incoming-only wallet: the Outgoing section stays empty ──────────────
+
+#[test]
+fn incoming_only_shows_empty_outgoing() {
+    let (app, vm) = app_on_futures();
+
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock().expect("vm lock").apply_futures(
+        vec![lock(
+            1,
+            150_000_000,
+            Some(10),
+            None,
+            Some(100),
+            Some(1_700_000_000),
+        )],
+        105,
+    );
+
+    assert_eq!(section(&app, false).len(), 1, "the incoming row renders");
+    assert!(
+        section(&app, true).is_empty(),
+        "an incoming-only wallet has no outgoing rows"
+    );
+}
+
+// ── 7. a matured incoming lock shows "Spendable" (Core's flag) ─────────────
+
+#[test]
+fn matured_incoming_lock_is_spendable() {
+    let (app, vm) = app_on_futures();
+
+    // Maturity 10, confirmed at 100, tip 115: the trigger has fired (100 +
+    // 10 ≤ 115), so the ledger's flag says spendable — the screen mirrors it
+    // instead of guessing from the tip.
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(115));
+    vm.lock().expect("vm lock").apply_futures(
+        vec![spendable_incoming(1, 150_000_000, Some(10), Some(100))],
+        115,
+    );
+
+    let incoming = section(&app, false);
+    assert_eq!(incoming.len(), 1, "one incoming row");
+    assert_eq!(incoming[0].0, "1.5 RTM");
+    assert_eq!(
+        incoming[0].4, "Spendable",
+        "the matured lock takes Core's flag, whatever the tip"
+    );
+    assert!(section(&app, true).is_empty(), "no outgoing rows");
+}
+
+// ── 8. an empty wallet: both sections show their empty state ───────────────
 
 #[test]
 fn empty_wallet_shows_empty_sections() {
     let (app, vm) = app_on_futures();
 
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    vm.lock()
-        .expect("vm lock")
-        .apply_futures(Vec::new(), 105, HashMap::new());
+    vm.lock().expect("vm lock").apply_futures(Vec::new(), 105);
 
     assert!(section(&app, false).is_empty(), "no incoming rows");
     assert!(section(&app, true).is_empty(), "no outgoing rows");
@@ -302,44 +443,41 @@ fn empty_wallet_shows_empty_sections() {
 /// heading (futures-*-480x360 shots). Now each row takes
 /// `self.preferred-height` (the wrap-aware stack height) and the Flickable
 /// scrolls instead. Measured at 480×360 (the card's minimum window) AND
-/// 1024×700: each row's countdown bottom ≤ the next element's top (the next
-/// row, or the section heading for a section's last row), and the
-/// heading→first-row gap keeps the s3 rhythm (≤ s3; before, ~40 px under
-/// "Incoming"). P5-FX-002a: below 720 px the top bar pushes the column
-/// down, so at 480×360 the outgoing row itself sits below the fold (two of
-/// the three rows measurable); at 1024×700 (rail in flow, no top bar) all
-/// three render.
+/// 1024×700: each row's countdown bottom ≤ the next element's top (the
+/// section heading for a section's last row, or its own row's bottom for
+/// the last row of the screen), and the heading→first-row gap keeps the s3
+/// rhythm (≤ s3; before, ~40 px under "Incoming"). P5-FX-002a: below 720 px
+/// the top bar pushes the column down — with this fixture (one row per
+/// section) both rows sit above the 360 px fold at both sizes, but at 480×360
+/// the outgoing row's countdown dips below it (skipped by the
+/// accessibility search).
 #[test]
 fn futures_rows_grow_to_fit_the_narrow_stack() {
     let (app, vm) = app_on_futures();
 
-    // The shots/futures.rs fixture shape: two incoming rows (confirmed →
-    // "in 5 blocks"; unconfirmed → "waiting for confirmation") and one
-    // outgoing row whose double-trigger rule wraps to two lines at 480 —
-    // the column then overflows the 360 px viewport, so the Flickable must
-    // scroll rather than compress.
+    // One confirmed incoming row (→ "in 5 blocks") and one outgoing row
+    // whose double-trigger rule wraps to two lines at 480 (and which carries
+    // a recipient line — P6-FUT-2): the column overflows the 360 px
+    // viewport (the outgoing row's countdown dips below the fold), so the
+    // Flickable must scroll rather than compress.
     let now = 1_700_000_000i64;
     vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
-    let l3 = lock(
-        3,
-        400_000_000,
-        Some(10),
-        Some(7_200),
-        Some(100),
-        Some(now - 3_600),
-    );
-    let mut nets = HashMap::new();
-    nets.insert(l3.txid, -400_000_000i64);
     vm.lock().expect("vm lock").apply_futures(
         vec![
             lock(1, 150_000_000, Some(10), None, Some(100), Some(now - 3_600)),
-            lock(2, 25_000_000, None, Some(7_200), None, None),
-            l3,
+            outgoing(
+                2,
+                400_000_000,
+                Some(10),
+                Some(7_200),
+                Some(100),
+                Some(now - 3_600),
+                "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh",
+            ),
         ],
         105,
-        nets,
     );
-    assert_eq!(section(&app, false).len(), 2, "two incoming rows");
+    assert_eq!(section(&app, false).len(), 1, "one incoming row");
     assert_eq!(section(&app, true).len(), 1, "one outgoing row");
 
     let top = |el: &ElementHandle| el.absolute_position().y;
@@ -370,53 +508,35 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
                 .collect();
         let counts: Vec<_> =
             ElementHandle::find_by_accessible_label(app.as_ref(), "Lock countdown").collect();
-        // P5-FX-002a: the narrow-window top bar pushes the column down, so
-        // at 480x360 the outgoing row (row 3) sits below the 360 px fold
-        // and only two render; at 1024x700 the rail is in flow (no top bar)
-        // and all three do.
-        let want_rows = if w < 720.0 { 2 } else { 3 };
+        // P5-FX-002a: below 720 px the top bar pushes the column down —
+        // both ROWS still sit above the 360 px fold, but the outgoing row's
+        // countdown (the row's lowest line) dips below it and the
+        // accessibility search skips it; at 1024×700 both countdowns are
+        // found.
+        let want_counts = if w < 720.0 { 1 } else { 2 };
+        assert_eq!(rows.len(), 2, "both rows render at this size");
         assert_eq!(
-            rows.len(),
-            want_rows,
-            "three rows (two at the minimum fold)"
-        );
-        // The outgoing row's countdown may sit BELOW the 360 px fold at the
-        // minimum size (the row is at y≈341, its countdown lower still) —
-        // then the accessibility search returns 2; at 1024×700 all three.
-        assert!(
-            (2..=3).contains(&counts.len()),
-            "two or three countdowns found"
+            counts.len(),
+            want_counts,
+            "the countdowns found at this size"
         );
 
-        // Column order: [Incoming heading, row 1, row 2, Outgoing heading,
-        // row 3]. Row i's countdown must sit above the NEXT element's top
-        // (row 1 → row 2's top; row 2 → the Outgoing heading's top).
-        let mut seq: Vec<ElementHandle> = vec![
-            incoming_h.clone(),
-            rows[0].clone(),
-            rows[1].clone(),
-            outgoing_h.clone(),
-        ];
-        if rows.len() == 3 {
-            seq.push(rows[2].clone());
-        }
-        for (i, next_idx) in [2usize, 3].into_iter().enumerate() {
-            let next = &seq[next_idx];
+        // Column order: [Incoming heading, row 1, Outgoing heading, row 2].
+        // Row 1's (incoming) countdown must sit above the Outgoing heading's
+        // top; row 2's (outgoing, the screen's last row) must fit INSIDE its
+        // row.
+        assert!(
+            bottom(&counts[0]) <= top(&outgoing_h) + 0.5,
+            "{w}x{h}: the incoming countdown bottom {:.1} crosses the Outgoing heading's top {:.1} (the spill)",
+            bottom(&counts[0]),
+            top(&outgoing_h)
+        );
+        if counts.len() == 2 {
             assert!(
-                bottom(&counts[i]) <= top(next) + 0.5,
-                "{w}x{h}: countdown {i} bottom {:.1} crosses the next element's top {:.1} (the spill)",
-                bottom(&counts[i]),
-                top(next)
-            );
-        }
-        if counts.len() == 3 {
-            // All three measurable (1024×700): the last countdown fits
-            // INSIDE its row.
-            assert!(
-                bottom(&counts[2]) <= bottom(&rows[2]) + 0.5,
-                "{w}x{h}: the last countdown bottom {:.1} runs past its row's bottom {:.1}",
-                bottom(&counts[2]),
-                bottom(&rows[2])
+                bottom(&counts[1]) <= bottom(&rows[1]) + 0.5,
+                "{w}x{h}: the outgoing countdown bottom {:.1} runs past its row's bottom {:.1}",
+                bottom(&counts[1]),
+                bottom(&rows[1])
             );
         }
 

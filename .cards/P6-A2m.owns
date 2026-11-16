@@ -1,0 +1,8 @@
+# P6-A2m — a synced wallet's next launch rescans from near its birthday.
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/tests/**
+crates/rl-spv/tests/**
+.cards/P6-A2m.*
+RETRY-NOTES-p6-scan-resume.md

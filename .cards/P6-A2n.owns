@@ -1,0 +1,6 @@
+# P6-A2n — a brand-new wallet's first sync scans from its birthday, not the checkpoint.
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/**
+.cards/P6-A2n.*
+RETRY-NOTES-p6-new-wallet-scan.md

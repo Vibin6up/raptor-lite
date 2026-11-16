@@ -28,8 +28,12 @@
 //! 3. **A created wallet's first scan emits no "not scanned" warning.**
 //!    `create_wallet` writes `scan_from` from the SAME embedded
 //!    checkpoint table the live side resolves its cold store base
-//!    against, so the first scan starts exactly at the store's base and
-//!    the live side's "range below … was not scanned" clamp warning is
+//!    against, and — since P6-A2n — a `birthday` (creation time − 2 h,
+//!    Core's TIMESTAMP_WINDOW) the first scan starts at. The synthetic
+//!    chain's times lag real time by months, so the test pins that
+//!    birthday onto the chain's own scale: it resolves exactly at the
+//!    store's base (= `scan_from`), the scan is fully covered, and the
+//!    live side's "range below … was not scanned" clamp warning is
 //!    unreachable.
 //!
 //! No network: the side is fully scripted and the stores are built
@@ -177,6 +181,34 @@ fn wallet_setting(data_dir: &Path, name: &str, key: &str) -> Option<String> {
         |r| r.get::<_, String>(0),
     )
     .ok()
+}
+
+/// Overwrite one setting in the wallet's db (P6-A2n re-targeting: the
+/// synthetic chain's times lag real time, so the test pins a birthday
+/// onto the chain's own time scale).
+fn set_wallet_setting(data_dir: &Path, name: &str, key: &str, value: &str) {
+    let path = data_dir
+        .join("main")
+        .join("wallets")
+        .join(format!("{name}.sqlite"));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1",
+        rusqlite::params![key],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )
+    .unwrap();
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 /// A synthetic payment paying [`COIN_SATS`] to the P2PKH `payee`; `tag`
@@ -643,12 +675,14 @@ fn a_created_wallets_first_scan_is_fully_covered() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("tokio runtime builds");
+    let t0 = now_secs();
     rt.block_on(core.create_wallet(CreateWallet {
         name: "created-1".into(),
         password: SecretString::new("pw".to_string()),
         passphrase: None,
     }))
     .expect("create lands");
+    let t1 = now_secs();
 
     // The contract (card item 3): `scan_from` comes from the SAME
     // checkpoint table the live side resolves its cold base against —
@@ -662,11 +696,24 @@ fn a_created_wallets_first_scan_is_fully_covered() {
         scan_from, expect_from,
         "a created wallet's base must equal the live side's cold base"
     );
-    assert_eq!(
-        wallet_setting(&dir, "created-1", "birthday"),
-        None,
-        "a created wallet has no birthday"
+    // P6-A2n: create also persists the wallet's birthday — the
+    // creation time minus two hours (Core's TIMESTAMP_WINDOW) — so the
+    // first scan starts at its birthday, not at `scan_from`.
+    let birth = wallet_setting(&dir, "created-1", "birthday")
+        .and_then(|s| s.parse::<u64>().ok())
+        .expect("create_wallet writes a birthday");
+    assert!(
+        birth >= t0.saturating_sub(7_200) && birth <= t1.saturating_sub(7_200),
+        "the created wallet's birthday is its creation time − 2 h \
+         (stored {birth}, created in [{t0}, {t1}])"
     );
+    // The synthetic chain's times lag real time by months, so that
+    // birthday would resolve past the synthetic tip. Pin it onto the
+    // chain's own time scale — the stamp the store's base header
+    // carries — so the birthday path resolves exactly where the
+    // pre-P6-A2n `scan_from` did.
+    let pinned = time_at(scan_from);
+    set_wallet_setting(&dir, "created-1", "birthday", &pinned.to_string());
 
     let side = Arc::new(RestoreSide {
         chain_dir: chain_dir.clone(),
@@ -709,7 +756,14 @@ fn a_created_wallets_first_scan_is_fully_covered() {
         "a created wallet's first scan must emit no 'not scanned' warning: {:?}",
         side.warnings.lock().unwrap()
     );
-    assert_eq!(*side.cover_requests.lock().unwrap(), vec![scan_from]);
+    // The header pass's cover follows the birthday's priority (P6-A2n):
+    // the newest checkpoint at or below pinned − 1 day. In production
+    // the −2 h margin cannot cross a day-old checkpoint row, so this is
+    // the same table row `scan_from` came from.
+    let cover_expect =
+        checkpoint_at_or_below(Chain::Mainnet, u64::from(pinned).saturating_sub(86_400))
+            .expect("the embedded mainnet table loads");
+    assert_eq!(*side.cover_requests.lock().unwrap(), vec![cover_expect]);
     assert_eq!(
         wallet_setting(&dir, "created-1", "scanned_height"),
         Some(TIP.to_string())

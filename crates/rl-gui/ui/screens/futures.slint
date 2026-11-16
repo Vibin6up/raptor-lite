@@ -1,6 +1,9 @@
 // Futures screen (P5-B1-4, PLAN §7.2): incoming and outgoing locks, each row
 // the amount, the unlock rule in words and the countdown (Fable 040: both
-// triggers count from the confirming block; "Spendable" is Core's flag).
+// triggers count from the confirming block; "Spendable" is Core's flag). An
+// outgoing row (a future this wallet sent for another address — P6-FUT-2)
+// additionally shows the recipient: short form on the line, the full address
+// on hover (the row's `InteractionState` swaps the text).
 //
 // Layout + bindings only (PLAN §7 rule 1): the VM (src/vm/futures.rs) writes
 // the `Futures` global below (amounts, rule text, countdown strings); the
@@ -14,10 +17,15 @@
 
 import { Theme } from "../theme.slint";
 
-/// One lock row (the VM formats: the amount, the unlock rule in words, the
+/// One lock row (the VM formats: the amount, the recipient (outgoing rows
+/// only — short form, full on hover), the unlock rule in words, the
 /// countdown — src/vm/futures.rs).
 export struct FutureRow {
     amount: string,
+    // The recipient in short form ("RM8DtK…Qg5UFh"); "" for incoming rows.
+    recipient: string,
+    // The recipient's full display address (shown on hover); "" for incoming.
+    recipient-full: string,
     rule: string,
     countdown: string,
 }
@@ -43,6 +51,10 @@ export global Futures {
 //    so nothing overlaps or clips at 480×360.
 component LockRow inherits Rectangle {
     in property<string> amount;
+    // The recipient (outgoing rows only — an incoming row passes ""): the
+    // short form on the line, the full address while hovered (P6-FUT-2).
+    in property<string> recipient: "";
+    in property<string> recipient-full: "";
     in property<string> rule;
     in property<string> countdown;
     // The SCREEN root's width (not `root.width`: that is set by the column
@@ -127,6 +139,40 @@ component LockRow inherits Rectangle {
             font-weight: 500;
             accessible-role: AccessibleRole.text;
             accessible-label: "Lock amount";
+        }
+
+        // The recipient line (outgoing rows only — P6-FUT-2): sits between
+        // the amount and the rule in BOTH layouts (wide: under the
+        // amount/countdown head; narrow: under the amount). It wraps a
+        // TouchArea whose `has-hover` swaps the line's text short → full
+        // (pure hover — no click behaviour; the test backend never fires it,
+        // so rows read as short form there). Incoming rows pass "" and the
+        // line does not exist at all. The accessible label is always the
+        // full form — screen readers never need the hover.
+        if root.recipient != "":
+        rec-w := Rectangle {
+            horizontal-stretch: 1;
+            // A plain Rectangle reports a 0×0 preferred size (its children
+            // are absolutely positioned), so pin the height to the wrapped
+            // text's own — otherwise the TouchArea below has no area to
+            // hover.
+            height: rec-t.preferred-height;
+
+            rec-touch := TouchArea {
+                width: parent.width;
+                height: parent.height;
+            }
+            rec-t := Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                text: rec-touch.has-hover ? root.recipient-full : root.recipient;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: root.recipient-full != "" ? root.recipient-full : "Recipient";
+            }
         }
 
         rule-t := Text {
@@ -220,6 +266,8 @@ export component FuturesScreen inherits Rectangle {
             for row in Futures.incoming:
             incoming-row := LockRow {
                 amount: row.amount;
+                recipient: row.recipient;
+                recipient-full: row.recipient-full;
                 rule: row.rule;
                 countdown: row.countdown;
                 screen-width: root.width;
@@ -247,6 +295,8 @@ export component FuturesScreen inherits Rectangle {
             for row in Futures.outgoing:
             outgoing-row := LockRow {
                 amount: row.amount;
+                recipient: row.recipient;
+                recipient-full: row.recipient-full;
                 rule: row.rule;
                 countdown: row.countdown;
                 screen-width: root.width;
