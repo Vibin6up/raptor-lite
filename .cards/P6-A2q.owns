@@ -1,0 +1,5 @@
+# P6-A2q — the first steady round doesn't redo the startup's header pass or mempool step
+crates/rl-core/src/live.rs
+crates/rl-core/tests/**
+.cards/P6-A2q.*
+RETRY-NOTES-p6-first-round.md
