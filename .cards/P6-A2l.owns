@@ -1,0 +1,7 @@
+# P6-A2l — mainnet-ro: asset_resolve keeps its sync logs (+ fix)
+# Tools-only card: the suite script (asset_resolve section + new
+# selftest) plus this file. Any fix file found in the repro is named
+# in RETRY-NOTES and added here before it is touched.
+tools/suites/mainnet-ro.sh
+.cards/P6-A2l.*
+RETRY-NOTES-P6-A2L.md
