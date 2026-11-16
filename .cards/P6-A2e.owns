@@ -1,0 +1,6 @@
+# P6-A2e — catch-up after idle: fresh phases skipped, wake catch-up.
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/tests/**
+.cards/P6-A2e.*
+RETRY-NOTES-p6-live.md

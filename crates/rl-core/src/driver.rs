@@ -252,6 +252,44 @@ impl RetryPacer {
     }
 }
 
+/// P6-A2e (finding 023): what one pump iteration's wall measurements
+/// mean for the catch-up after a sleep/wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wake {
+    /// No jump: the round ran on the normal timer.
+    None,
+    /// The wall jumped more than [`WALL_JUMP_FACTOR`] × the round
+    /// interval ACROSS THE WAIT: the machine slept and woke — the just-
+    /// run round is the one catch-up pass (it ran at once; the timer is
+    /// already spent, so no extra wait).
+    Wait,
+    /// The wall jumped more than [`WALL_JUMP_FACTOR`] × the round
+    /// interval DURING THE ROUND (the machine slept while it ran): one
+    /// catch-up pass must run NOW instead of the next timer tick.
+    Round,
+}
+
+/// The pump's wake check (P6-A2e, finding 023): the wall jumped when a
+/// stretch of the round's life — the wait for the timer, or the round
+/// itself — took more than [`WALL_JUMP_FACTOR`] × `every` (the same
+/// 3× rule the pacer's backoff reset uses). `catchup_just_ran` keeps a
+/// slow catch-up pass from chaining another: one pass per wake.
+pub(crate) fn wake(
+    wait_wall: Duration,
+    round_wall: Duration,
+    every: Duration,
+    catchup_just_ran: bool,
+) -> Wake {
+    let bound = every * WALL_JUMP_FACTOR;
+    if wait_wall > bound {
+        return Wake::Wait;
+    }
+    if round_wall > bound && !catchup_just_ran {
+        return Wake::Round;
+    }
+    Wake::None
+}
+
 /// The pacing the driver shares with the SPV runtime (P5-FX-017c-F1):
 /// the retry pacer and the driver's clock, as one pairing. The runtime's
 /// steady finality retry backs off on the SAME pacer as the startup loop
@@ -736,16 +774,49 @@ impl LiveDriver {
                     }
                     std::thread::sleep(PUMP_POLL);
                 }
+                // P6-A2e (finding 023): one catch-up pass per wake — a
+                // jump that already ran its pass must not chain another
+                // when the pass itself was slow.
+                let mut catchup_just_ran = false;
                 loop {
                     // `every` through the shared seam (P5-FX-017c): the
                     // stop check stays prompt (≤ 100 ms slices) and is
                     // injectable; the steady rounds — and their
                     // best-effort finality retries (P5-FX-017b) — follow
                     // this cadence.
+                    let wait_start = clock.now();
                     if !clock.sleep(every, &stop) {
                         return;
                     }
+                    let round_start = clock.now();
                     round(None, clock.as_ref());
+                    let round_wall = clock.now().duration_since(round_start);
+                    let wait_wall = round_start.duration_since(wait_start);
+                    // P6-A2e (finding 023): the machine slept (the wall
+                    // jumped more than 3× the round interval across the
+                    // wait or the round) — the catch-up pass runs at
+                    // once, not after the next timer tick.
+                    match wake(wait_wall, round_wall, every, catchup_just_ran) {
+                        Wake::None => catchup_just_ran = false,
+                        Wake::Wait => {
+                            tracing::info!(
+                                "live driver: pump: wake detected ({wait_wall:?} across the wait, bound {:?}) — this round is the catch-up pass",
+                                every * WALL_JUMP_FACTOR
+                            );
+                            catchup_just_ran = true;
+                        }
+                        Wake::Round => {
+                            tracing::info!(
+                                "live driver: pump: wake detected ({round_wall:?} round wall, bound {:?}) — running one catch-up pass now",
+                                every * WALL_JUMP_FACTOR
+                            );
+                            let pass_start = clock.now();
+                            round(None, clock.as_ref());
+                            let pass_wall = clock.now().duration_since(pass_start);
+                            tracing::info!("live driver: pump: catch-up pass took {pass_wall:?}");
+                            catchup_just_ran = true;
+                        }
+                    }
                 }
             }) {
             Ok(t) => t,
@@ -1079,4 +1150,99 @@ fn join_bounded(slot: &Mutex<Option<JoinHandle<()>>>, name: &str, deadline: Inst
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = handle.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P6-A2e (finding 023): the wake decision — the pump's round
+    /// interval is 5 s (the GUI's `spawn_pump(5 s)`), so the bound is
+    /// 15 s; a normal iteration (≤ 5 s wait + a fast round) never trips.
+    #[test]
+    fn wake_normal_iteration_never_trips() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_millis(200),
+                every,
+                false
+            ),
+            Wake::None
+        );
+        // The boundary: exactly 3× the interval is NOT a jump ("more
+        // than" — the same strict rule as the pacer's jump check).
+        assert_eq!(wake(every * 3, Duration::ZERO, every, false), Wake::None);
+        assert_eq!(wake(Duration::ZERO, every * 3, every, false), Wake::None);
+    }
+
+    /// A wall jump across the wait (the machine slept and woke): the
+    /// just-run round is the catch-up pass.
+    #[test]
+    fn wake_jump_across_the_wait_marks_the_round_the_catch_up() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(16),
+                Duration::from_millis(50),
+                every,
+                false
+            ),
+            Wake::Wait
+        );
+        // The wait-jump wins over a slow round (one report per wake).
+        assert_eq!(
+            wake(
+                Duration::from_secs(900),
+                Duration::from_secs(600),
+                every,
+                false
+            ),
+            Wake::Wait
+        );
+    }
+
+    /// A wall jump DURING the round (the machine slept while it ran):
+    /// one catch-up pass must run now, at once.
+    #[test]
+    fn wake_jump_during_the_round_runs_a_catch_up_pass_now() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(16),
+                every,
+                false
+            ),
+            Wake::Round
+        );
+    }
+
+    /// One catch-up pass per wake: a SLOW catch-up pass (itself stretched
+    /// by a further sleep) must not chain another.
+    #[test]
+    fn wake_a_slow_catch_up_pass_does_not_chain() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(600),
+                every,
+                true
+            ),
+            Wake::None
+        );
+        // ...and after the next normal iteration the arming is back
+        // (a later genuine jump fires again).
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(16),
+                every,
+                false
+            ),
+            Wake::Round
+        );
+    }
 }
