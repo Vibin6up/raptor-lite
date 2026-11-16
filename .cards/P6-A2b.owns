@@ -1,0 +1,8 @@
+# P6-A2b — steady state: fewer reconnects per round, same detection.
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/**
+crates/rl-core/src/live.rs
+crates/rl-core/src/driver.rs
+crates/rl-core/tests/**
+.cards/P6-A2b.*
+RETRY-NOTES-p6-live.md

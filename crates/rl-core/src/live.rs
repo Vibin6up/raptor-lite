@@ -378,6 +378,15 @@ impl SpvSide for LiveSide {
         // message — so a quiet round costs one handshake round and
         // nothing else, and its handshake results ride into the pass
         // when one runs (P4F-13, Fable F020).
+        // P6-A2b item 2: a quiet round handshakes a ROTATING subset of
+        // the ordered endpoints (three — `pick_slots` caps any /16 at
+        // two peers, so any three span ≥ 2 distinct /16 groups and the
+        // probe never probes fewer than tip agreement's floor); a
+        // round whose responders disagree (spread > 2) or that saw a
+        // NEW tip above the stored one widens the NEXT round to all
+        // endpoints, restoring today's all-peer view exactly when it
+        // matters. Detection is unchanged: the advance below still
+        // fires on any announced tip above the stored one.
         let first_round = self.first_pump.swap(false, Ordering::SeqCst);
         let best_announced = match self.net.peer_tips() {
             Ok(h) => h,
