@@ -2,11 +2,13 @@
 //!
 //! Renders the real futures screen through the app shell: a fresh `App`, the
 //! theme applied, the router global forced to `Screen::Futures` (8 —
-//! src/vm/router.rs) with the `Futures` global populated (an incoming
-//! height-locked row mid-countdown, an incoming unconfirmed row waiting, and
-//! an outgoing double-trigger row already spendable — so the shot shows THIS
-//! screen in a rich state, not the default route), then the same draw
-//! procedure as [`super::render_shell`].
+//! src/vm/router.rs) with the `Futures` global populated (one INCOMING
+//! height-locked row mid-countdown and one OUTGOING row mid-countdown naming
+//! its recipient — both states the product can reach after P6-FUT-1, where
+//! an outgoing row is a future we sent for another address and is never
+//! `spendable` by us — so the shot shows THIS screen in a reachable state,
+//! not the default route), then the same draw procedure as
+//! [`super::render_shell`].
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -17,24 +19,22 @@ use std::rc::Rc;
 /// `Core::futures` result + the tip + the wall clock).
 fn sample_futures(app: &rl_gui::App) {
     let g = app.global::<rl_gui::Futures>();
-    g.set_incoming(ModelRc::new(VecModel::from(vec![
-        rl_gui::FutureRow {
-            amount: SharedString::from("1.5 RTM"),
-            rule: SharedString::from("Unlocks 10 blocks after confirmation"),
-            countdown: SharedString::from("in 5 blocks"),
-        },
-        rl_gui::FutureRow {
-            amount: SharedString::from("0.25 RTM"),
-            rule: SharedString::from("Unlocks 2 h after confirmation"),
-            countdown: SharedString::from("waiting for confirmation"),
-        },
-    ])));
+    g.set_incoming(ModelRc::new(VecModel::from(vec![rl_gui::FutureRow {
+        amount: SharedString::from("1.5 RTM"),
+        recipient: SharedString::from(""),
+        recipient_full: SharedString::from(""),
+        rule: SharedString::from("Unlocks 10 blocks after confirmation"),
+        countdown: SharedString::from("in 5 blocks"),
+    }])));
+    // A future we sent FOR another address: the recipient shows in short
+    // form (full on hover), and the countdown is the recipient's claim
+    // window (an outgoing row is never "Spendable" by us — P6-FUT-1).
     g.set_outgoing(ModelRc::new(VecModel::from(vec![rl_gui::FutureRow {
-        amount: SharedString::from("4 RTM"),
-        rule: SharedString::from(
-            "Unlocks 10 blocks or 2 h after confirmation (whichever comes first)",
-        ),
-        countdown: SharedString::from("Spendable"),
+        amount: SharedString::from("2 RTM"),
+        recipient: SharedString::from("RM8DtK…Qg5UFh"),
+        recipient_full: SharedString::from("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh"),
+        rule: SharedString::from("Unlocks 10 blocks after confirmation"),
+        countdown: SharedString::from("in 5 blocks"),
     }])));
 }
 
