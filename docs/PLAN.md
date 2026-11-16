@@ -75,7 +75,7 @@ address formats, Futures/asset transaction formats and wallet-relevant consensus
 **Drop:** block validation, UTXO set, mining, smartnode hosting, governance, CoinJoin mixing,
 RPC server, Berkeley-DB wallets, Qt.
 
-| | Raptoreum Core | Raptor Lite target |
+| | Raptoreum Core | Raptor Lite target (soft, §2.3) |
 |---|---|---|
 | Disk | 7 GB+ chain + indexes | < 60 MB steady state |
 | New wallet usable | hours–days (or bootstrap download) | < 15 s |
@@ -124,26 +124,33 @@ RPC server, Berkeley-DB wallets, Qt.
 Full validation, mining, hosting a smartnode, governance votes, CoinJoin, asset creation/minting,
 smartnode registration (ProTx), hardware wallets, mobile builds, multisig/P2SH receive, PSBT.
 
-### 2.3 Budgets (enforced by `cargo xtask bench --check` from Phase 2's gate on)
+### 2.3 Targets (timings are soft: measured and reported, never a pass/fail goal)
 
-| Metric | Budget | Measured how |
+**Soft targets, 11-16 (Michael):** every timing below is a soft target. We strive for it, measure it, and
+report what testing actually gets; missed targets are revisited once v1 runs fully. No card, test or gate
+fails on a timing, and no status (synced, final, confirmed) is ever reported before it is true to make a
+number. A speed-up that breaks anything is dropped. Correctness checks and hang guards (a run that never
+finishes) still fail. `cargo xtask bench --check` reports the timing rows and checks only the RAM and disk
+rows (P6-E6).
+
+| Metric | Target | Measured how |
 |---|---|---|
-| Cold start → UI interactive (warm DB) | < 1.0 s | `gui_bench`: process start → first Home frame, warm wallet with 5,000 rows (P5-T3) |
-| New wallet → first receive address | < 2 s | CLI timing |
-| New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite (recorded, not enforced; see note) |
-| Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4) |
-| Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile) |
-| Restore, full history, Electrum on | < 30 s | mainnet-ro suite (recorded; enforced under --nightly; see note) |
+| Cold start → UI interactive (warm DB) | < 1.0 s | `gui_bench`: process start → first Home frame, warm wallet with 5,000 rows (P5-T3; recorded) |
+| New wallet → first receive address | < 2 s | CLI timing (recorded) |
+| New wallet → synced (50 Mbit) | < 15 s | mainnet-ro suite (recorded; see note) |
+| Restore, birthday < 1 year | < 60 s | mainnet-ro suite (watch set, §9.4; recorded) |
+| Restore, full history, P2P only | < 10 min | mainnet-ro (nightly profile; recorded) |
+| Restore, full history, Electrum on | < 30 s | mainnet-ro suite (recorded; see note) |
 | RAM steady state | < 150 MB RSS | bench harness; the GUI: `gui_bench` RSS after 10 s idle (a restore's peak is reported, not budgeted) |
 | Disk steady state | < 60 MB (≈ 120 MB transient during full-history restore) | bench harness |
-| UI thread stalls | none > 16 ms | `gui_bench`: longest frame while scrolling 5,000 Activity rows |
-| Idle CPU when synced | < 1 % | bench harness |
+| UI thread stalls | none > 16 ms | `gui_bench`: longest frame while scrolling 5,000 Activity rows (recorded) |
+| Idle CPU when synced | < 1 % | bench harness (recorded) |
 
 **Binary size, 11-15 (Michael):** v1 has no binary-size budget. The old "< 25 MB" row was a
 guess made while drafting this plan, never a requirement, so nothing tests for it. P6 works on speed;
 app size is for later. `xtask dist` prints the stripped size for information only.
 
-**Sync budget, 11-07 (Michael):** the mainnet-ro suite records new-wallet sync
+**Sync target, 11-07 (Michael):** the mainnet-ro suite records new-wallet sync
 time against 15 s but doesn't fail on it. The same binary measured 6.2-9.4 s
 in reviewed runs, then 56.9 s in gate attempt 5 while public peers were slow
 (handshakes 24 s vs ~0.5 s). Peer and network conditions are outside the
@@ -154,8 +161,8 @@ hang guard (93.5 s). The restore measured 60-72 s in release runs and 47-93 s
 in gates, so today it misses 30 s by design: about 28 s of Electrum requests
 made one at a time, about 14 s while a second live pass waits on an
 unreachable peer, and about 9 s waiting on sporks. The hang guard is now
-180 s. The 30 s target stays, enforced under --nightly, and speed fixes
-follow the phase-4 tag.
+180 s. The 30 s target stays as a soft target (recorded, also under --nightly,
+11-16), and speed fixes followed the phase-4 tag.
 
 ---
 
@@ -985,7 +992,7 @@ minisign signature, built from a tagged commit.
 4. Regtest end-to-end via `raptor-lite-cli --json` against a real `raptoreumd` with smartnodes (§9.3).
 5. Mainnet read-only suite and the gated spend suite (§9.4).
 6. Headless UI tests (P5+).
-7. Benchmarks against §2.3 budgets.
+7. Benchmarks: measured against the §2.3 targets and reported.
 
 ### 9.2 Golden vectors (`test-vectors/`, locked by `test-vectors/LOCK.sha256`)
 
@@ -1023,7 +1030,7 @@ Changing a vector requires a **vector card** that states provenance; review card
 
 ### 9.4 Mainnet suites
 
-- `mainnet-ro` (from P2): handshake ≥ 3 peers; header sync newest-checkpoint → tip within budget; tip
+- `mainnet-ro` (from P2): handshake ≥ 3 peers; header sync newest-checkpoint → tip (timed and reported); tip
   agreement across ≥ 3 peers on ≥ 2 /16s; SML roots verify; the network's best ChainLock verifies against
   its historical quorum and the client reports ChainLocks and InstantSend as not live (a fresh ChainLock or
   IS lock instead is reported as a notable change, not a failure); the **watch set** — 3 public mainnet addresses with
@@ -1039,7 +1046,7 @@ Changing a vector requires a **vector card** that states provenance; review card
 |---|---|---|---|
 | **G0 card** | builder before each commit, reviewer always | `cargo xtask gate card --crate <c> --card <ID>` | `fmt --check`; `clippy -D warnings`; crate tests; `deps-check`; `unsafe-check`; no new `#[ignore]`/`todo!()`/`unimplemented!()` vs `main`; vectors LOCK unchanged; changed files ⊆ card's owned globs (`.cards/<ID>.owns`) |
 | **G1 integrate** | integrate card | `cargo xtask gate workspace` | G0 for all crates + `cargo doc -D warnings` + `cargo deny check` + regtest E2E suite + vector suite |
-| **G2 phase** | phase-gate card | `cargo xtask gate phase --phase N` | G1 + `mainnet-ro` (P2+) + `mainnet-spend` (P3+) + `bench --check` (P2+) + fuzz smoke 60 s/target + upstream watch + writes `reports/PHASE_N_REPORT.md` and tags `phase-N` |
+| **G2 phase** | phase-gate card | `cargo xtask gate phase --phase N` | G1 + `mainnet-ro` (P2+) + `mainnet-spend` (P3+) + `bench --check` (P2+; timings reported, RAM and disk checked) + fuzz smoke 60 s/target + upstream watch + writes `reports/PHASE_N_REPORT.md` and tags `phase-N` |
 
 Because you push on green gates alone, G2 must **fail closed**: a skipped suite is a failure unless the
 phase profile explicitly excludes it.
@@ -1218,7 +1225,7 @@ phase gate".
 | P2-A2 | A | P1-G | `headers.dat` + `chain.sqlite`, checkpoint format/loader, `HeaderChain` (linkage, chainwork, ChainLock-pinned fork choice). | proptest random forks |
 | P2-A3 | A | P2-A2 | DGW v3 + pre-DGW rule; `next_work_required`. | `dgw/` exact |
 | P2-A4 | A | P2-A2 | PoW policy engine (§5.5) on rayon, cancellation, audit mode. | invalid PoW in tip window always rejected |
-| P2-A5 | A | P2-A1, P2-A3, P2-A4 | Header sync driver (segmented parallel), progress events, tip agreement (§5.13); checkpoint generator bin `crates/rl-spv/src/bin/gen_checkpoints.rs` behind `xtask gen-checkpoints` (two sources + header-merkle roots + Core list check). | mainnet-ro sync within budget; regtest follows tip |
+| P2-A5 | A | P2-A1, P2-A3, P2-A4 | Header sync driver (segmented parallel), progress events, tip agreement (§5.13); checkpoint generator bin `crates/rl-spv/src/bin/gen_checkpoints.rs` behind `xtask gen-checkpoints` (two sources + header-merkle roots + Core list check). | mainnet-ro sync timed and reported; regtest follows tip |
 | P2-B1 | B | P1-G | `rl-store`: schema, migrations, vault (§6.2), DB backup. | wrong password fails; migration test |
 | P2-B2 | B | P1-G | Keychain: BIP39 12–24 + passphrase, BIP32/44 per network, gap mgmt, watch-only (xpub or address list), imported keys. | `keys/` exact |
 | P2-B3 | B | P2-B2 | Importers: `dumpwallet` (all line types), WIF, birthday. Fuzz `dumpwallet`. | `dumpwallet/` vectors |
@@ -1265,7 +1272,7 @@ phase gate".
 | P5-B2 | B | P5-B1 | Receive (QR, URI), labels, address book. | UI tests |
 | P5-A4 | A | P5-A3 | Assets screen, NFT detail, IPFS preview, asset send. | UI tests |
 | P5-B3 | B | P5-B2 | Settings, backup, About (`AboutSlint`). | UI tests |
-| P5-I, P5-G | B | reviews | Gate adds UI suite + screenshots in report + GUI startup/RAM budgets. | `phase-5` |
+| P5-I, P5-G | B | reviews | Gate adds UI suite + screenshots in report + GUI startup timing (reported) and RAM budget. | `phase-5` |
 
 ### Phase 6 — Hardening and release candidate
 
@@ -1440,7 +1447,7 @@ Commit: <sha> · Tag: phase-N · Gate profile: P<N>
 | regtest E2E | | | |
 | mainnet-ro | | | tip height, peers, ChainLock height |
 | mainnet-spend | | | txids, fees spent, balance after |
-| bench vs budgets | | | table |
+| bench vs targets (measured) | | | table |
 | fuzz smoke | | | targets × 60 s |
 | upstream watch | | | changed files since 458a069 |
 
