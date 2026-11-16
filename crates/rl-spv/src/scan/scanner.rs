@@ -396,6 +396,18 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// the initial value is the construction time, so a peer that never
     /// answers stalls STALL_SECS seconds after its first request.
     last_advance: Vec<u32>,
+    /// Per peer: the clock time at which the peer first stood lagging
+    /// the group — every other confirming peer had already confirmed
+    /// [`policy::LAG_SHARE_PERCENT`] percent of the heights it still
+    /// owes — or `None` while it is caught up (P6-A2o). A dribble
+    /// confirmation does NOT clear the mark (that is the hole
+    /// [`policy::STALL_SECS`] alone leaves open): it clears only when
+    /// the peer catches back up (the share drops below the threshold)
+    /// or the debt structure changes (a re-partition or a new pass
+    /// rebuilds the counters and resets the marks, see
+    /// [`Self::rebuild_counters`]). [`Self::retire_lagging`] retires a
+    /// peer whose mark has stood for [`policy::LAG_SECS`] seconds.
+    lagging_since: Vec<Option<u32>>,
     /// Per height: the peers that must confirm it (bit per peer index)
     /// under the current load.
     mask: HashMap<u64, u8>,
@@ -641,6 +653,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             inflight: (0..n).map(|_| VecDeque::new()).collect(),
             next_batch: vec![0; n],
             last_advance: vec![t0; n],
+            lagging_since: vec![None; n],
             mask: HashMap::new(),
             confirmed: HashMap::new(),
             owed: vec![0; n],
@@ -832,6 +845,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         }
         self.retire_dead(sink)?;
         self.retire_stalled(sink)?;
+        self.retire_lagging(sink)?;
         if self.done {
             // The current pass just finished — by a confirming
             // round-trip above, or because a retirement (a dead or a
@@ -2009,6 +2023,180 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.reassign(&stalled, &survivors, sink)
     }
 
+    /// Retire a peer that lags the group (P6-A2o, PLAN §5.3 companion):
+    /// a non-banned peer that still owes confirmations while every
+    /// other confirming peer has already confirmed
+    /// [`policy::LAG_SHARE_PERCENT`] percent of the heights it owes is
+    /// behind the group, not mid round-trip. This is the dribble hole
+    /// [`Self::retire_stalled`] leaves open: a peer that confirms once
+    /// every few seconds resets its [`policy::STALL_SECS`] total-silence
+    /// clock on every confirmation and never stalls, so its unconfirmed
+    /// mask bits would hold each batch open until the caller's
+    /// wall-clock guard kills the scan (evidence: P6-A2l). It is
+    /// retired exactly like a stalled one: disconnected, not banned
+    /// (slowness is not misbehaviour), and its range re-partitioned to
+    /// the survivors (one reload event; its batches are re-requested
+    /// from them under the existing rules). If retiring would leave
+    /// fewer than [`policy::MIN_SCAN_PEERS`] live peers, the peer is
+    /// kept and the scan waits (the same too-few rule as
+    /// [`Self::retire_stalled`]). In the defence and audit phases the
+    /// same rule applies to the pass peers, whose mask bits move to the
+    /// surviving pass peers as in the dead case (best-effort: when none
+    /// survive, `step`'s quiet round abandons the pass).
+    fn retire_lagging(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
+        let now = (self.clock)();
+        // Who confirms what in the current pass — the same scope
+        // `retire_stalled` uses (the defence/audit passes are held by
+        // their pass peers; the main passes by the live set).
+        let scope: Vec<usize> = if self.phase == 3 {
+            self.defence_peers.clone()
+        } else if self.phase == 4 {
+            self.audit_peers.clone()
+        } else {
+            (0..self.peers.len()).collect()
+        };
+        // One walk over the open heights: for each peer still owing a
+        // confirmation there, count how many of those heights EVERY
+        // other confirming peer has already confirmed. The denominator
+        // is the per-peer `owed` counter mirror (O(1)); debug builds
+        // re-derive it in `owes_confirmation` against the same maps.
+        let mut all_others_confirmed = vec![0u64; self.peers.len()];
+        for (h, mask) in self.mask.iter() {
+            if self.pass_done.contains(h) {
+                continue;
+            }
+            let conf = self.confirmed.get(h).copied().unwrap_or(0);
+            for (p, _) in self.peers.iter().enumerate() {
+                let bit = 1u8 << p;
+                if *mask & bit == 0 || conf & bit != 0 {
+                    continue;
+                }
+                let others = *mask & !bit;
+                if others != 0 && conf & others == others {
+                    all_others_confirmed[p] += 1;
+                }
+            }
+        }
+        // Update each scoped peer's lag mark: set when it stands behind
+        // the group's share, cleared when it catches back up. The mark
+        // is NOT touched by a confirmation in between — that is what
+        // keeps a dribbler's mark alive across its trickles.
+        for &p in &scope {
+            if self.banned[p].is_some() || self.peers[p].exhausted() {
+                continue;
+            }
+            let owed = self.owed[p];
+            let behind = owed > 0
+                && all_others_confirmed[p].saturating_mul(100)
+                    >= owed.saturating_mul(policy::LAG_SHARE_PERCENT as u64);
+            match (behind, self.lagging_since[p]) {
+                (true, None) => self.lagging_since[p] = Some(now),
+                (false, Some(_)) => self.lagging_since[p] = None,
+                _ => {}
+            }
+        }
+        let lagging: Vec<usize> = scope
+            .iter()
+            .copied()
+            .filter(|&p| self.banned[p].is_none() && !self.peers[p].exhausted())
+            .filter(|&p| {
+                self.lagging_since[p]
+                    .is_some_and(|since| now.saturating_sub(since) >= policy::LAG_SECS)
+            })
+            .collect();
+        if lagging.is_empty() {
+            return Ok(());
+        }
+        if self.phase == 3 || self.phase == 4 {
+            // The defence/audit is best-effort: mirror the dead case —
+            // move each laggard's mask bits to the surviving pass peers
+            // (a PMT from another partition still verifies the same
+            // heights), drop it from the pass, and disconnect. When
+            // none survive, `step`'s quiet round abandons the pass —
+            // the main scan already finished, and hardening must not
+            // stall it.
+            let pass_peers = if self.phase == 3 {
+                &self.defence_peers
+            } else {
+                &self.audit_peers
+            };
+            for &d in &lagging {
+                let survivors: Vec<usize> = pass_peers
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        i != d
+                            && self.banned[i].is_none()
+                            && !self.peers[i].exhausted()
+                            && !lagging.contains(&i)
+                    })
+                    .collect();
+                if survivors.is_empty() {
+                    break; // no one left to confirm: `step` abandons
+                }
+                tlog!(
+                    "TRACE lag-retire peer={d} lagging_s={} (hardening pass)",
+                    self.lagging_since[d]
+                        .map(|t| now.saturating_sub(t))
+                        .unwrap_or(0)
+                );
+                self.peers[d].disconnect();
+                let bit_d = 1u8 << d;
+                for (h, mask) in self.mask.iter_mut() {
+                    if !self.pass_done.contains(h) && (*mask & bit_d) != 0 {
+                        for &s in &survivors {
+                            *mask |= 1u8 << s;
+                        }
+                    }
+                }
+            }
+            // P4F-15 (finding 032): the survivors just took on new
+            // debt bits — rebuild the counters from the maps (same as
+            // the `reassign` case); the rebuild also resets the lag
+            // marks under the new debt.
+            self.rebuild_counters();
+            if self.phase == 3 {
+                self.defence_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            } else {
+                self.audit_peers
+                    .retain(|&i| !(self.banned[i].is_some() || self.peers[i].exhausted()));
+            }
+            return Ok(());
+        }
+        let survivors = self.live_peers();
+        if survivors.len().saturating_sub(lagging.len()) < policy::MIN_SCAN_PEERS {
+            // Retiring would leave fewer than MIN_SCAN_PEERS live
+            // peers: keep them and wait (PLAN §5.3) — no error path;
+            // they may still advance, and a true death still goes
+            // through `retire_dead` (which may then stop the scan with
+            // TooFewPeersAfterDeath).
+            return Ok(());
+        }
+        for &d in &lagging {
+            tlog!(
+                "TRACE lag-retire peer={d} lagging_s={}",
+                self.lagging_since[d]
+                    .map(|t| now.saturating_sub(t))
+                    .unwrap_or(0)
+            );
+            // One plain stderr line per main-pass lag retirement — the
+            // peer index and the open batch's frontier height — so a
+            // long sync's log shows when and where the group retired a
+            // laggard (P6-A2o measurement; neither value is a secret).
+            eprintln!(
+                "rl-spv retire_lagging: peer={d} height={}",
+                self.mask.keys().min().copied().unwrap_or(self.tip)
+            );
+            self.peers[d].disconnect();
+        }
+        let survivors: Vec<usize> = survivors
+            .into_iter()
+            .filter(|&i| !lagging.contains(&i))
+            .collect();
+        self.reassign(&lagging, &survivors, sink)
+    }
+
     /// Record that peer `i` just advanced a height it owes (a verified
     /// merkleblock, or a tx/notfound settling an owed txid): reset its
     /// PLAN §5.3 stall clock.
@@ -2594,6 +2782,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     fn rebuild_counters(&mut self) {
         self.owed = vec![0; self.peers.len()];
         self.batch_done = vec![0; self.nbatches];
+        // The debt structure just changed (a re-partition or a new
+        // pass): a lag mark earned under the old debt is meaningless —
+        // the laggard's open heights are no longer the same set — so
+        // every mark starts fresh (P6-A2o). Dribble confirmations do
+        // not rebuild the counters, so a mark stands across them.
+        for ts in self.lagging_since.iter_mut() {
+            *ts = None;
+        }
         for (h, m) in &self.mask {
             // `pass_done` heights are fully confirmed by definition
             // (entry requires every mask bit confirmed), so they add no
