@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_core::api::{Core, CoreConfig, CreateWallet, SecretString};
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime,
     SpvSide, WalletWatch,
@@ -237,6 +238,13 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
 fn p2pkh_script(h: &Hash160) -> Vec<u8> {
     let mut s = vec![0x76u8, 0xa9, 0x14];
     s.extend_from_slice(h.as_bytes());
@@ -429,6 +437,223 @@ fn scan_start_without_wallet_db_keeps_ledger_fallback() {
     let calls = run_startup(Chain::Regtest, side.clone(), wallet, None, None, None);
     let expected = 1u64;
     assert_eq!(calls, vec![(50, expected)]);
+}
+
+#[tokio::test]
+async fn created_wallet_scans_from_its_birthday() {
+    // P6-A2n (a): a brand-new wallet's birthday IS its creation —
+    // persisted at creation as the creation time minus the two-hour
+    // TIMESTAMP_WINDOW. Against a mainnet-paced chain (120 s blocks)
+    // whose tip is the creation moment, the start resolves to the
+    // newest header with `time ≤ birthday` — two hours before the tip,
+    // ~60 blocks back — so the first scan covers fewer than 100
+    // blocks, not the whole checkpoint → tip range (13.8k blocks, 28
+    // batches pre-fix). Fails on main twice over: `create_wallet`
+    // writes no `birthday`, and the start falls through to `scan_from`
+    // (1460000).
+    let dir = temp_dir("a2n-created");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Mainnet,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let t0 = now_secs();
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+    core.shutdown().await;
+    let t1 = now_secs();
+
+    // The creation time minus two hours is persisted as the birthday...
+    let wdb = dir.join("main").join("wallets").join("w.sqlite");
+    let stored = WalletDb::open(&wdb)
+        .unwrap()
+        .settings_get("birthday")
+        .unwrap();
+    let birth = stored
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            panic!("create_wallet did not persist a `birthday` setting (stored {stored:?})")
+        });
+    assert!(
+        birth >= t0.saturating_sub(7_200) && birth <= t1.saturating_sub(7_200),
+        "the persisted birthday is the creation time − 2 h \
+         (stored {birth}, created in [{t0}, {t1}])"
+    );
+
+    // ...so against a chain whose tip is the creation moment, the start
+    // is the header at the birthday: 60 blocks below the tip (fewer
+    // than 100, not 1460000 → tip).
+    let t0hdr = birth.saturating_sub(4_680); // header 40 carries time == birth
+    let times: Vec<u32> = (0..100u32)
+        .map(|i| (t0hdr + (i * 120) as u64) as u32)
+        .collect();
+    let chain_dir = make_chain_dir("a2n-created-hdr", 1, &times);
+    let side = Arc::new(ScanSide::new());
+    let wallet = GapWallet::new(50);
+    let calls = run_startup(
+        Chain::Mainnet,
+        side.clone(),
+        wallet,
+        Some(wdb),
+        Some(chain_dir),
+        None,
+    );
+    assert_eq!(
+        calls,
+        vec![(50, 40)],
+        "a created wallet scans from its birthday height (~60 blocks < 100), not the checkpoint"
+    );
+}
+
+#[tokio::test]
+async fn created_wallet_with_an_ahead_clock_still_scans_the_first_payment() {
+    // P6-A2n (a-margin): the −2 h margin is what keeps a created
+    // wallet's birthday safe when the creating clock ran AHEAD. The
+    // clock read `clock` at creation, so the TRUE creation sat one
+    // hour earlier; a payment mined 1 minute after the true creation
+    // must still sit at/after the birthday-resolved start. Without the
+    // margin (a birthday written as the raw clock reading) the start
+    // would resolve at the tip and miss the payment forever.
+    let dir = temp_dir("a2n-clock");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Mainnet,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("pw".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+    core.shutdown().await;
+
+    // The fast clock's reading at creation = stored birthday + 2 h.
+    let wdb = dir.join("main").join("wallets").join("w.sqlite");
+    let stored = WalletDb::open(&wdb)
+        .unwrap()
+        .settings_get("birthday")
+        .unwrap();
+    let birth = stored
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            panic!("create_wallet did not persist a `birthday` setting (stored {stored:?})")
+        });
+    let clock = birth + 7_200;
+    let true_creation = clock.saturating_sub(3_600);
+    assert_eq!(
+        true_creation,
+        birth + 3_600,
+        "the true creation sits 1 h before the clock reading"
+    );
+
+    // A 120-s-spaced chain from the birthday to the clock reading (the
+    // tip). The payment (true creation + 60 s) lands in the first block
+    // that closes after it: height 71, time birth + 3720 (= true
+    // creation + 120; height 70 closes exactly AT the true creation).
+    const PAYMENT_H: u64 = 71;
+    assert!(
+        birth + 3_720 > true_creation + 60,
+        "block 71 closes after the payment arrives (1 min after the true creation)"
+    );
+    let times: Vec<u32> = (0..61u32)
+        .map(|i| (birth + (i * 120) as u64) as u32)
+        .collect();
+    let chain_dir = make_chain_dir("a2n-clock-hdr", 40, &times);
+    let side = Arc::new(ScanSide::new());
+    let wallet = GapWallet::new(50);
+    let calls = run_startup(
+        Chain::Mainnet,
+        side.clone(),
+        wallet,
+        Some(wdb),
+        Some(chain_dir.clone()),
+        None,
+    );
+    assert_eq!(
+        calls,
+        vec![(50, 40)],
+        "the birthday (true creation − 1 h) resolves 1 h before the payment"
+    );
+    assert!(
+        calls[0].1 <= PAYMENT_H,
+        "the payment at height {PAYMENT_H} (mined 1 min after the true creation) \
+         is inside the first scan (start {})",
+        calls[0].1
+    );
+
+    // Counterfactual: a birthday written as the raw clock reading (no
+    // margin) resolves to the tip — past the payment, which the scan
+    // then never reaches again.
+    let (raw_dir, raw_db) = make_wallet_db(
+        "a2n-clock-raw",
+        &[("birthday", &clock.to_string()), ("scan_from", "1460000")],
+    );
+    drop(raw_dir);
+    let side2 = Arc::new(ScanSide::new());
+    let calls2 = run_startup(
+        Chain::Mainnet,
+        side2,
+        GapWallet::new(50),
+        Some(raw_db),
+        Some(chain_dir.clone()),
+        None,
+    );
+    assert_eq!(
+        calls2,
+        vec![(50, 100)],
+        "a raw-now birthday resolves to the tip (100 > {PAYMENT_H}): the payment is missed"
+    );
+}
+
+#[test]
+fn young_birthday_starts_a_month_before_the_tip() {
+    // P6-A2n (b): a restore whose birthday is a month younger than the
+    // store's tip still starts at its month — the highest stored header
+    // not newer than the birthday — even though `scan_from = 1` asks for
+    // genesis. 3000 hourly blocks (≈125 days); birthday = tip time − 30 d.
+    const T0: u32 = 1_700_000_000;
+    let times: Vec<u32> = (0..3000u32).map(|i| T0 + i * 3600).collect();
+    let chain_dir = make_chain_dir("a2n-young", 1, &times);
+    let birthday = T0 + 2999 * 3600 - 30 * 24 * 3600;
+    let (_dir, db) = make_wallet_db(
+        "a2n-young-wdb",
+        &[("birthday", &birthday.to_string()), ("scan_from", "1")],
+    );
+    let side = Arc::new(ScanSide::new());
+    let wallet = GapWallet::new(50);
+    let calls = run_startup(
+        Chain::Regtest,
+        side.clone(),
+        wallet,
+        Some(db),
+        Some(chain_dir),
+        None,
+    );
+    // T0 + 2279 h → the highest header with time ≤ birthday is 1 + 2279.
+    assert_eq!(
+        calls,
+        vec![(50, 2280)],
+        "a 1-month-old birthday starts at its month, beating scan_from"
+    );
 }
 
 // ---------------------------------------------------------------------------
