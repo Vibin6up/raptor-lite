@@ -1,0 +1,5 @@
+# P6-A2p — new wallet -> synced, product path: a suite section, and where ~50 s goes
+tools/suites/mainnet-ro.sh
+docs/perf/P6-NEWWALLET.md
+.cards/P6-A2p.*
+RETRY-NOTES-p6-newwallet-trace.md
