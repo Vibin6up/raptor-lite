@@ -78,9 +78,10 @@
 # Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
 # 30-second fast-restore budgets; --selftest first checks that BIRTH_GAP
 # still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
-# then runs the fast_restore and p2p_restore sections against a stub rl-cli
-# (python3, no network) and exits; --dry-run prints the plan and exits 0 (no
-# builds, no network); --only NAME runs just the named section plus its
+# then runs the fast_restore, p2p_restore and asset_resolve sections
+# against a stub rl-cli (python3, no network) and exits; --dry-run prints
+# the plan and exits 0 (no builds, no network); --only NAME runs just the
+# named section plus its
 # prerequisites (bloom needs the section-6 scan report and fast_restore needs
 # the section-6 birthday P2P reference, so
 # --only fast_restore / --only bloom run watch first; p2p_restore needs the
@@ -226,6 +227,12 @@ ASR_SYNC_TIMEOUT_S=1800    # asset_resolve sync hang guard: a fresh wallet start
                            # state lands well inside; the guard only kills a true hang.
                            # The headers stay on disk either way — resolve is the oracle.
 ASR_RESOLVE_TIMEOUT_S=300  # asset resolve hang guard (one Electrum rung, seconds)
+# P6-A2l: where a non-zero-exit asset_resolve sync keeps sync.out/sync.err —
+# OUTSIDE $WORK, which the EXIT trap rm -rf's (P5-G: a fresh-wallet sync hit
+# the 1800 s hang guard and the deleted sync.err left the cause unknown).
+# Per-run UTC-timestamped subdir; the section prints the exact dir. The env
+# default exists only so --selftest can redirect it (like FAST_BUDGET_MS).
+ASR_LOG_KEEP="${ASR_LOG_KEEP:-$HOME/.cache/raptor-lite/mainnet-ro/asset-resolve}"
 WATCH_FROM=1         # full history: the first mined block (the probe rejects --from 0)
 WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
                       # PLAN §2.3 budgets <10 min; at ~90 blocks/s that is hours
@@ -1454,6 +1461,28 @@ section_asset_resolve() {
     RL_VAULT_PASSWORD="$ASR_PW" timeout "$ASR_SYNC_TIMEOUT_S" "$BIN_RLCLI" sync \
         --data-dir "$ASR_DIR" --json > "$ASR_DIR/sync.out" 2> "$ASR_DIR/sync.err"
     ASR_SYNC_ST=$?
+    # P6-A2l: a non-zero sync exit (the hang guard is exit 124) used to leave
+    # the cause unknown — the EXIT trap rm -rf's $WORK, so sync.out/sync.err
+    # died with the run (P5-G open issue 8). Keep them in $ASR_LOG_KEEP
+    # (outside $WORK), print where, and print the last 30 lines of sync.err.
+    # This is a log hook, not a failure: the resolve step still runs — it is
+    # the oracle, and a sync that dies mid-scan leaves the on-disk headers
+    # standing (the section's header note).
+    if [ "$ASR_SYNC_ST" -ne 0 ]; then
+        ASR_KEEP_DIR="$ASR_LOG_KEEP/$(date -u +%Y%m%dT%H%M%SZ)"
+        if mkdir -p "$ASR_KEEP_DIR" 2>/dev/null; then
+            cp "$ASR_DIR/sync.out" "$ASR_KEEP_DIR/sync.out" 2>/dev/null
+            cp "$ASR_DIR/sync.err" "$ASR_KEEP_DIR/sync.err" 2>/dev/null
+            printf '%s: asset_resolve: sync exited %s (non-zero) — sync.out/sync.err kept in %s\n' \
+                "$SUITE" "$ASR_SYNC_ST" "$ASR_KEEP_DIR"
+        else
+            printf '%s: asset_resolve: sync exited %s (non-zero) — could not create the keep dir under %s\n' \
+                "$SUITE" "$ASR_SYNC_ST" "$ASR_LOG_KEEP" >&2
+        fi
+        printf '%s: asset_resolve: last 30 lines of sync.err (empty if the default log level is quiet)\n' \
+            "$SUITE"
+        err_tail "$ASR_DIR/sync.err" 30
+    fi
     ASR_SYNCED=$(jq -r '.synced // empty' "$ASR_DIR/sync.out" 2>/dev/null)
     ASR_TIP=$(jq -r '.tip_height // empty' "$ASR_DIR/sync.out" 2>/dev/null)
 
@@ -1801,7 +1830,8 @@ selftest_fast_restore() {
 
     cat > "$ST/rl-cli" <<'STUB'
 #!/usr/bin/env python3
-"""Selftest stub rl-cli: scripted restore/balance/history, no network.
+"""Selftest stub rl-cli: scripted restore/balance/history/create/asset,
+no network (P6-A2l added create/asset for asset_resolve).
 restore also persists a throwaway wallet db (P4F-17: the section's
 per-utxo spent-state check reads it); rows come from the history file,
 and STUB_UTXOS_SPENT ("TXID:N ..." space-separated) marks rows spent."""
@@ -1868,9 +1898,12 @@ elif "balance" in a:
 elif "sync" in a:
     # p2p_restore's sync (P5-FX-016c): steady by default; STUB_SYNC_MS
     # simulates the wall time (the section records it), STUB_SYNC_EXIT != 0
-    # simulates a hard error (no JSON).
+    # simulates a hard error (no JSON — the hang-guard shape; one stderr
+    # line so the kept sync.err, P6-A2l, is non-empty).
     time.sleep(int(os.environ.get("STUB_SYNC_MS", "0")) / 1000.0)
     if os.environ.get("STUB_SYNC_EXIT", "0") != "0":
+        print("stub sync: simulated failure, exit %s"
+              % os.environ["STUB_SYNC_EXIT"], file=sys.stderr)
         sys.exit(int(os.environ["STUB_SYNC_EXIT"]))
     print(json.dumps({"ok": True, "synced": True, "phase": "SteadyState",
                       "height": 1465000, "target_height": 1465000, "peers": 3,
@@ -1879,6 +1912,22 @@ elif "sync" in a:
                       "tip_chainlocked": True, "assets_resolved": 0,
                       "scanned_height": 1465000, "tip_agreed": True,
                       "phase_error": None}))
+elif "create" in a:
+    # asset_resolve's throwaway wallet (P6-A2l): --json .ok == true.
+    if os.environ.get("STUB_CREATE_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_CREATE_EXIT"]))
+    print(json.dumps({"ok": True, "name": "main", "warnings": []}))
+elif "asset" in a:
+    # asset_resolve's Electrum rung (P6-A2l): the source/name/decimals the
+    # section asserts come from STUB_ASSET_* (default = the suite asset,
+    # verified).
+    if os.environ.get("STUB_ASSET_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_ASSET_EXIT"]))
+    print(json.dumps({"ok": True,
+                      "name": os.environ.get("STUB_ASSET_NAME", "RAPTOR_LITE"),
+                      "decimals": int(os.environ.get("STUB_ASSET_DEC", "8")),
+                      "source": os.environ.get("STUB_ASSET_SRC", "verified"),
+                      "height": 1464619}))
 elif "history" in a:
     with open(os.environ["STUB_HIST_FILE"]) as f:
         sys.stdout.write(f.read() + "\n")
@@ -2215,6 +2264,112 @@ selftest_p2p_restore() {
     printf '%s: selftest: p2p_restore scenarios PASS\n' "$SUITE"
 }
 
+# --- selftest: asset_resolve against the same stub (no network, no build) --
+# P6-A2l: the log-keep behaviour on a non-zero sync exit (P5-G: the 1800 s
+# hang guard left sync.err deleted and the cause unknown). Three cases:
+# (1) sync ok + resolve verified -> PASS, the keep dir stays empty;
+# (2) sync exit 124 (the hang-guard shape) + resolve verified -> PASS
+#     (resolve is the oracle) AND sync.out/sync.err are kept in a printed
+#     subdir of ASR_LOG_KEEP, with the stderr tail printed;
+# (3) sync ok + resolve source unverified -> FAIL (oracle mismatch).
+# The keep dir is redirected into $WORK for the selftest (ASR_LOG_KEEP is
+# re-pointed at the section) — it must never touch the real $HOME/.cache
+# location.
+selftest_asset_resolve() {
+    SAR="$WORK/selftest-asr"
+    mkdir -p "$SAR"
+    printf '%s: selftest: asset_resolve section against the stub rl-cli (no network, no build)\n' "$SUITE"
+
+    if [ ! -x "$ST/rl-cli" ]; then
+        printf '%s: selftest asset_resolve: FAIL — the fast_restore stub is missing (selftest_fast_restore did not run?)\n' "$SUITE" >&2
+        return 1
+    fi
+
+    # Point the section at the stub + a WORK-local keep dir (same-shell
+    # globals; a real run never reaches this code).
+    BIN_RLCLI="$ST/rl-cli"
+    ASR_LOG_KEEP="$SAR/keep"
+    mkdir -p "$ASR_LOG_KEEP"
+
+    SAR_FAILS=0
+    # sar_ok NAME GOT_RC WANT_RC: the exit code must match.
+    sar_ok() {
+        if [ "$2" != "$3" ]; then
+            printf '%s: selftest asset_resolve: %s — exit %s, want %s\n' "$SUITE" "$1" "$2" "$3" >&2
+            SAR_FAILS=$((SAR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+    # sar_grep NAME PATTERN OUT: the marker line must appear in the output.
+    sar_grep() {
+        if ! grep -q "$2" "$3"; then
+            printf '%s: selftest asset_resolve: %s — missing marker: %s\n' "$SUITE" "$1" "$2" >&2
+            SAR_FAILS=$((SAR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+
+    # Case 1: sync ok + resolve verified -> PASS; a clean sync must not
+    # create any keep entry.
+    STUB_SYNC_EXIT=0
+    STUB_ASSET_SRC=verified STUB_ASSET_NAME=RAPTOR_LITE STUB_ASSET_DEC=8
+    export STUB_SYNC_EXIT STUB_ASSET_SRC STUB_ASSET_NAME STUB_ASSET_DEC
+    section_asset_resolve > "$SAR/c1.out" 2>&1
+    RC=$?
+    sar_ok "clean sync + verified -> PASS" "$RC" 0
+    sar_grep "clean sync + verified -> PASS" '"status":"PASS"' "$SAR/c1.out"
+    sar_grep "clean sync + verified -> PASS" 'sync: exit 0 synced=true tip 1465000' "$SAR/c1.out"
+    NKEPT=$(find "$ASR_LOG_KEEP" -mindepth 1 | wc -l | tr -d ' ')
+    if [ "$NKEPT" != "0" ]; then
+        printf '%s: selftest asset_resolve: clean sync must not create keep entries (found %s)\n' "$SUITE" "$NKEPT" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+
+    # Case 2: sync exit 124 (the hang guard) + resolve verified -> PASS,
+    # and the keep dir gets both files (the stderr one non-empty), with the
+    # dir named and the tail printed.
+    STUB_SYNC_EXIT=124
+    export STUB_SYNC_EXIT
+    section_asset_resolve > "$SAR/c2.out" 2>&1
+    RC=$?
+    sar_ok "hang guard + verified -> PASS" "$RC" 0
+    sar_grep "hang guard + verified -> PASS" '"status":"PASS"' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" '"sync_exit":124' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'sync.out/sync.err kept in' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'last 30 lines of sync.err' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'stub sync: simulated failure, exit 124' "$SAR/c2.out"
+    KEPT_ERR=$(find "$ASR_LOG_KEEP" -name sync.err | head -1)
+    if [ -z "$KEPT_ERR" ] || [ ! -s "$KEPT_ERR" ]; then
+        printf '%s: selftest asset_resolve: hang guard -> kept sync.err missing or empty (%s)\n' \
+            "$SUITE" "${KEPT_ERR:-none}" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+    KEPT_OUT=$(find "$ASR_LOG_KEEP" -name sync.out | head -1)
+    if [ -z "$KEPT_OUT" ] || [ ! -f "$KEPT_OUT" ]; then
+        printf '%s: selftest asset_resolve: hang guard -> kept sync.out missing (%s)\n' \
+            "$SUITE" "${KEPT_OUT:-none}" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+
+    # Case 3: sync ok + resolve source unverified -> FAIL (oracle mismatch).
+    STUB_SYNC_EXIT=0
+    STUB_ASSET_SRC=unverified
+    export STUB_SYNC_EXIT STUB_ASSET_SRC
+    section_asset_resolve > "$SAR/c3.out" 2>&1
+    RC=$?
+    sar_ok "unverified -> FAIL" "$RC" 1
+    sar_grep "unverified -> FAIL" '"status":"FAIL"' "$SAR/c3.out"
+    sar_grep "unverified -> FAIL" '"fail":"resolve mismatch"' "$SAR/c3.out"
+
+    if [ "$SAR_FAILS" -gt 0 ]; then
+        printf '%s: selftest: asset_resolve scenarios FAILED (%s check(s))\n' "$SUITE" "$SAR_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: asset_resolve scenarios PASS (clean sync keeps nothing; hang guard keeps sync.out/sync.err; unverified -> FAIL)\n' "$SUITE"
+}
+
 # --- selftest: gap drift — BIRTH_GAP must track rl-wallet's DEFAULT_GAP ----
 # P4-G-F13: fast_restore compares rl-cli's restore (rl-wallet's DEFAULT_GAP)
 # against the section-6 birthday scan (BIRTH_GAP). A silent drift between the
@@ -2248,6 +2403,7 @@ if [ "$SELFTEST" = 1 ]; then
     selftest_gap_drift || ST_RC=1
     selftest_fast_restore || ST_RC=1
     selftest_p2p_restore || ST_RC=1
+    selftest_asset_resolve || ST_RC=1
     exit "$ST_RC"
 fi
 
