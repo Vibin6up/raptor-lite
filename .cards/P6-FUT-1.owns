@@ -1,0 +1,14 @@
+# P6-FUT-1 — rl-core: list the futures this wallet sent to other people (contract change)
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/futures_outgoing.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_futures.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/tests/it/format.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/ui_activity.rs
+.cards/P6-FUT-1.owns
+RETRY-NOTES-p6-futures-out.md

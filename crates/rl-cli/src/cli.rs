@@ -40,9 +40,9 @@ use rl_core::{
     Params,
     api::{
         AssetBalance, AssetSendRequest, Core, CoreConfig, CoreError, CreateWallet, Draft,
-        FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride, RestoreSource,
-        RestoreWallet, ScriptView, SecretString, SendAmount, SendRequest, ServicesSettings,
-        Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
+        FutureDirection, FutureLock, FutureParams, HistoryQuery, IpfsPreviews, LongLockOverride,
+        RestoreSource, RestoreWallet, ScriptView, SecretString, SendAmount, SendRequest,
+        ServicesSettings, Snapshot, SyncPhase, TxStatus, TxSummary, WalletInfo,
     },
     // P5-A0-2: the live side (broadcaster + SPV side + the sync/follow
     // threads) runs beside `Core` in rl-core, shared with the GUI.
@@ -3370,6 +3370,8 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
                     "confirmed_height": l.confirmed_height,
                     "confirmed_time": l.confirmed_time,
                     "spendable": l.spendable,
+                    "direction": direction_str(l.direction),
+                    "recipient": l.recipient.as_deref(),
                     "countdown": lock_countdown(l, tip, now),
                 })
             })
@@ -3384,12 +3386,23 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
     } else {
         println!("tip: {tip}");
         for l in &locks {
-            println!(
-                "{}: {} sat ({}) locked",
-                l.txid,
-                l.amount_sats,
-                rtm(l.amount_sats)
-            );
+            // P6-FUT-1: an outgoing row is a future we sent for another
+            // address — name the recipient in the header.
+            match l.direction {
+                FutureDirection::Incoming => println!(
+                    "{}: {} sat ({}) locked",
+                    l.txid,
+                    l.amount_sats,
+                    rtm(l.amount_sats)
+                ),
+                FutureDirection::Outgoing => println!(
+                    "{}: {} sat ({}) locked for {}",
+                    l.txid,
+                    l.amount_sats,
+                    rtm(l.amount_sats),
+                    l.recipient.as_deref().unwrap_or("?")
+                ),
+            }
             let cd = lock_countdown(l, tip, now);
             if cd.is_null() {
                 println!("  status:    spendable (a trigger has fired)");
@@ -3430,6 +3443,15 @@ fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
         }
     }
     EXIT_OK
+}
+
+/// The `direction` JSON value (P6-FUT-1): `incoming` = our locked coin,
+/// `outgoing` = a future we sent for another address.
+fn direction_str(d: FutureDirection) -> &'static str {
+    match d {
+        FutureDirection::Incoming => "incoming",
+        FutureDirection::Outgoing => "outgoing",
+    }
 }
 
 /// The per-lock countdown as a JSON object: `{"blocks_left": N}` and/or
@@ -4340,6 +4362,8 @@ mod tests {
             confirmed_height: Some(10),
             confirmed_time: Some(1_700_000_000),
             spendable: false,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         };
         // One block before maturity: (10 + 3) − (11 + 1) = 1.
         assert_eq!(lock_countdown(&lock, 11, 0), json!({"blocks_left": 1}));
@@ -4349,7 +4373,7 @@ mod tests {
         // countdown is null — and the formula saturates at 0 below it.
         let matured = FutureLock {
             spendable: true,
-            ..lock
+            ..lock.clone()
         };
         assert_eq!(lock_countdown(&matured, 12, 0), Value::Null);
         assert_eq!(lock_countdown(&lock, 12, 0), json!({"blocks_left": 0}));
@@ -4365,6 +4389,8 @@ mod tests {
             confirmed_height: Some(10),
             confirmed_time: Some(1_700_000_000),
             spendable: false,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         };
         assert_eq!(
             lock_countdown(&timed, 12, 1_700_000_100),
