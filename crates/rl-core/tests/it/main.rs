@@ -35,6 +35,7 @@ mod queries;
 mod restore_coverage;
 mod runtime;
 mod scan_cancel;
+mod scan_resume;
 mod send_change;
 mod spv_startup;
 mod wallet_status;
