@@ -35,8 +35,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Address;
 use crate::api::{
-    AssetBalance, CoreError, Direction, FutureLock, HistoryQuery, ScriptView, Settings, TxDetail,
-    TxStatus, TxSummary,
+    AssetBalance, CoreError, Direction, FutureDirection, FutureLock, HistoryQuery, ScriptView,
+    Settings, TxDetail, TxStatus, TxSummary,
 };
 use crate::core::map_store;
 use crate::send::FEE_RATE_KEY;
@@ -893,11 +893,15 @@ fn prev_script(
 }
 
 // ---------------------------------------------------------------------------
-// 541 — futures (v0: the ledger's FutureLocked coins)
+// 541 — futures (incoming: the ledger's FutureLocked coins; outgoing: the
+// futures this wallet sent for other people — P6-FUT-1)
 
-/// Future locks with countdown state (api.rs row 541, §6.7). v0 is the
-/// ledger's unspent `FLAG_FUTURE_LOCKED` coins: the triggers decode from
-/// each coin's creating future tx (`-1` disables a trigger → `None`), while
+/// Future locks with countdown state (api.rs row 541, §6.7). Two sources,
+/// one list:
+///
+/// **Incoming** (v0, unchanged) — the ledger's unspent
+/// `FLAG_FUTURE_LOCKED` coins: the triggers decode from each coin's
+/// creating future tx (`-1` disables a trigger → `None`), while
 /// `spendable` and the countdown's time input come straight from
 /// [`Ledger::future_lock`] — the ONE rule the balances and coin selection
 /// run (Core `validateFutureCoin`, spec 05 §3.5, P4-B1-F3). The old copy of
@@ -905,6 +909,18 @@ fn prev_script(
 /// clock, so `future list` said "locked" one block after `send` could
 /// already spend the coin; no copy of the rule remains in rl-core. An
 /// unknown payload stays locked (conservative: Locked is the safe side).
+///
+/// **Outgoing** (P6-FUT-1 contract change) — the futures this wallet SENT
+/// for other people: tracked txs whose payload is a type-7 future and
+/// whose designated lock output pays an address we do not own. Derived
+/// from the ledger (no new storage: a restore that saw the tx re-books
+/// its input utxos, so the derivation survives), gated on the tx spending
+/// at least one tracked utxo (our own send — a third party's future seen
+/// in relay is not ours to list). One `Outgoing` row per such tx: the
+/// lock output's amount, `recipient` the payee, `spendable` always
+/// `false` (not our coin). A future sent to OUR OWN address is a lock
+/// output paying a derived/imported address — it stays a single
+/// `Incoming` row (the utxo path), never an outgoing one.
 pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let ledger = open_ledger(rt)?;
@@ -930,10 +946,116 @@ pub(crate) fn futures(rt: &CoreRuntime) -> Result<Vec<FutureLock>, CoreError> {
             confirmed_height: v.height.map(|h| h as u32),
             confirmed_time: state.confirmed_time,
             spendable: state.spendable,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         });
     }
+    outgoing_futures(conn, &rt.params, &mut out)?;
     out.sort_by(|a, b| a.txid.as_bytes().cmp(b.txid.as_bytes()));
     Ok(out)
+}
+
+/// The outgoing half of [`futures`] (P6-FUT-1): every tracked tx that is a
+/// future WE sent — a non-dead row (not `Conflicted`/`Dropped`; a corrupt
+/// status or raw body is skipped, an undecodable row locks nothing)
+/// decoding to a type-7 future whose designated lock output
+/// (`FutureTx::lock_output_index`) is a P2PKH/P2SH paying an address we do
+/// not own, with at least one input spending a utxo this wallet tracks.
+/// Appends one `Outgoing` row per such tx.
+fn outgoing_futures(
+    conn: &Connection,
+    params: &rl_primitives::network::Params,
+    out: &mut Vec<FutureLock>,
+) -> Result<(), CoreError> {
+    let mut stmt = conn
+        .prepare("SELECT txid, raw, status, height, time FROM transactions")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(db_err)?;
+    for row in rows {
+        let (txid_b, raw, status, height, time) = row.map_err(db_err)?;
+        let Some(status) = LedgerStatus::parse(&status) else {
+            continue;
+        };
+        if matches!(status, LedgerStatus::Conflicted | LedgerStatus::Dropped) {
+            continue;
+        }
+        let Some(raw) = raw else {
+            continue;
+        };
+        let Ok(tx) = RawTx::decode(&mut Decoder::new(&raw)) else {
+            continue;
+        };
+        if tx.tx_type != TX_TYPE_FUTURE {
+            continue;
+        }
+        let Ok(payload) = FutureTx::decode(&mut Decoder::new(&tx.extra_payload)) else {
+            continue;
+        };
+        let Some(lock_out) = tx.outputs.get(payload.lock_output_index as usize) else {
+            continue;
+        };
+        let Some(addr) = script_addr_enum(&lock_out.script) else {
+            continue;
+        };
+        let recipient = addr.display(params);
+        if is_known_address(conn, &recipient)? {
+            // Self-future: the lock pays one of our own addresses (derived
+            // or imported — both persist to the `addresses` table). The
+            // Incoming utxo row already lists the coin; no outgoing row.
+            continue;
+        }
+        if !spends_tracked_utxo(conn, &tx)? {
+            // Not our send: a third party's future seen in relay does not
+            // list for us.
+            continue;
+        }
+        let txid = txid_from_bytes(&txid_b)?;
+        out.push(FutureLock {
+            txid,
+            amount_sats: lock_out.value,
+            maturity: (payload.maturity >= 0).then_some(payload.maturity),
+            lock_time: (payload.lock_time >= 0).then_some(payload.lock_time),
+            confirmed_height: height.map(|h| h as u32),
+            confirmed_time: Some(time),
+            spendable: false,
+            direction: FutureDirection::Outgoing,
+            recipient: Some(recipient),
+        });
+    }
+    Ok(())
+}
+
+/// Whether at least one of `tx`'s inputs spends a utxo this wallet tracks
+/// (the "our own send" gate for outgoing futures): a spent coin's row stays
+/// in the `utxos` table, so the membership test holds after confirmation
+/// and after a restore that re-booked the inputs.
+fn spends_tracked_utxo(conn: &Connection, tx: &RawTx) -> Result<bool, CoreError> {
+    for inp in &tx.inputs {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
+                params![
+                    inp.prev_out.txid.as_bytes().to_vec(),
+                    inp.prev_out.vout as i64
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if exists {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Decoded future triggers for one coin: `None` means "trigger disabled"

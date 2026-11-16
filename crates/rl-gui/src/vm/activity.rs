@@ -916,6 +916,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_core::api::FutureDirection;
 
     /// P5-FX-025: the legend is the one first-sight explanation of both
     /// badges — it names the depth rule AND ChainLock (style call B8), and
@@ -971,6 +972,8 @@ mod tests {
             confirmed_height,
             confirmed_time: Some(1_700_000_000),
             spendable: false,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         }
     }
 

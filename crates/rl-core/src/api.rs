@@ -541,6 +541,19 @@ pub struct TxDetail {
     pub special_fee_sats: Option<u64>,
 }
 
+/// Which side of a future this wallet sits on (P6-FUT-1 contract change).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FutureDirection {
+    /// Our locked coin: the future's lock output pays one of our own
+    /// addresses (a future we received, or sent to ourselves).
+    Incoming,
+    /// Locked FOR someone else: the future's lock output pays an address
+    /// we do not own — we paid the special fee to lock funds for another
+    /// person (the recipient in [`FutureLock::recipient`]). Such rows are
+    /// never `spendable` by this wallet.
+    Outgoing,
+}
+
 /// A future lock row (spec 05 / §6.7 countdown data).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FutureLock {
@@ -556,8 +569,19 @@ pub struct FutureLock {
     pub confirmed_height: Option<u32>,
     /// Time the future tx confirmed at (Unix seconds).
     pub confirmed_time: Option<i64>,
-    /// Whether either trigger has fired at current tip.
+    /// Whether either trigger has fired at current tip. Always `false`
+    /// for an [`FutureDirection::Outgoing`] row — the coin belongs to the
+    /// recipient, so it is never spendable by this wallet.
     pub spendable: bool,
+    /// Which side this wallet is on (P6-FUT-1): our own locked coin
+    /// (`Incoming`, as before) or a future we sent for another address
+    /// (`Outgoing`).
+    pub direction: FutureDirection,
+    /// The recipient address (display form) of an
+    /// [`FutureDirection::Outgoing`] row; `None` for
+    /// [`FutureDirection::Incoming`] (the coin pays one of our own
+    /// addresses — the row's utxo says which, and is not repeated here).
+    pub recipient: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,10 +1035,16 @@ impl Core {
 
     /// Future locks with countdown state (§6.7).
     ///
-    /// Row 541 (P3-B4-1): v0 lists the ledger's unspent
+    /// Row 541 (P3-B4-1): lists the ledger's unspent
     /// `FLAG_FUTURE_LOCKED` coins — triggers decode from each coin's
     /// creating future tx, `spendable` mirrors the ledger's
     /// `validateFutureCoin` rule (either trigger fires, §3.5).
+    ///
+    /// P6-FUT-1 (contract change): also lists the futures this wallet
+    /// SENT for other people — a tracked future tx whose lock output pays
+    /// an address we do not own (one [`FutureDirection::Outgoing`] row
+    /// per such tx, `recipient` the payee, `spendable` always `false`).
+    /// A future sent to ourselves stays one `Incoming` row (our coin).
     pub async fn futures(&self) -> Vec<FutureLock> {
         match crate::core::with_runtime(|rt| crate::queries::futures(rt)) {
             Ok(list) => list,
