@@ -1,0 +1,4 @@
+# P6-E5 — xtask: `cargo xtask suite <name> …` passes its flags to the script
+xtask/src/dispatch.rs
+.cards/P6-E5.owns
+RETRY-NOTES-p6-suite-flags.md

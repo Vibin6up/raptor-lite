@@ -2,6 +2,8 @@
 //! (PLAN §10.2): each subcommand routes to a bin owned by a crate or a
 //! `tools/` script, which the owning card fills in.
 
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 
 use crate::paths;
@@ -82,7 +84,10 @@ pub fn suite_env(rest: &[String], env: &[(String, String)]) -> Result<(), String
         ));
     }
     let mut cmd = Command::new("/bin/sh");
-    cmd.arg(script.as_os_str()).current_dir(&root);
+    for a in suite_argv(&script, rest) {
+        cmd.arg(a);
+    }
+    cmd.current_dir(&root);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -91,6 +96,17 @@ pub fn suite_env(rest: &[String], env: &[(String, String)]) -> Result<(), String
         return Err(format!("suite {name} failed"));
     }
     Ok(())
+}
+
+/// The argument vector the suite script runs with: the script path first,
+/// then every argument after the suite name (`rest[0]` is the name itself),
+/// unchanged and in order. P6-E5: `cargo xtask suite mainnet-ro --only sync`
+/// must reach the script as `mainnet-ro.sh --only sync`, not silently run the
+/// whole suite (`--selftest` / `--dry-run` the same).
+fn suite_argv(script: &Path, rest: &[String]) -> Vec<OsString> {
+    let mut argv = vec![script.as_os_str().to_os_string()];
+    argv.extend(rest.iter().skip(1).map(|a| OsString::from(a.as_str())));
+    argv
 }
 
 /// Run a phase-gate suite script with no extra environment.
@@ -110,4 +126,40 @@ fn is_safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::suite_argv;
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    /// P6-E5: extra args after the name are forwarded verbatim and in order
+    /// (`mainnet-ro --only sync` → script + `--only sync`).
+    #[test]
+    fn suite_forwards_extra_args_in_order() {
+        let argv = suite_argv(
+            Path::new("/x/mainnet-ro.sh"),
+            &[
+                "mainnet-ro".to_string(),
+                "--only".to_string(),
+                "sync".to_string(),
+            ],
+        );
+        assert_eq!(
+            argv,
+            vec![
+                OsString::from("/x/mainnet-ro.sh"),
+                OsString::from("--only"),
+                OsString::from("sync"),
+            ]
+        );
+    }
+
+    /// No extra args → the script only (the gate's existing call shape).
+    #[test]
+    fn suite_with_no_extra_args_is_script_only() {
+        let argv = suite_argv(Path::new("/x/fuzz-smoke.sh"), &["fuzz-smoke".to_string()]);
+        assert_eq!(argv, vec![OsString::from("/x/fuzz-smoke.sh")]);
+    }
 }
