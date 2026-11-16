@@ -3671,8 +3671,13 @@ impl AppVm {
             return;
         };
         let tx = self.results_tx.clone();
+        // P6-BOOK-1 contract change: `set_label` takes the replace flag;
+        // the book screen passes it as `true` for now (the ask-first
+        // confirm lands with the book screen rework, P6-BOOK-2).
         h.call(
-            move |core, rt| rt.block_on(core.set_label(write.address.clone(), write.label.clone())),
+            move |core, rt| {
+                rt.block_on(core.set_label(write.address.clone(), write.label.clone(), true))
+            },
             move |res| {
                 let _ = tx.send(VmResult::BookWrite(flatten_result(res)));
             },
@@ -3743,8 +3748,11 @@ impl AppVm {
         let w_address = address.clone();
         let w_label = label.clone();
         let tx = self.results_tx.clone();
+        // P6-BOOK-1 contract change: the replace flag. The tx-detail edit
+        // keeps its pre-BOOK-2 silent-upsert behaviour (`true`); the
+        // ask-first flow lands with P6-BOOK-2.
         h.call(
-            move |core, rt| rt.block_on(core.set_label(w_address, w_label)),
+            move |core, rt| rt.block_on(core.set_label(w_address, w_label, true)),
             move |res| {
                 let _ = tx.send(VmResult::TxLabel {
                     result: flatten_result(res),
