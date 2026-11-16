@@ -177,6 +177,11 @@ const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
 /// Budget for one peer's spork burst (the fetch's own settle window is
 /// 500 ms; a slow peer gets the rest up to this deadline).
 const SPORK_DEADLINE: Duration = Duration::from_secs(30);
+/// P6-A2e: the spork freshness TTL — a stored spork set refreshed less
+/// than this long ago is still valid: a relaunched process skips the
+/// `getsporks` burst (≈ 9 s per process on mainnet, finding 023) and the
+/// next cycle past the TTL refreshes in the background.
+pub const SPORK_FRESH_SECS: u64 = 3600;
 /// The one-shot mempool call ends when nothing new has arrived for this
 /// long (PLAN §5.9 one-shot: the current view plus its locks).
 const MEMPOOL_QUIET_SECS: Duration = Duration::from_secs(3);
@@ -898,6 +903,118 @@ impl ScanSink for BatchSink<'_> {
     fn event(&mut self, ev: ScanEvent) {
         self.events.push(ev);
     }
+}
+
+// ---------------------------------------------------------------------------
+// P6-A2e: per-phase freshness (finding 023) — a relaunched process skips
+// work that is still valid. Two phases carry state that outlives the
+// process: the stored spork set (a refresh younger than the TTL is good
+// enough) and the "ChainLocks not live" report (kept when the last
+// ACCEPTED ChainLock is more than `cl_live_window` behind the tip and the
+// peers announce the SAME best clsig the last process saw — instead of
+// paying the guard's quorum-history verification every round). SML stays
+// incremental as it already is.
+
+/// `meta` key: unix seconds of the last fully-verified spork refresh.
+const META_SPORKS_REFRESHED_AT: &str = "sporks_refreshed_at";
+/// `meta` key: the best clsig announcement the last process saw, as
+/// `<height>:<block hash, display hex>` (the announcement identity —
+/// height + block hash; the signature is not part of it).
+const META_CL_BEST_CLSIG: &str = "cl_best_clsig";
+
+/// The persisted best clsig announcement: `(height, block_hash)`.
+type ClsigAnnouncement = (u32, Hash256);
+
+/// Read one `meta` row (`None` on absent key; other errors log and
+/// degrade to `None` — freshness is an optimisation, never a blocker).
+fn meta_get(db: &Connection, key: &str) -> Option<String> {
+    match db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    }) {
+        Ok(v) => Some(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => {
+            eprintln!("live: phase-freshness: reading {key} failed: {e}");
+            None
+        }
+    }
+}
+
+/// Write one `meta` row (upsert; a failure logs — the next process
+/// simply re-runs the full phase).
+fn meta_set(db: &Connection, key: &str, value: &str) {
+    if let Err(e) = db.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    ) {
+        eprintln!("live: phase-freshness: writing {key} failed: {e}");
+    }
+}
+
+/// Read one `meta` row as unix seconds (`None` on absent key; other
+/// errors log and degrade to `None` — freshness is an optimisation,
+/// never a blocker).
+fn meta_get_u64(db: &Connection, key: &str) -> Option<u64> {
+    meta_get(db, key)?.parse::<u64>().ok()
+}
+
+/// Record one unix-seconds `meta` row (upsert; a failure logs — the next
+/// process simply re-runs the full phase).
+fn meta_set_u64(db: &Connection, key: &str, value: u64) {
+    meta_set(db, key, &value.to_string());
+}
+
+/// The spork phase's freshness decision: `true` when the stored set
+/// should be refreshed (last refresh unknown or at least
+/// [`SPORK_FRESH_SECS`] old — the burst runs); `false` skips it.
+pub(crate) fn spork_refresh_due(last_refreshed_at: Option<u64>, now: u64) -> bool {
+    last_refreshed_at.is_none_or(|t| now.saturating_sub(t) >= SPORK_FRESH_SECS)
+}
+
+/// The ChainLock phase's freshness decision: `true` when this process
+/// keeps the "not live" report instead of running the guard's
+/// verification — the last ACCEPTED ChainLock (`last_accepted`, from the
+/// `chainlocks` table) is more than `live_window` behind `tip`, AND the
+/// probed best clsig is the same announcement the last process saw
+/// (`last_best`, height + block hash). A first process (no `last_best`)
+/// or one without an accepted CL yet (`last_accepted == 0`) always
+/// verifies — and so does any gap within the window (`is_live` would
+/// report Live anyway).
+pub(crate) fn cl_keep_not_live(
+    tip: u64,
+    live_window: u32,
+    last_accepted: u32,
+    last_best: Option<&ClsigAnnouncement>,
+    probed: &Clsig,
+) -> bool {
+    if last_accepted == 0 {
+        return false;
+    }
+    if tip.saturating_sub(u64::from(last_accepted)) <= u64::from(live_window) {
+        return false;
+    }
+    last_best.is_some_and(|(h, x)| *h == probed.height.max(0) as u32 && *x == probed.block_hash)
+}
+
+/// Read the persisted best clsig announcement (see [`META_CL_BEST_CLSIG`]).
+fn read_clsig_announcement(db: &Connection) -> Option<ClsigAnnouncement> {
+    let s = meta_get(db, META_CL_BEST_CLSIG)?;
+    let (h, hex) = s.split_once(':')?;
+    let h = h.parse::<u32>().ok()?;
+    let x = Hash256::from_display_hex(hex).ok()?;
+    Some((h, x))
+}
+
+/// Persist the best clsig announcement this process saw (the next
+/// process's short-circuit compares against it).
+fn write_clsig_announcement(db: &Connection, c: &Clsig) {
+    let h = c.height.max(0) as u32;
+    meta_set(
+        db,
+        META_CL_BEST_CLSIG,
+        &format!("{h}:{}", c.block_hash.to_display_hex()),
+    );
 }
 
 /// The live network side (PLAN §5.2). One instance per wallet; the
@@ -2812,6 +2929,19 @@ impl LiveNet {
             let store = lease
                 .store_mut()
                 .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
+            // P6-A2e: per-phase freshness — a stored set younger than the
+            // TTL is still valid: skip the burst (≈ 9 s per process on
+            // mainnet, finding 023); the next cycle past the TTL
+            // refreshes in the background.
+            let now = now_unix() as u64;
+            let last = meta_get_u64(store.db(), META_SPORKS_REFRESHED_AT);
+            if !spork_refresh_due(last, now) {
+                eprintln!(
+                    "live: sporks: {} s since the last refresh (< {SPORK_FRESH_SECS}) — skipping the burst",
+                    now.saturating_sub(last.unwrap_or(now))
+                );
+                return Ok(());
+            }
             let mut last_err = String::new();
             // P4-A2-1 decision 3: the handshaken list first, not the raw
             // endpoint order (dead seeds used to burn the connect budget
@@ -2829,6 +2959,7 @@ impl LiveNet {
                 {
                     Ok(sporks) => {
                         let mut inserted = 0usize;
+                        let mut verified_all = true;
                         for s in &sporks {
                             match crate::sporks::verify(s, &self.params) {
                                 Ok(()) => {
@@ -2842,15 +2973,30 @@ impl LiveNet {
                                     }
                                 }
                                 Err(e) => {
+                                    verified_all = false;
                                     eprintln!("live: skipping spork {} from {ep}: {e}", s.spork_id)
                                 }
                             }
                         }
-                        if inserted > 0 {
-                            eprintln!("live: sporks: inserted {inserted} from {ep}");
+                        if sporks.is_empty() || verified_all {
+                            // The responding peer's whole set verifies:
+                            // the state is as fresh as the peer knows —
+                            // a successful refresh (record it even when
+                            // nothing newer was inserted).
+                            meta_set_u64(store.db(), META_SPORKS_REFRESHED_AT, now);
+                            if inserted > 0 {
+                                eprintln!(
+                                    "live: sporks: inserted {inserted} from {ep} (refresh recorded)"
+                                );
+                            } else {
+                                eprintln!(
+                                    "live: sporks: {} verified, nothing newer to insert (refresh recorded)",
+                                    sporks.len()
+                                );
+                            }
                             return Ok(());
                         }
-                        last_err = format!("{ep}: no spork verified");
+                        last_err = format!("{ep}: {inserted}/{len} inserted; some sporks failed verification", len = sporks.len());
                     }
                     Err(e) => {
                         last_err = e.to_string();
@@ -2932,6 +3078,43 @@ impl LiveNet {
                 "live: clsig height {h} hash {}",
                 clsig.block_hash.to_display_hex()
             );
+            // P6-A2e: per-phase freshness — keep the "not live" report
+            // when the last accepted ChainLock is more than
+            // `cl_live_window` behind the tip and the peers announce the
+            // same best clsig the last process saw: the guard's
+            // verification cannot change the outcome (`is_live` reports
+            // NotLive on any gap over the window, whatever verifies), so
+            // the relaunch skips it and the announcement is persisted
+            // for the next process either way.
+            {
+                let mut lease = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                    .lease()
+                    .map_err(|e| LiveError::Store(e.to_string()))?;
+                let store = lease
+                    .store_mut()
+                    .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
+                let last_accepted = crate::chainlock::last_accepted_height(store)
+                    .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+                let last_best = read_clsig_announcement(store.db());
+                if cl_keep_not_live(
+                    tip,
+                    self.net.cl_live_window,
+                    last_accepted,
+                    last_best.as_ref(),
+                    &clsig,
+                ) {
+                    eprintln!(
+                        "live: chainlock: keeping 'not live' (last accepted {last_accepted} is {} blocks behind tip {tip}, > {} window; clsig announcement unchanged at {h}) — skipping the guard verification",
+                        tip.saturating_sub(u64::from(last_accepted)),
+                        self.net.cl_live_window
+                    );
+                    return Ok(LiveLock {
+                        height: None,
+                        live: false,
+                    });
+                }
+                write_clsig_announcement(store.db(), &clsig);
+            }
             // P4-A2-1: ordered list (handshaken first) for the guard's
             // quorum-score fetches too.
             let eps = self.ordered_endpoints();
@@ -6888,5 +7071,110 @@ mod tests {
             scan_dial_list(&key, &all, &measured),
             canonical_peers(&key, &all)
         );
+    }
+
+    // -----------------------------------------------------------------
+    // P6-A2e: per-phase freshness decisions (finding 023).
+
+    fn clsig_at(height: i32, hash_byte: u8) -> Clsig {
+        let mut bh = [0u8; 32];
+        bh[0] = hash_byte;
+        Clsig {
+            height,
+            block_hash: Hash256::from_stored(bh),
+            signature: [0u8; 96],
+        }
+    }
+
+    /// A gap at or inside the window is Live territory — the guard runs
+    /// (`is_live` would report Live, so skipping would be wrong).
+    #[test]
+    fn cl_keep_not_live_fresh_within_window_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        assert!(!cl_keep_not_live(110, 24, 100, Some(&last_best), &c));
+        assert!(!cl_keep_not_live(124, 24, 100, Some(&last_best), &c));
+    }
+
+    /// The first process (no persisted announcement) — and a process
+    /// without an accepted CL yet — always verifies.
+    #[test]
+    fn cl_keep_not_live_first_process_always_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        assert!(!cl_keep_not_live(200, 24, 100, None, &c));
+        assert!(!cl_keep_not_live(200, 24, 0, Some(&last_best), &c));
+    }
+
+    /// Stale (gap > window) with the UNCHANGED best clsig announcement:
+    /// keep the "not live" report — the verification cannot change it.
+    #[test]
+    fn cl_keep_not_live_stale_unchanged_announcement_keeps() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        // One past the window (the boundary: 25 > 24).
+        assert!(cl_keep_not_live(125, 24, 100, Some(&last_best), &c));
+        assert!(cl_keep_not_live(200, 24, 100, Some(&last_best), &c));
+    }
+
+    /// A CHANGED announcement (new block hash or height) re-runs the
+    /// guard — the new CL may advance `last_accepted` back into the
+    /// window.
+    #[test]
+    fn cl_keep_not_live_changed_announcement_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        let other_block = clsig_at(100, 2);
+        assert!(!cl_keep_not_live(
+            200,
+            24,
+            100,
+            Some(&last_best),
+            &other_block
+        ));
+        let higher = clsig_at(101, 1);
+        assert!(!cl_keep_not_live(200, 24, 100, Some(&last_best), &higher));
+    }
+
+    #[test]
+    fn spork_refresh_due_decisions() {
+        let now = 1_700_000_000u64;
+        assert!(spork_refresh_due(None, now)); // unknown → refresh
+        assert!(!spork_refresh_due(Some(now - 3599), now)); // fresh
+        assert!(spork_refresh_due(Some(now - SPORK_FRESH_SECS), now)); // exactly the TTL
+        assert!(spork_refresh_due(Some(now - SPORK_FRESH_SECS - 1), now));
+        // A clock that went backwards never refreshes on this cycle
+        // (saturating age stays under the TTL).
+        assert!(!spork_refresh_due(Some(now + 100), now));
+    }
+
+    /// The `meta` persistence behind both freshness decisions round-trips
+    /// (absent reads, upsert, a newer process overwriting the
+    /// announcement).
+    #[test]
+    fn phase_freshness_meta_roundtrip() {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rl-spv-live-p6a2e-meta-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut store = Store::open_cold(&dir, MAINNET.newest_checkpoint_height).unwrap();
+        let db = store.db();
+        assert_eq!(meta_get_u64(db, META_SPORKS_REFRESHED_AT), None);
+        assert_eq!(read_clsig_announcement(db), None);
+        meta_set_u64(db, META_SPORKS_REFRESHED_AT, 1_700_000_000);
+        assert_eq!(
+            meta_get_u64(db, META_SPORKS_REFRESHED_AT),
+            Some(1_700_000_000)
+        );
+        let c = clsig_at(1234, 7);
+        write_clsig_announcement(db, &c);
+        assert_eq!(read_clsig_announcement(db), Some((1234, c.block_hash)));
+        let c2 = clsig_at(1235, 8);
+        write_clsig_announcement(db, &c2);
+        assert_eq!(read_clsig_announcement(db), Some((1235, c2.block_hash)));
+        store.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
