@@ -1,0 +1,7 @@
+# P6-A2p-F1 — the new-wallet phase doc: fix the five points P6-A2p-R found
+docs/perf/P6-NEWWALLET.md
+.cards/P6-A2p-F1.*
+# Predecessor card P6-A2p (64979bdd, same branch, unmerged): its files show up in the
+# merge-base(main, HEAD) diff — listed per the P3-H5-F1 precedent.
+tools/suites/mainnet-ro.sh
+.cards/P6-A2p.*
