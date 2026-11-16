@@ -1,13 +1,18 @@
 #![forbid(unsafe_code)]
 //! GUI budget bench (P5-T3, PLAN §2.3 rows `gui_*`, §11 P5-G — Michael's
-//! sign-off 16): measures the three GUI budgets headless with Slint's
-//! software renderer against the REAL Home and Activity screens (P5-B1):
+//! sign-off 16): measures the three GUI rows headless with Slint's
+//! software renderer against the REAL Home and Activity screens (P5-B1).
+//! The two timing rows are soft targets (PLAN §2.3, Michael 11-16):
+//! measured and reported, never a pass/fail — the verdict lives in
+//! `xtask bench --check`; the RAM row stays the enforced limit:
 //!
-//! | budget               | measured how                                                          |
+//! | row                  | measured how                                                          |
 //! |----------------------|-----------------------------------------------------------------------|
-//! | `gui_cold_start_ms`  | process start → first rendered frame of Home on a warm data dir       |
-//! | `gui_rss_bytes`      | RSS after 10 s idle                                                   |
-//! | `gui_max_frame_ms`   | the longest frame while scrolling all 5,000 Activity rows             |
+//! | `gui_cold_start_ms`  | process start → first rendered frame of Home on a warm data dir —     |
+//! |                      | target < 1.0 s (recorded)                                             |
+//! | `gui_rss_bytes`      | RSS after 10 s idle (limit < 150 MB)                                  |
+//! | `gui_max_frame_ms`   | longest frame while scrolling all 5,000 Activity rows —               |
+//! |                      | target < 16 ms (recorded)                                             |
 //!
 //! `gui_restore_peak_rss_bytes` is printed as an INFORMATIONAL line (PLAN §2.3:
 //! "a restore's peak is reported, not budgeted").
@@ -403,7 +408,8 @@ fn core_config(data_dir: &Path) -> CoreConfig {
 // ---------------------------------------------------------------------------
 // the measurement
 
-/// The three budgets + the informational restore peak.
+/// The two timing targets + the RAM limit + the informational
+/// restore peak.
 struct Measures {
     cold_start_ms: u64,
     rss_idle_bytes: u64,

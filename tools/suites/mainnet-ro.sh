@@ -35,14 +35,17 @@
 #                  full history (--from 1, the first mined block — the probe
 #                  rejects --from 0): the delivered history and balance equal
 #                  ElectrumX's for every corpus address (electrum_match).
-#                  Wall time is always recorded; the PLAN §2.3 10-minute
-#                  full-history budget is ENFORCED only under --nightly. If
+#                  Wall time is always recorded against the PLAN §2.3
+#                  10-minute full-history target, never enforced (soft
+#                  target: Michael 11-16, PLAN §2.3 — the miss is a finding
+#                  to record, revisited once v1 runs fully). If
 #                  ~/.config/raptor-lite-tests/mainnet.env (written by
 #                  P3-B5-1's mainnet-spend) holds the test wallet's xpub, a
 #                  birthday restore of it runs too — from RL_TEST_BIRTH
 #                  (the node height at wallet creation, P3-G-F3; a missing
 #                  birthday falls back to the 1-year-old row) — its
-#                  < 60 s budget always enforced.
+#                  < 60 s target is recorded, never enforced (soft target:
+#                  Michael 11-16).
 #   7. bloom       records the bloom privacy stats of the section-6 scan
 #                  (no threshold — record only).
 #   8. fast_restore  PLAN §5.11 oracle mode, timed (P4-A1-4): for the test
@@ -52,8 +55,9 @@
 #                  (scan_from 1). Its balance and history must equal the
 #                  section-6 P2P scan of the same xpub in the same run (the
 #                  birthday restore's report). Each restore is timed; the
-#                  PLAN §2.3 < 30 s budget is ENFORCED only under --nightly,
-#                  as for the P2P full-history budget. Disagreement is a
+#                  PLAN §2.3 < 30 s target is recorded, never enforced (soft
+#                  target: Michael 11-16, as for the P2P full-history
+#                  target). Disagreement is a
 #                  FAIL (PLAN §5.11 oracle mode): both views are printed.
 #                  The watch-set (corpus) addresses cannot be restored
 #                  watch-only in v0: rl-cli restore has no bare-address
@@ -93,8 +97,11 @@
 #                  audit slices, SML/sporks/clsig, the scan, mempool settle,
 #                  second pass, exit).
 #
-# Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
-# 30-second fast-restore budgets; --selftest first checks that BIRTH_GAP
+# Flags: --nightly (or NIGHTLY=1) is still parsed and accepted; since the
+# timing targets became soft (recorded, never enforced — Michael 11-16), it
+# no longer changes pass or fail (it used to enforce the 10-minute
+# full-history and 30-second fast-restore budgets). --selftest first
+# checks that BIRTH_GAP
 # still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
 # then runs the fast_restore, p2p_restore and asset_resolve sections
 # against a stub rl-cli (python3, no network) and exits; --dry-run prints
@@ -111,9 +118,11 @@
 # Thresholds are PLAN constants, NOT worker-tunable (P2-A5-3): the recorded
 # A5-2 acceptance numbers (newest->tip synced at 23.8 s, tip 1,462,026,
 # 165,266 bytes, single-threaded tip-window gate) are the assertion baseline
-# — a miss against an enforced PLAN budget is a finding to block on, never
-# a threshold to tune — except sync (Michael 11-07): recorded against the
-# PLAN §2.3 target, not enforced; revisit at the end of v1 (SYNC_BUDGET_MS).
+# for the correctness checks. Every TIMING target is a soft target (PLAN
+# §2.3, Michael 11-16): wall time is recorded against the target
+# (over_budget, budget_enforced:false), never a FAIL; a missed target is a
+# finding to record and revisit once v1 runs fully, not a threshold to tune.
+# Correctness checks and hang guards (a run that never finishes) still FAIL.
 # P2-A4-F parallelized the tip-window PoW gate (ADR-0002), after which cold
 # runs measure ~8 s.
 #
@@ -160,8 +169,11 @@
 #                   ~/.cache/raptor-lite/p0-04-node/.cookie) — same
 #                   defaults as gen_seeds; the value is never printed.
 #      NIGHTLY=1    equivalent to the `--nightly` arg (the xtask suite hook
-#                   forwards no arguments): enforce the watch section's
-#                   10-minute full-history budget (PLAN §2.3).
+#                   forwards no arguments): still parsed and accepted; since
+#                   the timing targets became soft (recorded, never
+#                   enforced — Michael 11-16), it no longer changes pass or
+#                   fail (it used to enforce the watch section's 10-minute
+#                   full-history budget, PLAN §2.3).
 #      RL_TEST_ENV_FILE  override the test-wallet env file location (default
 #                   ~/.config/raptor-lite-tests/mainnet.env); --selftest
 #                   points it at a fixture.
@@ -175,10 +187,12 @@ fail_top() {
     exit 1
 }
 
-# --nightly (or NIGHTLY=1): enforce the watch section's 10-minute
-# full-history budget AND the fast_restore section's 30-second budget.
-# The xtask suite hook forwards no arguments, so the env form is how a
-# nightly profile would flip it; a direct `sh tools/suites/mainnet-ro.sh
+# --nightly (or NIGHTLY=1): still parsed and accepted; since the timing
+# targets became soft (recorded, never enforced — Michael 11-16), it no
+# longer changes pass or fail (it used to enforce the watch section's
+# 10-minute full-history budget AND the fast_restore section's 30-second
+# budget). The xtask suite hook forwards no arguments, so the env form is
+# how a nightly profile would set it; a direct `sh tools/suites/mainnet-ro.sh
 # --nightly` works too. --selftest / --dry-run / --only NAME are direct
 # invocations only (see the Flags note up top).
 NIGHTLY="${NIGHTLY:-0}"
@@ -229,7 +243,7 @@ CL_TIMEOUT_S=420     # cl_probe outer hang guard (P2P clsig + SML jump diff)
 FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-07):
                      # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
                      # misses 30 s by design today (PLAN §2.3 note). 180 s catches
-                     # a real hang only; the 30 s target stays, --nightly enforced.
+                     # a real hang only; the 30 s target stays, recorded (soft).
 PR_RESTORE_TIMEOUT_S=120  # p2p_restore restore hang guard (store-only: no network)
 PR_SYNC_TIMEOUT_S=5400    # p2p_restore sync runaway cutoff (not a budget): the
                           # birthday restore scans from below the newest checkpoint
@@ -265,19 +279,22 @@ NW_BUDGET_MS="${NW_BUDGET_MS:-$SYNC_BUDGET_MS}"  # PLAN §2.3 15 s target,
                                            # hook never set NW_BUDGET_MS.
 WATCH_FROM=1         # full history: the first mined block (the probe rejects --from 0)
 WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
-                      # PLAN §2.3 budgets <10 min; at ~90 blocks/s that is hours
+                      # PLAN §2.3 targets <10 min; at ~90 blocks/s that is hours
                       # for 1.4M blocks, so we need the true rate. 3 h is the
                       # runaway cutoff, not a target. (Operator 2026-11-01.)
 WATCH_ATTEMPTS=1     # one attempt (the probe itself retries x1 -> x2); more
                      # attempts only if ElectrumX is down (operator 2026-11-01)
-WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (--nightly only)
+WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (soft target:
+                        # recorded, never enforced — Michael 11-16)
 FAST_BUDGET_MS="${FAST_BUDGET_MS:-30000}"  # PLAN §2.3: full-history restore,
-                                           # Electrum on < 30 s (--nightly only).
-                                           # The env default exists only so
-                                           # --selftest can shrink it; real
+                                           # Electrum on < 30 s (soft target:
+                                           # recorded, never enforced — Michael
+                                           # 11-16). The env default exists only
+                                           # so --selftest can shrink it; real
                                            # runs (and the xtask hook) never set
                                            # FAST_BUDGET_MS.
-BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (always enforced)
+BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (soft target:
+                        # recorded, never enforced — Michael 11-16)
 BIRTH_GAP=50           # xpub derivation gap for the birthday restore. MUST equal
                       # rl-wallet's DEFAULT_GAP (crates/rl-wallet/src/keys/gap.rs;
                       # spec 13): fast_restore compares rl-cli's restore (which uses
@@ -326,10 +343,10 @@ if [ "$DRYRUN" = 1 ]; then
     printf '  4. sml         %s --seeds %s\n' "$BIN_SML" "$SEEDS_JSON"
     printf '  5. chainlock   %s --chain mainnet --oracle %s\n' "$BIN_CL" "${RPC_URL#http://}"
     printf '  5b. is        getmempoolinfo + spork active against the local Core node at %s (read-only; live = notable change, not a FAIL)\n' "$RPC_URL"
-    printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (budget %s ms, enforced under --nightly)\n' \
+    printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (target %s ms, recorded not enforced)\n' \
         "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
     printf '  7. bloom       reads the section-6 report (record only)\n'
-    printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (budget %s ms, enforced under --nightly); balance+history must equal the section-6 P2P scan\n' \
+    printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (target %s ms, recorded not enforced); balance+history must equal the section-6 P2P scan\n' \
         "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$FAST_BUDGET_MS"
     printf '  9. p2p_restore  %s restore --xpub <test wallet xpub from %s> --birthday <a month before the first payment> --data-dir <fresh temp dir> (no --fast) + %s sync until steady; the txid set must equal the fast_restore section set (time recorded only)\n' \
         "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$BIN_RLCLI_RELEASE"
@@ -873,12 +890,8 @@ section_watch() {
     if [ "$WATCH_CORPUS" = 1 ]; then
     printf '%s: watch: scan_probe --watch test-vectors/mainnet/watch.json over full history (--from %s)\n' \
         "$SUITE" "$WATCH_FROM"    
-    if [ "$NIGHTLY" = "1" ]; then    
-        printf '%s: watch: PLAN §2.3 full-history budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$WATCH_BUDGET_MS"    
-    else    
-        printf '%s: watch: wall time recorded; PLAN §2.3 budget %s ms enforced only under --nightly\n' \
-            "$SUITE" "$WATCH_BUDGET_MS"    
-    fi    
+    printf '%s: watch: wall time recorded; PLAN §2.3 full-history target %s ms is a soft target (recorded, never enforced)\n' \
+        "$SUITE" "$WATCH_BUDGET_MS"    
 
     CORPUS_ADS=$(jq '.addresses | length' test-vectors/mainnet/watch.json 2>/dev/null)    
     case "$CORPUS_ADS" in    
@@ -952,6 +965,11 @@ section_watch() {
     [ -n "$W_BLOCKS" ] && W_FIELDS="$W_FIELDS,\"blocks_scanned\":$W_BLOCKS"    
     [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"    
     [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"    
+    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
+    W_OVER=false
+    [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ] && W_OVER=true
+    [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"over_budget\":$W_OVER,\"budget_enforced\":false"    
     [ -n "$W_EP" ] && W_FIELDS="$W_FIELDS,\"electrum\":\"$W_EP\""    
     [ -n "$W_HIDDEN" ] && W_FIELDS="$W_FIELDS,\"hidden_expected\":$W_HIDDEN"
 
@@ -962,17 +980,13 @@ section_watch() {
                 "$SUITE" "$CORPUS_ADS" "${W_ADS:-0}" >&2    
         printf '%s: watch: FAIL — electrum_match=%s (missing=%s extra=%s unmatched_payments=%s) — balance/history do not equal ElectrumX\n' \
             "$SUITE" "${W_MATCH:-?}" "${W_MISS:-?}" "${W_EXTRA:-?}" "${W_UNM:-?}" >&2    
-    elif [ "$NIGHTLY" = "1" ] && [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ]; then    
-        W_RC=1    
-        printf '%s: watch: FAIL — electrum_match=true but %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-            "$SUITE" "$W_MS" "$WATCH_BUDGET_MS" >&2    
     else    
-        if [ "$NIGHTLY" = "1" ]; then    
-            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms < %s ms budget\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+        if [ "$W_OVER" = "true" ]; then    
+            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (PLAN §2.3 target %s ms: over — recorded, not enforced)\n' \
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "${W_MS:-?}" "$WATCH_BUDGET_MS"    
         else    
-            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (budget %s ms not enforced; --nightly)\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (PLAN §2.3 target %s ms: met; recorded, not enforced)\n' \
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "${W_MS:-?}" "$WATCH_BUDGET_MS"    
         fi    
     fi    
     if [ "${W_HIDDEN:-0}" -gt 0 ]; then
@@ -990,8 +1004,8 @@ section_watch() {
 
     # Birthday restore of the test wallet's xpub (P3-B5-1's env file). Runs
     # only when the env exists and holds an xpub; an absent env is a recorded
-    # note, not a section-level outcome. Its < 60 s budget (PLAN §2.3) is
-    # always enforced.
+    # note, not a section-level outcome. Its < 60 s target (PLAN §2.3) is
+    # recorded, never enforced (soft target: Michael 11-16).
     B_RC=0
     B_FIELDS=""
     if [ ! -f "$TEST_ENV" ]; then
@@ -1061,8 +1075,8 @@ section_watch() {
                 B_FIELDS="\"birthday\":\"skipped: no usable birthday in env file\""
                 printf '%s: watch: birthday restore skipped — no usable birthday in %s\n' "$SUITE" "$TEST_ENV"
             else
-                B_TIMEOUT=180   # 3x the 60 s budget: hang guard, not a soft limit
-                printf '%s: watch: birthday restore: scan_probe --xpub <test wallet xpub> --gap %s --from %s (budget %s ms)\n' \
+                B_TIMEOUT=180   # 3x the 60 s target: hang guard (the target is soft)
+                printf '%s: watch: birthday restore: scan_probe --xpub <test wallet xpub> --gap %s --from %s (target %s ms, recorded not enforced)\n' \
                     "$SUITE" "$BIRTH_GAP" "$B_FROM" "$BIRTH_BUDGET_MS"
                 timeout "$B_TIMEOUT" "$BIN_SCAN" \
                     --xpub "$B_XPUB" --gap "$BIRTH_GAP" --from "$B_FROM" \
@@ -1072,15 +1086,20 @@ section_watch() {
                     B_MATCH=$(jq -r '.electrum_match // empty' "$WORK/birth.out")
                     B_MS=$(jq -r '.ms // empty' "$WORK/birth.out")
                     B_ADS=$(jq -r '.addresses | length' "$WORK/birth.out")
-                    if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ] && [ -n "$B_MS" ] && [ "$B_MS" -lt "$BIRTH_BUDGET_MS" ]; then
-                        B_FIELDS="\"birthday\":{\"from\":$B_FROM,\"addresses\":$B_ADS,\"ms\":$B_MS,\"budget_ms\":$BIRTH_BUDGET_MS}"
-                        printf '%s: watch: birthday restore PASS — xpub derives %s address(es), %s ms < %s ms\n' \
-                            "$SUITE" "${B_ADS:-?}" "$B_MS" "$BIRTH_BUDGET_MS"
+                    if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ] && [ -n "$B_MS" ]; then
+                        # Wall time is a soft target (PLAN §2.3, Michael 11-16):
+                        # recorded as over_budget / budget_enforced:false, never
+                        # a FAIL (same shape as sync).
+                        B_OVER=false
+                        [ "$B_MS" -ge "$BIRTH_BUDGET_MS" ] && B_OVER=true
+                        B_FIELDS="\"birthday\":{\"from\":$B_FROM,\"addresses\":$B_ADS,\"ms\":$B_MS,\"budget_ms\":$BIRTH_BUDGET_MS,\"over_budget\":$B_OVER,\"budget_enforced\":false}"
+                        printf '%s: watch: birthday restore PASS — xpub derives %s address(es), %s ms (PLAN §2.3 target %s ms: %s; recorded, not enforced)\n' \
+                            "$SUITE" "${B_ADS:-?}" "$B_MS" "$BIRTH_BUDGET_MS" "$( [ "$B_OVER" = "true" ] && printf over || printf met )"
                     else
                         B_RC=1
                         if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ]; then
-                            printf '%s: watch: birthday restore FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-                                "$SUITE" "$B_MS" "$BIRTH_BUDGET_MS" >&2
+                            printf '%s: watch: birthday restore FAIL — electrum_match=true but no wall time recorded (ms missing)\n' \
+                                "$SUITE" >&2
                         else
                             printf '%s: watch: birthday restore FAIL — exit %s electrum_match=%s (from %s)\n' \
                                 "$SUITE" "$B_ST" "${B_MATCH:-?}" "$B_FROM" >&2
@@ -1180,14 +1199,10 @@ section_bloom() {
 # recorded note, never a section-level outcome.
 
 section_fast_restore() {
-    printf '%s: fast_restore: rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P scan; PLAN §2.3 budget %s ms\n' \
+    printf '%s: fast_restore: rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P scan\n' \
+        "$SUITE"
+    printf '%s: fast_restore: wall time recorded; PLAN §2.3 target %s ms is a soft target (recorded, never enforced)\n' \
         "$SUITE" "$FAST_BUDGET_MS"
-    if [ "$NIGHTLY" = 1 ]; then
-        printf '%s: fast_restore: budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$FAST_BUDGET_MS"
-    else
-        printf '%s: fast_restore: wall time recorded; budget %s ms enforced only under --nightly\n' \
-            "$SUITE" "$FAST_BUDGET_MS"
-    fi
 
     FR_BASE="${FR_WORK:-$WORK}"
 
@@ -1434,20 +1449,16 @@ PYUTXO
         return 1
     fi
 
-    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_set\":$FR_NREF,\"ref_from\":$FR_REF_FROM}"
-    if [ "$NIGHTLY" = 1 ] && [ "$FR_MS" -ge "$FAST_BUDGET_MS" ]; then
-        printf '%s: fast_restore: FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-            "$SUITE" "$FR_MS" "$FAST_BUDGET_MS" >&2
-        section_summary "fast_restore" "FAIL" "$FR_FIELDS,$FR_XF"
-        rm -f "${FR_TMP}".*
-        return 1
-    fi
-
-    if [ "$NIGHTLY" = 1 ]; then
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms < %s ms budget\n' \
+    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
+    FR_OVER=false
+    [ "$FR_MS" -ge "$FAST_BUDGET_MS" ] && FR_OVER=true
+    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_set\":$FR_NREF,\"ref_from\":$FR_REF_FROM,\"over_budget\":$FR_OVER,\"budget_enforced\":false}"
+    if [ "$FR_OVER" = "true" ]; then
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (PLAN §2.3 target %s ms: over — recorded, not enforced)\n' \
             "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     else
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (budget %s ms not enforced; --nightly)\n' \
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (PLAN §2.3 target %s ms: met; recorded, not enforced)\n' \
             "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     fi
     section_summary "fast_restore" "PASS" "$FR_FIELDS,$FR_XF"
@@ -2159,7 +2170,8 @@ STUB
     st_ok "disagreement prints the P2P view" 0 0 'p2p view' "$FR_WORK/out"
     STUB_BAL_SATS=1000000
 
-    # 3. over budget under --nightly -> FAIL (budget)
+    # 3. over the target under --nightly -> PASS with over_budget:true (soft
+    #    target: --nightly no longer changes pass or fail)
     FR_WORK="$ST/c3"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
@@ -2168,9 +2180,10 @@ STUB
     NIGHTLY=1
     STUB_RESTORE_MS=4000
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "over budget under --nightly -> FAIL" "$?" 1 'budget' "$FR_WORK/out"
+    st_ok "over the target under --nightly -> PASS (recorded)" "$?" 0 '"over_budget":true' "$FR_WORK/out"
 
-    # 4. over budget WITHOUT --nightly -> PASS (time recorded, not enforced)
+    # 4. over the target WITHOUT --nightly -> PASS (the same recorded shape,
+    #    soft target either way)
     FR_WORK="$ST/c4"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
@@ -2179,7 +2192,7 @@ STUB
     NIGHTLY=0
     STUB_RESTORE_MS=4000
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "over budget without --nightly -> PASS" "$?" 0 'not enforced' "$FR_WORK/out"
+    st_ok "over the target without --nightly -> PASS" "$?" 0 'not enforced' "$FR_WORK/out"
     FAST_BUDGET_MS=30000
     STUB_RESTORE_MS=0
 
@@ -2314,7 +2327,7 @@ STUB
         printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
         return 1
     fi
-    printf '%s: selftest: PASS — fast_restore section (14 cases: match, balance disagreement, txid-set extra, txid-set substitution (equal counts), hidden-tx set (match + missing), utxo spent state (match + mismatch + spent-by-hidden), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    printf '%s: selftest: PASS — fast_restore section (14 cases: match, balance disagreement, txid-set extra, txid-set substitution (equal counts), hidden-tx set (match + missing), utxo spent state (match + mismatch + spent-by-hidden), over-target recorded ±nightly, no report, no env, hard error)\n' "$SUITE"
     return 0
 }
 
