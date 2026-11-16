@@ -1220,6 +1220,16 @@ fn discard_wallet_files(path: &Path) {
     }
 }
 
+/// The maximum wallet-name length, in characters (Unicode scalar values).
+/// One constant shared by Core, the GUI and the CLI (Fable 015): the length
+/// is counted in characters everywhere, never in bytes.
+pub const MAX_WALLET_NAME_CHARS: usize = 64;
+
+/// The maximum wallet-name length, in bytes — a UTF-8 backstop behind
+/// [`MAX_WALLET_NAME_CHARS`] (64 four-byte characters would be 256 bytes,
+/// which both NTFS and POSIX would truncate).
+pub const MAX_WALLET_NAME_BYTES: usize = 200;
+
 /// A failed wallet-name check, naming the rule that was violated. A wallet
 /// name becomes a file name (`<name>.sqlite`) on every supported OS, so the
 /// rules cover path safety on POSIX *and* Windows' reserved device names.
@@ -1284,10 +1294,10 @@ pub fn wallet_name_error(name: &str) -> Option<WalletNameError> {
     if name.is_empty() {
         return Some(WalletNameError::Empty);
     }
-    if name.chars().count() > 64 {
+    if name.chars().count() > MAX_WALLET_NAME_CHARS {
         return Some(WalletNameError::TooManyCharacters);
     }
-    if name.len() > 200 {
+    if name.len() > MAX_WALLET_NAME_BYTES {
         return Some(WalletNameError::TooManyBytes);
     }
     if name.bytes().any(|b| b.is_ascii_control()) {
@@ -1511,14 +1521,27 @@ mod tests {
     fn wallet_name_error_table() {
         // Fable 015 table: each name maps to the exact rule that fails, and
         // the shared validator is the single source of truth (Core + GUI).
-        let table: [(&str, WalletNameError); 8] = [
+        let table: [(&str, WalletNameError); 21] = [
             ("a:b", WalletNameError::ForbiddenCharacter),
             ("a*b", WalletNameError::ForbiddenCharacter),
+            ("a/b", WalletNameError::ForbiddenCharacter),
+            ("a\\b", WalletNameError::ForbiddenCharacter),
+            ("a<b", WalletNameError::ForbiddenCharacter),
+            ("a>b", WalletNameError::ForbiddenCharacter),
+            ("a\"b", WalletNameError::ForbiddenCharacter),
+            ("a|b", WalletNameError::ForbiddenCharacter),
+            ("a?b", WalletNameError::ForbiddenCharacter),
             ("con", WalletNameError::WindowsDeviceName),
             ("CON.txt", WalletNameError::WindowsDeviceName),
+            ("Com2", WalletNameError::WindowsDeviceName),
+            ("lpt9", WalletNameError::WindowsDeviceName),
+            ("NUL.bak", WalletNameError::WindowsDeviceName),
+            ("aux", WalletNameError::WindowsDeviceName),
+            ("prn", WalletNameError::WindowsDeviceName),
             ("x.", WalletNameError::TrailingDot),
             ("x ", WalletNameError::TrailingSpace),
             ("a\tb", WalletNameError::ControlCharacter),
+            ("a\u{7f}b", WalletNameError::ControlCharacter),
             (".hidden", WalletNameError::LeadingDot),
         ];
         for (name, want) in table {
@@ -1530,20 +1553,26 @@ mod tests {
         }
         // 65 characters → too long (65 bytes would still be fine).
         assert_eq!(
-            wallet_name_error(&"a".repeat(65)),
+            wallet_name_error(&"a".repeat(MAX_WALLET_NAME_CHARS + 1)),
             Some(WalletNameError::TooManyCharacters)
         );
         // Empty → the Empty rule.
         assert_eq!(wallet_name_error(""), Some(WalletNameError::Empty));
         // 64 four-byte emoji = 256 bytes → too many bytes (char count is fine).
         assert_eq!(
-            wallet_name_error(&"\u{1F600}".repeat(64)),
+            wallet_name_error(&"\u{1F600}".repeat(MAX_WALLET_NAME_CHARS)),
             Some(WalletNameError::TooManyBytes)
         );
         // Accepted: an accented name (16 chars / 20 bytes) and 64 CJK chars
         // (64 chars / 192 bytes — the byte cap still holds).
         assert_eq!(wallet_name_error("Ünïcödé wallet 1"), None);
-        assert_eq!(wallet_name_error(&"我".repeat(64)), None);
+        assert_eq!(wallet_name_error(&"我".repeat(MAX_WALLET_NAME_CHARS)), None);
+        // Device-name edges: the base (before the first dot) is matched
+        // exactly and case-insensitively — `COM10`/`CONX`/`null` are legal
+        // file names on Windows.
+        assert_eq!(wallet_name_error("COM10"), None);
+        assert_eq!(wallet_name_error("CONX"), None);
+        assert_eq!(wallet_name_error("null"), None);
     }
 
     /// The address book as a map (test-only read-back).
