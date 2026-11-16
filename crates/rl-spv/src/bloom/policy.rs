@@ -139,6 +139,31 @@ pub const MIN_SCAN_PEERS: usize = 2;
 /// without this rule.
 pub const STALL_SECS: u32 = 10;
 
+/// The share, in percent, of a peer's still-unconfirmed heights that the
+/// remaining live peers must already have confirmed before the peer
+/// counts as lagging the group (P6-A2o, PLAN §5.3 companion). 75 rather
+/// than 100: a batch three-quarters confirmed by everyone else is
+/// finished, and the one peer still owing confirmations is behind the
+/// group, not mid round-trip — while a slow-but-honest tail (the last
+/// few heights the group itself is still confirming) does not protect
+/// a peer whose own confirmations have effectively stopped.
+pub const LAG_SHARE_PERCENT: u32 = 75;
+
+/// How long a peer may stay lagging the group — the remaining live
+/// peers have confirmed the open share of its batches and it has not
+/// caught up — before it loses its range to the survivors, in the same
+/// shape as [`STALL_SECS`] (P6-A2o, PLAN §5.3 companion). The dribble
+/// hole: a peer that confirms once every ~8 s resets its 10 s
+/// total-silence clock on every confirmation and never reaches
+/// `STALL_SECS`, so its unconfirmed mask bits hold each batch open until
+/// the caller's wall-clock guard kills the sync (evidence: P6-A2l). 30 s
+/// is long enough that a peer mid round-trip in a uniformly slow cohort
+/// never counts as lagging — a healthy group confirms a 500-block batch
+/// in seconds, and an evenly slow group never gets ahead of each other —
+/// and short next to the 600 s sync guard that previously absorbed the
+/// dribble.
+pub const LAG_SECS: u32 = 30;
+
 /// The elements this wallet watches (PLAN §5.8):
 ///
 /// - `hash160s` — the hash160 of each watched pubkey (20 bytes each);

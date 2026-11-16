@@ -1,0 +1,5 @@
+# P6-A2o — rl-spv: retire a scan peer that lags the group (PLAN §5.3 companion)
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/tests/it/scan_core.rs
+.cards/P6-A2o.owns

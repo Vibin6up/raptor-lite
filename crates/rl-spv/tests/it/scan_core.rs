@@ -1946,6 +1946,280 @@ fn peer_advancing_every_nine_seconds_keeps_its_range() {
 }
 
 // --------------------------------------------------------------------
+// P6-A2o — a peer that lags the group is retired (the dribble hole)
+// --------------------------------------------------------------------
+
+/// The heights the sink saw confirmed (Progress is emitted once per
+/// height; the set ignores any re-emission across passes).
+fn progress_of(sink: &VecSink) -> BTreeSet<u64> {
+    sink.0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect()
+}
+
+/// (a) A peer that confirms one height every ~8 s never reaches the
+/// 10 s total-silence stall (every confirmation resets the clock) —
+/// but the rest of the group confirms each batch while it dribbles,
+/// so it lags the group past `LAG_SECS` and is retired; the scan then
+/// finishes on the survivors instead of holding every batch open
+/// until the caller's wall-clock guard kills it (P6-A2l: 4 of 5
+/// fresh-wallet syncs froze at the last batch boundary this way).
+///
+/// On `main` (no lag rule) the dribbler needs ~4792 s to confirm the
+/// full range, so the scan cannot finish inside the budget and this
+/// test fails; with the lag rule it is retired at t≈500 and the whole
+/// scan (main + defence + audit) lands well under 2000 s.
+#[test]
+fn dribbling_peer_retired_when_the_group_is_ahead() {
+    let blocks = build_chain(600);
+
+    // The dribbler: one merkleblock per 8 messages, inv spam in
+    // between. The queue never drains within the scan, so the session
+    // stays alive; its advances come every ~8 s — under STALL_SECS.
+    let (a, alog) = MemPeer::new();
+    let mut a = a;
+    for h in 0..600u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        for m in spam(7) {
+            a.enqueue(m);
+        }
+    }
+    // Two honest peers that answer every request (main, defence and
+    // audit passes alike) and stay alive between them.
+    let (b, blog) = FilterPeer::new(blocks.clone());
+    let (c, clog) = FilterPeer::new(blocks.clone());
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b), Box::new(c)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 4000)
+        .expect("the retirement ends the scan");
+    assert!(
+        finished_at < 2000,
+        "the dribbler must be retired (at t≈500), not held open — got {finished_at}"
+    );
+
+    // The full range was covered, Done last.
+    assert_eq!(progress_of(&sink), (0..600).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // The dribbler was retired: disconnected, not banned (slowness is
+    // not misbehaviour); the survivors stay connected.
+    assert!(
+        alog.lock().unwrap().disconnected,
+        "a lagging peer is retired exactly like a stalled one"
+    );
+    assert!(!blog.lock().unwrap().disconnected);
+    assert!(!clog.lock().unwrap().disconnected);
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(scanner.banned_until(2).is_none());
+
+    // The retirement re-partitions the dribbler's share across the
+    // survivors (one fresh load each, none for the retired peer); the
+    // 500-block cadence then reloads them mid-main, and the missing-tx
+    // defence and the audit re-check each load again — with their own
+    // cadence reloads: seven loads total, while the retired peer sees
+    // exactly the initial one.
+    assert_eq!(
+        alog.lock().unwrap().filters.len(),
+        1,
+        "a retired peer is not reloaded"
+    );
+    assert_eq!(blog.lock().unwrap().filters.len(), 7);
+    assert_eq!(clog.lock().unwrap().filters.len(), 7);
+    assert_eq!(scanner.filter_loads(), 7);
+}
+
+/// (b) An evenly slow group of honest peers — everyone confirms on
+/// the same slow cadence, nobody runs ahead — retires nobody. Each
+/// peer's open heights are unconfirmed by the rest of the group too
+/// (share 0 percent), so the lag mark never sets even though the scan
+/// runs for thousands of seconds; the stall clock stays clear as well
+/// (advances every 8 s < STALL_SECS).
+#[test]
+fn evenly_slow_group_retires_nobody() {
+    let blocks = build_chain(300);
+
+    // Three peers on the identical slow cadence: one confirmation
+    // every 8 messages. Each confirms height k at t = 8k, so at any
+    // moment all three owe exactly the same heights — nobody is ahead
+    // of anyone.
+    let mk = || {
+        let (p, log) = MemPeer::new();
+        let mut p = p;
+        for h in 0..300u64 {
+            p.enqueue(ScanMessage::MerkleBlock(merkleblock(
+                &blocks[h as usize],
+                &[],
+            )));
+            for m in spam(7) {
+                p.enqueue(m);
+            }
+        }
+        (p, log)
+    };
+    let (p0, l0) = mk();
+    let (p1, l1) = mk();
+    let (p2, l2) = mk();
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(p0), Box::new(p1), Box::new(p2)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(9),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    // The last confirmation lands at t = 8*299 = 2392 — the scan runs
+    // far beyond LAG_SECS, so the lag check ran for its whole life.
+    let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 3000)
+        .expect("an evenly slow group still finishes");
+    assert!(
+        finished_at > 2300,
+        "the cadence actually drove the clock (t={finished_at})"
+    );
+
+    assert_eq!(progress_of(&sink), (0..300).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+
+    // Nobody retired, nobody banned, no re-partition: the initial load
+    // plus the missing-tx defence load are all the filter traffic
+    // (300 blocks stay under the 500-block cadence, so no mid-pass
+    // reloads). The lag check ran for the scan's whole life and never
+    // fired — an evenly slow group is not a lagging peer.
+    assert!(!l0.lock().unwrap().disconnected);
+    assert!(!l1.lock().unwrap().disconnected);
+    assert!(!l2.lock().unwrap().disconnected);
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    assert!(scanner.banned_until(2).is_none());
+    assert_eq!(
+        scanner.filter_loads(),
+        2,
+        "no retirement, so no re-partition reload"
+    );
+}
+
+/// (c) With only `MIN_SCAN_PEERS` live peers, the scan never retires a
+/// peer for lag: the fast peer finishes the range long before the
+/// dribbler, whose lag mark is older than LAG_SECS for the whole tail of
+/// the scan, but retiring him would leave fewer than MIN_SCAN_PEERS
+/// live, so the main pass keeps him — the same too-few rule as the
+/// stall retirement — and waits for him. He is never banned (slowness
+/// is not misbehaviour), and the main pass is never re-partitioned
+/// without him (no phase-0 reload after the initial one). The
+/// best-effort defence pass may still drop him from the pass exactly
+/// like a staller (existing `retire_stalled` semantics: the scan is
+/// already complete there); the scan finishes either way.
+#[test]
+fn min_scan_peers_live_protects_a_lagging_peer() {
+    let blocks = build_chain(300);
+
+    // The dribbler: one confirmation every 8 messages, his main pass
+    // landing its last confirmation at t=8*299=2392. The inv pad keeps
+    // his session alive past the scan's end (~t=4793) — he stays the
+    // live, lagging peer the floor protects, not a dead one.
+    let (a, alog) = MemPeer::new();
+    let mut a = a;
+    for h in 0..300u64 {
+        a.enqueue(ScanMessage::MerkleBlock(merkleblock(
+            &blocks[h as usize],
+            &[],
+        )));
+        for m in spam(7) {
+            a.enqueue(m);
+        }
+    }
+    for _ in 0..2400 {
+        a.enqueue(spam(1)[0].clone());
+    }
+    // The fast peer: the main pass immediately (t=0..299), then inv
+    // spam pads to the defence re-check (first at t=2393 — the t=2392
+    // slot is the pass boundary itself, consumed before the defence
+    // exists). His queue then drains; when both peers are quiet the
+    // best-effort defence is abandoned and the scan finishes.
+    let (b, blog) = MemPeer::new();
+    let mut b = b;
+    let mb = |h: u64| ScanMessage::MerkleBlock(merkleblock(&blocks[h as usize], &[]));
+    let pad = spam(1)[0].clone();
+    for h in 0..300u64 {
+        b.enqueue(mb(h));
+    }
+    for _ in 0..2093 {
+        b.enqueue(pad.clone());
+    }
+    for h in 0..300u64 {
+        b.enqueue(mb(h));
+    }
+    for _ in 0..2100 {
+        b.enqueue(pad.clone());
+    }
+
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(a), Box::new(b)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(11),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+
+    let mut sink = VecSink::default();
+    let finished_at = drive_until_done(&mut scanner, &time, &mut sink, 8000)
+        .expect("the protected peer still finishes");
+    assert!(
+        finished_at > 2300,
+        "the scan waited for the protected peer through the main pass (t={finished_at})"
+    );
+
+    assert_eq!(progress_of(&sink), (0..300).collect::<BTreeSet<_>>());
+    assert!(matches!(sink.0.last(), Some(ScanEvent::Done)));
+    assert!(
+        !blog.lock().unwrap().disconnected,
+        "the fast peer is never retired"
+    );
+    assert!(scanner.banned_until(0).is_none());
+    assert!(scanner.banned_until(1).is_none());
+    // The main pass was never re-partitioned without the protected
+    // peer: the only filter traffic is the initial load and the
+    // defence's own load, which the protected peer still receives —
+    // his lag mark aged past LAG_SECS for the whole tail of the scan
+    // and the too-few rule refused to act.
+    assert_eq!(alog.lock().unwrap().filters.len(), 2);
+    assert_eq!(blog.lock().unwrap().filters.len(), 2);
+    assert_eq!(scanner.filter_loads(), 2);
+}
+
+// --------------------------------------------------------------------
 // P5-A0-3: the stop flag cancels a scan at its batch boundaries
 // --------------------------------------------------------------------
 
