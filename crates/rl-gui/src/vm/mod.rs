@@ -314,17 +314,14 @@ pub enum VmResult {
         /// The detail, or `None` when the txid is unknown.
         detail: Option<TxDetail>,
     },
-    /// The futures fetch landed (P5-B1-4): the ledger's future locks, the tip
-    /// (the height-countdown reference) and each lock's creating-tx net (the
-    /// incoming/outgoing split — a send, net < 0, is our own future send).
+    /// The futures fetch landed (P5-B1-4): the ledger's future locks (each
+    /// carrying its `FutureDirection` — the incoming/outgoing split, P6-FUT-1)
+    /// and the tip (the height-countdown reference).
     Futures {
         /// The ledger's future locks (`Core::futures`).
         locks: Vec<FutureLock>,
         /// The current tip height (`Core::snapshot`; 0 = no tip seen yet).
         tip: u32,
-        /// Each lock's creating-tx net (`Core::tx_detail` per lock); absent =
-        /// the ledger does not know the txid → the row counts as incoming.
-        nets: std::collections::HashMap<Txid, i64>,
     },
     /// A futures `Core` call died on the command thread (one toast).
     FuturesError,
@@ -503,13 +500,9 @@ impl fmt::Debug for VmResult {
             ),
             Self::ActivityError => f.write_str("ActivityError"),
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
-            Self::Futures { locks, tip, nets } => write!(
-                f,
-                "Futures {{ locks: {}, tip: {}, nets: {} }}",
-                locks.len(),
-                tip,
-                nets.len()
-            ),
+            Self::Futures { locks, tip } => {
+                write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
+            }
             Self::FuturesError => f.write_str("FuturesError"),
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
@@ -2060,9 +2053,9 @@ impl AppVm {
                     self.sections.tx_detail.dirty = true;
                     self.apply_tx_detail(detail);
                 }
-                VmResult::Futures { locks, tip, nets } => {
+                VmResult::Futures { locks, tip } => {
                     self.sections.futures.dirty = true;
-                    self.apply_futures(locks, tip, nets);
+                    self.apply_futures(locks, tip);
                 }
                 VmResult::FuturesError => {
                     // A futures call died on the command thread: the screen
@@ -2708,30 +2701,24 @@ impl AppVm {
 
     // ── Futures screen (P5-B1-4, PLAN §7.2) ──────────────────────────────────
 
-    /// The screen was entered: fetch the ledger's future locks (plus the tip
-    /// and each lock's creating-tx net — the incoming/outgoing split) and
-    /// sync. Idempotent — a re-entry refetches (local wallet queries, never
-    /// network).
+    /// The screen was entered: fetch the ledger's future locks (plus the tip)
+    /// and sync. Idempotent — a re-entry refetches (local wallet queries,
+    /// never network).
     pub fn enter_futures(&mut self) {
         self.issue_futures();
         self.sync_futures();
     }
 
     /// Apply the futures result (`VmResult::Futures`; the node-less UI tests
-    /// call this directly as their seed): the locks, the tip and the
-    /// creating-tx nets.
-    pub fn apply_futures(
-        &mut self,
-        locks: Vec<FutureLock>,
-        tip: u32,
-        nets: std::collections::HashMap<Txid, i64>,
-    ) {
+    /// call this directly as their seed): the locks (each carrying its
+    /// direction) and the tip.
+    pub fn apply_futures(&mut self, locks: Vec<FutureLock>, tip: u32) {
         // 0 = no tip seen yet: keep the last real tip (a 0 would corrupt the
         // height countdown).
         if tip > 0 {
             self.futures.set_tip(tip);
         }
-        self.futures.set_locks(locks, nets);
+        self.futures.set_locks(locks);
         if self.route() == Screen::Futures {
             self.sync_futures();
         }
@@ -2758,21 +2745,14 @@ impl AppVm {
             move |core, rt| {
                 let locks = rt.block_on(core.futures());
                 // `snapshot` is the cheap cached read (sync — no runtime hop).
+                // (P6-FUT-2: the split is each lock's own `direction` field,
+                // so the per-lock `tx_detail` nets fetch is gone.)
                 let tip = core.snapshot().tip_height;
-                // The direction (decision 1): each lock's creating-tx net —
-                // our own send (net < 0) is an outgoing lock we created;
-                // anything else pays this wallet → incoming.
-                let mut nets = std::collections::HashMap::new();
-                for l in &locks {
-                    if let Some(d) = rt.block_on(core.tx_detail(l.txid)) {
-                        nets.insert(l.txid, d.summary.net_sats);
-                    }
-                }
-                (locks, tip, nets)
+                (locks, tip)
             },
             move |res| match res {
-                Ok((locks, tip, nets)) => {
-                    let _ = tx.send(VmResult::Futures { locks, tip, nets });
+                Ok((locks, tip)) => {
+                    let _ = tx.send(VmResult::Futures { locks, tip });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::FuturesError);

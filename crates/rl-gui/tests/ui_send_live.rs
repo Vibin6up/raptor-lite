@@ -18,7 +18,11 @@
 //!    `in 1 block` (one block left — the card's wording) → `Spendable`
 //!    (maturity: `future_mature` fires at depth N, i.e. N−1 blocks past the
 //!    confirming block; the flag flips when the wallet re-fetches the locks
-//!    — re-entering the screen does that).
+//!    — re-entering the screen does that). P6-FUT-1 classifies a future
+//!    sent to our OWN address as `Incoming` (a lock coin paying our own
+//!    address — the utxo path), so the lifecycle is walked in the Incoming
+//!    section, not Outgoing (that one lists futures sent for other
+//!    addresses only).
 //!
 //! The testing backend has NO event loop (`init_no_event_loop`): a probe run
 //! under this backend returns `Err(NoEventLoopProvider)` from
@@ -953,16 +957,20 @@ fn wait_activity_badge(
     }
 }
 
-/// The outgoing section's countdown texts (our own future sends live there).
-fn outgoing_countdowns(app: &rl_gui::App) -> Vec<String> {
-    let model = app.global::<rl_gui::Futures>().get_outgoing();
+/// The incoming section's countdown texts. A future sent to our OWN
+/// address is an `Incoming` row (P6-FUT-1: the lock coin pays one of our
+/// own addresses — the utxo path), so the self-future's lifecycle is
+/// walked here; the Outgoing section lists futures sent for other
+/// addresses only.
+fn incoming_countdowns(app: &rl_gui::App) -> Vec<String> {
+    let model = app.global::<rl_gui::Futures>().get_incoming();
     (0..model.row_count())
         .filter_map(|i| model.row_data(i).map(|r| r.countdown.as_str().to_owned()))
         .collect()
 }
 
-/// Wait until one outgoing row's countdown satisfies `pred`.
-fn wait_outgoing_countdown(
+/// Wait until one incoming row's countdown satisfies `pred`.
+fn wait_incoming_countdown(
     app: &Rc<rl_gui::App>,
     vm: &Rc<Mutex<AppVm>>,
     pump: &Pumped,
@@ -975,13 +983,13 @@ fn wait_outgoing_countdown(
     let mut last = Vec::new();
     loop {
         if Instant::now() >= end {
-            panic!("futures outgoing never showed {what} within {deadline:?} (last: {last:?})");
+            panic!("futures incoming never showed {what} within {deadline:?} (last: {last:?})");
         }
         pump.pass(app, vm, send_vm);
-        last = outgoing_countdowns(app);
+        last = incoming_countdowns(app);
         if let Some(found) = last.iter().find(|t| pred(t)) {
             mark(&format!(
-                "futures outgoing: {what} → {found:?} (all: {last:?})"
+                "futures incoming: {what} → {found:?} (all: {last:?})"
             ));
             return found.clone();
         }
@@ -1397,7 +1405,7 @@ fn send_phase(dir: &Path) {
     //               confirmation; `future_mature` fires at exactly this tip)
     //   re-fetch  → the `spendable` flag surfaces → "Spendable"
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Futures);
-    wait_outgoing_countdown(
+    wait_incoming_countdown(
         &app,
         &appvm,
         &pump,
@@ -1407,7 +1415,7 @@ fn send_phase(dir: &Path) {
         |t| t == "in 3 blocks",
     );
     mine_blocks(1);
-    wait_outgoing_countdown(
+    wait_incoming_countdown(
         &app,
         &appvm,
         &pump,
@@ -1417,7 +1425,7 @@ fn send_phase(dir: &Path) {
         |t| t == "in 2 blocks",
     );
     mine_blocks(1);
-    wait_outgoing_countdown(
+    wait_incoming_countdown(
         &app,
         &appvm,
         &pump,
@@ -1433,7 +1441,7 @@ fn send_phase(dir: &Path) {
     // mature flag lands.
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Home);
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Futures);
-    wait_outgoing_countdown(
+    wait_incoming_countdown(
         &app,
         &appvm,
         &pump,
