@@ -14,6 +14,7 @@ pub mod checkpoints;
 pub mod error;
 pub mod headers_dat;
 pub mod migrations;
+pub mod prune;
 pub mod store;
 
 pub use checkpoints::{Checkpoint, CheckpointTable, MAINNET};
