@@ -18,3 +18,8 @@ rl-primitives = { path = "../../rl-primitives" }
 name = "p2p_frame"
 path = "fuzz_targets/p2p_frame.rs"
 harness = false
+
+[[bin]]
+name = "mnlistdiff"
+path = "fuzz_targets/mnlistdiff.rs"
+harness = false
