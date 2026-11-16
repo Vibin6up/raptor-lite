@@ -2,12 +2,14 @@
 //! `Core`.
 //!
 //! The Slint event loop owns the main thread; nothing on it awaits or blocks
-//! on `Core`. `CoreHandle::call` runs the caller's async closure on a small
-//! multi-threaded tokio runtime inside `catch_unwind(AssertUnwindSafe(..))`
-//! — a panic becomes `CoreError::Other` plus a `tracing::error!` — and the
-//! result comes back through the caller's `on_done` callback (the GUI wraps
-//! it in `slint::invoke_from_event_loop`, cookbook pattern 19, so the result
-//! lands ON the Slint thread). `CoreHandle::snapshot` goes through the same
+//! on `Core`. `CoreHandle::call` runs the caller's async closure on the
+//! handle's ONE long-lived multi-threaded tokio runtime (P6-A2i: built once
+//! in `Self::new` — a tokio `Runtime` is `Send + Sync`, so every call
+//! shares it instead of spawning two worker threads per call) inside
+//! `catch_unwind(AssertUnwindSafe(..))` — a panic becomes `CoreError::Other`
+//! plus a `tracing::error!` — and the result comes back through the caller's
+//! `on_done` callback (the GUI wraps it in `slint::invoke_from_event_loop`,
+//! cookbook pattern 19, so the result lands ON the Slint thread). `CoreHandle::snapshot` goes through the same
 //! door because it does DB I/O (the ledger read).
 //!
 //! One handle per process: `Self::new` takes the `Core` and `LiveDriver`
@@ -106,6 +108,12 @@ struct Inner {
     /// the app with no Core at all. Set by [`CoreHandle::note_config`],
     /// refreshed after every successful swap.
     last_config: Mutex<Option<CoreConfig>>,
+    /// The handle's ONE long-lived multi-threaded tokio runtime (P6-A2i,
+    /// Fable 022 item 5): built once in [`CoreHandle::new`] and shared by
+    /// every call — a tokio `Runtime` is `Send + Sync`, so the old
+    /// per-call build (two thread spawns and joins per call, snapshot and
+    /// pure DB reads included) was unnecessary.
+    runtime: Runtime,
 }
 
 /// Cloneable handle onto the process `Core` (PLAN §7.4 `src/core_handle.rs`).
@@ -116,10 +124,16 @@ pub struct CoreHandle {
 
 impl CoreHandle {
     /// Adopt a started `(Core, LiveDriver)` pair and spawn the
-    /// "core-commands" thread (which owns the command queue and builds a
-    /// small multi-threaded tokio runtime per call).
+    /// "core-commands" thread (which owns the command queue and runs every
+    /// call on the handle's one long-lived multi-threaded tokio runtime —
+    /// P6-A2i: no per-call build).
     pub fn new(core: Core, driver: LiveDriver) -> Result<Self, CoreError> {
         let (tx, rx) = std::sync::mpsc::channel();
+        // P6-A2i (Fable 022 item 5): build the handle's ONE long-lived
+        // runtime before the command thread starts — every call (snapshot,
+        // pure DB reads, the `send` path's peer dials) shares it; the old
+        // per-call build spawned and joined two worker threads per call.
+        let runtime = small_runtime()?;
         let inner = Arc::new(Inner {
             core: Mutex::new(Some(core)),
             driver: Mutex::new(Some(driver)),
@@ -127,6 +141,7 @@ impl CoreHandle {
             cmd_thread: Mutex::new(None),
             pump_wiring: OnceLock::new(),
             last_config: Mutex::new(None),
+            runtime,
         });
         let inner_thread = Arc::clone(&inner);
         let spawn = std::thread::Builder::new()
@@ -540,9 +555,9 @@ impl CoreHandle {
     }
 }
 
-/// The `call` body, on the command thread: take the `Core`, build the small
-/// multi-threaded runtime, run the caller's closure (which does the
-/// `block_on`) inside `catch_unwind(AssertUnwindSafe(..))`, hand the value —
+/// The `call` body, on the command thread: take the `Core`, run the
+/// caller's closure (which does the `block_on`) on the handle's shared
+/// runtime inside `catch_unwind(AssertUnwindSafe(..))`, hand the value —
 /// or the panic as `CoreError::Other` — to `on_done`.
 fn run_call<T, F>(inner: &Arc<Inner>, f: F, on_done: impl FnOnce(Result<T, CoreError>))
 where
@@ -553,8 +568,11 @@ where
         catch_unwind(AssertUnwindSafe(|| {
             let guard = inner.core.lock().unwrap_or_else(|p| p.into_inner());
             let core = guard.as_ref().ok_or(CoreError::NotStarted)?;
-            let rt = small_runtime()?;
-            Ok::<T, CoreError>(f(core, &rt))
+            // P6-A2i: the handle's one long-lived runtime — no per-call
+            // build (a tokio `Runtime` is `Send + Sync`; the old comment's
+            // `!Send` premise was wrong).
+            let rt = &inner.runtime;
+            Ok::<T, CoreError>(f(core, rt))
         }));
     match result {
         Ok(value) => on_done(value),
@@ -566,10 +584,12 @@ where
     }
 }
 
-/// The small multi-threaded runtime for one `call` (PLAN §4.5: it drives
-/// `Core`'s `async fn`s only — the calls sit seconds apart on the command
-/// thread, and a tokio `Runtime` is `!Send`, so it cannot be shared across
-/// them; the same shape as `LiveDriver`'s per-call runtime).
+/// The handle's ONE long-lived small multi-threaded runtime (PLAN §4.5: it
+/// drives `Core`'s `async fn`s only). P6-A2i: built once in
+/// [`CoreHandle::new`] and kept in [`Inner`] — a tokio `Runtime` is
+/// `Send + Sync`, so every call shares it (the old per-call build spawned
+/// and joined two worker threads per call, snapshot and pure DB reads
+/// included; the same shape `LiveDriver` keeps for its pump thread).
 fn small_runtime() -> Result<Runtime, CoreError> {
     Builder::new_multi_thread()
         .worker_threads(2)

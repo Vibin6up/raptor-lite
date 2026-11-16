@@ -1,0 +1,7 @@
+# P6-A2i — one long-lived tokio runtime for the GUI's command thread
+# (core_handle) and the driver's pump (driver.rs). Fable 022 item 5.
+crates/rl-gui/src/core_handle.rs
+crates/rl-core/src/driver.rs
+crates/rl-gui/tests/it/core_handle.rs
+.cards/P6-A2i.*
+RETRY-NOTES-p6-runtimes.md
