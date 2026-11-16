@@ -236,6 +236,10 @@ impl CoreRuntime {
             discard_wallet_files(&path);
             return Err(e);
         }
+        if let Err(e) = persist_created_birthday(&db, self.cfg.network) {
+            discard_wallet_files(&path);
+            return Err(e);
+        }
         self.activate(db, &req.name, Some(keychain), None, secrets)?;
         let words_vec: Vec<String> = words.split_whitespace().map(str::to_string).collect();
         self.wallet_info(&req.name, Some(words_vec))
@@ -1007,6 +1011,28 @@ fn persist_scan_from(db: &WalletDb, chain: Chain, restored: bool) -> Result<(), 
         }
     };
     db.settings_set("scan_from", &from.to_string())
+        .map_err(map_store)
+}
+
+/// P6-A2n: persist a created wallet's birthday — its creation time
+/// minus two hours, Bitcoin Core's `TIMESTAMP_WINDOW` for key birth
+/// times. PLAN §5.2 step 7: "the scan start height is the birthday" —
+/// for a created wallet that is its creation, but the creation moment
+/// is the wallet's *earliest possible* activity, not a floor: the
+/// creating machine's clock may run ahead of the chain, and a birthday
+/// written as the raw now would resolve (`birthday_height`: newest
+/// stored header with `time ≤ birthday`) past payments mined in the
+/// first minutes after creation — silently missed forever, no rescan
+/// once `scanned_height` persists. Two hours at Raptoreum's two-minute
+/// blocks costs about 60 blocks on a fresh first sync. Regtest wallets
+/// skip the write: their `scan_from` is 0 → genesis, which already
+/// covers everything.
+fn persist_created_birthday(db: &WalletDb, chain: Chain) -> Result<(), CoreError> {
+    if !matches!(chain, Chain::Mainnet) {
+        return Ok(());
+    }
+    let birthday = crate::spv::unix_now().saturating_sub(7_200);
+    db.settings_set("birthday", &birthday.to_string())
         .map_err(map_store)
 }
 

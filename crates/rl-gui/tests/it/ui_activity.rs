@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
-use rl_core::api::{AssetBalance, FutureLock, TxStatus, TxSummary};
+use rl_core::api::{AssetBalance, FutureDirection, FutureLock, TxStatus, TxSummary};
 use rl_core::{AssetMeta, BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
@@ -80,6 +80,8 @@ fn future_lock(id: u32, confirmed_age: i64, lock_secs: i64) -> FutureLock {
         confirmed_height: Some(1_900),
         confirmed_time: Some(now - confirmed_age),
         spendable: false,
+        direction: FutureDirection::Incoming,
+        recipient: None,
     }
 }
 

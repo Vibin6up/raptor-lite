@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Txid;
-use rl_core::api::FutureLock;
+use rl_core::api::{FutureDirection, FutureLock};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -52,6 +52,8 @@ fn lock(
         confirmed_height,
         confirmed_time,
         spendable: false,
+        direction: FutureDirection::Incoming,
+        recipient: None,
     }
 }
 

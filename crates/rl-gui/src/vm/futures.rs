@@ -221,6 +221,7 @@ fn rows_model(rows: &[FuturesRowView]) -> ModelRc<FutureRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_core::api::FutureDirection;
 
     fn txid(n: u8) -> Txid {
         let mut b = [0u8; 32];
@@ -245,6 +246,8 @@ mod tests {
             confirmed_height,
             confirmed_time,
             spendable,
+            direction: FutureDirection::Incoming,
+            recipient: None,
         }
     }
 

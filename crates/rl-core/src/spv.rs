@@ -1971,8 +1971,10 @@ impl SpvRuntime {
 
     /// PLAN §5.4 scan start (P3-B4-7). Priority:
     /// 1. `scanned_height` + 1 — resume after the last clean scan;
-    /// 2. an import's `birthday` — resolved to the highest stored header
-    ///    with `time ≤ birthday`;
+    /// 2. the wallet's `birthday` — a restore/import's user-given or
+    ///    derived value, or a created wallet's creation time minus the
+    ///    two-hour TIMESTAMP_WINDOW (P6-A2n) — resolved to the highest
+    ///    stored header with `time ≤ birthday`;
     /// 3. `scan_from` — written at wallet creation (newest checkpoint for
     ///    a created wallet, 1 for a restore);
     /// 4. neither key present → 1 (full scan).
@@ -1988,8 +1990,8 @@ impl SpvRuntime {
                     if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
                         return h + 1;
                     }
-                    // An import's birthday resolves to the newest stored
-                    // header with time ≤ birthday; a birthday older than
+                    // A birthday resolves to the newest stored header
+                    // with time ≤ birthday; a birthday older than
                     // everything cached (or no headers to resolve
                     // against) falls through to `scan_from`.
                     if let Some(birthday) = get("birthday").and_then(|s| s.parse::<u64>().ok())
