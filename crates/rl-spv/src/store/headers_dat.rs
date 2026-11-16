@@ -270,6 +270,69 @@ impl HeadersDat {
         &self.buf[..(self.count as usize) * (RECORD_SIZE as usize)]
     }
 
+    /// The raw record bytes from `from_height` through the tip (the
+    /// prune's staging payload — P6-A2k). An error when `from_height` is
+    /// below the store's base.
+    pub fn raw_tail(&self, from_height: u64) -> Result<&[u8], StoreError> {
+        if from_height < self.base_height {
+            return Err(StoreError::CorruptRecord {
+                height: from_height,
+                reason: "raw tail starts below the store's base",
+            });
+        }
+        let off = ((from_height - self.base_height) as usize) * (RECORD_SIZE as usize);
+        Ok(&self.buf[off..(self.count as usize) * (RECORD_SIZE as usize)])
+    }
+
+    /// Verify a suffix of the file (P6-A2k): every record from
+    /// `from_height` through the tip decodes, and its `prev_block` equals
+    /// the hash of the record below it — including the first record's
+    /// parent link when that parent sits inside the store. The prune
+    /// runs this before swapping in the pruned layout, so a corrupt tail
+    /// is surfaced (typed, never a panic) instead of being kept.
+    pub fn verify_tail(&self, from_height: u64) -> Result<(), StoreError> {
+        let from = from_height.max(self.base_height);
+        let mut prev_hash: Option<BlockHash> = if from > self.base_height {
+            let raw = self.raw_at(from - 1).ok_or(StoreError::CorruptRecord {
+                height: from - 1,
+                reason: "parent record missing",
+            })?;
+            let rec = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|_| {
+                StoreError::CorruptRecord {
+                    height: from - 1,
+                    reason: "parent record does not decode",
+                }
+            })?;
+            Some(rec.hash())
+        } else {
+            None
+        };
+        let start_idx = from - self.base_height;
+        for idx in start_idx..self.count {
+            let height = self.base_height + idx;
+            let raw = self.raw_at(height).ok_or(StoreError::CorruptRecord {
+                height,
+                reason: "record missing",
+            })?;
+            let rec = BlockHeader::decode(&mut Decoder::new(&raw)).map_err(|_| {
+                StoreError::CorruptRecord {
+                    height,
+                    reason: "record does not decode",
+                }
+            })?;
+            if let Some(p) = prev_hash
+                && p != rec.prev_block
+            {
+                return Err(StoreError::BrokenLink {
+                    expected: p,
+                    got: rec.prev_block,
+                });
+            }
+            prev_hash = Some(rec.hash());
+        }
+        Ok(())
+    }
+
     /// Deliberate truncate (A5-1-ER F3): drop every record at or above
     /// `drop_from` — the lowest height that failed background PoW audit —
     /// so the tip sits just below the failed height. A failed header is

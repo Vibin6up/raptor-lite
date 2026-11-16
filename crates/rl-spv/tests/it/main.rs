@@ -26,6 +26,7 @@ mod dgw_vectors;
 mod full_block_batch;
 mod gen_checkpoints;
 mod header_backfill;
+mod header_prune;
 mod isdlock;
 mod mempool_bad_lock;
 mod mempool_forged;

@@ -2044,6 +2044,50 @@ impl LiveNet {
             .unwrap_or(false)
     }
 
+    /// P6-A2k (PLAN §4.6): after a completed scan, give the header space
+    /// back — keep everything verification needs (the 60-header DGW
+    /// window below the newest checkpoint at or below the tip,
+    /// ChainLock-pinned heights, and wallet-tx blocks through
+    /// `min_wallet_tx`) and prune the rest. A later restore from an older
+    /// birthday re-fetches what it needs through the downward-extension
+    /// path (P5-FX-016a). Regtest never prunes: its relaunch anchor is
+    /// genesis — raising its base would break the `Base(0)` guarantee.
+    ///
+    /// Returns the number of dropped records (`0` = nothing pruned). The
+    /// caller re-takes the store afterwards: the on-disk layout changed.
+    pub fn prune_headers(&self, min_wallet_tx: Option<u64>) -> Result<u64, LiveError> {
+        if matches!(self.chain, Chain::Regtest) {
+            return Ok(0);
+        }
+        let store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .take_store()
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        let base = store.dat.base_height();
+        let Some(tip) = store.dat.tip_height() else {
+            return Ok(0);
+        };
+        let latest_cp = store
+            .checkpoint_table()
+            .as_slice()
+            .iter()
+            .filter(|c| c.height <= tip)
+            .map(|c| c.height)
+            .max();
+        let min_cl = store.min_chainlock_height();
+        let Some(keep_from) =
+            crate::store::prune::target(base, tip, latest_cp, min_wallet_tx, min_cl)
+        else {
+            return Ok(0);
+        };
+        let dropped = crate::store::prune::prune_headers(&store, keep_from)
+            .map_err(|e| LiveError::Store(e.to_string()))?;
+        drop(store); // the pool reopens at the new base on the next access
+        if dropped > 0 {
+            eprintln!("live: pruned {dropped} headers below {keep_from} (base is now {keep_from})");
+        }
+        Ok(dropped)
+    }
+
     /// The base height a cold store would start at when `cover` must be
     /// covered (Fable 016, D3): on mainnet the newest table checkpoint
     /// at or below `cover`; `None` keeps the legacy birthday rule

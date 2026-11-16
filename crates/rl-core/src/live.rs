@@ -259,6 +259,18 @@ impl SpvSide for LiveSide {
         self.net.covers(height)
     }
 
+    /// P6-A2k (PLAN §4.6): a scan just completed — prune the store's
+    /// headers below the keep floor (the net does the Regtest no-op and
+    /// the staged, crash-safe prune). Best-effort: a failure is logged
+    /// and the prune simply runs again after the next completed scan.
+    fn prune_after_scan(&self, min_wallet_tx: Option<u64>) {
+        match self.net.prune_headers(min_wallet_tx) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("live: pruned {n} pre-scan headers (PLAN §4.6)"),
+            Err(e) => eprintln!("live: header prune deferred: {e} (retried after the next scan)"),
+        }
+    }
+
     fn sml(&self, tip: u64) -> Result<u64, SpvError> {
         self.net.sml(tip).map_err(|e| phase("sml", e))
     }
