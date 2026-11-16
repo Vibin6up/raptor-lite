@@ -1,0 +1,12 @@
+# P6-A2k — rl-spv: header pruning after a scan (PLAN §4.6)
+crates/rl-spv/src/store/prune.rs
+crates/rl-spv/src/store/mod.rs
+crates/rl-spv/src/store/store.rs
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/live.rs
+crates/rl-spv/tests/it/header_prune.rs
+crates/rl-spv/tests/it/main.rs
+.cards/P6-A2k.owns
+RETRY-NOTES-p6-header-prune.md

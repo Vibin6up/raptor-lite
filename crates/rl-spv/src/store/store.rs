@@ -64,6 +64,10 @@ impl Store {
             .parse::<u64>()
             .map_err(|_| StoreError::MissingMeta { key: "base_height" })?;
 
+        // P6-A2k: resolve a pending header prune left by a crash before the
+        // dat is read — it decides which base the on-disk layout uses.
+        let base = crate::store::prune::recover_pending_prune(dir, &conn, base)?;
+
         let dat = HeadersDat::open(dir, base, 0)?;
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -106,6 +110,19 @@ impl Store {
     /// The persisted, validated checkpoint table.
     pub fn checkpoint_table(&self) -> &CheckpointTable {
         &self.checkpoints
+    }
+
+    /// The lowest pinned ChainLock height this store knows (P6-A2k): the
+    /// prune's keep floors must stay at or below it, or the pin's block
+    /// would no longer verify. `None` when nothing is pinned.
+    #[must_use]
+    pub fn min_chainlock_height(&self) -> Option<u64> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT MIN(height) FROM chainlocks")
+            .ok()?;
+        let min: Option<i64> = stmt.query_row((), |r| r.get(0)).ok()?;
+        min.filter(|&h| h >= 0).map(|h| h as u64)
     }
 
     /// Persist one loaded checkpoint row (upsert by height) and reload the

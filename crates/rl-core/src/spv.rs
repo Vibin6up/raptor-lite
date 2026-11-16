@@ -500,6 +500,14 @@ pub trait SpvSide: Send + Sync {
     fn covers(&self, _height: u64) -> bool {
         true
     }
+    /// P6-A2k (PLAN §4.6): a scan just completed — give the header space
+    /// back: the side prunes its stored headers below the keep floor
+    /// (the latest checkpoint − 60, the ChainLock pins, and
+    /// `min_wallet_tx`). Best-effort: a failure only defers the prune to
+    /// the next completed scan (the prune is staged — a crash mid-prune
+    /// leaves a store that opens). Default no-op: a fake side stores
+    /// nothing.
+    fn prune_after_scan(&self, _min_wallet_tx: Option<u64>) {}
 }
 
 /// Wallet side of the runtime: the source of the [`WatchSet`] (PLAN §5.8 —
@@ -521,6 +529,13 @@ pub trait WalletWatch: Send + Sync {
     /// nothing to grow.
     fn mark_paid(&self, _hash: &Hash160) -> Result<(), SpvError> {
         Ok(())
+    }
+    /// P6-A2k (PLAN §4.6): the lowest confirming-block height of a wallet
+    /// tx — the header-prune keep floor (those blocks' headers anchor the
+    /// ledger rows' merkle proofs). `None`: no confirmed wallet tx (or the
+    /// wallet could not be asked) — no such floor.
+    fn min_tx_height(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -1772,6 +1787,18 @@ impl SpvRuntime {
                         // write is idempotent; on the fast-restore path this
                         // is the only one). Best-effort.
                         self.persist_scanned_height(resume);
+                    }
+                    // P6-A2k (PLAN §4.6): the scan reached the tip with
+                    // nothing withheld — hand the header space back: the
+                    // side prunes its stored headers below the keep floor
+                    // (the latest checkpoint − 60, the ChainLock pins, and
+                    // the wallet's lowest confirming block). Best-effort:
+                    // a failure only defers the prune to the next
+                    // completed scan. Never mid-scan — the condition
+                    // requires the phase's full completion.
+                    if !paused && withheld.is_empty() && scanned >= self.tip.height {
+                        let floor = wallet.min_tx_height();
+                        self.side.prune_after_scan(floor);
                     }
                     self.next_phase = Phase::Mempool;
                 }
@@ -5631,6 +5658,30 @@ impl WalletWatch for RuntimeWatch {
             Ok(())
         })
         .map_err(|e| SpvError::Watch(e.to_string()))
+    }
+
+    fn min_tx_height(&self) -> Option<u64> {
+        // P6-A2k (PLAN §4.6): the header-prune keep floor — the lowest
+        // confirming-block height of any wallet tx, read straight from the
+        // ledger (a tx confirmed in a block carries its height; a dropped
+        // one never did). `None` when there is no wallet (or no confirmed
+        // tx) — the side then prunes to the checkpoint/ChainLock floors.
+        crate::core::with_runtime(|rt| {
+            let Some(db) = rt.db.as_ref() else {
+                return Ok(None);
+            };
+            let min: Option<i64> = db
+                .conn()
+                .query_row(
+                    "SELECT MIN(height) FROM transactions\n                 WHERE height IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok();
+            Ok(min.filter(|&h| h >= 0).map(|h| h as u64))
+        })
+        .ok()
+        .flatten()
     }
 }
 
