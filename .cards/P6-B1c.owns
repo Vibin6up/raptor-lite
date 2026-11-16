@@ -1,0 +1,8 @@
+# P6-B1c — Windows data dir; wallet names valid on Windows
+crates/rl-core/src/data_dir.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/config.rs
+.cards/P6-B1c.*
+RETRY-NOTES-p6-windows-paths.md
