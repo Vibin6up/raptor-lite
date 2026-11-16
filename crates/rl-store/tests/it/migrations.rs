@@ -102,6 +102,13 @@ fn assert_schema_matches(conn: &Connection) -> Result<(), rusqlite::Error> {
             "asset_meta.{expected} missing"
         );
     }
+    let book = table_columns(conn, "address_book")?;
+    for expected in ["address", "label", "kind"] {
+        assert!(
+            book.contains(&expected.to_string()),
+            "address_book.{expected} missing"
+        );
+    }
     Ok(())
 }
 
@@ -123,13 +130,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 5, "v0 → v5");
+        assert_eq!(version, 6, "v0 → v6");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v5.
+    // WalletDb::open on the same file migrates idempotently and sees v6.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 5);
+    assert_eq!(db.current_version().unwrap(), 6);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -138,17 +145,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v5 = db.current_version().unwrap();
-    assert_eq!(v5, 5);
+    let v6 = db.current_version().unwrap();
+    assert_eq!(v6, 6);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 5, "double migration must stay at v5");
+    assert_eq!(again, 6, "double migration must stay at v6");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 5, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 6, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -166,7 +173,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 5);
+    assert_eq!(db.current_version().unwrap(), 6);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -182,8 +189,9 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v5 on open, keeping every existing row and
-/// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1, P4-A3).
+/// migrates forward to v6 on open, keeping every existing row and
+/// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1,
+/// P4-A3, P6-A2f, P6-BOOK-1).
 #[test]
 fn v1_to_v2_migration_keeps_existing_rows() {
     let dir = testing::temp_dir("migv2");
@@ -228,9 +236,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 5 and keeps both rows intact.
+    // Opening migrates 1 → 6 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 5);
+    assert_eq!(db.current_version().unwrap(), 6);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -349,9 +357,9 @@ fn v4_database_opens_and_gains_the_confirmed_index() {
         drop(conn);
     }
 
-    // Opening migrates 4 → 5, keeps every row, and creates the index.
+    // Opening migrates 4 → 5 → 6, keeps every row, and creates the index.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 5);
+    assert_eq!(db.current_version().unwrap(), 6);
     let rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
@@ -394,5 +402,117 @@ fn v4_database_opens_and_gains_the_confirmed_index() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(enumerated, vec![confirmed.to_vec()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A database that only ever ran schema v5 (every wallet before
+/// P6-BOOK-1) opens, gains the `kind` column, and its mixed address book
+/// splits by ownership: a row whose address has an `addresses` row
+/// becomes `own`, the rest stay `contact` — labels untouched, so history
+/// keeps resolving through both halves (P6-BOOK-1).
+#[test]
+fn v5_database_backfills_the_book_kind_by_ownership() {
+    let dir = testing::temp_dir("migv6");
+    let path = dir.join("wallet.sqlite");
+
+    // Build a v5-only database: the v1..v5 steps recorded in the schema
+    // ledger the same way `apply` does, plus one of the wallet's own
+    // addresses and a mixed book (one own label, two contact labels).
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version     INTEGER NOT NULL PRIMARY KEY,
+                description TEXT    NOT NULL,
+                applied_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            )",
+            [],
+        )
+        .unwrap();
+        for m in [
+            rl_store::migrations::v1_initial::MIGRATION,
+            rl_store::migrations::v2_ledger::MIGRATION,
+            rl_store::migrations::v3_assets::MIGRATION,
+            rl_store::migrations::v4_asset_meta::MIGRATION,
+            rl_store::migrations::v5_tx_status::MIGRATION,
+        ] {
+            (m.up)(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+                rusqlite::params![m.version, m.description],
+            )
+            .unwrap();
+        }
+        assert_eq!(rl_store::migrations::current_version(&conn).unwrap(), 5);
+
+        conn.execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address) \
+             VALUES (0, 0, 0, 'RMyOldAddr')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO address_book (address, label) VALUES ('RMyOldAddr', 'OldKey')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO address_book (address, label) VALUES ('RForeignPayee', 'Rent')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO address_book (address, label) VALUES ('ROtherPayee', 'Groceries')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+    }
+
+    // Opening migrates 5 → 6 and splits the book by ownership, leaving
+    // every label untouched.
+    let db = WalletDb::open(&path).unwrap();
+    assert_eq!(db.current_version().unwrap(), 6);
+    let read = |a: &str| {
+        db.conn()
+            .query_row(
+                "SELECT label, kind FROM address_book WHERE address = ?1",
+                rusqlite::params![a],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        read("RMyOldAddr"),
+        ("OldKey".to_string(), "own".to_string()),
+        "an owned address backfills to own"
+    );
+    assert_eq!(
+        read("RForeignPayee"),
+        ("Rent".to_string(), "contact".to_string()),
+        "a foreign address stays a contact"
+    );
+    assert_eq!(
+        read("ROtherPayee"),
+        ("Groceries".to_string(), "contact".to_string()),
+        "a second foreign address stays a contact"
+    );
+    let kinds: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM address_book WHERE kind = 'own'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kinds, 1, "exactly the owned row splits off");
+
+    // The CHECK keeps the column to its two kinds.
+    let err = db
+        .conn()
+        .execute("UPDATE address_book SET kind = 'bogus'", [])
+        .unwrap_err();
+    assert!(err.to_string().contains("CHECK"), "{err}");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

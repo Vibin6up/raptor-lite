@@ -1517,9 +1517,10 @@ fn call_receive(
     };
     // A `--label` still names the fresh address in the address book
     // (P3-B4-4): written after allocation; a label failure is reported,
-    // not swallowed.
+    // not swallowed. P6-BOOK-1: the fresh address is our own (kind `own`),
+    // so no contact-overwrite guard can fire — `replace` is moot here.
     if let Some(l) = label.filter(|l| !l.is_empty()) {
-        match guard.run(|c, rt| rt.block_on(c.set_label(addr.clone(), Some(l.clone())))) {
+        match guard.run(|c, rt| rt.block_on(c.set_label(addr.clone(), Some(l.clone()), true))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) | Err(e) => {
                 return Err(receive_failure_message(&e.to_string(), had_password));
