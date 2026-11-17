@@ -1,0 +1,8 @@
+# P6-A2s — startup: the finality fetches run alongside the tip-window gate
+
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/live_regtest.rs
+docs/perf/P6-NEWWALLET.md
+.cards/P6-A2s.*
+RETRY-NOTES-p6-startup-overlap.md
+# (RETRY-NOTES deleted before the final commit)
