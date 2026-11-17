@@ -1,12 +1,14 @@
-//! `cargo xtask dist linux` — packaging (P6-B1a; PLAN §11 P6-B1).
+//! `cargo xtask dist <platform>` — packaging (PLAN §11 P6-B1).
 //!
 //! Builds `rl-gui` and `rl-cli` with `[profile.dist]` (inherits release: thin
 //! LTO, one codegen unit, stripped — runtime speed is the goal) and writes,
 //! under the build dir's `dist/`:
 //!
 //! ```text
-//! raptor-lite-<version>-x86_64.AppImage
-//! raptor-lite_<version>_amd64.deb
+//! linux   (P6-B1a)  raptor-lite-<version>-x86_64.AppImage
+//!                       raptor-lite_<version>_amd64.deb
+//! windows (P6-B1b)  raptor-lite-<version>-windows-x86_64.zip
+//!                       raptor-lite-<version>-setup.exe
 //! ```
 //!
 //! The stripped binary sizes are printed for information only: v1 has no
@@ -14,33 +16,39 @@
 //! them. The .deb's `Depends` lists the shared libraries `ldd` shows the GUI
 //! needs, mapped to Debian/Ubuntu package names via a static table — a library
 //! outside the table fails the build (fail closed: a new dependency must not
-//! silently drop a `Depends` entry).
+//! silently drop a `Depends` entry). The Windows zip bundles the mingw
+//! runtime DLLs the exes import (unless linked statically) — same fail-closed
+//! rule: an import that is neither a Windows system DLL nor resolvable on the
+//! host fails the build.
 //!
 //! The smoke checks run inside the command and fail it on failure:
 //! the AppImage's `rl-cli --version` runs; the GUI starts on a display
 //! (WSLg) and stays up 10 s with no error on stderr (`timeout`);
 //! `dpkg-deb --info` and `--contents` look right. The deb is never installed
-//! system-wide.
+//! system-wide. For Windows, the zip is unpacked into a scratch dir under the
+//! Windows user temp (via WSL interop) and `rl-cli.exe --version` runs from
+//! there; the scratch dir is removed afterwards. The GUI is never launched
+//! and the installer is never run here — Michael's hands-on check comes at
+//! the end.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::paths;
 
-/// `dist <platform>` — `linux` is the only platform this card supports
-/// (P6-B1a; the Windows artifacts are a separate card).
+/// `dist <platform>` — `linux` (P6-B1a) and `windows` (P6-B1b).
 pub fn run(rest: &[String]) -> Result<(), String> {
     let platform = rest
         .first()
         .map(String::as_str)
-        .ok_or("usage: cargo xtask dist linux")?;
-    if platform != "linux" {
-        return Err(format!(
-            "dist: `{platform}` is not supported by this card (P6-B1a builds linux only; \
-             other platforms are a separate card, PLAN §11 P6-B1)"
-        ));
+        .ok_or("usage: cargo xtask dist <platform>")?;
+    match platform {
+        "linux" => linux(),
+        "windows" => windows(),
+        other => Err(format!(
+            "dist: `{other}` is not supported (PLAN §11 P6-B1 builds linux and windows)"
+        )),
     }
-    linux()
 }
 
 fn linux() -> Result<(), String> {
@@ -463,6 +471,469 @@ fn walk(dir: &Path, acc: &mut u64) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Windows (P6-B1b) — cross-built in WSL
+
+/// Cross-builds both binaries for `x86_64-pc-windows-gnu`, packs them (with
+/// the mingw runtime DLLs they need and the licenses) into a zip, builds the
+/// NSIS installer from `packaging/windows/installer.nsi`, and smoke-runs the
+/// unpacked `rl-cli.exe --version` through WSL interop. The GUI is never
+/// launched and the installer is never run (Michael checks those by hand).
+fn windows() -> Result<(), String> {
+    let root = paths::repo_root()?;
+    let version = workspace_version(&root)?;
+    println!("dist windows: version {version}");
+
+    // 1. Cross-build both binaries with the dist profile. As on linux, only
+    //    the two product bins — not rl-gui's ui_shots/gui_bench.
+    let target = crate::target_dir(&root)?;
+    let bin_dir = target.join("x86_64-pc-windows-gnu").join("dist");
+    println!(
+        "dist: cargo build --profile dist --target x86_64-pc-windows-gnu (build dir {})",
+        target.display()
+    );
+    let st = Command::new("cargo")
+        .args([
+            "build",
+            "--profile",
+            "dist",
+            "--target",
+            "x86_64-pc-windows-gnu",
+            "-p",
+            "rl-gui",
+            "--bin",
+            "rl-gui",
+            "-p",
+            "rl-cli",
+            "--bin",
+            "rl-cli",
+        ])
+        .current_dir(&root)
+        .status()
+        .map_err(|e| format!("cargo build --profile dist: {e}"))?;
+    if !st.success() {
+        return Err(
+            "cargo build --profile dist --target x86_64-pc-windows-gnu exited non-zero".into(),
+        );
+    }
+
+    // 2. Sizes — printed for information only (no budget, nothing fails).
+    let gui_bin = bin_dir.join("rl-gui.exe");
+    let cli_bin = bin_dir.join("rl-cli.exe");
+    for b in [&gui_bin, &cli_bin] {
+        let n = fs_len(b).ok_or_else(|| format!("built binary missing: {}", b.display()))?;
+        println!(
+            "dist: {} {} ({n} bytes) — stripped, profile dist",
+            b.file_name().unwrap_or_default().to_string_lossy(),
+            human(n)
+        );
+    }
+
+    // 3. Stage the zip contents under <out>/windows-stage/ (exes, licenses,
+    //    and the installer icon — the icon is for makensis, not the zip).
+    let out = target.join("dist");
+    let stage = out.join("windows-stage");
+    std::fs::create_dir_all(&stage).map_err(|e| format!("mkdir {}: {e}", stage.display()))?;
+    copy_file(&gui_bin, &stage.join("rl-gui.exe"))?;
+    copy_file(&cli_bin, &stage.join("rl-cli.exe"))?;
+    let license = root.join("LICENSE");
+    copy_file(&license, &stage.join("LICENSE"))?;
+    let third_party = root.join("THIRD_PARTY_LICENSES");
+    if third_party.is_file() {
+        copy_file(&third_party, &stage.join("THIRD_PARTY_LICENSES"))?;
+    }
+    let icon = root.join("packaging/windows/raptor-lite.ico");
+    copy_file(&icon, &stage.join("raptor-lite.ico"))?;
+
+    // 4. The mingw runtime DLLs the exes import (nothing, when the CRT is
+    //    linked statically).
+    let dlls = collect_runtime_dlls(&[gui_bin.clone(), cli_bin.clone()])?;
+    for dll in &dlls {
+        let src = find_mingw_dll(dll)?;
+        copy_file(&src, &stage.join(dll))?;
+        println!("dist: bundling {dll} (from {})", src.display());
+    }
+
+    // 5. The zip.
+    let zip = build_zip(&stage, &version)?;
+
+    // 6. The NSIS installer.
+    let setup = build_setup(&root, &stage, &version)?;
+
+    // 7. Smoke: unpack the zip into a scratch dir under the Windows user
+    //    temp and run rl-cli.exe --version through WSL interop.
+    match find_windows_temp() {
+        Some(temp) => {
+            let line = smoke_windows_cli(&zip, &temp)?;
+            println!("dist: smoke ok — Windows rl-cli.exe --version: {line}");
+        }
+        None => {
+            println!(
+                "dist: smoke skip — no Windows user temp dir found \
+                 (running outside WSL?)"
+            )
+        }
+    }
+
+    println!("dist: done");
+    println!("  {}", zip.display());
+    println!("  {}", setup.display());
+    Ok(())
+}
+
+/// Artifact names (the version goes in the file name, PLAN §11 P6-B1).
+fn zip_name(version: &str) -> String {
+    format!("raptor-lite-{version}-windows-x86_64.zip")
+}
+
+fn setup_name(version: &str) -> String {
+    format!("raptor-lite-{version}-setup.exe")
+}
+
+// --- DLL imports
+
+/// Parse one `objdump -p` line: a DLL import (`DLL Name: X`, lowercased) or
+/// anything else (section headers, import tables, ...).
+fn parse_dll_import(line: &str) -> Option<String> {
+    let t = line.trim();
+    let name = t.strip_prefix("DLL Name:")?.trim().to_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
+/// A DLL that Windows itself provides (so the bundle never ships OS files).
+/// Fail closed: anything not recognised here must be resolvable as a mingw
+/// runtime DLL on the host or the build fails — same rule as the deb's
+/// `Depends` table.
+fn is_windows_system_dll(name: &str) -> bool {
+    // UCRT / WinRT contracts resolve to OS libraries on every modern Windows.
+    if name.starts_with("api-ms-win-") || name.starts_with("ext-ms-win-") {
+        return true;
+    }
+    matches!(
+        name,
+        "kernel32.dll"
+            | "kernelbase.dll"
+            | "ntdll.dll"
+            | "user32.dll"
+            | "gdi32.dll"
+            | "gdiplus.dll"
+            | "advapi32.dll"
+            | "ole32.dll"
+            | "oleaut32.dll"
+            | "combase.dll"
+            | "shell32.dll"
+            | "shcore.dll"
+            | "shlwapi.dll"
+            | "comctl32.dll"
+            | "comdlg32.dll"
+            | "ws2_32.dll"
+            | "winmm.dll"
+            | "wininet.dll"
+            | "iphlpapi.dll"
+            | "crypt32.dll"
+            | "wintrust.dll"
+            | "bcryptprimitives.dll"
+            | "version.dll"
+            | "dwmapi.dll"
+            | "uxtheme.dll"
+            | "opengl32.dll"
+            | "dinput8.dll"
+            | "dbghelp.dll"
+            | "userenv.dll"
+            | "msimg32.dll"
+            | "dwrite.dll"
+            | "imm32.dll"
+            | "uiautomationcore.dll"
+            | "d3d11.dll"
+            | "dxgi.dll"
+            // the legacy MS C runtime: shipped with every Windows, imported by
+            // mingw cross builds
+            | "msvcrt.dll"
+    )
+}
+
+/// The `objdump -p` imports of one PE image, as parsed DLL names.
+fn dll_imports(objdump: &Path, image: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new(objdump)
+        .arg("-p")
+        .arg(image)
+        .output()
+        .map_err(|e| format!("objdump {}: {e}", image.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "objdump {} failed:\n{}",
+            image.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let mut imports = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(name) = parse_dll_import(line) {
+            imports.push(name);
+        }
+    }
+    Ok(imports)
+}
+
+/// The mingw runtime DLLs an exe set needs: every `objdump -p` import that
+/// is not a Windows system DLL — transitively, because a staged mingw DLL
+/// has imports of its own (`libstdc++-6.dll` needs `libgcc_s_seh-1.dll` and
+/// `libwinpthread-1.dll`), and a missing transitive DLL makes the process
+/// hang at startup without any error (no dialog on WSL interop). Fail closed
+/// as before: an import resolvable neither as a system DLL nor on the host
+/// fails the build. Deduplicated and sorted (empty when the CRT is linked
+/// statically and nothing C++ is in the tree).
+fn collect_runtime_dlls(exes: &[PathBuf]) -> Result<Vec<String>, String> {
+    let objdump = mingw_tool("x86_64-w64-mingw32-objdump")?;
+    let mut dlls: Vec<String> = Vec::new();
+    let mut queue: Vec<PathBuf> = exes.to_vec();
+    while let Some(image) = queue.pop() {
+        for name in dll_imports(&objdump, &image)? {
+            if is_windows_system_dll(&name) || dlls.iter().any(|d| d == &name) {
+                continue;
+            }
+            let host_dll = find_mingw_dll(&name)?;
+            dlls.push(name);
+            queue.push(host_dll);
+        }
+    }
+    dlls.sort();
+    Ok(dlls)
+}
+
+/// Locate a `mingw-w64` cross tool on PATH.
+fn mingw_tool(name: &str) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Err(format!(
+        "{name} not found on PATH (install mingw-w64 and the x86_64-pc-windows-gnu target)"
+    ))
+}
+
+/// The directories that hold the mingw-w64 runtime DLLs on this host:
+/// `/usr/x86_64-w64-mingw32/lib` plus every gcc-cross version dir (and its
+/// `-posix`/`-win32` subdirs) under `/usr/lib/gcc/x86_64-w64-mingw32`.
+fn mingw_dll_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/usr/x86_64-w64-mingw32/lib")];
+    let gcc_root = Path::new("/usr/lib/gcc/x86_64-w64-mingw32");
+    if let Ok(entries) = std::fs::read_dir(gcc_root) {
+        for entry in entries.flatten() {
+            let d = entry.path();
+            if !d.is_dir() {
+                continue;
+            }
+            dirs.push(d.clone());
+            if let Ok(subs) = std::fs::read_dir(&d) {
+                for sub in subs.flatten() {
+                    let p = sub.path();
+                    if p.is_dir() {
+                        dirs.push(p);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Find a mingw runtime DLL on the host. Fail closed: an import that is
+/// neither a Windows system DLL nor present on the host fails the build
+/// rather than shipping a zip that cannot start.
+fn find_mingw_dll(name: &str) -> Result<PathBuf, String> {
+    for dir in mingw_dll_dirs() {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err(format!(
+        "the built exes import `{name}`, which is neither a Windows system DLL \
+         nor found on this host ({:?}) — fix the dependency or extend is_windows_system_dll",
+        mingw_dll_dirs()
+    ))
+}
+
+// --- zip
+
+/// Locate `python3` (the stdlib `zipfile` module writes the archive; this
+/// host has no `zip` binary).
+fn python3() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join("python3");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    let fallback = Path::new("/usr/bin/python3");
+    if fallback.is_file() {
+        return Ok(fallback.to_path_buf());
+    }
+    Err("python3 not found on PATH (needed to write the zip)".into())
+}
+
+/// Write the zip from the staged files, flat at the zip root so the contents
+/// run straight from an unpack dir. Entry order is fixed: the two exes, the
+/// DLLs (sorted), LICENSE, THIRD_PARTY_LICENSES (when present).
+fn build_zip(stage: &Path, version: &str) -> Result<PathBuf, String> {
+    let out = stage.parent().ok_or("stage dir has no parent")?;
+    let zip = out.join(zip_name(version));
+    let py = python3()?;
+    let mut files: Vec<String> = vec!["rl-gui.exe".into(), "rl-cli.exe".into()];
+    let extra = std::fs::read_dir(stage).map_err(|e| e.to_string())?;
+    let mut dlls: Vec<String> = extra
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".dll"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    dlls.sort();
+    files.extend(dlls);
+    files.push("LICENSE".into());
+    if stage.join("THIRD_PARTY_LICENSES").is_file() {
+        files.push("THIRD_PARTY_LICENSES".into());
+    }
+    let st = Command::new(&py)
+        .arg("-m")
+        .arg("zipfile")
+        .arg("-c")
+        .arg(&zip)
+        .args(&files)
+        .current_dir(stage)
+        .status()
+        .map_err(|e| format!("python3 -m zipfile: {e}"))?;
+    if !st.success() || !zip.is_file() {
+        return Err(format!(
+            "python3 -m zipfile did not produce {}",
+            zip.display()
+        ));
+    }
+    println!(
+        "dist: {} ({} entries)",
+        zip.file_name().unwrap_or_default().to_string_lossy(),
+        files.len()
+    );
+    Ok(zip)
+}
+
+// --- NSIS installer
+
+/// Locate `makensis` on PATH.
+fn makensis_tool() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join("makensis");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Err("makensis not found on PATH (install nsis)".into())
+}
+
+/// Build the per-user NSIS installer from `packaging/windows/installer.nsi`
+/// (Start-menu shortcut + uninstaller, no admin rights needed). Never run.
+fn build_setup(root: &Path, stage: &Path, version: &str) -> Result<PathBuf, String> {
+    let out = stage.parent().ok_or("stage dir has no parent")?;
+    let nsi = root.join("packaging/windows/installer.nsi");
+    let setup = out.join(setup_name(version));
+    let tool = makensis_tool()?;
+    println!(
+        "dist: makensis → {}",
+        setup.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let (_, stdout, stderr) = run_capture(
+        Command::new(&tool)
+            .arg("-NOCD")
+            .arg(format!("-DVERSION={version}"))
+            .arg(format!("-DSTAGE={}", stage.display()))
+            .arg(format!("-DOUTFILE={}", setup.display()))
+            .arg(&nsi),
+    )?;
+    if !setup.is_file() {
+        return Err(format!(
+            "makensis did not produce {}:\n{stdout}\n{stderr}",
+            setup.display()
+        ));
+    }
+    Ok(setup)
+}
+
+// --- Windows smoke (WSL interop)
+
+/// A profile dir under /mnt/c/Users that is a real user's (the smoke needs a
+/// writable Windows temp): skip the template/public/sandbox profiles.
+fn is_real_windows_profile(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    !(n.starts_with("default") || n.starts_with("public") || n.contains("sandbox"))
+}
+
+/// The Windows temp of the first real user profile mounted under /mnt/c
+/// (None outside WSL, where the smoke soft-skips).
+fn find_windows_temp() -> Option<PathBuf> {
+    let users = Path::new("/mnt/c/Users");
+    for entry in std::fs::read_dir(users).ok()?.flatten() {
+        if !entry.file_type().ok()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_real_windows_profile(&name) {
+            continue;
+        }
+        let temp = entry.path().join("AppData/Local/Temp");
+        if temp.is_dir() {
+            return Some(temp);
+        }
+    }
+    None
+}
+
+/// Unpack the zip into a scratch dir under the Windows user temp and run
+/// `rl-cli.exe --version` from there through WSL interop (a zero-second
+/// exit would mean the exe never started). The scratch dir is removed on
+/// every path. The GUI is not launched and the installer is not run.
+fn smoke_windows_cli(zip: &Path, temp: &Path) -> Result<String, String> {
+    let scratch = temp.join(format!("raptor-lite-dist-smoke-{}", std::process::id()));
+    remove_dir(&scratch); // stale dir from an earlier crashed run
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+
+    let py = python3()?;
+    let st = Command::new(&py)
+        .arg("-m")
+        .arg("zipfile")
+        .arg("-e")
+        .arg(zip)
+        .arg(&scratch)
+        .status()
+        .map_err(|e| format!("python3 -m zipfile -e: {e}"))?;
+    if !st.success() {
+        remove_dir(&scratch);
+        return Err("python3 -m zipfile -e (unpack for the smoke) exited non-zero".into());
+    }
+
+    let cli = scratch.join("rl-cli.exe");
+    let (code, stdout, stderr) = run_capture(Command::new(&cli).arg("--version"))?;
+    remove_dir(&scratch);
+    if code != 0 {
+        return Err(format!(
+            "smoke: Windows rl-cli.exe --version exited {code}\n{stdout}\n{stderr}"
+        ));
+    }
+    let line = stdout.lines().next().unwrap_or("").to_string();
+    if line.is_empty() || !line.contains("rl-cli") {
+        return Err(format!(
+            "smoke: Windows rl-cli.exe --version printed an unexpected first line: `{line}`\n{stderr}"
+        ));
+    }
+    Ok(line)
+}
+
+// ---------------------------------------------------------------------------
 // smoke checks
 
 /// Run the AppImage's `rl-cli --version` (extract-and-run; WSL has no FUSE).
@@ -637,5 +1108,60 @@ mod tests {
             .and_then(|p| p.get("version"))
             .and_then(crate::toml::Val::as_str);
         assert_eq!(v, Some("1.2.3"));
+    }
+
+    #[test]
+    fn dll_import_lines_parse() {
+        assert_eq!(
+            parse_dll_import("\tDLL Name: KERNEL32.DLL"),
+            Some("kernel32.dll".to_string())
+        );
+        assert_eq!(
+            parse_dll_import("DLL Name: libgcc_s_seh-1.dll"),
+            Some("libgcc_s_seh-1.dll".to_string())
+        );
+        assert_eq!(parse_dll_import("Import Name Table"), None);
+        assert_eq!(parse_dll_import(""), None);
+        assert_eq!(parse_dll_import("DLL Name:"), None);
+    }
+
+    #[test]
+    fn windows_system_dlls_are_recognised() {
+        for sys in [
+            "kernel32.dll",
+            "user32.dll",
+            "ws2_32.dll",
+            "opengl32.dll",
+            "combase.dll",
+            "bcryptprimitives.dll",
+            "uiautomationcore.dll",
+            "imm32.dll",
+            "msvcrt.dll",
+            "api-ms-win-core-file-l1-1-0.dll",
+            "ext-ms-win-ntuser-windowing-l1-1-0.dll",
+        ] {
+            assert!(is_windows_system_dll(sys), "{sys} must be a system DLL");
+        }
+        for rt in [
+            "libgcc_s_seh-1.dll",
+            "libwinpthread-1.dll",
+            "libstdc++-6.dll",
+        ] {
+            assert!(!is_windows_system_dll(rt), "{rt} must bundle");
+        }
+    }
+
+    #[test]
+    fn windows_artifact_names() {
+        assert_eq!(zip_name("0.0.0"), "raptor-lite-0.0.0-windows-x86_64.zip");
+        assert_eq!(setup_name("0.0.0"), "raptor-lite-0.0.0-setup.exe");
+    }
+
+    #[test]
+    fn windows_profile_filter() {
+        assert!(is_real_windows_profile("micha"));
+        assert!(!is_real_windows_profile("Default"));
+        assert!(!is_real_windows_profile("Public"));
+        assert!(!is_real_windows_profile("CodexSandboxOffline"));
     }
 }
