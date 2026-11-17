@@ -1,0 +1,191 @@
+# Raptor Lite — Threat Model
+
+What the wallet protects, who we assume is hostile, what the software
+**proves** versus what it **trusts**, and the known limits in plain words.
+Companion to PLAN §8 (Security) and PLAN §5.12 (attacker table). Every claim
+names the PLAN section or the code it rests on.
+
+## 1. Assets
+
+| Asset | What losing it means | Where it lives |
+|---|---|---|
+| Seed (BIP39 words) and derived keys | Whoever has them controls every account derived from the seed | Encrypted vault blob in `wallet.sqlite` (PLAN §6.2; `crates/rl-store/src/vault/`); in process memory only while unlocked (§5.5 below) |
+| Vault password | Unlocks the vault — and thus the seed | Never stored; only its Argon2id output (m = 64 MiB, t = 3, p = 1; ADR-0005, `crates/rl-store/src/vault/kdf.rs`) |
+| Balance correctness | A hostile peer could turn a fabricated payment Confirmed/Final, or hide a real one | Ledger in `crates/rl-wallet/src/ledger/`; status rules in PLAN §5.13 |
+| Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8) |
+
+## 2. Adversaries (PLAN §8.1)
+
+| Adversary | What it can attempt |
+|---|---|
+| One lying peer | Withhold txs, serve junk or a fake chain, inflate a tip announcement (PLAN §5.12) |
+| Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
+| Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12) |
+| Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
+| Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
+| Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |
+| Our own build process | Code written by LLMs under gate control (PLAN §8.1, §13) |
+
+## 3. What the wallet proves
+
+Everything in this section is enforced by code, not by trust:
+
+1. **Header PoW.** Every new header and every header within the last
+   `TIP_WINDOW = 720` blocks passes full GhostRider verification before it
+   counts toward "synced"; every other post-checkpoint header is verified
+   in the background, newest first, and a tx becomes Final only once every
+   header from the newest checkpoint through its 6th confirmation has passed
+   (PLAN §5.5; PoW in `crates/rl-spv/src/pow/`). The audit watermark
+   `pow_verified_through` is a real height, not the tip (fix of Fable P3
+   finding F15; `crates/rl-spv/src/sync/driver.rs`).
+2. **Confirmation proofs.** A filtered block confirms a tx only after its
+   merkle proof verifies against the stored header's merkle root (PLAN §5.8;
+   `crates/rl-spv/src/scan/scanner.rs`). A mempool peer's unsolicited
+   `merkleblock` gets the same check before a tx may move to Mined (fix of
+   Fable P3 finding F14; `crates/rl-spv/src/mempool/watch.rs`).
+3. **Full blocks for hidden types.** v3 txs of type 6–10 (quorum commit,
+   futures, assets) appear in no filtered block at all (Core
+   `src/merkleblock.cpp:37-49`, develop@458a069; `docs/spec/ERRATA.md`
+   2026-11-04). They confirm only through full-block fetches whose txid root
+   must equal the stored header's root (`verify_full_block`,
+   `crates/rl-primitives/src/block.rs`; the hidden-tx catch-up in
+   `crates/rl-core/src/spv.rs`).
+4. **Finality.** `FINALITY_DEPTH = 6` confirmations (PLAN §5.13;
+   `crates/rl-wallet/src/ledger/mod.rs`), with every header up to the 6th
+   confirmation PoW-verified, on a tip that ≥ 3 handshaked peers on ≥ 2
+   distinct /16 networks agree on (PLAN §5.13;
+   `crates/rl-spv/src/sync/tip_agreement.rs`). A verified live ChainLock
+   finalizes a block immediately (PLAN §5.7; `crates/rl-spv/src/chainlock/`)
+   — but see §5.3.
+5. **Electrum facts.** When the optional Electrum accelerator is on, a tx
+   counts only after its `get_merkle` branch verifies against a header we
+   hold, or against the header-merkle root embedded with the newest
+   checkpoint (PLAN §5.11; `crates/rl-electrum/src/lib.rs`).
+6. **Local integrity.** Signatures are re-verified after signing, and built
+   txs are re-parsed before confirm (PLAN §8.2). All network decoding is
+   length-capped (message ≤ 32 MB, bounded PMT depth) and fuzzed (PLAN §8.2);
+   `unsafe` exists only in the `rl-ghostrider` FFI (PLAN §8.2; enforced by
+   the gate's unsafe check).
+
+## 4. What the wallet trusts
+
+Trust is minimized and named:
+
+- **Checkpoints.** Headers before the newest embedded checkpoint had their
+  PoW fully verified at build time (`gen-checkpoints`, PLAN §5.5, §9.2).
+- **DIP4 quorum keys.** Trusted because `merkleRootQuorums` is committed in
+  a coinbase inside our verified header chain (PLAN §5.6).
+- **Peers as data sources.** A peer can lie about what *exists* but cannot
+  forge the proofs in §3 (PLAN §5.12).
+- **Consensus semantics.** The wallet verifies the cryptographic layer (PoW,
+  merkle proofs, quorum signatures) and structural validity, and relies on
+  Core-compatible consensus rules as implemented in `rl-spv`. A missing or
+  wrong consensus rule is a software bug — report it via
+  [SECURITY.md](../SECURITY.md).
+- **Vendored libraries.**
+  - *GhostRider C source* (`crates/rl-ghostrider/vendor/`): Core's PoW
+    sources pinned to the exact upstream commit (Core develop @ 458a069)
+    with a per-file hash manifest
+    (`crates/rl-ghostrider/vendor/HASHMANIFEST.sha256`) (PLAN §8.3).
+  - *Legacy BLS* (`vendor/dash-pkc`, wrapped by `rl-bls`): a byte-identical
+    copy of the crates.io `dash-pkc 0.2.0-beta` release, pinned by the
+    `.crate` sha256 recorded in `vendor/dash-pkc/VENDORED.md`; updates are
+    tracked in [UPSTREAM-WATCH.md](UPSTREAM-WATCH.md) (PLAN §13).
+- **Bootstrap peers.** A curated seed list and cached peers, because
+  mainnet bootstrap is thin (PLAN §13).
+- **Your review screen.** The GUI shows balance, recipient and amount before
+  you send; a stale display is possible, and the send screen is the last
+  human gate.
+
+## 5. Known limits, in plain words
+
+### 5.1 Bloom filters leak which addresses are yours
+
+P2P sync works by telling each peer a filter and receiving *filtered*
+blocks — blocks containing only the txs that match (BIP37, PLAN §3.11). By
+design this means a peer watching you can learn **which of your addresses
+have activity** (though not your seed). We mitigate, not eliminate, this
+(PLAN §5.8): a 2 % false-positive rate, filters split across ≥ 2 scan peers
+and padded with decoy elements, re-randomized on every reconnect. The
+residual leaks we accept rather than mitigate (PLAN §5.12): the scan start
+height is your wallet's birthday; BIP37's false-positive budget is small, so
+one filter hides only a limited number of elements; and decoys never match,
+so a persistent observer can in principle separate real elements from
+padding. SOCKS5/Tor (PLAN §5.12) hides *who* is asking, not *what* is asked.
+PLAN §13 rates bloom privacy "weak by nature — Certain".
+
+### 5.2 Electrum proves facts, not completeness
+
+The Electrum accelerator is off by default (PLAN §5.11). When on, every fact
+it reports is cryptographically proven (§3.5), so a malicious server cannot
+forge a confirmed tx. What it cannot prove is **completeness**: a server can
+silently leave history out. Detection is a cross-check, not a guarantee —
+the second independent server's scripthash status hashes are compared with
+the first's; a mismatch raises `ElectrumDisagreement` and the wallet falls
+back to the P2P scan; if the second server is unreachable the restore stands
+with a warning (PLAN §5.11). Transport is plain TCP (the 50001 port family)
+or TLS with the certificate accepted untrusted — the leaf's SHA-256
+fingerprint is recorded as provenance, not a trust anchor
+(`crates/rl-electrum/src/client.rs`; finding 010, intentionally deferred).
+P2P remains the source of truth.
+
+### 5.3 Mainnet has no working ChainLocks or InstantSend — Final means 6 PoW-verified confirmations
+
+Mainnet produces no ChainLocks and no InstantSend locks (verified
+2026-10-26; PLAN §13 rates this "Certain"). Consequence: nothing is ever
+finalized by a quorum signature. A tx becomes **Final** after **6
+confirmations**, every header through which PoW-verified (§3.1, §3.4), on a
+tip the peers agree on — the same standard Core's own wallet uses
+(`FINALITY_DEPTH = 6`, PLAN §5.13). The wallet runs live-mode detection
+(`CL_LIVE_WINDOW = 24` blocks, PLAN §5.7) and switches back to
+ChainLock/InstantSend finality automatically if the network starts producing
+them again. Until then, an eclipse attack must mine every block it feeds at
+real GhostRider difficulty — hard, but the main residual risk of the design
+(PLAN §5.12).
+
+### 5.4 Old futures (and asset) txs are hidden from filtered blocks
+
+Core builds filtered blocks from tx types 0–5 only (`src/merkleblock.cpp:37-49`,
+develop@458a069; `docs/spec/ERRATA.md` 2026-11-04). Futures (type 7) and
+assets (types 8–10) therefore **never appear in a filtered block, even when
+the peer's filter matches them** — `RawTx::hidden_from_filtered_blocks()`
+(`crates/rl-primitives/src/tx.rs`) names the gap. The wallet compensates: a
+hidden tx seen in the mempool triggers full-block fetches for the range it
+could have been mined in, and every sync pass also fetches the full blocks
+of the scan range's tail (last `CATCHUP_FULL_BLOCKS = 720` heights;
+`plan_hidden_catchup`, `crates/rl-core/src/spv.rs`). The limit: a futures or
+assets tx **older than that tail**, one the wallet has never seen in the
+mempool, cannot be found by a filtered scan at all — if a gap longer than
+the window remains, the wallet warns once that the older remainder stays
+unchecked. New hidden txs are still visible (the mempool relays them); it is
+the *old* ones that are hidden.
+
+### 5.5 Secrets live in process memory while unlocked
+
+At rest, the mnemonic, passphrase and imported WIFs sit in the
+`wallet.sqlite` vault blob: Argon2id (m = 64 MiB, t = 3, p = 1; ADR-0005)
+derives a 32-byte key that encrypts them with XChaCha20-Poly1305 under a
+fresh 24-byte nonce per write (PLAN §6.2; `crates/rl-store/src/vault/`).
+In memory, secret types are `Zeroizing`/`SecretString` with no `Debug` or
+`Display` (PLAN §6.2); card P6-W1 extended zeroization past the vault
+boundary (mnemonic words/seed, dumpwallet buffers — Fable P3 finding F3).
+The remaining limit, in plain words: **while the wallet is unlocked, the key
+material exists in process RAM.** A memory dump, OS swap, or host malware
+reading another process during the unlocked window can recover it; this is
+not mitigated — PLAN §8.1 puts host malware out of scope beyond encryption
+at rest and auto-lock. What bounds the exposure: auto-lock after 10 minutes
+idle (configurable; PLAN §6.2), zeroization at the vault boundary and on
+lock (P6-W1), and v1 never copies a seed or WIF — there is no copy button
+for them (PLAN §6.2).
+
+## 6. Independent review
+
+An independent model (Claude Fable 5.1) reviewed the wallet read-only at
+Phase 3 (31 findings: 1 critical, 1 high, 8 medium — including F14, a single
+mempool peer making a fabricated payment Confirmed, and F15, background PoW
+audited for at most 61 of every 2000 post-checkpoint headers), Phase 4
+(51 findings: 1 critical, 4 high) and Phase 5 (34 findings: 5 high). All
+were addressed in follow-up fix cards and re-verified at the phase gates;
+the one deliberate deferral is the Electrum TLS trust anchor (§5.2).
+Independent review is part of the build process (PLAN §10.2, §13), and the
+Fable finding archives live outside the repo (see the build handoffs).
