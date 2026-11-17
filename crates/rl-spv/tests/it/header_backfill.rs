@@ -259,9 +259,9 @@ fn b_store(dir: &std::path::Path, chain: &[BlockHeader]) -> Store {
         let h = store.append(hdr).unwrap();
         assert_eq!(h, hdr.nonce as u64, "append writes the next record");
     }
-    // Close truncates the file to the real record count (open_cold
-    // pre-grows 1024 records of headroom; a reopen derives the count
-    // from the file size, so the flush is the crash-safety contract).
+    // Close flushes the records back: the on-disk file is exactly the
+    // record count (headroom beyond the data lives in the buffer only —
+    // P6-H1), so a reopen derives the count from the file size.
     store.close().unwrap();
     store
 }

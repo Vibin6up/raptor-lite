@@ -12,7 +12,7 @@ use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_spv::chain::{ChainError, HeaderChain, block_work};
 use rl_spv::store::checkpoints::MAINNET;
-use rl_spv::store::{Store, StoreError, U256};
+use rl_spv::store::{Store, U256};
 
 const BITS: u32 = 0x2000_1fff; // per-block work 0x800 = 2048
 
@@ -275,14 +275,21 @@ fn corrupted_link_byte_random_rejected(
 
     let mut s2 = Store::open(&dir).expect("reopen");
     if byte == orig {
+        assert_eq!(s2.dat.len(), 3, "unchanged byte: nothing dropped");
         s2.check_links().expect("unchanged byte: ok");
     } else {
-        match s2.check_links() {
-            Err(StoreError::BrokenLink { .. })
-            | Err(StoreError::CorruptRecord { .. }) => {}
-            other => panic!("expected a link error, got {other:?}"),
-        }
+        // P6-H1: a record whose link cannot validate is torn garbage — the
+        // open-time walk drops it with everything above it, the surviving
+        // prefix stays consistent, and the driver re-fetches what was
+        // dropped. The pre-fix expectation (a hard BrokenLink here) is
+        // gone by design: that state bricked a killed first sync.
+        assert_eq!(s2.dat.len(), rec as u64, "the corrupt record is dropped");
+        assert_eq!(s2.dat.tip_height(), Some((rec - 1) as u64));
+        s2.check_links().expect("surviving prefix is consistent");
+        // Resync from the kept tip: the good header re-links.
+        assert_eq!(s2.append(&hs[rec]).expect("re-append after repair"), rec as u64);
     }
+    s2.close().expect("close");
 }
 }
 
