@@ -33,6 +33,7 @@
 
 use std::time::{Duration, Instant};
 
+use rl_core::Chain;
 use rl_gui::config::GuiConfig;
 use rl_gui::events::UiFlush;
 use slint::ComponentHandle;
@@ -143,6 +144,11 @@ const QUIT_LIMIT: Duration = Duration::from_secs(600);
 
 /// `--smoke`: boot the app exactly like production and drive the create
 /// flow to Home (the markers on stdout are the live test's assertions).
+///
+/// Regtest only (P6-W5c-F1): the flag ships in the release binary and the
+/// create flow types the public `SMOKE_PASSWORD` constant, so it must never
+/// run on a user's real network — it refuses after the config load and
+/// before `bootstrap`, creating nothing.
 fn run_smoke() -> Result<(), String> {
     let window = slint::platform::software_renderer::MinimalSoftwareWindow::new(
         slint::platform::software_renderer::RepaintBufferType::NewBuffer,
@@ -153,6 +159,16 @@ fn run_smoke() -> Result<(), String> {
     // gui.toml from `$RL_DATA_DIR` (the live test sets it to a fresh dir and
     // pre-writes `network = "regtest"` + the harness's P2P ports).
     let cfg = GuiConfig::load_default().map_err(|e| format!("smoke: gui.toml: {e}"))?;
+    // Refuse before `bootstrap` (P6-W5c-F1): a wallet named `smoke-live`
+    // guarded by the public `SMOKE_PASSWORD` constant must never be created
+    // in a user's real data dir. `main`'s error path prints the line on
+    // stderr and exits non-zero.
+    if cfg.network != Chain::Regtest {
+        return Err(format!(
+            "--smoke runs on regtest only (network is {})",
+            cfg.network.name()
+        ));
+    }
     let running =
         rl_gui::bootstrap::bootstrap(&cfg).map_err(|e| format!("smoke: bootstrap: {e}"))?;
     println!("SMOKE boot-ok");

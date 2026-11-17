@@ -25,6 +25,12 @@
 //! Decision 2 (the card): no harness → `bring_up` prints `E2E-SKIP:` and
 //! the test passes (G0 allows it; G1 fails); the harness comes down at the
 //! end of the test, on panic included (`HarnessDown`).
+//!
+//! P6-W5c-F1 also holds ONE non-live test here: `--smoke` on a non-regtest
+//! config must refuse before creating anything. It needs no harness (just
+//! the built binary and a fresh temp dir) and lives in this file because
+//! the card's `Owns` names it and the test drives the built binary the same
+//! way the live test does.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -206,4 +212,77 @@ fn gui_binary_reaches_home() {
     );
     mark(&format!("wallet db present: {}", db.display()));
     mark("live test green (harness down by the guard)");
+}
+
+/// Recursively fail if any `*.sqlite` file exists under `dir` (a wallet db
+/// would only land as `<data>/<chain>/wallets/<name>.sqlite`).
+fn assert_no_wallet_file(dir: &std::path::Path) {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("scan {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("scan {}: {e}", dir.display()))
+            .path();
+        if path.is_dir() {
+            assert_no_wallet_file(&path);
+        } else if path.extension().is_some_and(|ext| ext == "sqlite") {
+            panic!("a wallet file was created: {}", path.display());
+        }
+    }
+}
+
+/// `--smoke` refuses a non-regtest config (P6-W5c-F1): the flag ships in
+/// the release binary and the create flow types the public `SMOKE_PASSWORD`
+/// constant, so it must not be able to create a wallet in a user's real
+/// data dir. NOT a live test — no harness: the built binary, a fresh temp
+/// dir with an explicit mainnet `gui.toml`, and nothing more.
+#[test]
+fn smoke_refuses_non_regtest_network() {
+    // A fresh data dir with an explicit mainnet config.
+    let dir = temp_dir("smoke", "refusal");
+    std::fs::write(dir.join("gui.toml"), "network = \"mainnet\"\n")
+        .unwrap_or_else(|e| panic!("write gui.toml: {e}"));
+
+    // stdout and stderr to files: the refusal is one stderr line, and
+    // stdout must stay free of any `SMOKE` marker (nothing boots).
+    let stdout_path = dir.join("child.stdout.log");
+    let stderr_path = dir.join("child.stderr.log");
+    let stdout = std::fs::File::create(&stdout_path)
+        .unwrap_or_else(|e| panic!("create the stdout log: {e}"));
+    let stderr = std::fs::File::create(&stderr_path)
+        .unwrap_or_else(|e| panic!("create the stderr log: {e}"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rl-gui"))
+        .arg("--smoke")
+        .env("RL_DATA_DIR", &dir)
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn the GUI binary: {e}"));
+    let status = child
+        .wait()
+        .unwrap_or_else(|e| panic!("wait on the GUI binary: {e}"));
+    assert!(
+        !status.success(),
+        "--smoke with a mainnet config must exit non-zero (got {status:?})"
+    );
+
+    // The one stderr line (the network name is `Chain::name()`).
+    let err = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    assert!(
+        err.contains("--smoke runs on regtest only (network is main)"),
+        "the refusal line is missing or wrong: {err:?}"
+    );
+
+    // Nothing booted and nothing was created: no `SMOKE` marker on stdout,
+    // and no wallet file anywhere under the data dir (the check fires
+    // before `bootstrap`, so even the chain dir must not exist).
+    let out = std::fs::read_to_string(&stdout_path).unwrap_or_default();
+    assert!(
+        !out.contains("SMOKE"),
+        "the smoke flow must not start on a non-regtest network: {out:?}"
+    );
+    assert!(
+        !dir.join("main").exists(),
+        "the check runs before bootstrap, so the mainnet chain dir must not exist"
+    );
+    assert_no_wallet_file(&dir);
 }
