@@ -1,6 +1,7 @@
 //! Gate definitions G0 / G1 / G2 (PLAN §9.5). Fail closed: any step that
 //! cannot run is an error, never a skip.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -456,26 +457,278 @@ fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// P5-T1: the G1 `tests` step against the live harness (the gate brings it
-/// up before this step and takes it down after, even on failure).
-/// `--nocapture` lets a skipping test print its E2E-SKIP marker through —
-/// cargo otherwise swallows the stdout of passing tests — and the output is
-/// scanned: any marker fails the step, listing the skipped tests.
-fn live_workspace_tests(root: &Path) -> Result<(), String> {
-    let child = Command::new("cargo")
+/// P6-E3: the crates G1 keeps fully serial — every test binary of the crate
+/// (unit, `it`, live/keep) runs under `--test-threads=1 --nocapture`, the
+/// pre-P6-E3 shape. A crate lands here when its P6-E1 commit record shows
+/// its `it` binary failing with default threads:
+///
+/// - rl-core — 61 failures: "core is already started" slot races in the
+///   nine Core-starting modules (P6-E1c); its unit tests start the
+///   process-wide Core slot too (P5-A3-F1).
+/// - rl-gui — 9 failures: the Core-starting `it` tests collide on the
+///   process-wide Core slot under parallelism (P6-E1b).
+/// - rl-spv — 3 failures: deadline/stop-flag asserts that pass in a solo
+///   re-run (P6-E1a).
+const SERIAL_CRATES: &[&str] = &["rl-core", "rl-gui", "rl-spv"];
+
+/// P6-E3: the integration-test target names a `cargo test -p <c> --no-run`
+/// run reports for one crate: its `Executable tests/<path>` lines (`tests/`
+/// is where every integration binary lives; `src/` unit-test lines are
+/// ignored — they run in the parallel unit phase). A `tests/it/main.rs`
+/// module dir lists its dir name (`it`); a plain file lists its stem.
+fn executable_test_targets(listing: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in listing.lines() {
+        let Some(rest) = line.trim().strip_prefix("Executable ") else {
+            continue;
+        };
+        let path = rest.split_whitespace().next().unwrap_or_default();
+        let Some(rel) = path.strip_prefix("tests/") else {
+            continue;
+        };
+        if rel.ends_with("/main.rs") {
+            names.push(rel.trim_end_matches("/main.rs").to_string());
+        } else if let Some(stem) = rel.strip_suffix(".rs") {
+            names.push(stem.to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// One planned `cargo` invocation of G1's `tests` step (P6-E3): the full
+/// args (serial phases already carry `-- --test-threads=1 --nocapture`) and
+/// a label for the gate log.
+struct G1Phase {
+    label: String,
+    args: Vec<String>,
+}
+
+/// P6-E3: the ordered plan behind G1's `tests` step (pure —
+/// `live_workspace_tests` feeds each phase to `cargo_test_result`).
+///
+/// `members`: workspace member package names, any order (the plan sorts
+/// them). `targets`: crate → integration-test target names from the
+/// `--no-run` listings (non-serial crates; a serial crate runs all its
+/// targets, so it needs no entry). `serial`: `SERIAL_CRATES`.
+///
+/// The phases, in order:
+/// 1. every non-serial crate's unit tests (`--lib --bins`), default
+///    threads — the serial crates' units stay in their serial phase;
+/// 2. the `it` binary of every non-serial crate that has one, default
+///    threads (only crates whose P6-E1 record shows green default-thread
+///    runs reach this phase — the rest are in `serial`);
+/// 3. one serial phase per member, alphabetical (the old single
+///    `--workspace` order): a serial crate runs its whole suite, a
+///    non-serial crate runs its non-`it` integration targets (the live /
+///    keep / self-rerunning binaries — one regtest harness, so never
+///    concurrent), a member with neither gets no phase.
+///
+/// The order carries the harness hand-offs: the gate's `regtest up` feeds
+/// rl-cli's e2e bins first (they never manage the harness themselves — no
+/// env json means a skip marker, which fails G1), and rl-p2p's
+/// `wire_effect` (alphabetically last of its targets) restarts the env and
+/// leaves it up for rl-spv's live bins that follow (the pre-P6-E3
+/// hand-off, kept).
+fn g1_test_phases(
+    members: &[&str],
+    targets: &BTreeMap<String, Vec<String>>,
+    serial: &[&str],
+) -> Vec<G1Phase> {
+    let mut members: Vec<&str> = members.to_vec();
+    members.sort_unstable();
+    let mut phases: Vec<G1Phase> = Vec::new();
+
+    // 1 — unit tests, default threads. Only serial crates that ARE members
+    // are excluded: a scratch workspace missing them (the Fable-027
+    // fixture) must not get dead `--exclude` flags.
+    let mut a: Vec<String> = vec!["test".into(), "--workspace".into()];
+    for m in &members {
+        if serial.contains(m) {
+            a.push("--exclude".into());
+            a.push((*m).to_string());
+        }
+    }
+    a.push("--lib".into());
+    a.push("--bins".into());
+    phases.push(G1Phase {
+        label: "unit (default threads)".into(),
+        args: a,
+    });
+
+    // 2 — the parallel crates' `it` binaries, default threads.
+    let it_members: Vec<&str> = members
+        .iter()
+        .filter(|m| !serial.contains(m))
+        .filter(|m| {
+            targets
+                .get(**m)
+                .is_some_and(|t| t.iter().any(|n| n == "it"))
+        })
+        .copied()
+        .collect();
+    if !it_members.is_empty() {
+        let mut a: Vec<String> = vec!["test".into()];
+        for m in &it_members {
+            a.push("-p".into());
+            a.push((*m).to_string());
+        }
+        a.push("--test".into());
+        a.push("it".into());
+        let what = it_members.join(", ");
+        phases.push(G1Phase {
+            label: format!("it {what} (default threads)"),
+            args: a,
+        });
+    }
+
+    // 3 — serial phases, one per member, alphabetical.
+    for m in &members {
+        if serial.contains(m) {
+            phases.push(G1Phase {
+                label: format!("{m} (serial)"),
+                args: vec![
+                    "test".into(),
+                    "-p".into(),
+                    (*m).to_string(),
+                    "--".into(),
+                    "--test-threads=1".into(),
+                    "--nocapture".into(),
+                ],
+            });
+            continue;
+        }
+        let Some(list) = targets.get(*m) else {
+            continue;
+        };
+        let live: Vec<&String> = list.iter().filter(|t| t.as_str() != "it").collect();
+        if live.is_empty() {
+            continue;
+        }
+        let mut a: Vec<String> = vec!["test".into(), "-p".into(), (*m).to_string()];
+        for t in &live {
+            a.push("--test".into());
+            a.push((*t).clone());
+        }
+        a.push("--".into());
+        a.push("--test-threads=1".into());
+        a.push("--nocapture".into());
+        let what = live
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        phases.push(G1Phase {
+            label: format!("{m} live [{what}] (serial)"),
+            args: a,
+        });
+    }
+    phases
+}
+
+/// P6-E3: run `cargo test -p <member> --no-run` (both streams teed live, as
+/// every other gate output) and return the combined listing — its
+/// `Executable` lines identify the crate's test targets (`executable_test_
+/// targets` parses it).
+fn cargo_test_listing(root: &Path, member: &str) -> Result<String, String> {
+    let mut child = Command::new("cargo")
         .current_dir(root)
-        .args([
-            "test",
-            "--workspace",
-            "--",
-            "--test-threads=1",
-            "--nocapture",
-        ])
+        .args(["test", "-p", member, "--no-run"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to run cargo: {e}"))?;
-    cargo_test_result(child, "cargo test --workspace")
+    let (so, se) = match (child.stdout.take(), child.stderr.take()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => {
+            return Err(format!(
+                "cargo test -p {member} --no-run: missing piped streams"
+            ));
+        }
+    };
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let t_out = {
+        let b = Arc::clone(&out_buf);
+        thread::spawn(move || pump(so, b, true))
+    };
+    let t_err = {
+        let b = Arc::clone(&err_buf);
+        thread::spawn(move || pump(se, b, false))
+    };
+    let status = child
+        .wait()
+        .map_err(|e| format!("cargo test -p {member} --no-run wait: {e}"))?;
+    let _ = t_out.join();
+    let _ = t_err.join();
+    if !status.success() {
+        return Err(format!("cargo test -p {member} --no-run exited {status}"));
+    }
+    let mut listing = String::new();
+    if let Ok(b) = out_buf.lock() {
+        listing.push_str(&String::from_utf8_lossy(&b));
+    }
+    if let Ok(b) = err_buf.lock() {
+        listing.push_str(&String::from_utf8_lossy(&b));
+    }
+    Ok(listing)
+}
+
+/// P6-E3: the G1 `tests` step against the live harness (the gate brings it
+/// up before this step and takes it down after, even on failure).
+///
+/// Pre-P6-E3 this was one `cargo test --workspace -- --test-threads=1
+/// --nocapture` — every test serial. The serial shape is still right for
+/// the live suites (one regtest harness, and the hand-offs between them)
+/// and for the crates whose tests carry process-wide state
+/// (`SERIAL_CRATES`); everything else now runs with default threads
+/// (`g1_test_phases`). Each phase is judged by `cargo_test_result`: exit
+/// status plus the shared E2E-SKIP scan of both streams, so a skipping live
+/// e2e fails the step exactly as before. `--nocapture` stays on every
+/// phase that runs a live or keep binary — that is where the scan sees
+/// test output; the parallel phases run no live tests, so cargo's stdout
+/// capture swallows nothing the scan needs.
+fn live_workspace_tests(root: &Path) -> Result<(), String> {
+    let members = checks::workspace_members()?;
+    // Package names (workspace members are paths like `crates/rl-cli`).
+    let names: Vec<String> = members
+        .iter()
+        .map(|m| m.strip_prefix("crates/").unwrap_or(m).to_string())
+        .collect();
+    // Discover the integration targets of the parallel crates only: a
+    // serial crate runs all its targets, so it needs no discovery.
+    let mut targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in &names {
+        if !SERIAL_CRATES.contains(&m.as_str()) {
+            let listing = cargo_test_listing(root, m)?;
+            let t = executable_test_targets(&listing);
+            eprintln!("    {m}: integration targets [{}]", t.join(", "));
+            targets.insert(m.clone(), t);
+        }
+    }
+    let member_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let phases = g1_test_phases(&member_refs, &targets, SERIAL_CRATES);
+    for (i, p) in phases.iter().enumerate() {
+        println!(
+            "    phase {}/{}: cargo {}",
+            i + 1,
+            phases.len(),
+            p.args.join(" ")
+        );
+        let child = Command::new("cargo")
+            .current_dir(root)
+            .args(&p.args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to run cargo: {e}"))?;
+        cargo_test_result(
+            child,
+            &format!("G1 tests phase {}/{} ({})", i + 1, phases.len(), p.label),
+        )?;
+    }
+    Ok(())
 }
 
 /// P6-E2: the xtask card's `tests` step — `cargo test -p xtask --
@@ -580,16 +833,17 @@ pub fn workspace_gate() -> Result<(), String> {
     // P5-T1: G1's tests run against a LIVE harness — a skipped live e2e
     // test is a red gate, never a silent pass (PLAN §9.5). `up` tears any
     // stale env down first, so every crate starts from the same fresh
-    // cluster; in the serial run rl-core's send e2e and rl-p2p's
+    // cluster; in the serial phases rl-core's send e2e and rl-p2p's
     // wire_effect restart the env themselves and leave it up again for the
-    // rl-spv live bins that follow them.
+    // rl-spv live bins that follow.
     step("regtest up (live e2e)", || {
         dispatch::regtest(&["up".to_string()])
     })?;
-    // `--test-threads=1`: same reason as the card gate — the live-harness
-    // tests in the workspace (mempool_regtest's two mode-switching runs)
-    // must not race each other. The output is captured (teed live) so the
-    // step can scan it for E2E-SKIP markers.
+    // P6-E3: the step itself now runs in phases (`live_workspace_tests` /
+    // `g1_test_phases`): unit tests and the parallel crates' `it` binaries
+    // with default threads; the live suites and `SERIAL_CRATES` serially,
+    // in the old workspace order, with `--nocapture` where the E2E-SKIP
+    // scan sees their output.
     let tests_res = step("tests", || live_workspace_tests(&root));
     // Down after the tests in every outcome: a red gate must not leave a
     // five-node env running for the next card (the HarnessDown rule,
@@ -700,12 +954,15 @@ fn cli_e2e_step() -> Result<(), String> {
     step("rl-cli e2e (live harness)", || cli_e2e_regtest(&root))
 }
 
-/// P5-FX-027: run G1's `tests` step — the workspace-wide
-/// `cargo test --workspace -- --test-threads=1 --nocapture` (Fable 027's shape)
-/// — on its own. The gate_enforcement fixture drives it in a scratch workspace
-/// to pin that a skip marker landing right after libtest's serial prefix fails
-/// the gate, without running the whole workspace gate (and without a harness —
-/// the fixture's marker is a pure print, so no regtest env is needed).
+/// P5-FX-027: run G1's `tests` step on its own. P6-E3's phased shape
+/// (`g1_test_phases`) replaces the former single workspace-wide
+/// `cargo test --workspace -- --test-threads=1 --nocapture`; the Fable-027
+/// marker rules (a println! marker after libtest's serial prefix fails the
+/// step, an `[xtask child] ` echo does not) are unchanged, because every
+/// phase is still judged by `cargo_test_result`. The gate_enforcement
+/// fixture drives it in a scratch workspace to pin that behaviour without
+/// running the whole workspace gate (and without a harness — the fixture's
+/// marker is a pure print, so no regtest env is needed).
 fn ws_tests_step() -> Result<(), String> {
     let root = checks::repo_root_alias()?;
     step("tests", || live_workspace_tests(&root))
@@ -1446,6 +1703,251 @@ test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
         assert!(
             xtask_tests_skip_decision("cargo test -p xtask", out, "").is_ok(),
             "a clean xtask run must pass"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // P6-E3 — the G1 test plan
+
+    /// P6-E3: the `--no-run` listing parser — `tests/` paths become target
+    /// names (`tests/it/main.rs` → `it`), `src/` unit-test lines are
+    /// ignored, the result is sorted.
+    #[test]
+    fn executable_targets_parse_the_no_run_listing() {
+        let listing = "\
+    Compiling rl-cli v0.0.0 (fixtures/rl-cli)
+     Finished `test` profile in 3.2s
+      Executable unittests src/lib.rs (/t/deps/rl_cli-abc)
+      Executable tests/e2e_regtest.rs (/t/deps/e2e_regtest-def)
+      Executable tests/it/main.rs (/t/deps/it-ghi)
+      Executable tests/e2e_assets.rs (/t/deps/e2e_assets-jkl)
+";
+        assert_eq!(
+            executable_test_targets(listing),
+            vec!["e2e_assets", "e2e_regtest", "it"]
+        );
+    }
+
+    /// P6-E3: phase 1 is the parallel unit run — `--workspace --lib
+    /// --bins`, excluding exactly the serial crates that ARE members. A
+    /// scratch workspace missing them (the Fable-027 fixture) gets no dead
+    /// `--exclude` flags.
+    #[test]
+    fn g1_phase_one_excludes_only_present_serial_crates() {
+        let members = vec!["rl-cli", "rl-core"];
+        let targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let phases = g1_test_phases(&members, &targets, SERIAL_CRATES);
+        let first = &phases[0];
+        assert!(
+            !first.args.iter().any(|a| a == "--test-threads=1"),
+            "the unit phase runs with default threads"
+        );
+        assert_eq!(
+            first.args,
+            vec![
+                "test",
+                "--workspace",
+                "--exclude",
+                "rl-core",
+                "--lib",
+                "--bins"
+            ]
+        );
+
+        let fixture = vec!["rl-cli"];
+        let phases = g1_test_phases(&fixture, &targets, SERIAL_CRATES);
+        assert_eq!(
+            phases[0].args,
+            vec!["test", "--workspace", "--lib", "--bins"]
+        );
+    }
+
+    /// P6-E3: the full plan on the workspace's member set — phase 2 is the
+    /// `it` binaries of the parallel crates that have one (alphabetical);
+    /// then one serial phase per member with serial content, alphabetical:
+    /// a serial crate runs its whole suite, a non-serial crate only its
+    /// non-`it` targets, a member with neither gets no phase.
+    #[test]
+    fn g1_plan_on_the_workspace_member_set() {
+        let members: Vec<&str> = vec![
+            "rl-bls",
+            "rl-cli",
+            "rl-core",
+            "rl-electrum",
+            "rl-ghostrider",
+            "rl-gui",
+            "rl-p2p",
+            "rl-primitives",
+            "rl-services",
+            "rl-spv",
+            "rl-store",
+            "rl-wallet",
+            "xtask",
+        ];
+        let mut targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        targets.insert(
+            "rl-cli".into(),
+            vec![
+                "e2e_assets".into(),
+                "e2e_futures".into(),
+                "e2e_regtest".into(),
+                "follow_regtest".into(),
+                "it".into(),
+                "socks5_p2p".into(),
+            ],
+        );
+        targets.insert("rl-electrum".into(), vec!["it".into()]);
+        targets.insert("rl-ghostrider".into(), vec!["gr_vectors".into()]);
+        targets.insert(
+            "rl-p2p".into(),
+            vec!["alloc_bounds".into(), "it".into(), "wire_effect".into()],
+        );
+        targets.insert("rl-primitives".into(), vec!["spec01_network_values".into()]);
+        targets.insert("rl-services".into(), vec!["services".into()]);
+        targets.insert("rl-store".into(), vec!["backup".into(), "it".into()]);
+        targets.insert("rl-wallet".into(), vec!["it".into(), "secret_scan".into()]);
+        targets.insert(
+            "xtask".into(),
+            vec![
+                "gate_enforcement".into(),
+                "gate_harden".into(),
+                "gate_regtest_env".into(),
+            ],
+        );
+        let phases = g1_test_phases(&members, &targets, SERIAL_CRATES);
+
+        // Phase 2: the five parallel crates with an `it` binary.
+        assert!(
+            !phases[1].args.iter().any(|a| a == "--test-threads=1"),
+            "the it phase runs with default threads"
+        );
+        assert_eq!(
+            phases[1].args,
+            vec![
+                "test",
+                "-p",
+                "rl-cli",
+                "-p",
+                "rl-electrum",
+                "-p",
+                "rl-p2p",
+                "-p",
+                "rl-store",
+                "-p",
+                "rl-wallet",
+                "--test",
+                "it"
+            ]
+        );
+
+        // Serial phases: one per member with serial content, alphabetical
+        // (rl-bls and the `it`-only rl-electrum get none).
+        let labels: Vec<&str> = phases
+            .iter()
+            .skip(2)
+            .map(|p| p.label.split_whitespace().next().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "rl-cli",
+                "rl-core",
+                "rl-ghostrider",
+                "rl-gui",
+                "rl-p2p",
+                "rl-primitives",
+                "rl-services",
+                "rl-spv",
+                "rl-store",
+                "rl-wallet",
+                "xtask"
+            ]
+        );
+
+        // rl-cli's e2e bins run first (the gate's fresh env feeds them).
+        assert_eq!(
+            phases[2].args,
+            vec![
+                "test",
+                "-p",
+                "rl-cli",
+                "--test",
+                "e2e_assets",
+                "--test",
+                "e2e_futures",
+                "--test",
+                "e2e_regtest",
+                "--test",
+                "follow_regtest",
+                "--test",
+                "socks5_p2p",
+                "--",
+                "--test-threads=1",
+                "--nocapture"
+            ]
+        );
+        // A serial crate runs its whole suite, no target selection.
+        assert_eq!(
+            phases[3].args,
+            vec![
+                "test",
+                "-p",
+                "rl-core",
+                "--",
+                "--test-threads=1",
+                "--nocapture"
+            ]
+        );
+        // wire_effect is alphabetically last of rl-p2p's targets — it leaves
+        // the env up for rl-spv's live bins that follow.
+        let p2p = &phases[6];
+        assert_eq!(
+            p2p.label,
+            "rl-p2p live [alloc_bounds, wire_effect] (serial)"
+        );
+        assert!(
+            p2p.args.iter().position(|a| a == "wire_effect").unwrap()
+                > p2p.args.iter().position(|a| a == "alloc_bounds").unwrap()
+        );
+        assert_eq!(
+            phases[9].args,
+            vec![
+                "test",
+                "-p",
+                "rl-spv",
+                "--",
+                "--test-threads=1",
+                "--nocapture"
+            ]
+        );
+    }
+
+    /// P6-E3: the Fable-027 fixture shape — a scratch workspace with one
+    /// non-serial crate and no `it` binary: two phases only (unit + the
+    /// crate's non-`it` target), serial, with `--nocapture` — where the
+    /// E2E-SKIP scan sees the fixture's marker.
+    #[test]
+    fn g1_plan_for_the_scratch_fixture_shape() {
+        let members = vec!["rl-cli"];
+        let mut targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        targets.insert("rl-cli".into(), vec!["e2e_ws".into()]);
+        let phases = g1_test_phases(&members, &targets, SERIAL_CRATES);
+        assert_eq!(phases.len(), 2);
+        assert!(!phases[0].args.iter().any(|a| a == "--test-threads=1"));
+        assert!(phases[1].args.iter().any(|a| a == "--test-threads=1"));
+        assert!(phases[1].args.iter().any(|a| a == "--nocapture"));
+        assert_eq!(
+            phases[1].args,
+            vec![
+                "test",
+                "-p",
+                "rl-cli",
+                "--test",
+                "e2e_ws",
+                "--",
+                "--test-threads=1",
+                "--nocapture"
+            ]
         );
     }
 }
