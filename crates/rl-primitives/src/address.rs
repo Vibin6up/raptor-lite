@@ -194,6 +194,10 @@ impl PaymentUri {
         // render in fixed order: amount → label → message.
         let mut s = format!("raptoreum:{}", self.address);
         if let Some(a) = &self.amount {
+            // A decoded amount can hold any character, so percent-encode it
+            // exactly like label and message; otherwise the rendered URI
+            // would not re-parse to the same struct (the uri fuzz invariant).
+            let a = percent_encode(a);
             s.push_str(&format!("?amount={a}"));
         }
         if let Some(l) = &self.label {
@@ -945,6 +949,31 @@ mod tests {
             only.render(),
             "raptoreum:yayf91gNDFjuzSaq7uqWBYSRCTcEw6z1Us?message=hi"
         );
+    }
+
+    #[test]
+    fn uri_amount_percent_encoded_round_trip() {
+        // A decoded amount can hold any character (parse percent-decodes
+        // every value); render must percent-encode it so the rendered URI
+        // always re-parses to the identical struct (the uri fuzz target's
+        // invariant). Pre-fix this crashed: amount "1&" rendered raw as
+        // `…?amount=1&` and the re-parse failed on the empty pair.
+        let p = PaymentUri::parse("raptoreum:RTYTest?amount=1%26")
+            .unwrap_or_else(|e| panic!("raptoreum:RTYTest?amount=1%26: {e}"));
+        assert_eq!(p.address, "RTYTest");
+        assert_eq!(p.amount.as_deref(), Some("1&"));
+        assert_eq!(p.render(), "raptoreum:RTYTest?amount=1%26");
+        assert_eq!(PaymentUri::parse(&p.render()).unwrap(), p);
+
+        // Normal amounts render byte-for-byte unchanged (percent_encode
+        // keeps digits and '.'): no recorded vector moves.
+        let addr = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
+        for a in ["0.5", "12"] {
+            let u = PaymentUri::parse(&format!("raptoreum:{addr}?amount={a}"))
+                .unwrap_or_else(|e| panic!("amount={a}: {e}"));
+            assert_eq!(u.amount.as_deref(), Some(a));
+            assert_eq!(u.render(), format!("raptoreum:{addr}?amount={a}"));
+        }
     }
 
     #[test]
