@@ -37,12 +37,30 @@ fn sample_address(which: u8) -> Address {
 }
 
 /// The VM shape for one `receive_address` result: the address + its QR symbol
-/// (encoded off the UI thread, as the command thread does).
+/// (encoded off the UI thread, as the command thread does), unlabelled.
 fn data_for(which: u8) -> ReceiveData {
     let address = sample_address(which);
-    let text = address.display(&Params::MAINNET);
-    let qr = qr_to_pixels(&text).expect("the sample address encodes a QR symbol");
-    ReceiveData { address, qr }
+    let qr = qr_to_pixels(&address.display(&Params::MAINNET))
+        .expect("the sample address encodes a QR symbol");
+    ReceiveData {
+        address,
+        qr,
+        label: None,
+    }
+}
+
+/// A `receive_address` result carrying the address's own label (P6-BOOK-2:
+/// the book's OWN half — what `issue_receive` looks up from
+/// `Core::own_labels` in the same command pass).
+fn labeled_data_for(which: u8, label: &str) -> ReceiveData {
+    let address = sample_address(which);
+    let qr = qr_to_pixels(&address.display(&Params::MAINNET))
+        .expect("the sample address encodes a QR symbol");
+    ReceiveData {
+        address,
+        qr,
+        label: Some(label.to_string()),
+    }
 }
 
 /// The app rooted at Home with the VM wired (the same shape as ui_home /
@@ -508,5 +526,49 @@ fn an_invalid_amount_keeps_the_bare_address_qr_with_an_error_line_and_no_toast()
         receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
         Some(bare_qr.as_slice().to_vec()),
         "still the bare address"
+    );
+}
+
+#[test]
+fn a_labeled_receive_address_shows_its_saved_label_and_unlabelled_clears() {
+    // P6-BOOK-2: own labels left the book list — the current address's own
+    // label (the book's OWN half, Core::own_labels) shows under the address
+    // on this screen; the book and the Send picker hold contacts only.
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+
+    enter_receive(&app, &vm);
+    assert_eq!(receive().get_address_label().as_str(), "");
+
+    // A result carrying the address's own label: the line renders under the
+    // address (the VM owns the text: "Label: <name>").
+    let data = labeled_data_for(0, "Rent");
+    vm.lock().expect("vm lock").apply_receive(Ok(data));
+    assert_eq!(
+        receive().get_address_label().as_str(),
+        "Label: Rent",
+        "the saved label renders under the address"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "address label")
+            .next()
+            .is_some(),
+        "the label line is announced"
+    );
+
+    // An unlabelled next address clears the line (the row collapses —
+    // no empty band, the hint-row pattern).
+    let second = data_for(1);
+    vm.lock().expect("vm lock").apply_receive(Ok(second));
+    assert_eq!(
+        receive().get_address_label().as_str(),
+        "",
+        "the line clears with the unlabelled address"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "address label")
+            .next()
+            .is_none(),
+        "the collapsed line is gone from the screen"
     );
 }

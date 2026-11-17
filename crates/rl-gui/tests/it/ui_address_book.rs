@@ -532,3 +532,133 @@ fn a_tx_label_edit_shows_in_activity() {
         "the activity row shows the new label"
     );
 }
+
+#[test]
+fn delete_asks_and_a_decline_keeps_the_row_and_the_name() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // A row's Delete (through the wired callback): it asks first — the
+    // confirmation card opens, no write in flight yet (P5-FX-025).
+    book().invoke_delete_clicked(0);
+    assert!(book().get_confirm_open(), "the question opens");
+    assert!(!book().get_busy(), "no write before the answer");
+    assert_eq!(
+        book().get_rows().row_count(),
+        2,
+        "the row stays while it asks"
+    );
+
+    // Decline: nothing is written — the row keeps its name (so history
+    // rows keep resolving it too), and a decline is not a failure: no
+    // toast.
+    book().invoke_confirm_declined();
+    assert!(!book().get_confirm_open(), "the question closes");
+    assert!(!book().get_busy(), "no write went in flight");
+    assert_eq!(
+        book().get_rows().row_count(),
+        2,
+        "the decline deletes nothing"
+    );
+    assert_eq!(
+        label_of(book().get_rows(), &display(0)),
+        "Alice",
+        "the name survives the declined delete"
+    );
+    assert!(
+        !app.get_toast_visible(),
+        "a decline is not a failure — no toast"
+    );
+}
+
+#[test]
+fn a_too_long_name_shows_its_inline_error_and_blocks_the_save() {
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    book().invoke_add_requested();
+    assert!(book().get_form_open());
+
+    // 65 characters: the rule mirrors Core's set_label (1–64 visible
+    // characters, no control characters) — the inline error shows live.
+    let long = "n".repeat(65);
+    book().invoke_name_edited(long.into());
+    assert_eq!(
+        book().get_form_name_error().as_str(),
+        "Names are at most 64 characters",
+        "the name rule mirrors Core"
+    );
+
+    // Save with the error line showing: nothing writes (the form stays
+    // open for a fix — no confirm question, no busy flag).
+    book().invoke_save_clicked();
+    assert!(!book().get_busy(), "an invalid name blocks the write");
+    assert!(book().get_form_open(), "the form stays open on the error");
+    assert_eq!(book().get_rows().row_count(), 0, "nothing was added");
+
+    // Shorten the name: the live check clears the line and the save
+    // proceeds normally.
+    book().invoke_name_edited("Carol".into());
+    assert_eq!(
+        book().get_form_name_error().as_str(),
+        "",
+        "the error clears as soon as the name is valid"
+    );
+    book().invoke_address_edited(display(2).into());
+    book().invoke_save_clicked();
+    assert!(book().get_busy(), "the write is in flight");
+    vm.lock().expect("vm lock").apply_book_write(Ok(()));
+    assert_eq!(book().get_rows().row_count(), 1, "the row was added");
+}
+
+#[test]
+fn the_book_lists_only_the_contacts_core_returned() {
+    // P6-BOOK-1 split the book in Core: `address_book()` is the CONTACT
+    // half only — own labels live in `Core::own_labels` and show on
+    // Receive (ui_receive.rs). The GUI renders exactly what Core
+    // delivers: no own-label row can leak into the list, and the
+    // Send picker offers exactly those contacts.
+    let (app, vm) = setup();
+    let book = || app.global::<rl_gui::AddressBook>();
+
+    enter_book(&vm, &app);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), "Bob".to_string()),
+    ];
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // Exactly the two delivered contacts — nothing more, nothing less.
+    assert_eq!(book().get_rows().row_count(), 2, "no extra rows");
+    assert_eq!(label_of(book().get_rows(), &display(0)), "Alice");
+    assert_eq!(label_of(book().get_rows(), &display(1)), "Bob");
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No saved addresses yet")
+            .next()
+            .is_none(),
+        "rows replace the placeholder"
+    );
+
+    // The Send picker offers the same contacts: picking one records the
+    // contact (the name rides along) and navigates to Send.
+    book().invoke_use_clicked(1);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "the route is the send screen"
+    );
+    let recipient = vm
+        .lock()
+        .expect("vm lock")
+        .send_recipient()
+        .expect("recorded");
+    assert_eq!(recipient.name, "Bob", "the contact's name rides along");
+}
