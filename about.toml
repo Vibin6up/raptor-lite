@@ -1,0 +1,45 @@
+# cargo-about configuration (P6-B2c; PLAN §7.6).
+#
+# `accepted` mirrors deny.toml's `[licenses] allow` list exactly — a licence
+# added to one list must land in the other (they gate the same supply chain).
+# `targets` mirrors deny.toml's `[graph].targets`: cargo-about would otherwise
+# walk macOS/wasm-only branches of the graph (e.g. webpki-root-certs'
+# CDLA-Permissive-2.0, invisible to deny's single-triple check) and fail on
+# licences deny.toml never saw.
+#
+# Slint (PLAN §7.6): we ship under the Royalty-free Desktop/Mobile/Web branch
+# of its declared expression — which requires the AboutSlint widget in
+# crates/rl-gui/ui/screens/about.slint and the license text in the release.
+# dist re-runs this generation and fails if THIRD_PARTY_LICENSES.html changed
+# without being committed, and bundles it into every artifact's LICENSES/
+# folder. The royalty-free terms themselves ship as a static section in
+# about.hbs (cargo-about 0.9.2's LicenseRef text filter is inverted upstream,
+# so a clarified file's own text never reaches its own section); slint's
+# fuzzy-matched GPL-3.0-only entry in the list is the other branch of its
+# declared expression.
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "MITNFA",
+    # GPL-3.0-only sits BEFORE the Slint LicenseRef branches on purpose:
+    # resolution minimizes each crate's OR-expression to the FIRST accepted
+    # branch, and cargo-about 0.9.2 renders a LicenseRef-* section only when a
+    # clarified file supplies its text (no canonical fallback) — a section it
+    # cannot fill would drop out of the HTML entirely. So slint resolves to
+    # GPL-3.0-only (canonical text shipped below); the Royalty-free branch we
+    # actually ship under is documented in about.hbs's static section.
+    "GPL-3.0-only",
+    "LicenseRef-Slint-Royalty-free-2.0",
+    "LicenseRef-Slint-Software-3.0",
+]
+
+targets = ["x86_64-unknown-linux-gnu"]
