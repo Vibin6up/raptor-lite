@@ -3405,12 +3405,20 @@ impl AppVm {
                 } else {
                     rt.block_on(core.current_receive_address())
                 }?;
+                // P6-BOOK-2: the address's own label — the book's OWN half
+                // (Core::own_labels; the book list holds contacts only) — in
+                // the SAME pass. NoWallet yields an empty list (no label).
+                let label = rt
+                    .block_on(core.own_labels())
+                    .iter()
+                    .find(|(a, _)| *a == address)
+                    .map(|(_, l)| l.clone());
                 // The symbol in the SAME pass (P5-B0-5): the buffer — not an
                 // `Image` — is what crosses to the UI thread.
                 let payload = address.display(params_for(network));
                 let qr = crate::qr::qr_to_pixels(&payload)
                     .map_err(|e| CoreError::Other(format!("QR encode: {e}")))?;
-                Ok(receive::ReceiveData { address, qr })
+                Ok(receive::ReceiveData { address, qr, label })
             },
             move |res| {
                 let _ = tx.send(VmResult::Receive(flatten_result(res)));

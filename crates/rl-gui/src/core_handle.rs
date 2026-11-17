@@ -2,17 +2,43 @@
 //! `Core`.
 //!
 //! The Slint event loop owns the main thread; nothing on it awaits or blocks
-//! on `Core`. `CoreHandle::call` runs the caller's async closure on a small
-//! multi-threaded tokio runtime inside `catch_unwind(AssertUnwindSafe(..))`
-//! — a panic becomes `CoreError::Other` plus a `tracing::error!` — and the
-//! result comes back through the caller's `on_done` callback (the GUI wraps
-//! it in `slint::invoke_from_event_loop`, cookbook pattern 19, so the result
-//! lands ON the Slint thread). `CoreHandle::snapshot` goes through the same
+//! on `Core`. `CoreHandle::call` runs the caller's async closure on the
+//! handle's ONE long-lived multi-threaded tokio runtime (P6-A2i: built once
+//! in `CoreHandle::new` — a tokio `Runtime` is `Send + Sync`, so every call
+//! shares it instead of spawning two worker threads per call) inside
+//! `catch_unwind(AssertUnwindSafe(..))` — a panic becomes `CoreError::Other`
+//! plus a `tracing::error!` — and the result comes back through the caller's
+//! `on_done` callback (the GUI wraps it in `slint::invoke_from_event_loop`,
+//! cookbook pattern 19, so the result lands ON the Slint thread). `CoreHandle::snapshot` goes through the same
 //! door because it does DB I/O (the ledger read).
 //!
-//! One handle per process: `Self::new` takes the `Core` and `LiveDriver`
-//! a `crate::main`-side `LiveDriver::start` produced; `Self::stop` takes
-// them back and stops everything. [`Self::restart`] swaps in a fresh
+//! P6-A2j (Fable 022 item 6): the call no longer runs ON the command thread.
+//! The "core-commands" thread is a DISPATCHER: it hands every call to one of
+//! the handle's lane workers (a small fixed pool, round-robin), so the
+//! command thread stays free and calls run CONCURRENTLY. That is the fast
+//! lane for local work: while a network call (an IPFS preview through a
+//! gateway, an `update_info` check, `confirm`'s broadcast up to its 30 s
+//! budget) occupies a worker, a `Core::lock` (auto-lock) or a `snapshot`
+//! dispatched meanwhile runs on another worker and completes in milliseconds
+//! instead of queuing behind the slow call. A global per-call timeout is
+//! deliberately NOT added: `confirm`'s broadcast legitimately runs up to its
+//! 30 s budget, so a blanket bound would kill legitimate work — each Core
+//! method keeps its own internal budgets.
+//!
+//! The `Core` and `LiveDriver` slots are read-write SWAP SLOTS: a call holds
+//! a READ guard for its duration (reads share), while `CoreHandle::restart`
+//! and `CoreHandle::stop` take the WRITE (the swap). So `CoreHandle::subscribe`
+//! and `CoreHandle::stop_flag` read the slots from the UI thread WITHOUT
+//! being held up by an in-flight call — only an active restart or stop
+//! delays them.
+//! A restart is still delayed by in-flight calls (they hold their read
+//! guards) — the same order as before, when the single thread held the
+//! exclusive slot lock.
+//!
+//! One handle per process: `CoreHandle::new` takes the `Core` and
+//! `LiveDriver` a `crate::main`-side `LiveDriver::start` produced;
+//! `CoreHandle::stop` takes them back and stops everything.
+//! `CoreHandle::restart` swaps in a fresh
 //! `(Core, LiveDriver)` pair (wrapping `LiveDriver::restart`) on its own
 //! thread — the bounded joins can take up to 5 s, so `on_done` carries the
 //! outcome back instead of blocking the caller.
@@ -32,7 +58,7 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -52,12 +78,32 @@ const JOIN_BOUND: Duration = Duration::from_secs(5);
 /// `--follow` form).
 const PUMP_EVERY: Duration = Duration::from_secs(5);
 
-/// One queued unit of work on the command thread.
+/// One queued unit of work for the command thread.
 enum Cmd {
-    /// A [`CoreHandle::call`]: the boxed closure runs the catch_unwind, the
-    /// small runtime and the `on_done`.
+    /// A [`CoreHandle::call`]: the boxed closure is DISPATCHED to a lane
+    /// worker (P6-A2j) — the command thread never runs a call itself, so a
+    /// slow network call can no longer hold it up.
     Call(BoxedCmd),
     /// Stop after the queue drains (in-flight calls finish first).
+    Done,
+}
+
+/// The lane pool size (P6-A2j): two workers. The finding's slow-call shapes
+/// (one IPFS preview, one update check, one 30 s broadcast at a time) occupy
+/// ONE worker, leaving the other free for local work — `lock`, `snapshot`,
+/// history and settings calls dispatched meanwhile run concurrently and
+/// finish in milliseconds. Both workers are spawned in [`CoreHandle::new`]
+/// (they are part of the process's baseline thread count) and joined by
+/// [`CoreHandle::stop`].
+const LANE_WORKERS: usize = 2;
+
+/// One queued unit of work for a lane worker.
+enum LaneMsg {
+    /// A [`CoreHandle::call`]: the boxed closure does the catch_unwind, the
+    /// shared runtime and the `on_done`.
+    Call(BoxedCmd),
+    /// End the worker after the queue drains (its in-flight call finishes
+    /// first).
     Done,
 }
 
@@ -88,14 +134,23 @@ fn rewire_pump(inner: &Arc<Inner>) {
 
 struct Inner {
     /// The started `Core` (taken by [`CoreHandle::stop`], swapped by
-    /// [`CoreHandle::restart`]).
-    core: Mutex<Option<Core>>,
-    /// The driver beside it (same take/swap).
-    driver: Mutex<Option<LiveDriver>>,
+    /// [`CoreHandle::restart`]). P6-A2j: a read-write SWAP SLOT — a call
+    /// holds a READ guard for its whole duration (calls run concurrently),
+    /// the restart/stop take the WRITE (the swap).
+    core: RwLock<Option<Core>>,
+    /// The driver beside it (same take/swap, same read/write split).
+    driver: RwLock<Option<LiveDriver>>,
     /// The command queue (the `Done` sentinel ends the thread).
     cmd_tx: std::sync::mpsc::Sender<Cmd>,
     /// The "core-commands" thread (joined by [`CoreHandle::stop`]).
     cmd_thread: Mutex<Option<JoinHandle<()>>>,
+    /// The lane workers' queues (P6-A2j): the dispatcher hands each call to
+    /// one of these round-robin. The workers themselves never see this list
+    /// dying out — a dead worker's send fails and is logged.
+    lane_tx: Vec<std::sync::mpsc::Sender<LaneMsg>>,
+    /// The lane workers (joined by [`CoreHandle::stop`], one bounded join
+    /// each).
+    lane_threads: Mutex<Option<Vec<JoinHandle<()>>>>,
     /// The event pump wiring (Fable 003); `None` until
     /// [`CoreHandle::attach_pump`]. `restart` re-runs it against the NEW
     /// `Core` after every pair swap (a success OR a restored fallback).
@@ -106,6 +161,12 @@ struct Inner {
     /// the app with no Core at all. Set by [`CoreHandle::note_config`],
     /// refreshed after every successful swap.
     last_config: Mutex<Option<CoreConfig>>,
+    /// The handle's ONE long-lived multi-threaded tokio runtime (P6-A2i,
+    /// Fable 022 item 5): built once in [`CoreHandle::new`] and shared by
+    /// every call — a tokio `Runtime` is `Send + Sync`, so the old
+    /// per-call build (two thread spawns and joins per call, snapshot and
+    /// pure DB reads included) was unnecessary.
+    runtime: Runtime,
 }
 
 /// Cloneable handle onto the process `Core` (PLAN §7.4 `src/core_handle.rs`).
@@ -116,29 +177,98 @@ pub struct CoreHandle {
 
 impl CoreHandle {
     /// Adopt a started `(Core, LiveDriver)` pair and spawn the
-    /// "core-commands" thread (which owns the command queue and builds a
-    /// small multi-threaded tokio runtime per call).
+    /// "core-commands" thread (which owns the command queue and DISPATCHES
+    /// every call to the lane workers — P6-A2j) and the lane pool itself
+    /// (P6-A2j: two workers, shared by every call — P6-A2i's one long-lived
+    /// multi-threaded tokio runtime, no per-call build).
     pub fn new(core: Core, driver: LiveDriver) -> Result<Self, CoreError> {
         let (tx, rx) = std::sync::mpsc::channel();
+        // P6-A2j (Fable 022 item 6): the lane channels come first — the
+        // SENDERS live in `Inner` (the dispatcher hands calls to them).
+        let mut lanes: Vec<(
+            std::sync::mpsc::Sender<LaneMsg>,
+            std::sync::mpsc::Receiver<LaneMsg>,
+        )> = Vec::with_capacity(LANE_WORKERS);
+        for _ in 0..LANE_WORKERS {
+            lanes.push(std::sync::mpsc::channel());
+        }
+        let lane_tx: Vec<std::sync::mpsc::Sender<LaneMsg>> =
+            lanes.iter().map(|(t, _)| t.clone()).collect();
+        // P6-A2i (Fable 022 item 5): build the handle's ONE long-lived
+        // runtime before the command thread starts — every call (snapshot,
+        // pure DB reads, the `send` path's peer dials) shares it; the old
+        // per-call build spawned and joined two worker threads per call.
+        let runtime = small_runtime()?;
         let inner = Arc::new(Inner {
-            core: Mutex::new(Some(core)),
-            driver: Mutex::new(Some(driver)),
+            core: RwLock::new(Some(core)),
+            driver: RwLock::new(Some(driver)),
             cmd_tx: tx,
             cmd_thread: Mutex::new(None),
+            lane_tx: lane_tx.clone(),
+            lane_threads: Mutex::new(None),
             pump_wiring: OnceLock::new(),
             last_config: Mutex::new(None),
+            runtime,
         });
         let inner_thread = Arc::clone(&inner);
+        // P6-A2j: the lane workers — the calls' executors. Spawned BEFORE
+        // the command thread (so before any call can arrive) and therefore
+        // part of the process's baseline thread count; a call's own panics
+        // are caught inside its closure (`run_call`), this guard traces an
+        // unexpected death of the worker loop itself.
+        let mut lane_handles = Vec::with_capacity(LANE_WORKERS);
+        for (i, (_lane_tx, lane_rx)) in lanes.into_iter().enumerate() {
+            let spawn = std::thread::Builder::new()
+                .name(format!("core-lane-{i}"))
+                .spawn(move || {
+                    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+                        while let Ok(msg) = lane_rx.recv() {
+                            match msg {
+                                LaneMsg::Call(cmd) => cmd(),
+                                LaneMsg::Done => break,
+                            }
+                        }
+                    })) {
+                        tracing::error!(
+                            "core handle: the core-lane-{i} worker panicked: {}",
+                            panic_message(&payload)
+                        );
+                    }
+                });
+            let Ok(handle) = spawn else {
+                return Err(CoreError::Other(format!(
+                    "failed to spawn the core-lane-{i} worker: {spawn:?}"
+                )));
+            };
+            lane_handles.push(handle);
+        }
+        *inner.lane_threads.lock().unwrap_or_else(|p| p.into_inner()) = Some(lane_handles);
         let spawn = std::thread::Builder::new()
             .name("core-commands".into())
             .spawn(move || {
-                // The command's own panics are caught inside its boxed
-                // closure; this guards against anything unexpected so a dead
-                // command thread is at least traced.
+                // P6-A2j (Fable 022 item 6): the command thread is the
+                // DISPATCHER — it hands every call to a lane worker
+                // round-robin and never runs one itself, so a slow network
+                // call (an IPFS preview, an update check, a 30 s broadcast)
+                // keeps the thread free and a local call (`Core::lock` for
+                // auto-lock, `snapshot`) dispatched meanwhile runs on the
+                // other worker and finishes in milliseconds.
+                let mut rr = 0usize;
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
                     while let Ok(msg) = rx.recv() {
                         match msg {
-                            Cmd::Call(cmd) => cmd(),
+                            Cmd::Call(cmd) => {
+                                let idx = rr % lane_tx.len();
+                                rr += 1;
+                                if lane_tx[idx].send(LaneMsg::Call(cmd)).is_err() {
+                                    // Only reachable if that worker died
+                                    // untraced (its loop guard logged it);
+                                    // the call cannot be delivered.
+                                    tracing::error!(
+                                        "core handle: the core-lane-{idx} worker is gone; dropping the call"
+                                    );
+                                }
+                            }
                             Cmd::Done => break,
                         }
                     }
@@ -172,20 +302,29 @@ impl CoreHandle {
             .unwrap_or_else(|p| p.into_inner()) = Some(cfg);
     }
 
-    /// Run one operation against the `Core`, on the command thread.
+    /// Run one operation against the `Core`, through the door.
     ///
     /// The shape is the CLI's `CoreGuard::run` (P5-A0-2) — `F` is
     /// `FnOnce(&Core, &Runtime) -> T`: the closure builds AND `block_on`s the
     /// future itself (`|core, rt| rt.block_on(core.method(..))`), so no
     /// future escapes the closure (the region a future borrowing the `Core`
     /// would need cannot be expressed in a closure's return type). The body
-    /// runs on a small multi-threaded tokio runtime (IO + timers enabled,
-    /// like the CLI's — the `send` path dials peers inside it) inside
-    /// `catch_unwind(AssertUnwindSafe(..))`: a panic becomes
+    /// runs on the handle's long-lived multi-threaded tokio runtime (IO +
+    /// timers enabled, like the CLI's — the `send` path dials peers inside
+    /// it) inside `catch_unwind(AssertUnwindSafe(..))`: a panic becomes
     /// `CoreError::Other(<message>)` plus a `tracing::error!`.
     ///
+    /// P6-A2j (Fable 022 item 6): the closure runs on a LANE WORKER, not on
+    /// the command thread — the command thread dispatches it round-robin to
+    /// the pool and stays free, so calls run CONCURRENTLY: a network call
+    /// (an IPFS preview, an `update_info` check, `confirm`'s broadcast) no
+    /// longer holds up a local one (`Core::lock` for auto-lock, `snapshot`)
+    /// dispatched meanwhile. The `Core` slot is held under a READ guard for
+    /// the call's duration (reads share; only an active restart/stop swap
+    /// waits for them).
+    ///
     /// Non-blocking for the caller: the result arrives through `on_done` on
-    /// the command thread — wrap that in `slint::invoke_from_event_loop`
+    /// a lane worker thread — wrap that in `slint::invoke_from_event_loop`
     /// (cookbook pattern 19) to land on the Slint thread.
     pub fn call<T, F>(&self, f: F, on_done: impl FnOnce(Result<T, CoreError>) + Send + 'static)
     where
@@ -229,8 +368,12 @@ impl CoreHandle {
     /// fallback. After a `restart` this returns a receiver on the NEW bus —
     /// the pump wiring the app attached through [`Self::attach_pump`] does
     /// exactly this for the app.
+    ///
+    /// P6-A2j: reads the SWAP SLOT under a READ guard — an in-flight call
+    /// (which holds its own read guard) never delays it; only an active
+    /// restart/stop swap does.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
-        let guard = self.inner.core.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.inner.core.read().unwrap_or_else(|p| p.into_inner());
         match guard.as_ref() {
             Some(core) => core.subscribe(),
             None => dead_receiver(),
@@ -293,16 +436,20 @@ impl CoreHandle {
                 // The flag reports that the pair SWAPPED (a success or a
                 // restored fallback): the caller re-wires the pump only in
                 // that case, and only AFTER this closure returns — the
-                // wiring's `subscribe()` locks the same core slot these
+                // wiring's `subscribe()` reads the same core slot these
                 // guards hold, so a re-wire inside would self-deadlock
                 // (P5-FX-005 retry 2).
                 let result: Result<(Result<(), CoreError>, bool), Box<dyn Any + Send>> =
                     catch_unwind(AssertUnwindSafe(|| {
                         // Lock order: core, then driver (the only order this
-                        // module uses — no deadlock with `stop`).
-                        let mut core_slot = inner.core.lock().unwrap_or_else(|p| p.into_inner());
+                        // module uses — no deadlock with `stop`). P6-A2j:
+                        // the WRITE (the swap) — in-flight calls hold their
+                        // read guards, so the swap waits for them, the same
+                        // order as before when the single thread held the
+                        // exclusive slot lock.
+                        let mut core_slot = inner.core.write().unwrap_or_else(|p| p.into_inner());
                         let mut driver_slot =
-                            inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                            inner.driver.write().unwrap_or_else(|p| p.into_inner());
                         let (core, driver) = match (core_slot.take(), driver_slot.take()) {
                             (Some(core), Some(driver)) => (core, driver),
                             (..) => return (Err(CoreError::NotStarted), false),
@@ -434,9 +581,11 @@ impl CoreHandle {
     /// stop flag stays the app-shutdown path). `None` once the driver is
     /// stopped.
     pub fn stop_flag(&self) -> Option<Arc<AtomicBool>> {
+        // P6-A2j: the SWAP SLOT under a READ guard — an in-flight call never
+        // delays it (only an active restart/stop swap does).
         self.inner
             .driver
-            .lock()
+            .read()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|d| d.stop_flag())
@@ -458,7 +607,7 @@ impl CoreHandle {
             .inner
             .cmd_tx
             .send(Cmd::Call(Box::new(move || {
-                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 if let Some(d) = guard.as_ref() {
                     d.cancel_scan();
                 }
@@ -479,7 +628,7 @@ impl CoreHandle {
             .inner
             .cmd_tx
             .send(Cmd::Call(Box::new(move || {
-                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 if let Some(d) = guard.as_ref() {
                     d.resume_scan();
                 }
@@ -500,7 +649,7 @@ impl CoreHandle {
             .inner
             .cmd_tx
             .send(Cmd::Call(Box::new(move || {
-                let guard = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+                let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 let v = guard.as_ref().is_some_and(LiveDriver::scan_paused);
                 on_done(v);
             })))
@@ -515,13 +664,19 @@ impl CoreHandle {
 
     /// Stop (PLAN §4.5): take the `Core` and the driver, drain the command
     /// queue, join the command thread (5 s bound, warn + detach past it),
-    /// then [`LiveDriver::stop`] (bounded joins of the driver threads +
+    /// end the lane workers (each with the same bound), then
+    /// [`LiveDriver::stop`] (bounded joins of the driver threads +
     /// `Core::shutdown`). Consumes the handle.
+    ///
+    /// P6-A2j: the swap is the WRITE on both slots — in-flight calls hold
+    /// their read guards, so the take waits for them to finish (the same
+    /// "in-flight calls finish first" order as before); a call dispatched
+    /// meanwhile sees the empty slots and reports `NotStarted`.
     pub fn stop(self) {
         let inner = self.inner;
         let (core, driver) = {
-            let mut core_slot = inner.core.lock().unwrap_or_else(|p| p.into_inner());
-            let mut driver_slot = inner.driver.lock().unwrap_or_else(|p| p.into_inner());
+            let mut core_slot = inner.core.write().unwrap_or_else(|p| p.into_inner());
+            let mut driver_slot = inner.driver.write().unwrap_or_else(|p| p.into_inner());
             (core_slot.take(), driver_slot.take())
         };
         // Let in-flight calls finish, then end the command thread.
@@ -534,16 +689,32 @@ impl CoreHandle {
         {
             join_bounded(handle, "core-commands");
         }
+        // P6-A2j: end the lane workers — each drains (its in-flight call, if
+        // any, finishes first) and exits on the `Done` sentinel.
+        if let Some(handles) = inner
+            .lane_threads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            for lane_tx in inner.lane_tx.iter() {
+                let _ = lane_tx.send(LaneMsg::Done);
+            }
+            for (i, handle) in handles.into_iter().enumerate() {
+                join_bounded(handle, &format!("core-lane-{i}"));
+            }
+        }
         if let (Some(core), Some(driver)) = (core, driver) {
             driver.stop(core);
         }
     }
 }
 
-/// The `call` body, on the command thread: take the `Core`, build the small
-/// multi-threaded runtime, run the caller's closure (which does the
-/// `block_on`) inside `catch_unwind(AssertUnwindSafe(..))`, hand the value —
-/// or the panic as `CoreError::Other` — to `on_done`.
+/// The `call` body, on a lane worker (P6-A2j): take the `Core` under a READ
+/// guard of the swap slot (other calls' reads share it; a restart/stop swap
+/// waits for it), run the caller's closure (which does the `block_on`) on
+/// the handle's shared runtime inside `catch_unwind(AssertUnwindSafe(..))`,
+/// hand the value — or the panic as `CoreError::Other` — to `on_done`.
 fn run_call<T, F>(inner: &Arc<Inner>, f: F, on_done: impl FnOnce(Result<T, CoreError>))
 where
     T: Send + 'static,
@@ -551,10 +722,16 @@ where
 {
     let result: Result<Result<T, CoreError>, Box<dyn Any + Send>> =
         catch_unwind(AssertUnwindSafe(|| {
-            let guard = inner.core.lock().unwrap_or_else(|p| p.into_inner());
+            // P6-A2j: the READ guard — held for the call's duration. Reads
+            // share, so a slow network call on another worker no longer
+            // blocks this one (or `subscribe`/`stop_flag`).
+            let guard = inner.core.read().unwrap_or_else(|p| p.into_inner());
             let core = guard.as_ref().ok_or(CoreError::NotStarted)?;
-            let rt = small_runtime()?;
-            Ok::<T, CoreError>(f(core, &rt))
+            // P6-A2i: the handle's one long-lived runtime — no per-call
+            // build (a tokio `Runtime` is `Send + Sync`; the old comment's
+            // `!Send` premise was wrong).
+            let rt = &inner.runtime;
+            Ok::<T, CoreError>(f(core, rt))
         }));
     match result {
         Ok(value) => on_done(value),
@@ -566,10 +743,12 @@ where
     }
 }
 
-/// The small multi-threaded runtime for one `call` (PLAN §4.5: it drives
-/// `Core`'s `async fn`s only — the calls sit seconds apart on the command
-/// thread, and a tokio `Runtime` is `!Send`, so it cannot be shared across
-/// them; the same shape as `LiveDriver`'s per-call runtime).
+/// The handle's ONE long-lived small multi-threaded runtime (PLAN §4.5: it
+/// drives `Core`'s `async fn`s only). P6-A2i: built once in
+/// [`CoreHandle::new`] and kept in [`Inner`] — a tokio `Runtime` is
+/// `Send + Sync`, so every call shares it (the old per-call build spawned
+/// and joined two worker threads per call, snapshot and pure DB reads
+/// included; the same shape `LiveDriver` keeps for its pump thread).
 fn small_runtime() -> Result<Runtime, CoreError> {
     Builder::new_multi_thread()
         .worker_threads(2)

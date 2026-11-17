@@ -1,0 +1,7 @@
+# P6-E6 — timing targets are recorded, never a failure (bench --check and
+# mainnet-ro): soft *_ms targets in the bench harness, the suite's birthday /
+# watch / fast_restore timing checks, and the gui_bench doc wording.
+xtask/src/bench.rs
+tools/suites/mainnet-ro.sh
+crates/rl-gui/src/bin/gui_bench.rs
+.cards/P6-E6.*

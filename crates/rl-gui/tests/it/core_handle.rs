@@ -3,7 +3,7 @@
 //! locally (no peers), and the pump tests use a fake broadcast source.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -118,6 +118,115 @@ fn handle_lifecycle_no_node() {
 
     // 4. `stop` joins the command thread and shuts the (node-less) Core down.
     handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The process's OS thread count (`/proc/self/task`; the gate runs on
+/// Linux — the same precedent as `rl-p2p`'s alloc-bounds test).
+#[allow(clippy::expect_used, clippy::unwrap_used)] // test helper panics on failure (clippy.toml intent)
+fn thread_count() -> usize {
+    let mut n = 0;
+    for entry in std::fs::read_dir("/proc/self/task").expect("read /proc/self/task") {
+        entry.expect("task dir entry");
+        n += 1;
+    }
+    n
+}
+
+/// The bound for waiting on the runtime's workers to exit after `stop`
+/// (PLAN's closing-window bound).
+const JOIN_BOUND_FOR_TEST: Duration = Duration::from_secs(5);
+
+/// P6-A2i (Fable 022 item 5): the door keeps ONE long-lived runtime —
+/// around 100 calls the process's thread count stays put (the old
+/// per-call build spawned and joined two worker threads per call,
+/// snapshot and pure DB reads included). A sampler busy-reads the count
+/// while the calls run: a per-call runtime's workers appear (+2) only
+/// while a call is in flight, so the peak is the tell; the shared
+/// runtime's workers are already in the baseline.
+#[test]
+fn one_runtime_for_all_calls() {
+    let _guard = core_lock();
+    let dir = temp_dir("one-runtime");
+    // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
+    // needs a non-empty connect list. Nothing dials it — this test never
+    // spawns the driver's startup/pump threads.
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // One warm-up call first: the runtime's workers are in the baseline
+    // either way (tokio may start them lazily at the first `block_on`).
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(_snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the warm-up snapshot did not arrive");
+    };
+    let baseline = thread_count();
+
+    // Sampler: busy-read the count while the 100 calls run.
+    let peak = Arc::new(AtomicUsize::new(baseline));
+    let stop_sampler = Arc::new(AtomicBool::new(false));
+    let sample_peak = Arc::clone(&peak);
+    let stop_sample = Arc::clone(&stop_sampler);
+    let sampler = std::thread::Builder::new()
+        .name("thread-count-sampler".into())
+        .spawn(move || {
+            while !stop_sample.load(Ordering::SeqCst) {
+                let n = thread_count();
+                let _ = sample_peak.fetch_max(n, Ordering::SeqCst);
+            }
+        })
+        .expect("sampler spawns");
+
+    // ~100 calls through the door — snapshots (the cheap DB-read path).
+    for _ in 0..99 {
+        let (tx, rx) = mpsc::channel();
+        handle.snapshot(move |res| {
+            let _ = tx.send(res);
+        });
+        let Ok(Ok(_snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+            panic!("snapshot result did not arrive");
+        };
+    }
+    stop_sampler.store(true, Ordering::SeqCst);
+    sampler.join().expect("sampler joins");
+
+    // No runtime build was observed mid-call (+1 slack for a stray).
+    let peak_seen = peak.load(Ordering::SeqCst);
+    assert!(
+        peak_seen <= baseline + 1,
+        "thread count peaked at {peak_seen} (baseline {baseline}): a runtime was being built per call"
+    );
+    // No net growth after the calls (the old code's workers were joined
+    // back down, so both shapes sit flat here — the peak is the tell).
+    let after = thread_count();
+    assert!(
+        after <= baseline + 1,
+        "thread count grew to {after} (baseline {baseline}) across the calls"
+    );
+
+    // The runtime dies with the handle: `stop` ends the command thread and
+    // this drop releases the last reference, so its workers are gone (wait
+    // for the condition; the 5 s bound is PLAN's closing-window bound).
+    handle.stop();
+    let deadline = Instant::now() + JOIN_BOUND_FOR_TEST;
+    loop {
+        let reclaimed = thread_count();
+        if reclaimed <= baseline || Instant::now() >= deadline {
+            assert!(
+                reclaimed <= baseline,
+                "after stop the runtime's workers must be gone (baseline {baseline}), got {reclaimed}"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -414,6 +523,113 @@ fn restart_with_unparseable_proxy_keeps_the_old_core() {
         panic!("the old Core must still answer snapshot()");
     };
     assert_eq!(snap.sync.phase, SyncPhase::Idle);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-A2j (Fable 022 item 6): the fast lane for local work — while a slow
+/// network call (a fake preview fetch that sleeps 5 s, the shape of
+/// `Core::asset_preview` through a slow gateway) occupies a lane worker,
+/// `Core::lock` (the auto-lock call) dispatched through the same door runs
+/// on another worker and completes within 100 ms. Before P6-A2j every call
+/// ran serially on the one command thread holding the core slot for its
+/// whole duration, so the lock queued behind the fetch for 5 s.
+/// Also proves `subscribe`/`stop_flag` read the swap slots (not the call
+/// mutex): both return promptly while the fetch is in flight.
+#[test]
+fn lock_not_delayed_by_a_slow_call() {
+    let _guard = core_lock();
+    let dir = temp_dir("lanes");
+    // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
+    // needs a non-empty connect list. Nothing dials it — this test never
+    // spawns the driver's startup/pump threads.
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // Warm-up: the lane pool and the shared runtime's workers are up before
+    // the measurements below (they sit in the baseline either way — and the
+    // warm-up leaves the FIRST lane worker free for the lock below).
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(_snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the warm-up snapshot did not arrive");
+    };
+
+    // 1. The fake preview fetch: a call that sleeps 5 s. It must really be
+    //    IN FLIGHT (its worker running) before the lock below — poll its
+    //    start flag, never a fixed sleep.
+    let fetch_running = Arc::new(AtomicBool::new(false));
+    let (fetch_tx, fetch_rx) = mpsc::channel();
+    let started = Arc::clone(&fetch_running);
+    handle.call(
+        move |_core, _rt| {
+            started.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(5));
+            "preview"
+        },
+        move |res| {
+            let _ = fetch_tx.send(res);
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fetch_running.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the fake fetch never reached its worker"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 2. While the fetch sleeps: `Core::lock` (the auto-lock call — node-
+    //    less here a no-op on key material, but the full door path) through
+    //    the same door. The fast lane: well within 100 ms.
+    let t0 = Instant::now();
+    let (lock_tx, lock_rx) = mpsc::channel();
+    handle.call(
+        move |core, rt| {
+            rt.block_on(core.lock());
+        },
+        move |res| {
+            let _ = lock_tx.send(res);
+        },
+    );
+    let res: Result<(), CoreError> = lock_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the lock result arrives");
+    let lock_elapsed = t0.elapsed();
+    assert!(res.is_ok(), "the lock must complete: {res:?}");
+    assert!(
+        lock_elapsed < Duration::from_millis(100),
+        "lock took {lock_elapsed:?} while a 5 s fetch was in flight: \
+         local work queued behind the slow call"
+    );
+
+    // 3. The swap-slot reads: `subscribe` and `stop_flag` from this thread
+    //    while the fetch still runs — they must not be held up by the
+    //    in-flight call's slot guard.
+    let t0 = Instant::now();
+    let _rx = handle.subscribe();
+    let stop_flag = handle.stop_flag();
+    let slot_elapsed = t0.elapsed();
+    assert!(stop_flag.is_some(), "the driver is still running");
+    assert!(
+        slot_elapsed < Duration::from_millis(100),
+        "subscribe/stop_flag took {slot_elapsed:?} behind an in-flight call"
+    );
+
+    // 4. The slow call is not KILLED by the lane — it runs to completion
+    //    (~5 s, its own budget) and reports its result.
+    let fetch_res: Result<&str, CoreError> = fetch_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the fetch result arrives");
+    assert_eq!(fetch_res, Ok("preview"));
+
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

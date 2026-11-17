@@ -1,0 +1,12 @@
+# P6-A2i-F1 — merge main (with P6-A2e) into swarm/p6-runtimes, keeping
+# both pump changes in driver.rs. The branch's changed files vs main are
+# P6-A2i's own files (predecessor card on this branch — P3-H5-F1
+# precedent) plus this card's owns. The only edit this card makes is the
+# merge resolution in driver.rs (both sides kept, public signatures
+# unchanged). Inline comments are not allowed in .owns files — whole
+# lines only (the parser turns an inline # into a broken glob).
+crates/rl-core/src/driver.rs
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/tests/it/core_handle.rs
+.cards/P6-A2i.*
+.cards/P6-A2i-F1.*

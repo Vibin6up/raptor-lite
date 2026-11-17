@@ -1,0 +1,11 @@
+# P6-BOOK-2 — rl-gui: contacts only in the book and the Send picker; ask before replace and delete.
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/address_book.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/shots/address_book.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_receive.rs
+.cards/P6-BOOK-2.*
+RETRY-NOTES-p6-book.md
