@@ -75,7 +75,11 @@ pub(crate) enum SpvStoreOutcome {
 /// to this check: a stale driver thread can never write the PREVIOUS
 /// Core's runtime into the next Core's slot (a check and a write in
 /// separate acquisitions left a window for exactly that clobber).
-/// On `Stale` the runtime is dropped here (its `Drop` stops the side).
+/// On `Stale` the runtime is simply dropped here — `SpvRuntime` has no
+/// `Drop` impl; its side is an `Arc` shared with `rt.spv_side`, so dropping
+/// one reference stops nothing (the side lives on while the driver holds
+/// it). On `Stored` the runtime was checked out by this thread, so the
+/// `spv_out` marker is cleared for the next take (Fable 013).
 pub(crate) fn store_spv(spv: crate::spv::SpvRuntime) -> Result<SpvStoreOutcome, CoreError> {
     let mut slot = slot();
     if crate::spv::stale_driver_thread() {
@@ -83,6 +87,7 @@ pub(crate) fn store_spv(spv: crate::spv::SpvRuntime) -> Result<SpvStoreOutcome, 
     }
     let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
     rt.spv = Some(spv);
+    rt.spv_out = false;
     Ok(SpvStoreOutcome::Stored)
 }
 

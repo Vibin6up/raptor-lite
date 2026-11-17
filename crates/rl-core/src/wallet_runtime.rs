@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::{Address, wif_encode};
 use rl_primitives::network::{Chain, Params};
+use rl_primitives::tx::RawTx;
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, WatchOnly};
@@ -104,6 +105,23 @@ pub(crate) struct CoreRuntime {
     /// The built SPV runtime (lazy: first `spv_*` call); `None` while no
     /// SPV side is wired.
     pub(crate) spv: Option<crate::spv::SpvRuntime>,
+    /// Fable 013 (P6-W4): the runtime is **checked out** — the driver took
+    /// `spv` out of the slot for a network sequence (the startup scan or a
+    /// pump round). While set, [`crate::spv::ensure_spv`] must not build a
+    /// second runtime: calls that need the runtime queue their facts in
+    /// `pending_own` / `pending_used`, and the driver drains them when it
+    /// stores the runtime back. Never held across network I/O (the whole
+    /// point of the take-and-put pattern).
+    pub(crate) spv_out: bool,
+    /// Fable 013: own broadcasts made while `spv_out` — replayed through
+    /// [`crate::spv::spv_register_own`] when the runtime is stored back. The
+    /// durable `OwnBroadcast` ledger fact is written at queue time (so a Core
+    /// that stops before the drain still repairs on restart).
+    pub(crate) pending_own: Vec<RawTx>,
+    /// Fable 013: used-address marks made while `spv_out` — applied to the
+    /// stored runtime (gap window + watch set) and `extend_watch`ed when it
+    /// is back. FIFO: drained in the order they queued.
+    pub(crate) pending_used: Vec<(bool, u32)>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -171,6 +189,9 @@ impl CoreRuntime {
             events,
             spv_side: None,
             spv: None,
+            spv_out: false,
+            pending_own: Vec::new(),
+            pending_used: Vec::new(),
         };
         // PLAN §3.13: the persisted counters give the exact scan range —
         // seed the gap window so a reopened wallet watches its allocated
