@@ -51,8 +51,8 @@ on coordinated disclosure before publication.
 - release artifacts built from a tagged commit (signatures, `SHA256SUMS`,
   installers — PLAN §8.3);
 - the vendored C source for GhostRider PoW (`rl-ghostrider`) and the
-  vendored legacy BLS library (`rl-bls`) — if the flaw is upstream, we will
-  also report it upstream.
+  vendored legacy BLS crate `vendor/dash-pkc` (wrapped by `rl-bls`) — if
+  the flaw is upstream, we will also report it upstream.
 
 **Out of scope**
 

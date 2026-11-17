@@ -82,9 +82,15 @@ Trust is minimized and named:
   Core-compatible consensus rules as implemented in `rl-spv`. A missing or
   wrong consensus rule is a software bug — report it via
   [SECURITY.md](../SECURITY.md).
-- **Vendored libraries.** The GhostRider C source and the legacy BLS library
-  (`dash-pkc`) are pinned to exact upstream commits with a hash manifest
-  (PLAN §8.3, §13).
+- **Vendored libraries.**
+  - *GhostRider C source* (`crates/rl-ghostrider/vendor/`): Core's PoW
+    sources pinned to the exact upstream commit (Core develop @ 458a069)
+    with a per-file hash manifest
+    (`crates/rl-ghostrider/vendor/HASHMANIFEST.sha256`) (PLAN §8.3).
+  - *Legacy BLS* (`vendor/dash-pkc`, wrapped by `rl-bls`): a byte-identical
+    copy of the crates.io `dash-pkc 0.2.0-beta` release, pinned by the
+    `.crate` sha256 recorded in `vendor/dash-pkc/VENDORED.md`; updates are
+    tracked in [UPSTREAM-WATCH.md](UPSTREAM-WATCH.md) (PLAN §13).
 - **Bootstrap peers.** A curated seed list and cached peers, because
   mainnet bootstrap is thin (PLAN §13).
 - **Your review screen.** The GUI shows balance, recipient and amount before
