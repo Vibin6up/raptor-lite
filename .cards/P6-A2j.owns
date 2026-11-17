@@ -1,0 +1,10 @@
+# P6-A2j — the GUI's Core calls: a fast lane for local work (Fable 022 item 6).
+# Calls no longer serialize on one thread holding the core slot: the
+# "core-commands" thread dispatches each call to a small lane-worker pool
+# (the command thread stays free), and the core/driver slots become
+# read-write swap slots so subscribe()/stop_flag() read them without being
+# held up by an in-flight call.
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/tests/it/core_handle.rs
+.cards/P6-A2j.*
+RETRY-NOTES-p6-runtimes.md
