@@ -59,7 +59,6 @@ use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
 use rl_p2p::peer::manager::{BadData, CandidateSource, ManagerConfig, PeerManager, sixteen_key};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
-use rl_p2p::spork::Spork;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::encoding::{Decodable, Decoder};
 use rl_primitives::hash::Hash256;
@@ -1103,32 +1102,6 @@ fn write_clsig_announcement(db: &Connection, c: &Clsig) {
     );
 }
 
-/// The pass's finality prefetch (P6-A2s): the spork burst and the best
-/// clsig, fetched alongside the driver run (download + tip-window gate)
-/// on their own connections. Each slot is single-use: the first consumer
-/// ([`LiveNet::sporks`] / [`LiveNet::chainlock`]) takes it and awaits
-/// the task — the task owns its own connect and deadline budgets
-/// (identical to the fresh path's) and returns the fetched value, or
-/// `None` when every attempt failed (the consumer then falls back to
-/// the fresh fetch). A failed pass clears the slots
-/// ([`LiveNet::prefetch_invalidate`]) — a still running task keeps
-/// going (its own budget bounds it) but its result is then dropped, so
-/// a fetch from a run that failed to verify its tip can never be
-/// applied later. Neither fetch touches the store or the PoW pool, and
-/// the driver reads neither spork nor ChainLock state (there is no
-/// reference to either in `sync/driver.rs`), so nothing fetched can
-/// change the gate's outcome. The value is applied only after the pass
-/// returns — i.e. after its tip-window gate passed.
-type SporkPrefetch = tokio::task::JoinHandle<Option<(Vec<Spork>, Endpoint)>>;
-type ClsigPrefetch = tokio::task::JoinHandle<Option<Clsig>>;
-
-struct Prefetch {
-    /// The spork burst + the endpoint that served it.
-    sporks: Mutex<Option<SporkPrefetch>>,
-    /// The best clsig announced by the peers.
-    clsig: Mutex<Option<ClsigPrefetch>>,
-}
-
 /// The live network side (PLAN §5.2). One instance per wallet; the
 /// runtime is built in [`LiveNet::new`] and the phase methods below are
 /// the whole surface. The PoW policy (and its background audit pool) is
@@ -1235,14 +1208,6 @@ pub struct LiveNet {
     /// within `N / PROBE_SUBSET` quiet rounds without one round
     /// re-handshaking the whole list.
     probe_round: AtomicU64,
-    /// P6-A2s: the pass's finality prefetch — the spork burst and the
-    /// best clsig fetched alongside the driver run (the tip-window gate).
-    /// Armed on every pass that has work — announced tip ahead of the
-    /// stored tip ([`Self::prefetch_arm`]) — consumed once by
-    /// [`Self::sporks`] / [`Self::chainlock`] after the run returns (the
-    /// value is applied only after the gate passed), invalidated when a
-    /// pass fails to verify its tip ([`Self::prefetch_invalidate`]).
-    prefetch: Arc<Prefetch>,
     /// P6-A2r: the process's dial-failure memory — an endpoint whose
     /// dial failed in this process is skipped by every later dial round
     /// for [`DIAL_FAIL_SKIP_SECS`] (a successful handshake clears the
@@ -2333,10 +2298,6 @@ impl LiveNet {
             mempool_sessions: Mutex::new(None),
             probe_wide: AtomicBool::new(false),
             probe_round: AtomicU64::new(0),
-            prefetch: Arc::new(Prefetch {
-                sporks: Mutex::new(None),
-                clsig: Mutex::new(None),
-            }),
             dial_memory: Mutex::new(DialMemory::default()),
         })
     }
@@ -3212,12 +3173,6 @@ impl LiveNet {
     /// key before `sporks::insert` (an invalid message is skipped, as in
     /// Core `ProcessSpork`). Errors when no peer answers or nothing
     /// verifies.
-    ///
-    /// P6-A2s: a header pass arms a prefetch of the same burst alongside
-    /// its tip-window gate; when one exists it is applied here — the
-    /// value was fetched before the gate and is used only now, after it
-    /// passed — and the fresh fetch below is the fallback for a missing
-    /// or failed prefetch (exactly today's behaviour).
     pub fn sporks(&self) -> Result<(), LiveError> {
         self.rt.block_on(async {
             // P4F-15 (finding 031): lease — the round's shared store
@@ -3236,27 +3191,11 @@ impl LiveNet {
             let now = now_unix() as u64;
             let last = meta_get_u64(store.db(), META_SPORKS_REFRESHED_AT);
             if !spork_refresh_due(last, now) {
-                // The stored set is still fresh — skip the burst, and
-                // drop any prefetch the pass armed for this cycle (a
-                // stale fetch must not outlive the skip).
-                self.prefetch_invalidate();
                 eprintln!(
                     "live: sporks: {} s since the last refresh (< {SPORK_FRESH_SECS}) — skipping the burst",
                     now.saturating_sub(last.unwrap_or(now))
                 );
                 return Ok(());
-            }
-            // P6-A2s: the pass's prefetch first (fetched alongside the
-            // gate, applied only now — after it passed). A partial
-            // verification falls through to the fresh fetch, which may
-            // get a cleaner set from another peer.
-            if let Some((sporks, ep)) = self.prefetch_take_sporks().await {
-                let src = format!("the pass's prefetch via {ep}");
-                if let Err(detail) = self.apply_spork_set(store, &sporks, &src, now) {
-                    eprintln!("live: sporks: {detail} — falling back to the fresh fetch");
-                } else {
-                    return Ok(());
-                }
             }
             let mut last_err = String::new();
             // P4-A2-1 decision 3: the handshaken list first, not the raw
@@ -3274,11 +3213,45 @@ impl LiveNet {
                 .await
                 {
                     Ok(sporks) => {
-                        if let Err(detail) = self.apply_spork_set(store, &sporks, &ep.to_string(), now) {
-                            last_err = detail;
-                        } else {
+                        let mut inserted = 0usize;
+                        let mut verified_all = true;
+                        for s in &sporks {
+                            match crate::sporks::verify(s, &self.params) {
+                                Ok(()) => {
+                                    if crate::sporks::insert(store.db(), s).is_ok() {
+                                        inserted += 1;
+                                    } else {
+                                        eprintln!(
+                                            "live: spork {} from {ep} failed to insert",
+                                            s.spork_id
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    verified_all = false;
+                                    eprintln!("live: skipping spork {} from {ep}: {e}", s.spork_id)
+                                }
+                            }
+                        }
+                        if sporks.is_empty() || verified_all {
+                            // The responding peer's whole set verifies:
+                            // the state is as fresh as the peer knows —
+                            // a successful refresh (record it even when
+                            // nothing newer was inserted).
+                            meta_set_u64(store.db(), META_SPORKS_REFRESHED_AT, now);
+                            if inserted > 0 {
+                                eprintln!(
+                                    "live: sporks: inserted {inserted} from {ep} (refresh recorded)"
+                                );
+                            } else {
+                                eprintln!(
+                                    "live: sporks: {} verified, nothing newer to insert (refresh recorded)",
+                                    sporks.len()
+                                );
+                            }
                             return Ok(());
                         }
+                        last_err = format!("{ep}: {inserted}/{len} inserted; some sporks failed verification", len = sporks.len());
                     }
                     Err(e) => {
                         last_err = e.to_string();
@@ -3287,197 +3260,6 @@ impl LiveNet {
             }
             Err(LiveError::Sporks(last_err))
         })
-    }
-
-    /// Verify + insert one fetched spork set (the shared apply for the
-    /// fresh fetch and the pass's prefetch — same verification, same
-    /// insert, same refresh bookkeeping as before P6-A2s). `src` names
-    /// the source for the log lines. `Ok` = the whole set verifies (or
-    /// is empty): a successful refresh; `Err(detail)` = some message
-    /// failed verification — the caller may try another peer.
-    fn apply_spork_set(
-        &self,
-        store: &Store,
-        sporks: &[Spork],
-        src: &str,
-        now: u64,
-    ) -> Result<(), String> {
-        let mut inserted = 0usize;
-        let mut verified_all = true;
-        for s in sporks {
-            match crate::sporks::verify(s, &self.params) {
-                Ok(()) => {
-                    if crate::sporks::insert(store.db(), s).is_ok() {
-                        inserted += 1;
-                    } else {
-                        eprintln!("live: spork {} from {src} failed to insert", s.spork_id);
-                    }
-                }
-                Err(e) => {
-                    verified_all = false;
-                    eprintln!("live: skipping spork {} from {src}: {e}", s.spork_id)
-                }
-            }
-        }
-        if sporks.is_empty() || verified_all {
-            // The set verifies whole: the state is as fresh as the
-            // source knows — a successful refresh (record it even when
-            // nothing newer was inserted).
-            meta_set_u64(store.db(), META_SPORKS_REFRESHED_AT, now);
-            if inserted > 0 {
-                eprintln!("live: sporks: inserted {inserted} from {src} (refresh recorded)");
-            } else {
-                eprintln!(
-                    "live: sporks: {} verified, nothing newer to insert (refresh recorded)",
-                    sporks.len()
-                );
-            }
-            Ok(())
-        } else {
-            Err(format!(
-                "{src}: {inserted}/{len} inserted; some sporks failed verification",
-                len = sporks.len()
-            ))
-        }
-    }
-
-    /// Arm the pass's prefetch (P6-A2s): the spork burst and the best
-    /// clsig over the pass's handshake-ordered peers, on their own
-    /// connections, alongside the driver run. They read only the
-    /// endpoint snapshot and the chain parameters; they write nothing
-    /// until [`Self::sporks`] / [`Self::chainlock`] apply the results
-    /// after the run returns. The budgets are the fresh path's (the
-    /// prefetch never holds up the run: it runs in parallel with it).
-    fn prefetch_arm(&self, eps: &[Endpoint]) {
-        // A new arm supersedes whatever the previous pass left behind
-        // (a still running task is dropped — its result vanishes).
-        *self
-            .prefetch
-            .sporks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-        *self
-            .prefetch
-            .clsig
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-        if eps.is_empty() {
-            return;
-        }
-        // The spork burst: first answering peer's whole set wins (the
-        // fresh path's order and budgets).
-        {
-            let eps = eps.to_vec();
-            let params = self.params;
-            let proxy = self.proxy;
-            let handle = self.rt.spawn(async move {
-                let mut res: Option<(Vec<Spork>, Endpoint)> = None;
-                for ep in &eps {
-                    match fetch_sporks(&params, ep, proxy, CONNECT_TIMEOUT, SPORK_DEADLINE).await {
-                        Ok(sporks) => {
-                            res = Some((sporks, ep.clone()));
-                            break;
-                        }
-                        Err(e) => eprintln!("live: prefetch sporks: {ep}: {e}"),
-                    }
-                }
-                res
-            });
-            *self
-                .prefetch
-                .sporks
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(handle);
-        }
-        // The best clsig: the per-peer budget loop, identical to
-        // [`Self::fetch_clsigs`] (one silent peer cannot hold the whole
-        // deadline).
-        {
-            let eps = eps.to_vec();
-            let params = self.params;
-            let proxy = self.proxy;
-            let handle = self.rt.spawn(async move {
-                let started = Instant::now();
-                let mut res: Option<Clsig> = None;
-                for ep in &eps {
-                    let per = CLSIG_DEADLINE.saturating_sub(started.elapsed());
-                    if per.is_zero() {
-                        break;
-                    }
-                    let budget = per.min(CLSIG_PEER_BUDGET);
-                    match fetch_best_clsig(
-                        &params,
-                        std::slice::from_ref(ep),
-                        proxy,
-                        CONNECT_TIMEOUT,
-                        budget,
-                    )
-                    .await
-                    {
-                        Ok(c) => {
-                            res = Some(c);
-                            break;
-                        }
-                        Err(e) => eprintln!("live: prefetch clsig: {ep}: {e}"),
-                    }
-                }
-                res
-            });
-            *self
-                .prefetch
-                .clsig
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(handle);
-        }
-        eprintln!(
-            "live: prefetch: the spork burst + clsig fetch run alongside the gate ({} peers)",
-            eps.len()
-        );
-    }
-
-    /// Invalidate the pass's prefetch: a run that failed to verify its
-    /// tip discards everything it fetched — nothing may outlive the
-    /// failure (P6-A2s rule: a failing gate drops the fetched results,
-    /// and the run behaves exactly as today). A still running task is
-    /// dropped here; it keeps running until its own budget (bounded) but
-    /// its result is never read.
-    fn prefetch_invalidate(&self) {
-        *self
-            .prefetch
-            .sporks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-        *self
-            .prefetch
-            .clsig
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    /// Consume the pass's prefetched spork burst (single use): the task
-    /// is awaited (it owns its own budgets) and its result — the burst
-    /// plus the serving endpoint, or `None` for a failed attempt — is
-    /// returned; the caller falls back to the fresh fetch.
-    async fn prefetch_take_sporks(&self) -> Option<(Vec<Spork>, Endpoint)> {
-        let handle = self
-            .prefetch
-            .sporks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()?;
-        handle.await.ok().unwrap_or_default()
-    }
-
-    /// Consume the pass's prefetched clsig (single use), as
-    /// [`Self::prefetch_take_sporks`].
-    async fn prefetch_take_clsig(&self) -> Option<Clsig> {
-        let handle = self
-            .prefetch
-            .clsig
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()?;
-        handle.await.ok().unwrap_or_default()
     }
 
     /// The best `clsig` with a per-peer budget: unlike
@@ -3536,22 +3318,15 @@ impl LiveNet {
     /// can never carry the ledger's `cl_ok` pin.
     pub fn chainlock(&self, tip: u64) -> Result<LiveLock, LiveError> {
         self.rt.block_on(async {
-            // P6-A2s: the pass's prefetch first — its clsig was fetched
-            // alongside the tip-window gate and is used only now, after
-            // the gate passed; the fresh fetch is the fallback for a
-            // missing or failed prefetch (exactly today's behaviour).
-            let clsig = match self.prefetch_take_clsig().await {
-                Some(c) => c,
-                None => match self.fetch_clsigs().await {
-                    Ok(c) => c,
-                    Err(ClsigFetchError::DeadlineExceeded) => {
-                        return Ok(LiveLock {
-                            height: None,
-                            live: false,
-                        });
-                    }
-                    Err(e) => return Err(LiveError::ChainLock(e.to_string())),
-                },
+            let clsig = match self.fetch_clsigs().await {
+                Ok(c) => c,
+                Err(ClsigFetchError::DeadlineExceeded) => {
+                    return Ok(LiveLock {
+                        height: None,
+                        live: false,
+                    });
+                }
+                Err(e) => return Err(LiveError::ChainLock(e.to_string())),
             };
             let h = clsig.height.max(0) as u64;
             eprintln!(
@@ -5382,9 +5157,6 @@ impl LiveNet {
             }
             *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = passed;
             if tips.is_empty() {
-                // No verified tip this pass — a superseded pass's
-                // prefetch (if any) must not outlive the failure.
-                self.prefetch_invalidate();
                 return Err(LiveError::NoPeers);
             }
             last_peers = tips.len();
@@ -5402,10 +5174,6 @@ impl LiveNet {
                 .collect();
             batch_peers.sort_by_key(|(ms, _)| *ms);
             let batch_peers: Vec<Endpoint> = batch_peers.into_iter().map(|(_, ep)| ep).collect();
-
-            // P6-A2s: the finality fetches (spork burst + best clsig)
-            // arm below, once the store handle exists — see the arm
-            // site after the fork check.
 
             // P4F-15 (finding 031): the run's own handle — taken from
             // the round's shared pool when one is warm (the dat is
@@ -5432,39 +5200,9 @@ impl LiveNet {
             // the sync below then resumes from the truncated tip.
             if let Some(fork) = self
                 .resolve_fork(&probe_fetcher, &results, &mut store, cold_base, remaining)
-                .await
-                .inspect_err(|_| {
-                    // A failed run discards the pass's prefetch.
-                    self.prefetch_invalidate();
-                })?
+                .await?
             {
                 forked_at = Some(fork);
-            }
-            // P6-A2s (arm site): the finality fetches (spork burst +
-            // best clsig) run alongside this pass's run (download +
-            // tip-window gate). They dial the same handshake-ordered
-            // peers the driver serves batches from, on their own
-            // connections; they read nothing the gate reads (no store,
-            // no PoW pool) and the driver reads neither spork nor
-            // ChainLock state, so nothing fetched can change the
-            // gate's outcome. SML is deliberately NOT prefetched: its
-            // cross-check header at tip−8 sits inside the batch the
-            // gate verifies, and the mnlist diff anchor needs the batch
-            // appended. Neither is the first audit slice: it shares the
-            // gate's PoW pool (P4-G-F3 decision 2 keeps the audits off
-            // the gate). The results apply only after the gate passes —
-            // [`Self::sporks`] / [`Self::chainlock`].
-            //
-            // Armed only when the pass has WORK — the best announced tip
-            // ahead of the stored tip (post any fork truncation). A
-            // no-progress pass (a quiet steady round) verifies nothing
-            // new: its prefetch would be dropped anyway, and arming it
-            // would still cost the dials — which is exactly what the
-            // P4F-13 one-connection-per-peer rounds must not pay.
-            let stored_tip = store.dat.tip_height().unwrap_or(0);
-            let best_announced = tips.iter().map(|t| t.height).max().unwrap_or(0);
-            if best_announced > stored_tip {
-                self.prefetch_arm(&batch_peers);
             }
             // Warm-window top-up (PLAN §5.4), idempotent across crashes:
             // the dat's records are contiguous from record 0, so a
@@ -5479,15 +5217,11 @@ impl LiveNet {
                     .tip_height()
                     .map_or(0, |t| (t - dbase + 1).min(target));
                 for (i, hdr) in pre_headers.iter().enumerate().skip(have as usize) {
-                    let h = store.append(hdr).map_err(|e| {
-                        // A failed run discards the pass's prefetch.
-                        self.prefetch_invalidate();
-                        LiveError::Store(format!("pre-header seed: {e}"))
-                    })?;
+                    let h = store
+                        .append(hdr)
+                        .map_err(|e| LiveError::Store(format!("pre-header seed: {e}")))?;
                     let expect = dbase + i as u64;
                     if h != expect {
-                        // A failed run discards the pass's prefetch.
-                        self.prefetch_invalidate();
                         return Err(LiveError::Store(format!(
                             "pre-header seed wrote height {h}, expected {expect}"
                         )));
@@ -5512,11 +5246,7 @@ impl LiveNet {
                         &ext_fetcher,
                         remaining,
                     )
-                    .await
-                    .inspect_err(|_| {
-                        // A failed run discards the pass's prefetch.
-                        self.prefetch_invalidate();
-                    })?;
+                    .await?;
                 if let Some(new_base) = changed {
                     eprintln!("live: pass {pass}: warm window in place (dat base {new_base})");
                     drop(store);
@@ -5551,11 +5281,7 @@ impl LiveNet {
                         drop(store);
                         store = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
                             .take_store()
-                            .map_err(|e| {
-                                // A failed run discards the pass's prefetch.
-                                self.prefetch_invalidate();
-                                LiveError::Store(e.to_string())
-                            })?;
+                            .map_err(|e| LiveError::Store(e.to_string()))?;
                         dbase = store.dat.base_height();
                     }
                     Ok(false) => {}
@@ -5583,11 +5309,7 @@ impl LiveNet {
                 store.dat.tip_height(),
                 cold_base,
                 mode,
-            )
-            .inspect_err(|_| {
-                // A failed run discards the pass's prefetch.
-                self.prefetch_invalidate();
-            })?;
+            )?;
             let pre_tip = store.dat.tip_height().unwrap_or(0);
 
             let result = driver
@@ -5651,12 +5373,7 @@ impl LiveNet {
                 Err(SyncError::Deadline) => {
                     eprintln!("live: pass {pass}: deadline inside the run");
                 }
-                Err(e) => {
-                    // A failed run discards the pass's prefetch: nothing
-                    // it fetched may be applied later (P6-A2s rule).
-                    self.prefetch_invalidate();
-                    return Err(LiveError::Sync(e.to_string()));
-                }
+                Err(e) => return Err(LiveError::Sync(e.to_string())),
             }
             // No progress while sitting at the quorum target: caught up.
             // (A loopback-only cluster — one /16 — never reaches the
@@ -5691,9 +5408,6 @@ impl LiveNet {
             .with_store(|s| s.dat.tip_height().unwrap_or(0))
             .unwrap_or(0);
         if tip == 0 {
-            // No verified tip after the whole budget — discard the
-            // last pass's prefetch with the failure.
-            self.prefetch_invalidate();
             return Err(LiveError::Sync(
                 "no progress: no headers were stored".into(),
             ));

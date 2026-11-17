@@ -61,7 +61,7 @@ use rl_spv::store::Store;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 type Json = serde_json::Value;
 
@@ -508,10 +508,6 @@ struct ScriptedPeer {
     height: Arc<AtomicU32>,
     handshakes: Arc<AtomicUsize>,
     rounds: Arc<AtomicUsize>,
-    /// GETSPORKS frames received (P6-A2s: the overlap test's count).
-    getsporks: Arc<AtomicUsize>,
-    /// MEMPOOL frames received (P6-A2s: the clsig fetch's count).
-    mempool: Arc<AtomicUsize>,
 }
 
 impl ScriptedPeer {
@@ -524,37 +520,10 @@ impl ScriptedPeer {
     /// mid-run (P6-A2b detection — a new tip announced while the wallet
     /// is idle must still be caught by the rotating probe).
     fn on_height(host: &str, height: Arc<AtomicU32>, delay: Duration) -> Self {
-        Self::spawn_on(host, height, delay, None)
-    }
-
-    /// P6-A2s: as [`Self::on`], but every header/data/spork/mempool
-    /// request is RELAYED to a real harness node (fresh dial + handshake
-    /// per connection, bidirectional pump) — the wallet syncs valid
-    /// blocks through the scripted peer while the test still counts the
-    /// spork and mempool frames the wallet itself sent.
-    fn on_relay(host: &str, starting_height: u32, relay_to: (String, u16)) -> Self {
-        Self::spawn_on(
-            host,
-            Arc::new(AtomicU32::new(starting_height)),
-            Duration::ZERO,
-            Some(relay_to),
-        )
-    }
-
-    fn spawn_on(
-        host: &str,
-        height: Arc<AtomicU32>,
-        delay: Duration,
-        relay_to: Option<(String, u16)>,
-    ) -> Self {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let rounds = Arc::new(AtomicUsize::new(0));
-        let getsporks = Arc::new(AtomicUsize::new(0));
-        let mempool = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&handshakes);
         let round_count = Arc::clone(&rounds);
-        let spork_count = Arc::clone(&getsporks);
-        let mempool_count = Arc::clone(&mempool);
         let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
         let host = host.to_string();
         let height_self = Arc::clone(&height);
@@ -569,21 +538,73 @@ impl ScriptedPeer {
                 tx.send(addr).expect("addr channel open");
                 loop {
                     let (stream, _) = listener.accept().await.expect("accept");
-                    // P6-A2s: one task per connection — the relay serves
-                    // them concurrently, like a real node: the prefetch
-                    // fetches run alongside the gate's own base/segment
-                    // fetches, and a sequential pump would strand their
-                    // dials in the backlog past the 5 s batch timeout.
-                    tokio::spawn(handle_peer_connection(
-                        stream,
-                        Arc::clone(&height),
-                        delay,
-                        relay_to.clone(),
-                        Arc::clone(&count),
-                        Arc::clone(&round_count),
-                        Arc::clone(&spork_count),
-                        Arc::clone(&mempool_count),
-                    ));
+                    let cfg = HandshakeConfig {
+                        magic: PrimParams::REGTEST.magic,
+                        // P6-A2b: read per connection — the test flips
+                        // the height while the wallet is idle.
+                        starting_height: height.load(Ordering::SeqCst) as i32,
+                        ..HandshakeConfig::new(PrimParams::REGTEST.magic)
+                    };
+                    let mut hs = Handshake::new(Transport::Direct(stream), cfg);
+                    if delay > Duration::ZERO {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match hs.start(Duration::from_secs(10)).await {
+                        Ok(_info) => {
+                            let mut t = hs.into_inner();
+                            count.fetch_add(1, Ordering::SeqCst);
+                            round_count.fetch_add(1, Ordering::SeqCst);
+                            // A completed handshake counts as a probe/pass
+                            // round connection until its first SUBSTANTIVE
+                            // frame says otherwise: the base-header fetcher
+                            // dials fresh and leads with `getdata` (P4F-13) —
+                            // subtract it then. A late `verack` (fire-and-
+                            // forget) never classifies.
+                            let mut first_substantive = true;
+                            loop {
+                                let raw = match t.read_frame().await {
+                                    Ok(r) => r,
+                                    Err(_) => break, // client closed
+                                };
+                                let f = match Frame::decode(&raw) {
+                                    Ok(f) => f,
+                                    Err(_) => continue,
+                                };
+                                match f.command.as_str() {
+                                    // The F015 lie: nothing above the
+                                    // announced height — an empty `headers`.
+                                    names::GETHEADERS => {
+                                        let frame = Frame::new(
+                                            PrimParams::REGTEST.magic,
+                                            rl_p2p::cmd::Command::new(names::HEADERS).unwrap(),
+                                            Vec::new(),
+                                        )
+                                        .unwrap();
+                                        if t.write_frame(&frame).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    // The handshake's verack is fire-and-forget
+                                    // on both sides — drain it.
+                                    names::VERACK => {}
+                                    // The fetcher's own connection: it
+                                    // serves nothing here (no store behind
+                                    // the scripted peer), so just drain it.
+                                    names::GETDATA => {
+                                        if first_substantive {
+                                            round_count.fetch_sub(1, Ordering::SeqCst);
+                                        }
+                                    }
+                                    other => eprintln!("scripted peer: unexpected {other}"),
+                                }
+                                if matches!(f.command.as_str(), names::GETHEADERS | names::GETDATA)
+                                {
+                                    first_substantive = false;
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("scripted peer: handshake failed: {e}"),
+                    }
                 }
             });
         });
@@ -593,8 +614,6 @@ impl ScriptedPeer {
             height: height_self,
             handshakes,
             rounds,
-            getsporks,
-            mempool,
         }
     }
 
@@ -616,276 +635,6 @@ impl ScriptedPeer {
     /// adds none when it reuses the probe's handshakes.
     fn round_handshake_count(&self) -> usize {
         self.rounds.load(Ordering::SeqCst)
-    }
-
-    /// GETSPORKS frames the wallet sent (P6-A2s).
-    fn getsporks_count(&self) -> usize {
-        self.getsporks.load(Ordering::SeqCst)
-    }
-
-    /// MEMPOOL frames the wallet sent (P6-A2s).
-    fn mempool_count(&self) -> usize {
-        self.mempool.load(Ordering::SeqCst)
-    }
-}
-
-/// One accepted connection of the scripted peer (P6-A2s): the handshake,
-/// then frame service until the client closes. Each connection runs as
-/// its own task on the peer's single-threaded runtime so concurrent
-/// connections interleave at their I/O points — the shape of a real node,
-/// which the overlap test needs: the prefetch fetches run alongside the
-/// gate's own base/segment fetches, and a sequential pump would strand
-/// their dials in the backlog past the 5 s batch timeout.
-#[allow(clippy::too_many_arguments)] // per-connection state is passed whole
-async fn handle_peer_connection(
-    stream: TcpStream,
-    height: Arc<AtomicU32>,
-    delay: Duration,
-    relay_to: Option<(String, u16)>,
-    count: Arc<AtomicUsize>,
-    round_count: Arc<AtomicUsize>,
-    spork_count: Arc<AtomicUsize>,
-    mempool_count: Arc<AtomicUsize>,
-) {
-    let cfg = HandshakeConfig {
-        magic: PrimParams::REGTEST.magic,
-        // P6-A2b: read per connection — the test flips
-        // the height while the wallet is idle.
-        starting_height: height.load(Ordering::SeqCst) as i32,
-        // P6-A2s: the relay peer stands in for a real
-        // node, which advertises NODE_BLOOM (Core
-        // protocol.h:298, `(1 << 2)`) — the clsig
-        // fetch's mempool step skips peers without it.
-        // The plain scripted peer keeps the spec-10
-        // wallet services (0).
-        services: if relay_to.is_some() { 0x0004 } else { 0 },
-        ..HandshakeConfig::new(PrimParams::REGTEST.magic)
-    };
-    let mut hs = Handshake::new(Transport::Direct(stream), cfg);
-    if delay > Duration::ZERO {
-        tokio::time::sleep(delay).await;
-    }
-    match hs.start(Duration::from_secs(10)).await {
-        Ok(_info) => {
-            let mut t = hs.into_inner();
-            count.fetch_add(1, Ordering::SeqCst);
-            round_count.fetch_add(1, Ordering::SeqCst);
-            // A completed handshake counts as a probe/pass
-            // round connection until its first SUBSTANTIVE
-            // frame says otherwise: the base-header fetcher
-            // dials fresh and leads with `getdata` (P4F-13) —
-            // subtract it then. A late `verack` (fire-and-
-            // forget) never classifies.
-            let mut first_substantive = true;
-            let mut relay: Option<Transport> = None;
-            loop {
-                // Relay active: pump both directions until
-                // either side closes, then done with this
-                // connection.
-                if let Some(mut r) = relay.take() {
-                    pump_both(&mut t, &mut r).await;
-                    break;
-                }
-                let raw = match t.read_frame().await {
-                    Ok(r) => r,
-                    Err(_) => break, // client closed
-                };
-                let f = match Frame::decode(&raw) {
-                    Ok(f) => f,
-                    Err(_) => continue,
-                };
-                let mut forwarded = false;
-                match f.command.as_str() {
-                    // The F015 lie (no relay): nothing above
-                    // the announced height — an empty
-                    // `headers`. With a relay: forward the
-                    // real node's headers.
-                    names::GETHEADERS => {
-                        if relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await
-                        {
-                            forwarded = true;
-                        } else {
-                            let frame = Frame::new(
-                                PrimParams::REGTEST.magic,
-                                rl_p2p::cmd::Command::new(names::HEADERS).unwrap(),
-                                Vec::new(),
-                            )
-                            .unwrap();
-                            if t.write_frame(&frame).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    // P6-A2s: count the wallet's own
-                    // `getsporks`. With a relay the real
-                    // node answers (the wallet's fresh
-                    // spork set); without one, serve one
-                    // decodable (unsigned) message so the
-                    // burst settles — verification of it
-                    // fails, which is exactly the fresh
-                    // fetch's failure handling.
-                    names::GETSPORKS => {
-                        spork_count.fetch_add(1, Ordering::SeqCst);
-                        if relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await
-                        {
-                            forwarded = true;
-                        } else {
-                            let frame = Frame::new(
-                                PrimParams::REGTEST.magic,
-                                rl_p2p::cmd::Command::new(names::SPORK).unwrap(),
-                                dummy_spork_payload(),
-                            )
-                            .unwrap();
-                            if t.write_frame(&frame).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    // P6-A2s: count the clsig fetch's
-                    // `mempool`. With a relay the real
-                    // node's mempool (its clsig invs in the
-                    // harness default) answers; without
-                    // one, an empty inv — no clsig exists.
-                    names::MEMPOOL => {
-                        mempool_count.fetch_add(1, Ordering::SeqCst);
-                        let fwd = relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await;
-                        if fwd {
-                            forwarded = true;
-                        } else {
-                            let frame = Frame::new(
-                                PrimParams::REGTEST.magic,
-                                rl_p2p::cmd::Command::new(names::INV).unwrap(),
-                                vec![0u8],
-                            )
-                            .unwrap();
-                            if t.write_frame(&frame).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    // P6-A2s: the chainlock guard's SML history
-                    // fetch. With a relay the real node answers
-                    // each diff; without one there is no SML
-                    // history at all (the fetch times out and
-                    // the guard's failure handling is unchanged).
-                    names::GETMNLISTD => {
-                        if relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await
-                        {
-                            forwarded = true;
-                        }
-                    }
-                    // With a relay, block data flows through
-                    // it too (the driver's segment fetches).
-                    names::GETDATA => {
-                        if first_substantive {
-                            round_count.fetch_sub(1, Ordering::SeqCst);
-                        }
-                        if relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await
-                        {
-                            forwarded = true;
-                        }
-                    }
-                    names::GETBLOCKS => {
-                        if relay_to.is_some()
-                            && forward_to_relay(&f, &mut relay, relay_to.as_ref().unwrap()).await
-                        {
-                            forwarded = true;
-                        }
-                    }
-                    // The handshake's verack is fire-and-forget
-                    // on both sides — drain it.
-                    names::VERACK => {}
-                    other => eprintln!("scripted peer: unexpected {other}"),
-                }
-                if matches!(f.command.as_str(), names::GETHEADERS | names::GETDATA) {
-                    first_substantive = false;
-                }
-                if let Some(mut r) = relay.take().filter(|_| forwarded) {
-                    pump_both(&mut t, &mut r).await;
-                    break;
-                }
-            }
-        }
-        Err(e) => eprintln!("scripted peer: handshake failed: {e}"),
-    }
-}
-
-/// Forward one frame to the relay, opening it lazily (dial + handshake
-/// the real node). A failed open falls back to the caller's local
-/// scripted answers (`false`).
-async fn forward_to_relay(f: &Frame, relay: &mut Option<Transport>, to: &(String, u16)) -> bool {
-    if relay.is_none() {
-        match open_relay(to).await {
-            Some(r) => *relay = Some(r),
-            None => return false,
-        }
-    }
-    match relay.as_mut() {
-        Some(r) => r.write_frame(f).await.is_ok(),
-        None => false,
-    }
-}
-
-/// One decodable spork message with an invalid signature (P6-A2s): the
-/// scripted peer's `getsporks` answer when there is no relay behind it —
-/// `fetch_sporks` accepts the burst (the burst settles), and the
-/// wallet's per-message verification rejects it (the fresh fetch's
-/// failure handling, unchanged).
-fn dummy_spork_payload() -> Vec<u8> {
-    use rl_p2p::spork::Spork;
-    use rl_primitives::encoding::Encodable;
-    let s = Spork {
-        spork_id: 10001,
-        value: 0,
-        time_signed: 0,
-        signature: vec![0u8; 96],
-    };
-    let mut enc = Encoder::new();
-    s.encode(&mut enc).expect("spork encodes");
-    enc.finish()
-}
-
-/// Open the relay: dial the real node and complete its handshake.
-async fn open_relay(to: &(String, u16)) -> Option<Transport> {
-    let stream = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(to))
-        .await
-        .ok()?
-        .ok()?;
-    // The relay stands in for the wallet on this side too: Core's
-    // mempool handler (net_processing.cpp:3661) disconnects a peer
-    // requesting `mempool` without NODE_BLOOM, so the clsig fetch would
-    // never see the inv.
-    let cfg = HandshakeConfig {
-        services: 0x0004, // NODE_BLOOM (Core protocol.h:298)
-        ..HandshakeConfig::new(PrimParams::REGTEST.magic)
-    };
-    let mut hs = Handshake::new(Transport::Direct(stream), cfg);
-    let _info = hs.start(Duration::from_secs(10)).await.ok()?;
-    Some(hs.into_inner())
-}
-
-/// Pump frames both ways between two transports until either closes.
-/// The relay peer's traffic engine (P6-A2s): everything the wallet
-/// writes goes to the real node, everything the node sends comes back.
-async fn pump_both(a: &mut Transport, b: &mut Transport) {
-    loop {
-        tokio::select! {
-            res = a.read_frame() => {
-                let raw = match res { Ok(raw) => raw, Err(_) => break };
-                let f = match Frame::decode(&raw) { Ok(f) => f, Err(_) => break };
-                if b.write_frame(&f).await.is_err() { break }
-            }
-            res = b.read_frame() => {
-                let raw = match res { Ok(raw) => raw, Err(_) => break };
-                let f = match Frame::decode(&raw) { Ok(f) => f, Err(_) => break };
-                if a.write_frame(&f).await.is_err() { break }
-            }
-        }
     }
 }
 
@@ -2562,152 +2311,4 @@ fn mempool_sessions_reuse_across_rounds_and_detect() {
     );
     assert_eq!(a.connects(), 2, "round 4: the killed peer reconnects");
     assert_eq!(b.connects(), 1, "round 4: b's session survived every round");
-}
-
-// ---------------------------------------------------------------------------
-// P6-A2s — startup overlap: the finality fetches run alongside the
-// tip-window gate and are applied only after it passes
-// ---------------------------------------------------------------------------
-
-/// P6-A2s: the finality fetches (spork burst + best clsig) run
-/// alongside the pass's tip-window gate and are CONSUMED by the spork
-/// and chainlock phases after it returns: through the relay peer the
-/// wallet syncs the real node's chain, and the whole startup sends
-/// exactly ONE `getsporks` and ONE `mempool` — both from the prefetch
-/// — whose relayed (real node) results are what get applied. A broken
-/// or missing prefetch would cost a second round trip each.
-#[test]
-fn startup_overlap_fetches_run_alongside_the_gate() {
-    let _lock = lock_live();
-    let Some((nodes, _mock_time)) = skip_if_no_env() else {
-        return;
-    };
-    // Env hygiene: an earlier live test on this shared env can leave the
-    // mock clock more than two hours ahead of the tip — then Core
-    // treats node 0 as still in initial block download and SILENTLY
-    // ignores getheaders (net_processing.cpp:3016). Mine one block at
-    // the current mocktime and wait for the node to report out of IBD.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let info = nodes[0]
-            .rpc("getblockchaininfo", &[])
-            .unwrap_or_else(|e| panic!("IBD guard getblockchaininfo: {e}"));
-        if info["initialblockdownload"].as_bool() != Some(true) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "env node 0 stuck in initial block download"
-        );
-        let addr = nodes[0]
-            .rpc("getnewaddress", &[])
-            .unwrap_or_else(|e| panic!("IBD guard getnewaddress: {e}"));
-        nodes[0]
-            .rpc("generatetoaddress", &[json!(1), json!(addr)])
-            .unwrap_or_else(|e| panic!("IBD guard generatetoaddress: {e}"));
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    let dir = fresh_dir();
-    let node_tip = height_of(&nodes[0]).unwrap_or_else(|e| panic!("oracle getblockcount: {e}"));
-    settle_tip(&nodes, node_tip);
-    // The wallet talks ONLY to the scripted peer; everything header-
-    // related is relayed to node 1 — a harness smartnode: Core
-    // (net_processing.cpp:4523) trickle-gates the mempool reply for
-    // non-smartnode peers (Poisson INVENTORY_BROADCAST_INTERVAL), so the
-    // clsig fetch would time out against node 0, the plain wallet node.
-    let peer = ScriptedPeer::on_relay(
-        "127.0.0.1",
-        node_tip as u32,
-        ("127.0.0.1".to_string(), nodes[1].p2p_port),
-    );
-    let net = LiveNet::new(Chain::Regtest, &dir, vec![peer.addr.clone()], None)
-        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
-
-    // 1. Full sync through the relay (the pass's gate verifies the
-    //    node's real blocks).
-    let tip = net.headers().unwrap_or_else(|e| panic!("headers: {e}"));
-    assert_eq!(
-        tip.height, node_tip,
-        "headers must reach the node's tip (node {node_tip}, synced {})",
-        tip.height
-    );
-
-    // 2. Spork phase: consumes the prefetch (NO fresh getsporks).
-    net.sporks().unwrap_or_else(|e| panic!("sporks: {e}"));
-    let mut store = Store::open(&dir).unwrap_or_else(|e| panic!("reopen store: {e}"));
-    // Core spork.h:37 — SPORK_2_INSTANTSEND_ENABLED = 10001 (the harness
-    // default leaves it on; the relayed burst carries it signed).
-    let spork2 = rl_spv::sporks::stored_value(store.db(), 10001)
-        .unwrap_or_else(|e| panic!("stored_value(10001): {e}"));
-    assert!(
-        spork2.is_some(),
-        "spork 2 must be stored (the relayed set, applied after the gate)"
-    );
-    store.close().unwrap();
-
-    // 3. Chainlock phase: consumes the prefetched clsig (NO fresh mempool).
-    let lock = net
-        .chainlock(tip.height)
-        .unwrap_or_else(|e| panic!("chainlock: {e}"));
-    assert!(
-        lock.height.is_some(),
-        "a clsig must exist (the relayed node chainlocks its tip)"
-    );
-    assert!(lock.live, "chainlock must report live: true");
-
-    // The overlap pin: each fetch happened exactly ONCE — from the
-    // prefetch that ran alongside the gate. A fresh fetch (prefetch
-    // missing, stale, or dropped) would make either count two.
-    assert_eq!(
-        peer.getsporks_count(),
-        1,
-        "exactly one GETSPORKS: the prefetch was consumed (a fresh fetch would make two)"
-    );
-    assert_eq!(
-        peer.mempool_count(),
-        1,
-        "exactly one MEMPOOL: the prefetched clsig was consumed (a fresh fetch would make two)"
-    );
-}
-
-/// P6-A2s: a run that fails to verify its tip drops what its prefetch
-/// fetched — nothing from it may outlive the failure. The pass against
-/// a serving-nothing peer stores nothing, the deadline fires and the
-/// run errors; the prefetch fired once during it, and the spork phase
-/// then does a FRESH getsporks (count 1 -> 2) instead of consuming the
-/// dropped prefetch.
-#[test]
-fn a_failing_pass_drops_the_prefetch() {
-    let dir = fresh_dir();
-    let peer = ScriptedPeer::new(500, Duration::ZERO);
-    let net = LiveNet::new(Chain::Regtest, &dir, vec![peer.addr.clone()], None)
-        .unwrap_or_else(|e| panic!("LiveNet::new: {e}"))
-        .with_headers_deadline(Duration::from_millis(500));
-    // No valid headers can be stored: the pass makes no progress, the
-    // deadline fires, the run fails.
-    let r = net.headers();
-    assert!(
-        r.is_err(),
-        "no progress against a serving-nothing peer: {r:?}"
-    );
-    // The prefetch fired during the pass (its GETSPORKS landed).
-    for _ in 0..40 {
-        if peer.getsporks_count() >= 1 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(
-        peer.getsporks_count(),
-        1,
-        "the prefetch fired once during the failed run"
-    );
-    // The failed run discarded it: the spork phase does a fresh fetch
-    // (a second GETSPORKS) rather than consuming the dropped result.
-    let _ = net.sporks();
-    assert_eq!(
-        peer.getsporks_count(),
-        2,
-        "the failed run's prefetch was dropped — a fresh GETSPORKS went out"
-    );
 }
