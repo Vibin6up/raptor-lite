@@ -1,0 +1,7 @@
+# P6-A2r — dial rounds: an endpoint that failed in this process isn't redialed for 10 minutes
+
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/**
+.cards/P6-A2r.*
+RETRY-NOTES-p6-dial-memory.md
