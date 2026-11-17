@@ -131,6 +131,15 @@ impl SpvSide for ScriptedSide {
         self.bump();
         Ok(())
     }
+
+    /// P6-W13: the scripted side's one handshaken peer — the
+    /// `events_arrive_in_order` test publishes it at its tail (the dead
+    /// `on_new_peer` seam's `PeersChanged` came from a counter increment;
+    /// now the side's facts ARE the count).
+    fn peer_facts(&self) -> (u32, u32) {
+        self.bump();
+        (1, 0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -312,8 +321,12 @@ async fn events_arrive_in_order() {
     }]);
     rt.pump(&NoWallet).unwrap();
 
-    // New connection: rebroadcast (none unmined) + PeersChanged.
-    assert_eq!(rt.on_new_peer().await.unwrap(), 0);
+    // P5-FX-011: the steady round publishes the side's peer facts. The
+    // dead `on_new_peer` seam used to increment a counter and emit its
+    // own PeersChanged here (P6-W13 removed it — the steady round is
+    // now the only publisher): the scripted side's one handshaken peer
+    // publishes once, change-only.
+    rt.publish_peers();
 
     let got: Vec<Kind> = drain(&mut rx).iter().map(kind).collect();
 

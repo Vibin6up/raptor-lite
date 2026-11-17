@@ -1054,7 +1054,9 @@ fn round(deadline: Option<Instant>, clock: &dyn RetryClock, rt: Option<&Runtime>
         tracing::warn!("live driver: tick: {e} (warning, continuing)");
     }
     // P5-FX-011: the live side's peer facts (the UI's "N/limit peers") —
-    // the count the `on_new_peer` hook never incremented (Fable 011).
+    // the count the dead `on_new_peer` hook could never increment (Fable
+    // 011; P6-W13 removed the seam, and the startup phases now publish
+    // through `publish_peers_startup`).
     if let Err(e) = spv_publish_peers() {
         tracing::warn!("live driver: peer facts: {e} (warning, continuing)");
     }

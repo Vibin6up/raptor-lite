@@ -4,10 +4,10 @@
 //! 37-53), so an own future never reaches `Mined` through the scan; 48 h
 //! after peers stop relaying it, `tick()` drops it and frees its inputs —
 //! the balance goes too high and the next send picks spent coins. The fix
-//! is an async pass beside `on_new_peer`: plan the unfetched heights
-//! (decision 2's cursor), fetch each block, prove it against the stored
-//! header (F4's `verify_full_block`), and confirm the waiting txs it
-//! contains (decision 3).
+//! is an async pass beside `spv_rebroadcast_if_due`: plan the unfetched
+//! heights (decision 2's cursor), fetch each block, prove it against
+//! the stored header (F4's `verify_full_block`), and confirm the waiting
+//! txs it contains (decision 3).
 //!
 //! These unit tests drive that pass with a fake fetcher (decision 5):
 //! - the own tx is `Mined` at the stored hash and its inputs stay spent;
