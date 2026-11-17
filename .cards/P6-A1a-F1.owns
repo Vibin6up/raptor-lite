@@ -1,0 +1,11 @@
+# P6-A1a-F1 — SML entry: an isValid byte must be 0 or 1
+crates/rl-p2p/src/mn.rs
+docs/spec/ERRATA.md
+.cards/P6-A1a-F1.owns
+# Shared branch with P6-A1a: the gate diffs the whole branch vs the merge
+# base, so every P6-A1a file is part of this card's diff (P5-A4-F2 rule).
+crates/rl-primitives/fuzz/**
+crates/rl-p2p/fuzz/**
+crates/rl-wallet/fuzz/**
+tools/suites/fuzz-smoke.sh
+.cards/P6-A1a.owns
