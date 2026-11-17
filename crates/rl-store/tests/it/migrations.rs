@@ -48,6 +48,7 @@ fn assert_schema_matches(conn: &Connection) -> Result<(), rusqlite::Error> {
         "time",
         "relay_peer_count",
         "first_seen",
+        "is_own",
     ] {
         assert!(
             txs.contains(&expected.to_string()),
@@ -130,13 +131,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 6, "v0 → v6");
+        assert_eq!(version, 7, "v0 → v7");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v6.
+    // WalletDb::open on the same file migrates idempotently and sees v7.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 6);
+    assert_eq!(db.current_version().unwrap(), 7);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -145,17 +146,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v6 = db.current_version().unwrap();
-    assert_eq!(v6, 6);
+    let v7 = db.current_version().unwrap();
+    assert_eq!(v7, 7);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 6, "double migration must stay at v6");
+    assert_eq!(again, 7, "double migration must stay at v7");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 6, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 7, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -173,7 +174,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 6);
+    assert_eq!(db.current_version().unwrap(), 7);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -189,7 +190,7 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v6 on open, keeping every existing row and
+/// migrates forward to v7 on open, keeping every existing row and
 /// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1,
 /// P4-A3, P6-A2f, P6-BOOK-1).
 #[test]
@@ -236,9 +237,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 6 and keeps both rows intact.
+    // Opening migrates 1 → 7 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 6);
+    assert_eq!(db.current_version().unwrap(), 7);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -357,9 +358,9 @@ fn v4_database_opens_and_gains_the_confirmed_index() {
         drop(conn);
     }
 
-    // Opening migrates 4 → 5 → 6, keeps every row, and creates the index.
+    // Opening migrates 4 → 5 → 6 → 7, keeps every row, and creates the index.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 6);
+    assert_eq!(db.current_version().unwrap(), 7);
     let rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
@@ -469,10 +470,10 @@ fn v5_database_backfills_the_book_kind_by_ownership() {
         drop(conn);
     }
 
-    // Opening migrates 5 → 6 and splits the book by ownership, leaving
+    // Opening migrates 5 → 6 → 7 and splits the book by ownership, leaving
     // every label untouched.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 6);
+    assert_eq!(db.current_version().unwrap(), 7);
     let read = |a: &str| {
         db.conn()
             .query_row(
@@ -513,6 +514,96 @@ fn v5_database_backfills_the_book_kind_by_ownership() {
         .execute("UPDATE address_book SET kind = 'bogus'", [])
         .unwrap_err();
     assert!(err.to_string().contains("CHECK"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-W7: a database that last ran schema v6 opens, gains `is_own`,
+/// and the marker is backfilled with the LEGACY heuristic the old
+/// startup reload used — a `Pending` row with `relay_peer_count < 2`
+/// can only be an own broadcast (a foreign row reaches `Pending` only
+/// with ≥ 2 relayers). A row already grown to ≥ 2 stays unmarked:
+/// exactly the rows the old reload already missed, so an upgraded
+/// wallet never loses coverage it had; from the upgrade on, every new
+/// `OwnBroadcast` is marked at write time.
+#[test]
+fn v6_database_backfills_is_own_by_the_legacy_heuristic() {
+    let dir = testing::temp_dir("migv7");
+    let path = dir.join("wallet.sqlite");
+
+    // Build a v6-only database (the v1..v6 steps recorded in the
+    // schema ledger the same way `apply` does) plus one row per case
+    // the heuristic distinguishes.
+    let own_pending = [21u8; 32];
+    let re_relayed = [22u8; 32];
+    let foreign = [23u8; 32];
+    let confirmed = [24u8; 32];
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version     INTEGER NOT NULL PRIMARY KEY,
+                description TEXT    NOT NULL,
+                applied_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            )",
+            [],
+        )
+        .unwrap();
+        for m in [
+            rl_store::migrations::v1_initial::MIGRATION,
+            rl_store::migrations::v2_ledger::MIGRATION,
+            rl_store::migrations::v3_assets::MIGRATION,
+            rl_store::migrations::v4_asset_meta::MIGRATION,
+            rl_store::migrations::v5_tx_status::MIGRATION,
+            rl_store::migrations::v6_address_book_kind::MIGRATION,
+        ] {
+            (m.up)(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+                rusqlite::params![m.version, m.description],
+            )
+            .unwrap();
+        }
+        assert_eq!(rl_store::migrations::current_version(&conn).unwrap(), 6);
+
+        let insert = |txid: &[u8; 32], status: &str, relay: i64| {
+            conn.execute(
+                "INSERT INTO transactions (txid, raw, status, height, time, relay_peer_count)                  VALUES (?1, ?2, ?3, NULL, 1_700_000_000, ?4)",
+                rusqlite::params![txid, vec![0u8, 1, 2], status, relay],
+            )
+            .unwrap()
+        };
+        insert(&own_pending, "Pending", 0);
+        insert(&re_relayed, "Pending", 2);
+        insert(&foreign, "Pending", 2);
+        insert(&confirmed, "Confirmed", 0);
+        drop(conn);
+    }
+
+    // Opening migrates 6 → 7 and marks only the own-shaped row.
+    let db = WalletDb::open(&path).unwrap();
+    assert_eq!(db.current_version().unwrap(), 7);
+    let is_own = |txid: &[u8; 32]| {
+        db.conn()
+            .query_row(
+                "SELECT is_own FROM transactions WHERE txid = ?1",
+                rusqlite::params![txid],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        is_own(&own_pending),
+        1,
+        "a Pending row under two relayers is an own broadcast"
+    );
+    assert_eq!(
+        is_own(&re_relayed),
+        0,
+        "a row already grown to two relayers stays unmarked (the old reload missed it too)"
+    );
+    assert_eq!(is_own(&foreign), 0, "a foreign row is never marked");
+    assert_eq!(is_own(&confirmed), 0, "a mined row is not pending");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
