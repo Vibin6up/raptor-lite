@@ -20,13 +20,19 @@
 //!
 //! The one-time mnemonic is shown **exactly once** in human mode with an
 //! explicit "shown once" line and appears exactly once as the `mnemonic`
-//! field in `--json` output; passwords come from `--password` or
-//! `$RL_VAULT_PASSWORD` and are never echoed into output or errors (all
-//! error text is user-safe `Display` text from the frozen API or this
-//! module's own messages).
+//! field in `--json` output. Secrets (vault password, BIP39 passphrase,
+//! mnemonic words, WIF) come from a `--<name>-file` argument — a path, or
+//! `-` for stdin — read into a zeroizing buffer with one trailing newline
+//! trimmed, or from the inline `--<name>` form, which prints one stderr
+//! warning (the value is visible to other users in the process list while
+//! the command runs and sits in shell history; the inline forms are hidden
+//! from `--help`). `$RL_VAULT_PASSWORD` remains the fallback for the vault
+//! password only. No secret is ever echoed into output or errors (all error
+//! text is user-safe `Display` text from the frozen API or this module's
+//! own messages).
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -53,6 +59,7 @@ use rl_core::{
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 use tracing_subscriber::prelude::*;
+use zeroize::Zeroizing;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
@@ -183,11 +190,21 @@ pub struct CreateArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`).
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// BIP39 passphrase from a file (or `-` for stdin); one trailing
+    /// newline is trimmed.
+    #[arg(long, value_name = "PATH")]
+    pub passphrase_file: Option<PathBuf>,
     /// Optional BIP39 passphrase.
-    #[arg(long, value_name = "PP")]
+    #[arg(long, hide = true, value_name = "PP")]
     pub passphrase: Option<String>,
     /// Strict JSON output (one object on stdout, nothing else).
     #[arg(long)]
@@ -200,20 +217,38 @@ pub struct RestoreArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`).
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// BIP39 passphrase from a file (or `-` for stdin); one trailing
+    /// newline is trimmed (applies to `--words` / `--words-file`).
+    #[arg(long, value_name = "PATH")]
+    pub passphrase_file: Option<PathBuf>,
     /// BIP39 passphrase (applies to `--words`).
-    #[arg(long, value_name = "PP")]
+    #[arg(long, hide = true, value_name = "PP")]
     pub passphrase: Option<String>,
     /// A `dumpwallet` file (spec 13 format).
     #[arg(long, group = "source", value_name = "PATH")]
     pub file: Option<PathBuf>,
+    /// A WIF private key from a file (or `-` for stdin); one trailing
+    /// newline is trimmed.
+    #[arg(long, group = "source", value_name = "PATH")]
+    pub wif_file: Option<PathBuf>,
     /// An inline WIF private key.
-    #[arg(long, group = "source", value_name = "WIF")]
+    #[arg(long, hide = true, group = "source", value_name = "WIF")]
     pub wif: Option<String>,
+    /// BIP39 mnemonic words (12-24, space-separated) from a file (or `-`
+    /// for stdin); one trailing newline is trimmed.
+    #[arg(long, group = "source", value_name = "PATH")]
+    pub words_file: Option<PathBuf>,
     /// Inline BIP39 mnemonic words (12-24, space-separated).
-    #[arg(long, group = "source", value_name = "WORDS")]
+    #[arg(long, hide = true, group = "source", value_name = "WORDS")]
     pub words: Option<String>,
     /// An inline account xpub (watch-only).
     #[arg(long, group = "source", value_name = "XPUB")]
@@ -251,10 +286,17 @@ pub struct ImportArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`).
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
-    /// WIF file: the first non-comment line's first token is the WIF.
+    /// WIF file (or `-` for stdin): the first non-comment line's first
+    /// token is the WIF.
     #[arg(value_name = "WIF_FILE")]
     pub wif_file: PathBuf,
     /// Strict JSON output.
@@ -267,9 +309,15 @@ pub struct AddressArgs {
     /// Address-book label to attach to the returned address.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password: unlocks the keychain first (required for
     /// imported-key wallets; a wrong password exits 2).
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Strict JSON output.
     #[arg(long)]
@@ -373,9 +421,15 @@ pub struct ReceiveArgs {
     /// Address-book label to attach to the returned address.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password: unlocks the keychain first (required for
     /// imported-key wallets; a wrong password exits 2).
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Strict JSON output.
     #[arg(long)]
@@ -397,9 +451,15 @@ pub struct SendArgs {
     /// NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
     /// draft and confirming both need the unlocked keychain.
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
@@ -455,9 +515,15 @@ pub struct AssetSendArgs {
     /// NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
     /// draft and confirming both need the unlocked keychain.
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
@@ -493,9 +559,15 @@ pub struct SweepArgs {
     /// (receive) address.
     #[arg(long)]
     pub to_internal: bool,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
     /// draft and confirming both need the unlocked keys.
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
@@ -567,9 +639,15 @@ pub struct FutureSendArgs {
     /// fixed by spork 22 and cannot be overridden.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Vault password from a file (or `-` for stdin); one trailing newline
+    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
     /// Vault password (or `$RL_VAULT_PASSWORD`). Required: building the
     /// draft and confirming both need the unlocked keychain.
-    #[arg(long, value_name = "PW")]
+    #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
@@ -850,17 +928,113 @@ fn validate_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// The vault password value (`--password` first, then `$RL_VAULT_PASSWORD`).
-/// The returned string is consumed into a `SecretString` at the API call —
-/// it is never echoed.
-fn vault_password(cli_value: Option<&str>) -> Result<String, String> {
-    if let Some(p) = cli_value.map(str::trim).filter(|p| !p.is_empty()) {
-        return Ok(p.to_string());
+/// Read a secret from `path` into a zeroizing buffer: `-` reads stdin to
+/// EOF, anything else a file. One trailing newline byte is trimmed (secret
+/// files are conventionally newline-terminated); empty after the trim and
+/// non-UTF-8 are errors. The buffer is wiped when it drops (AGENTS.md rule
+/// 8 — P6-W2, P3 Fable F4).
+fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    let mut raw: Zeroizing<Vec<u8>> = if path == Path::new("-") {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .lock()
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("reading the secret from stdin: {e}"))?;
+        Zeroizing::new(buf)
+    } else {
+        Zeroizing::new(
+            fs::read(path).map_err(|e| format!("reading secret file {}: {e}", path.display()))?,
+        )
+    };
+    if raw.last() == Some(&b'\n') {
+        raw.pop();
     }
-    if let Some(p) = env_nonempty("RL_VAULT_PASSWORD") {
-        return Ok(p);
+    if raw.is_empty() {
+        let where_ = if path == Path::new("-") {
+            "stdin".to_string()
+        } else {
+            path.display().to_string()
+        };
+        return Err(format!(
+            "no secret in {where_} (empty after trimming the trailing newline)"
+        ));
     }
-    Err("no vault password supplied: use --password or set RL_VAULT_PASSWORD".into())
+    let s = String::from_utf8(raw.to_vec()).map_err(|_| {
+        format!(
+            "secret file {} is not valid UTF-8",
+            if path == Path::new("-") {
+                "stdin".to_string()
+            } else {
+                path.display().to_string()
+            }
+        )
+    })?;
+    Ok(Zeroizing::new(s))
+}
+
+/// One stderr warning per inline secret flag: the value rides on the
+/// command line (shell history, `/proc/<pid>/cmdline` for the process's
+/// life) and is visible to other users. The file/stdin form is the safe
+/// route.
+fn warn_inline_secret(flag: &str, file_flag: &str) {
+    eprintln!("warning: {flag} is visible to other users in the process list; use {file_flag}");
+}
+
+/// Resolve one optional secret: its `--<name>-file` (a path, or `-` for
+/// stdin) first, then the inline flag (one stderr warning — it sits on the
+/// command line), then nothing. Both given: the file form wins. `None`
+/// means the secret was not supplied (optional secrets stay optional).
+fn resolve_secret(
+    inline: Option<&str>,
+    file: Option<&Path>,
+    flag: &str,
+    file_flag: &str,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let inline = inline.map(str::trim).filter(|s| !s.is_empty());
+    if inline.is_some() {
+        warn_inline_secret(flag, file_flag);
+    }
+    if let Some(p) = file {
+        return Ok(Some(read_secret_file(p)?));
+    }
+    Ok(inline.map(|v| Zeroizing::new(v.to_string())))
+}
+
+/// The vault password value (`--password-file` first, then `--password`,
+/// then `$RL_VAULT_PASSWORD`). The returned `Zeroizing` string is consumed
+/// by the API call as a `SecretString` — it is never echoed.
+fn vault_password(
+    cli_value: Option<&str>,
+    file: Option<&Path>,
+) -> Result<Zeroizing<String>, String> {
+    match vault_password_opt(cli_value, file)? {
+        Some(p) => Ok(p),
+        None => Err(
+            "no vault password supplied: use --password-file, --password or set RL_VAULT_PASSWORD"
+                .into(),
+        ),
+    }
+}
+
+/// `vault_password` for the commands where the password is OPTIONAL
+/// (`address` / `receive`: an HD wallet works while locked): same
+/// resolution, `None` when nothing was supplied. A `--password-file` read
+/// error is still a hard error — a missing file is not "no password".
+fn vault_password_opt(
+    cli_value: Option<&str>,
+    file: Option<&Path>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let inline = cli_value.map(str::trim).filter(|p| !p.is_empty());
+    if inline.is_some() {
+        warn_inline_secret("--password", "--password-file");
+    }
+    if let Some(p) = file {
+        return Ok(Some(read_secret_file(p)?));
+    }
+    if let Some(p) = inline {
+        return Ok(Some(Zeroizing::new(p.to_string())));
+    }
+    Ok(env_nonempty("RL_VAULT_PASSWORD").map(Zeroizing::new))
 }
 
 /// Which wallet files exist (B4-1 allows at most one per data dir).
@@ -1187,7 +1361,17 @@ fn cmd_xpub(cli: &Cli, a: &XpubArgs) -> i32 {
 /// whitespace-separated token (Core `dumpwallet`/`importwallet` line
 /// format: `<WIF> <date> [label=..] [reserve=1] # addr=..`).
 fn wif_from_file(path: &Path) -> Result<String, WifFileError> {
-    let text = fs::read_to_string(path).map_err(WifFileError::Io)?;
+    // `-` reads the WIF from stdin (P6-W2): one trailing newline trimmed.
+    let text = if path == Path::new("-") {
+        let mut buf = String::new();
+        std::io::stdin()
+            .lock()
+            .read_to_string(&mut buf)
+            .map_err(WifFileError::Io)?;
+        buf
+    } else {
+        fs::read_to_string(path).map_err(WifFileError::Io)?
+    };
     for line in text.lines() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {
@@ -1212,9 +1396,9 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
     if let Err(m) = validate_name(&a.name) {
         return report_error(&m, a.json, EXIT_USAGE);
     }
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1228,18 +1412,23 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             EXIT_STORE,
         );
     }
+    let wif_src = if a.wif_file == Path::new("-") {
+        "stdin".to_string()
+    } else {
+        a.wif_file.display().to_string()
+    };
     let wif = match wif_from_file(&a.wif_file) {
         Ok(w) => w,
         Err(WifFileError::Io(e)) => {
             return report_error(
-                &format!("failed to read WIF file {}: {e}", a.wif_file.display()),
+                &format!("failed to read WIF from {wif_src}: {e}"),
                 a.json,
                 EXIT_STORE,
             );
         }
         Err(WifFileError::NoWif) => {
             return report_error(
-                &format!("no WIF line found in {}", a.wif_file.display()),
+                &format!("no WIF line found in {wif_src}"),
                 a.json,
                 EXIT_IMPORT,
             );
@@ -1284,9 +1473,19 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
     if let Err(m) = validate_name(&a.name) {
         return report_error(&m, a.json, EXIT_USAGE);
     }
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    // P6-W2: the passphrase also comes from `--passphrase-file` (or stdin).
+    let passphrase = match resolve_secret(
+        a.passphrase.as_deref(),
+        a.passphrase_file.as_deref(),
+        "--passphrase",
+        "--passphrase-file",
+    ) {
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1318,10 +1517,8 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
     let req = CreateWallet {
         name: a.name.clone(),
         password,
-        passphrase: a
-            .passphrase
-            .as_deref()
-            .map(|p| SecretString::new(p.to_string())),
+        // P6-W2: `Zeroizing<String>` IS the api's `SecretString` — no copy.
+        passphrase,
     };
     match guard
         .run(|c, rt| rt.block_on(c.create_wallet(req)))
@@ -1366,9 +1563,9 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     if let Err(m) = validate_name(&a.name) {
         return report_error(&m, a.json, EXIT_USAGE);
     }
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1399,28 +1596,58 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
     } else {
         None
     };
-    // Exactly one of --file/--wif/--words/--xpub is guaranteed by the clap
-    // source group; all four reach B4-1's `restore_wallet`.
-    let source = match (&a.file, &a.wif, &a.words, &a.xpub) {
-        (Some(p), _, _, _) => RestoreSource::DumpFile(p.clone()),
-        (_, Some(w), _, _) => RestoreSource::Wif(w.clone()),
-        (_, _, Some(w), _) => RestoreSource::Mnemonic {
-            words: w.clone(),
-            passphrase: a
-                .passphrase
-                .as_deref()
-                .map(|p| SecretString::new(p.to_string())),
-        },
-        (_, _, _, Some(x)) => RestoreSource::Xpub(x.clone()),
+    // P6-W2: the words, WIF and passphrase also come from their
+    // `--*-file` forms (or stdin `-`) — resolved before any core starts.
+    let mut words = match resolve_secret(
+        a.words.as_deref(),
+        a.words_file.as_deref(),
+        "--words",
+        "--words-file",
+    ) {
+        Ok(w) => w,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let mut wif = match resolve_secret(
+        a.wif.as_deref(),
+        a.wif_file.as_deref(),
+        "--wif",
+        "--wif-file",
+    ) {
+        Ok(w) => w,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let passphrase = match resolve_secret(
+        a.passphrase.as_deref(),
+        a.passphrase_file.as_deref(),
+        "--passphrase",
+        "--passphrase-file",
+    ) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    // Exactly one source flag is guaranteed by the clap source group; all
+    // five reach B4-1's `restore_wallet`.
+    let source = if let Some(p) = &a.file {
+        RestoreSource::DumpFile(p.clone())
+    } else if let Some(w) = wif.take() {
+        // `RestoreSource` holds plain strings (frozen api shape): copy out,
+        // the zeroizing buffer wipes on drop.
+        RestoreSource::Wif(w.as_str().to_string())
+    } else if let Some(w) = words.take() {
+        RestoreSource::Mnemonic {
+            words: w.as_str().to_string(),
+            passphrase,
+        }
+    } else if let Some(x) = &a.xpub {
+        RestoreSource::Xpub(x.clone())
+    } else {
         // Unreachable (the clap group requires exactly one) — defensive
         // typed error rather than a panic.
-        _ => {
-            return report_error(
-                "exactly one of --file, --wif, --words, --xpub is required",
-                a.json,
-                EXIT_USAGE,
-            );
-        }
+        return report_error(
+            "exactly one of --file, --wif-file, --wif, --words-file, --words, --xpub is required",
+            a.json,
+            EXIT_USAGE,
+        );
     };
     // P4-A1-3 decision 4: `--fast` enables the verified-Electrum fast
     // restore with the curated servers (or the `--electrum` overrides),
@@ -1522,7 +1749,7 @@ fn call_receive(
 /// pointer at the fix (the typed message itself stays the API's).
 fn receive_failure_message(msg: &str, had_password: bool) -> String {
     if !had_password && msg.contains("no address source") {
-        format!("{msg} (pass --password to unlock the keychain)")
+        format!("{msg} (pass --password-file or --password to unlock the keychain)")
     } else {
         msg.to_string()
     }
@@ -1531,8 +1758,14 @@ fn receive_failure_message(msg: &str, had_password: bool) -> String {
 /// The one `address`/`receive` flow (card P3-B4-4: `receive` is the v1
 /// name; `address` keeps working): pre-check the wallet, start the core,
 /// unlock if a password was given (wrong password -> exit 2), then derive
-/// the next unused external address.
-fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, json: bool) -> i32 {
+/// the next unused external address. The password arrives already resolved
+/// (P6-W2: `--password-file` / stdin / inline / `$RL_VAULT_PASSWORD`).
+fn run_receive(
+    cli: &Cli,
+    label: &Option<String>,
+    password: Option<SecretString>,
+    json: bool,
+) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
         Err(m) => return report_error(&m, json, EXIT_USAGE),
@@ -1571,17 +1804,16 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
     };
     // Unlock if a password was given (wrong password -> exit 2). For HD
     // wallets the receive works while locked too (public derivation); the
-    // unlock is what makes imported-key wallets derivable.
-    if let Some(pw) = password.clone() {
-        match guard
-            .run(|c, rt| rt.block_on(c.unlock(SecretString::new(pw))))
-            .flatten()
-        {
+    // unlock is what makes imported-key wallets derivable. P6-W2: the
+    // resolved `SecretString` is consumed by the unlock — never cloned.
+    let had_password = password.is_some();
+    if let Some(pw) = password {
+        match guard.run(|c, rt| rt.block_on(c.unlock(pw))).flatten() {
             Ok(()) => {}
             Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
         }
     }
-    match call_receive(&guard, cli.network, label.clone(), password.is_some()) {
+    match call_receive(&guard, cli.network, label.clone(), had_password) {
         Ok(addr) => {
             if json {
                 print_json_line(&json!({ "ok": true, "address": addr }));
@@ -1595,13 +1827,21 @@ fn run_receive(cli: &Cli, label: &Option<String>, password: &Option<String>, jso
 }
 
 fn cmd_address(cli: &Cli, a: &AddressArgs) -> i32 {
-    run_receive(cli, &a.label, &a.password, a.json)
+    let password = match vault_password_opt(a.password.as_deref(), a.password_file.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    run_receive(cli, &a.label, password, a.json)
 }
 
 /// `receive` (card P3-B4-4): the v1 name for the next unused receive
 /// address — same flow and output as `address`.
 fn cmd_receive(cli: &Cli, a: &ReceiveArgs) -> i32 {
-    run_receive(cli, &a.label, &a.password, a.json)
+    let password = match vault_password_opt(a.password.as_deref(), a.password_file.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    run_receive(cli, &a.label, password, a.json)
 }
 
 // ---------------------------------------------------------------------------
@@ -2745,9 +2985,9 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
@@ -2844,9 +3084,9 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
@@ -2928,9 +3168,9 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let amount_base = match parse_asset_amount(&a.amount) {
@@ -3165,9 +3405,9 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    let password = match vault_password(a.password.as_deref()) {
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // P6-W1: kept Zeroizing (SecretString) until the API call consumes it.
-        Ok(p) => SecretString::new(p),
+        Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     let params = Params::for_chain(cli.network.chain());
