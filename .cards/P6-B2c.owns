@@ -1,0 +1,7 @@
+about.toml
+about.hbs
+THIRD_PARTY_LICENSES.html
+xtask/src/dist.rs
+tools/verify-release.sh
+.cards/P6-B2c.*
+RETRY-NOTES-p6-dist.md

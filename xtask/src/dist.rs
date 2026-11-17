@@ -9,7 +9,18 @@
 //!                       raptor-lite_<version>_amd64.deb
 //! windows (P6-B1b)  raptor-lite-<version>-windows-x86_64.zip
 //!                       raptor-lite-<version>-setup.exe
+//! both              SHA256SUMS (P6-B2c: sha256sum-format over every artifact)
 //! ```
+//!
+//! Licensing (P6-B2c, PLAN §7.6): before packaging, the committed
+//! `THIRD_PARTY_LICENSES.html` is regenerated with `cargo about` and the run
+//! fails if it changed without being committed (or the About screen lost its
+//! `AboutSlint` badge, or the royalty-free text is missing). Every artifact
+//! (AppImage, deb, Windows zip) carries a `LICENSES/` folder with the
+//! license list, and dist verifies the folder landed inside the produced
+//! artifacts. Verification is otherwise `tools/verify-release.sh <dir>`
+//! (checksums, then minisign when a public key is present — the minisign
+//! secret key stays off this box, D4).
 //!
 //! The stripped binary sizes are printed for information only: v1 has no
 //! binary-size budget (PLAN §2.3 note, Michael 11-15) and nothing fails on
@@ -56,10 +67,17 @@ fn linux() -> Result<(), String> {
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
 
+    // 0. Licences first (P6-B2c): fail fast, before the expensive build, if
+    //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
+    //    AboutSlint badge is gone.
+    let target = crate::target_dir(&root)?;
+    let out = target.join("dist");
+    std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
+    check_licenses(&root, &out)?;
+
     // 1. Build both binaries with the dist profile. Only the two product
     //    bins — not rl-gui's ui_shots/gui_bench — so the packaging build
     //    stays as small as it needs to be.
-    let target = crate::target_dir(&root)?;
     println!(
         "dist: cargo build --profile dist (build dir {})",
         target.display()
@@ -98,11 +116,10 @@ fn linux() -> Result<(), String> {
         );
     }
 
-    // 3. AppImage.
-    let out = target.join("dist");
+    // 3. AppImage (stages the LICENSES/ folder; verified below).
     let appimage = build_appimage(&root, &out, &gui_bin, &cli_bin, &version)?;
 
-    // 4. .deb.
+    // 4. .deb (stages the LICENSES/ folder; verified by the smoke).
     let deb = build_deb(&root, &out, &gui_bin, &cli_bin, &version)?;
 
     // 5. Smoke: the AppImage's rl-cli --version must run.
@@ -118,10 +135,28 @@ fn linux() -> Result<(), String> {
     // 7. Smoke: dpkg-deb --info and --contents look right.
     smoke_deb(&deb)?;
 
+    // 8. Licences landed inside the produced artifacts (P6-B2c).
+    check_appimage_licenses(&appimage)?;
+
+    // 9. SHA256SUMS over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&appimage, &deb])?;
+    println!(
+        "dist: wrote {} ({} entries)",
+        sums.display(),
+        artifacts_count(&sums)?
+    );
+
     println!("dist: done");
     println!("  {}", appimage.display());
     println!("  {}", deb.display());
+    println!("  {}", sums.display());
     Ok(())
+}
+
+/// Number of lines in a file (for the SHA256SUMS summary line).
+fn artifacts_count(p: &Path) -> Result<usize, String> {
+    let data = std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?;
+    Ok(String::from_utf8_lossy(&data).lines().count())
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +260,167 @@ fn run_capture(cmd: &mut Command) -> Result<(i32, String, String), String> {
 }
 
 // ---------------------------------------------------------------------------
+// licences + SHA256SUMS (P6-B2c)
+
+/// The committed cargo-about output (generated from `about.toml` + `about.hbs`).
+const THIRD_PARTY_LICENSES: &str = "THIRD_PARTY_LICENSES.html";
+
+/// The About screen carrying the `AboutSlint` badge (royalty-free terms).
+const ABOUT_SCREEN: &str = "crates/rl-gui/ui/screens/about.slint";
+
+/// Name of the folder every release artifact ships with the licence list.
+const LICENSES_DIR: &str = "LICENSES";
+
+/// sha256sum-format file over the artifacts one dist run produced.
+const SHA256SUMS: &str = "SHA256SUMS";
+
+/// Does the About screen source carry the `AboutSlint` widget the royalty-free
+/// terms require — the std-widgets import AND the badge element?
+fn about_slint_present(src: &str) -> bool {
+    src.contains("import { AboutSlint } from \"std-widgets.slint\"") && src.contains("AboutSlint {")
+}
+
+/// Does the generated HTML carry the Slint royalty-free license text
+/// (PLAN §7.6: the royalty-free branch requires the text in the release)?
+fn royalty_free_text_present(html: &str) -> bool {
+    html.contains("Slint Royalty-free Desktop, Mobile, and Web Applications License")
+}
+
+/// Fail-fast licence gate (P6-B2c): the About screen still carries the
+/// `AboutSlint` badge, `THIRD_PARTY_LICENSES.html` is committed, a fresh
+/// `cargo about` regeneration is byte-identical to it (a changed dependency
+/// licence set must be regenerated and committed, not shipped stale), and the
+/// royalty-free text is present in it.
+fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
+    let screen = std::fs::read_to_string(root.join(ABOUT_SCREEN))
+        .map_err(|e| format!("read {ABOUT_SCREEN}: {e}"))?;
+    if !about_slint_present(&screen) {
+        return Err(format!(
+            "{ABOUT_SCREEN} is missing the AboutSlint widget — PLAN §7.6: the Slint \
+             royalty-free terms require the \"Made with Slint\" badge in About"
+        ));
+    }
+
+    let committed = root.join(THIRD_PARTY_LICENSES);
+    if !committed.is_file() {
+        return Err(format!(
+            "{THIRD_PARTY_LICENSES} is not committed — run \
+             `cargo about generate about.hbs -o {THIRD_PARTY_LICENSES}` and commit the result"
+        ));
+    }
+
+    let fresh = out.join("third-party-licenses.fresh.html");
+    let st = Command::new("cargo")
+        .args([
+            "about",
+            "generate",
+            "about.hbs",
+            "-o",
+            &fresh.display().to_string(),
+        ])
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("cargo about generate: {e}"))?;
+    let fresh_data = match st.success() {
+        true => std::fs::read(&fresh)
+            .map_err(|e| format!("read regenerated {THIRD_PARTY_LICENSES}: {e}"))?,
+        false => {
+            let _ = std::fs::remove_file(&fresh);
+            return Err("cargo about generate exited non-zero (is cargo-about installed?)".into());
+        }
+    };
+    let _ = std::fs::remove_file(&fresh);
+
+    let committed_data =
+        std::fs::read(&committed).map_err(|e| format!("read {THIRD_PARTY_LICENSES}: {e}"))?;
+    if committed_data != fresh_data {
+        return Err(format!(
+            "{THIRD_PARTY_LICENSES} is stale — the cargo-about regeneration differs from \
+             the committed copy (the dependency licence set changed); regenerate it and \
+             commit the new HTML"
+        ));
+    }
+    if !royalty_free_text_present(&String::from_utf8_lossy(&committed_data)) {
+        return Err(format!(
+            "{THIRD_PARTY_LICENSES} does not carry the Slint royalty-free license text"
+        ));
+    }
+
+    println!(
+        "dist: licences ok — {THIRD_PARTY_LICENSES} matches the cargo-about regeneration \
+         (AboutSlint badge present, royalty-free text shipped)"
+    );
+    Ok(())
+}
+
+/// Copy the committed licence list into `<dir>/LICENSES/` — the folder every
+/// release artifact ships (zip, AppImage, deb).
+fn stage_licenses(root: &Path, dir: &Path) -> Result<(), String> {
+    let src = root.join(THIRD_PARTY_LICENSES);
+    copy_file(&src, &dir.join(LICENSES_DIR).join(THIRD_PARTY_LICENSES))
+}
+
+/// Write `<out>/SHA256SUMS` (sha256sum format, `<hex>  <name>` per line) over
+/// the artifacts this dist run produced.
+fn write_sha256sums(out: &Path, artifacts: &[&Path]) -> Result<PathBuf, String> {
+    let mut text = String::new();
+    for p in artifacts {
+        let data =
+            std::fs::read(p).map_err(|e| format!("read {} for {SHA256SUMS}: {e}", p.display()))?;
+        text.push_str(&format!(
+            "{}  {}\n",
+            crate::sha256::hex(&crate::sha256::sha256(&data)),
+            p.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    let sums = out.join(SHA256SUMS);
+    std::fs::write(&sums, text).map_err(|e| format!("write {}: {e}", sums.display()))?;
+    Ok(sums)
+}
+
+/// Extract the AppImage and require the `LICENSES/` folder inside it (the
+/// squashfs-root scratch is removed on every path).
+fn check_appimage_licenses(appimage: &Path) -> Result<(), String> {
+    let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
+    let mut cmd = Command::new(appimage);
+    cmd.arg("--appimage-extract")
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .current_dir(cwd);
+    let (code, _stdout, stderr) = run_capture(&mut cmd)?;
+    let lic = cwd
+        .join("squashfs-root")
+        .join(LICENSES_DIR)
+        .join(THIRD_PARTY_LICENSES);
+    let ok = lic.is_file();
+    remove_dir(cwd.join("squashfs-root"));
+    if code != 0 || !ok {
+        return Err(format!(
+            "AppImage is missing {LICENSES_DIR}/{THIRD_PARTY_LICENSES} (extract exited {code})\n{stderr}"
+        ));
+    }
+    println!("dist: licences ok — AppImage carries {LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    Ok(())
+}
+
+/// Require the `LICENSES/` entry inside the Windows zip (via `python3 -m
+/// zipfile -l`, the same tool `build_zip` writes with).
+fn check_zip_licenses(zip: &Path) -> Result<(), String> {
+    let py = python3()?;
+    let mut c = Command::new(&py);
+    c.args(["-m", "zipfile", "-l", &zip.display().to_string()]);
+    let (code, stdout, stderr) = run_capture(&mut c)?;
+    if code != 0 {
+        return Err(format!("python3 -m zipfile -l exited {code}:\n{stderr}"));
+    }
+    let want = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    if !stdout.lines().any(|l| l.contains(&want)) {
+        return Err(format!("zip is missing {want}:\n{stdout}"));
+    }
+    println!("dist: licences ok — zip carries {want}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // AppImage
 
 /// Stage the AppDir under `<out>/appdir/` and run `appimagetool`. WSL has no
@@ -252,6 +448,7 @@ fn build_appimage(
     )?;
     copy_file(gui_bin, &appdir.join("usr/bin/rl-gui"))?;
     copy_file(cli_bin, &appdir.join("usr/bin/rl-cli"))?;
+    stage_licenses(root, &appdir)?;
 
     let name = format!("raptor-lite-{version}-x86_64.AppImage");
     let tool = appimagetool()?;
@@ -418,6 +615,7 @@ fn build_deb(
     std::fs::create_dir_all(stage.join("DEBIAN")).map_err(|e| e.to_string())?;
     copy_file(gui_bin, &stage.join("usr/bin/rl-gui"))?;
     copy_file(cli_bin, &stage.join("usr/bin/rl-cli"))?;
+    stage_licenses(root, &stage)?;
 
     let pkgs = dep_packages(&stage.join("usr/bin/rl-gui"))?;
     let installed_size = installed_size_kib(&stage)?;
@@ -483,9 +681,14 @@ fn windows() -> Result<(), String> {
     let version = workspace_version(&root)?;
     println!("dist windows: version {version}");
 
+    // 0. Licences first (P6-B2c): fail fast, before the expensive build.
+    let target = crate::target_dir(&root)?;
+    let out = target.join("dist");
+    std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
+    check_licenses(&root, &out)?;
+
     // 1. Cross-build both binaries with the dist profile. As on linux, only
     //    the two product bins — not rl-gui's ui_shots/gui_bench.
-    let target = crate::target_dir(&root)?;
     let bin_dir = target.join("x86_64-pc-windows-gnu").join("dist");
     println!(
         "dist: cargo build --profile dist --target x86_64-pc-windows-gnu (build dir {})",
@@ -528,19 +731,16 @@ fn windows() -> Result<(), String> {
         );
     }
 
-    // 3. Stage the zip contents under <out>/windows-stage/ (exes, licenses,
-    //    and the installer icon — the icon is for makensis, not the zip).
-    let out = target.join("dist");
+    // 3. Stage the zip contents under <out>/windows-stage/ (exes, the
+    //    LICENSES/ folder, and the installer icon — the icon is for makensis,
+    //    not the zip).
     let stage = out.join("windows-stage");
     std::fs::create_dir_all(&stage).map_err(|e| format!("mkdir {}: {e}", stage.display()))?;
     copy_file(&gui_bin, &stage.join("rl-gui.exe"))?;
     copy_file(&cli_bin, &stage.join("rl-cli.exe"))?;
     let license = root.join("LICENSE");
     copy_file(&license, &stage.join("LICENSE"))?;
-    let third_party = root.join("THIRD_PARTY_LICENSES");
-    if third_party.is_file() {
-        copy_file(&third_party, &stage.join("THIRD_PARTY_LICENSES"))?;
-    }
+    stage_licenses(&root, &stage)?;
     let icon = root.join("packaging/windows/raptor-lite.ico");
     copy_file(&icon, &stage.join("raptor-lite.ico"))?;
 
@@ -553,8 +753,9 @@ fn windows() -> Result<(), String> {
         println!("dist: bundling {dll} (from {})", src.display());
     }
 
-    // 5. The zip.
+    // 5. The zip (then verify the LICENSES/ folder landed inside it).
     let zip = build_zip(&stage, &version)?;
+    check_zip_licenses(&zip)?;
 
     // 6. The NSIS installer.
     let setup = build_setup(&root, &stage, &version)?;
@@ -574,9 +775,18 @@ fn windows() -> Result<(), String> {
         }
     }
 
+    // 8. SHA256SUMS over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&zip, &setup])?;
+    println!(
+        "dist: wrote {} ({} entries)",
+        sums.display(),
+        artifacts_count(&sums)?
+    );
+
     println!("dist: done");
     println!("  {}", zip.display());
     println!("  {}", setup.display());
+    println!("  {}", sums.display());
     Ok(())
 }
 
@@ -780,7 +990,9 @@ fn python3() -> Result<PathBuf, String> {
 
 /// Write the zip from the staged files, flat at the zip root so the contents
 /// run straight from an unpack dir. Entry order is fixed: the two exes, the
-/// DLLs (sorted), LICENSE, THIRD_PARTY_LICENSES (when present).
+/// DLLs (sorted), LICENSE, LICENSES/THIRD_PARTY_LICENSES.html. A small inline
+/// `zipfile` script writes the archive — `python3 -m zipfile -c` would store
+/// every entry under its basename and could not nest the LICENSES/ folder.
 fn build_zip(stage: &Path, version: &str) -> Result<PathBuf, String> {
     let out = stage.parent().ok_or("stage dir has no parent")?;
     let zip = out.join(zip_name(version));
@@ -795,18 +1007,24 @@ fn build_zip(stage: &Path, version: &str) -> Result<PathBuf, String> {
     dlls.sort();
     files.extend(dlls);
     files.push("LICENSE".into());
-    if stage.join("THIRD_PARTY_LICENSES").is_file() {
-        files.push("THIRD_PARTY_LICENSES".into());
+    let lic_entry = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    if !stage.join(&lic_entry).is_file() {
+        return Err(format!(
+            "stage is missing {lic_entry} (stage_licenses failed?)"
+        ));
     }
+    files.push(lic_entry);
+    // arcnames are the staged paths themselves (LICENSES/... nests in the zip);
+    // source-file mtimes are carried into the entry headers.
+    let script = "import sys, zipfile\nout, names = sys.argv[1], sys.argv[2:]\nwith zipfile.ZipFile(out, \"w\", zipfile.ZIP_DEFLATED) as z:\n    for n in names:\n        z.write(n, n)\n";
     let st = Command::new(&py)
-        .arg("-m")
-        .arg("zipfile")
         .arg("-c")
+        .arg(script)
         .arg(&zip)
         .args(&files)
         .current_dir(stage)
         .status()
-        .map_err(|e| format!("python3 -m zipfile: {e}"))?;
+        .map_err(|e| format!("python3 zipfile: {e}"))?;
     if !st.success() || !zip.is_file() {
         return Err(format!(
             "python3 -m zipfile did not produce {}",
@@ -1021,12 +1239,20 @@ fn smoke_deb(deb: &Path) -> Result<(), String> {
     let has_cli = stdout
         .lines()
         .any(|l| l.trim_end().ends_with("/usr/bin/rl-cli"));
-    if !has_gui || !has_cli {
+    let has_lic = stdout.lines().any(|l| {
+        l.trim_end()
+            .ends_with(&format!("/{LICENSES_DIR}/{THIRD_PARTY_LICENSES}"))
+    });
+    if !has_gui || !has_cli || !has_lic {
         return Err(format!(
-            "smoke: deb contents miss product binaries (gui={has_gui} cli={has_cli})\n{stdout}"
+            "smoke: deb contents incomplete (gui={has_gui} cli={has_cli} \
+             {LICENSES_DIR}/{THIRD_PARTY_LICENSES}={has_lic})\n{stdout}"
         ));
     }
-    println!("dist: smoke ok — deb contents carry usr/bin/rl-gui and usr/bin/rl-cli");
+    println!(
+        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli and \
+         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}"
+    );
     Ok(())
 }
 
@@ -1163,5 +1389,66 @@ mod tests {
         assert!(!is_real_windows_profile("Default"));
         assert!(!is_real_windows_profile("Public"));
         assert!(!is_real_windows_profile("CodexSandboxOffline"));
+    }
+
+    #[test]
+    fn about_slint_badge_check() {
+        let with_badge =
+            "import { AboutSlint } from \"std-widgets.slint\";\nbadge := AboutSlint {\n}\n";
+        assert!(about_slint_present(with_badge));
+        // import without the element: the badge is gone
+        assert!(!about_slint_present(
+            "import { AboutSlint } from \"std-widgets.slint\";\n"
+        ));
+        assert!(!about_slint_present("just a plain screen"));
+    }
+
+    #[test]
+    fn royalty_free_text_check() {
+        assert!(royalty_free_text_present(
+            "Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0"
+        ));
+        assert!(!royalty_free_text_present(
+            "MIT License\nPermission is hereby granted..."
+        ));
+    }
+
+    #[test]
+    fn sha256sums_format() {
+        let dir = std::env::temp_dir().join(format!("rl-dist-sums-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        std::fs::write(&a, b"hello").unwrap();
+        std::fs::write(&b, b"world").unwrap();
+        let sums = write_sha256sums(&dir, &[&a, &b]).unwrap();
+        let text = std::fs::read_to_string(&sums).unwrap();
+        let mut lines = text.lines();
+        let l1 = lines.next().unwrap();
+        let l2 = lines.next().unwrap();
+        assert!(lines.next().is_none());
+        assert_eq!(
+            l1,
+            format!(
+                "{}  a.bin",
+                crate::sha256::hex(&crate::sha256::sha256(b"hello"))
+            )
+        );
+        assert_eq!(
+            l2,
+            format!(
+                "{}  b.bin",
+                crate::sha256::hex(&crate::sha256::sha256(b"world"))
+            )
+        );
+        // every line: 64 hex + two spaces + a bare file name
+        for l in [l1, l2] {
+            let (h, name) = l.split_at(66);
+            assert_eq!(h.len(), 66);
+            assert!(h.ends_with("  "));
+            assert!(h[..64].chars().all(|c| c.is_ascii_hexdigit()));
+            assert!(!name.contains('/'));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
