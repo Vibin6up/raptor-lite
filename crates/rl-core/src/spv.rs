@@ -58,8 +58,15 @@ pub const OWN_DROP_SECS: u64 = 48 * 60 * 60;
 /// P5-FX-011 (Michael's D8): the steady-round rebroadcast period (10
 /// minutes) — the first steady round after start always rebroadcasts,
 /// then every own tx that is still unmined is re-sent this often (it
-/// replaces the never-run "on new peer" seam of Fable 011).
+/// replaces the never-run "on new peer" seam of Fable 011, removed by
+/// P6-W13).
 pub const REBROADCAST_SECS: u64 = 10 * 60;
+
+/// P6-W13: the startup phases' `PeersChanged` throttle — at most one
+/// emission per second. The scan's per-batch calls can outpace a real
+/// peer change; the counter itself refreshes on every call, only the
+/// event is throttled.
+pub const PEERS_CHANGED_THROTTLE: Duration = Duration::from_secs(1);
 
 /// P4F-5 decision 1: the sync-side asset resolver retries a failed asset
 /// at most every 10 minutes.
@@ -753,11 +760,12 @@ pub struct SpvRuntime {
     /// (`ensure_spv`); standalone runtimes (tests) emit through the plain
     /// sender from [`Self::new`] instead.
     bus: Option<Arc<EventBus>>,
-    /// Connected-peer count (P3-B4-3 `PeersChanged`): the runtime sees a
-    /// peer only through the new-connection hook, so each
-    /// [`Self::on_new_peer`] / `spv_on_new_peer` increments it. Shared
-    /// `Arc` so the out-of-slot free function updates the same counter;
-    /// also feeds `SyncProgress.peers`.
+    /// Connected-peer count (P3-B4-3 `PeersChanged`): the side's
+    /// handshaken peers ARE the phase's working peers, so every peer-facts
+    /// publication refreshes this counter — `publish_peers` in the steady
+    /// rounds and `publish_peers_startup` in the header/finality/scan
+    /// phases (P6-W13). Shared `Arc` so the out-of-slot free function
+    /// updates the same counter; also feeds `SyncProgress.peers`.
     peers: Arc<AtomicU32>,
     /// Unix-seconds clock (inject for the 48 h drop test); `Send` because
     /// the runtime lives inside the process slot's `Mutex`.
@@ -887,10 +895,16 @@ pub struct SpvRuntime {
     /// P4-B1-F6 decision 1: the over-window warning is emitted once per
     /// session — the plan runs on every pass of the sync loop.
     catchup_warned: bool,
-    /// P5-FX-011 (Fable 011): the last published peer summary — the
-    /// steady round emits `PeersChanged` only when it changes (the
-    /// live side's handshake count is otherwise steady between rounds).
+    /// P5-FX-011 (Fable 011): the last published peer summary — a
+    /// round or startup phase emits `PeersChanged` only when it changes
+    /// (the live side's handshake count is otherwise steady between
+    /// rounds).
     peer_summary: PeerSummary,
+    /// P6-W13: the wall time of this phase's last `PeersChanged` — the
+    /// startup publisher's throttle ([`PEERS_CHANGED_THROTTLE`]); the
+    /// steady round's publisher has its own change-only rule and never
+    /// reads this.
+    last_startup_peer_publish: Option<Instant>,
     /// P5-FX-011: below the limit and already warned — `LowPeers` fires
     /// once per dip, not every round; cleared when the count recovers
     /// to the limit (the next dip warns again).
@@ -1020,6 +1034,7 @@ impl SpvRuntime {
             },
             low_peers_dip: false,
             last_rebroadcast: None,
+            last_startup_peer_publish: None,
             peer_limit: 0,
             scan_batch: None,
         }
@@ -1256,6 +1271,10 @@ impl SpvRuntime {
                     // post-pass emission below carries the pass's result.
                     self.emit_sync(SyncPhase::Headers, self.tip.height, self.tip.height, None);
                     let h = self.side.headers().map_err(Self::map_side)?;
+                    // P6-W13: the pass just fetched through the side's
+                    // peers — publish its facts so the post-pass progress
+                    // (and `PeersChanged`) carry the real count, not 0.
+                    self.publish_peers_startup();
                     // P5-FX-020c (Fable 020 item 5): the pass's tip IS
                     // the quorum target — an agreed exit means the
                     // quorum agreed on exactly this tip, and a
@@ -1343,6 +1362,7 @@ impl SpvRuntime {
                     // straight to the scan; the steady round retries the
                     // chain, backed off by the driver's shared pacer
                     // (P5-FX-017c-F1).
+                    self.publish_peers_startup();
                     match self.side.sml(self.tip.height) {
                         Ok(h) => {
                             self.sml_last = h;
@@ -1354,14 +1374,18 @@ impl SpvRuntime {
                         }
                     }
                 }
-                Phase::Sporks => match self.side.sporks() {
-                    Ok(()) => self.next_phase = Phase::Chainlock,
-                    Err(e) => {
-                        self.finality_failed("sporks", &e);
-                        self.next_phase = Phase::Scan;
+                Phase::Sporks => {
+                    self.publish_peers_startup();
+                    match self.side.sporks() {
+                        Ok(()) => self.next_phase = Phase::Chainlock,
+                        Err(e) => {
+                            self.finality_failed("sporks", &e);
+                            self.next_phase = Phase::Scan;
+                        }
                     }
-                },
+                }
                 Phase::Chainlock => {
+                    self.publish_peers_startup();
                     let cl = self.side.chainlock(self.tip.height);
                     match cl {
                         Ok(cl) => {
@@ -1401,6 +1425,7 @@ impl SpvRuntime {
                     // point below corrects the height for a wallet that
                     // already covered the range before; the per-batch
                     // emissions carry the real progress from here on.
+                    self.publish_peers_startup();
                     self.emit_sync(SyncPhase::Scanning, 0, self.tip.height, None);
                     let mut watch = wallet.watch().map_err(Self::map_side)?;
                     self.watch = watch.clone();
@@ -1535,6 +1560,7 @@ impl SpvRuntime {
                         // the store extends down, so the resume point is
                         // the height, not the tip (the pre-gate tip/tip
                         // read as "done" to the pill).
+                        self.publish_peers_startup();
                         self.emit_sync(
                             SyncPhase::Scanning,
                             start.saturating_sub(1),
@@ -1716,6 +1742,11 @@ impl SpvRuntime {
                                 let eta = (sync_batches >= 2).then(|| {
                                     Self::scan_eta(start, sc.scanned, self.tip.height, sync_started)
                                 });
+                                // P6-W13: the batch fetched through the
+                                // side's peers — refresh their facts so
+                                // this progress carries the live count
+                                // (a peer may have joined or dropped).
+                                self.publish_peers_startup();
                                 self.emit_sync(
                                     SyncPhase::Scanning,
                                     sc.scanned,
@@ -3579,35 +3610,6 @@ impl SpvRuntime {
         }
     }
 
-    /// A new peer connected: rebroadcast every unmined own tx (PLAN §5.9)
-    /// and report the grown peer count (`PeersChanged`, row 492).
-    /// Returns the number of txs successfully re-sent; a failed
-    /// rebroadcast is not fatal (the next connection retries).
-    pub async fn on_new_peer(&self) -> Result<u32, CoreError> {
-        let txs = self.own.unmined();
-        let mut n = 0u32;
-        if let Some(b) = &self.broadcaster {
-            for (id, tx) in &txs {
-                match b.broadcast(tx).await {
-                    Ok(_) => n += 1,
-                    Err(e) => {
-                        self.emit(Event::Warning(CoreWarning::Message(format!(
-                            "rebroadcast {id}: {e}",
-                        ))));
-                    }
-                }
-            }
-        }
-        // One new connection: grow the counter, then report it (row 492).
-        let connected = self.peers.fetch_add(1, Ordering::SeqCst) + 1;
-        self.emit(Event::PeersChanged(PeerSummary {
-            connected,
-            limit: 0,
-            distinct_subnets: 0,
-        }));
-        Ok(n)
-    }
-
     /// The runtime-observed connection count (feeds `SyncProgress.peers`;
     /// slots/subnets are side-owned state and stay 0 = untracked).
     fn peer_count(&self) -> u32 {
@@ -3669,6 +3671,49 @@ impl SpvRuntime {
             }
         } else {
             self.low_peers_dip = false;
+        }
+    }
+
+    /// P6-W13: the startup phases' peer-facts publication (headers,
+    /// finality, scan). The side's handshaken peers ARE the phase's
+    /// working peers — the header pass, SML/sporks/ChainLock and the
+    /// scan all fetch through them — so this publishes the same
+    /// [`PeerSummary`] facts as [`Self::publish_peers`], with two
+    /// startup-only rules:
+    ///
+    /// 1. The counter refreshes on EVERY call — even an unchanged
+    ///    summary — so the `SyncProgress.peers` that the next
+    ///    `emit_sync` carries is the phase's live count, not a
+    ///    value frozen at the last change (before P6-W13 it stayed 0
+    ///    for the whole startup: the only feeders were the never-run
+    ///    `on_new_peer` seam, removed by this card, and the steady
+    ///    round's `publish_peers`, which runs only after).
+    /// 2. The `PeersChanged` emission is throttled to at most one per
+    ///    [`PEERS_CHANGED_THROTTLE`] (1 s): the scan's per-batch calls
+    ///    can outpace a real peer change, while the steady round
+    ///    (~1 s apart) keeps its change-only rule.
+    ///
+    /// The `LowPeers` dip latch stays steady-round-only: a fresh
+    /// process starts at 0/limit by construction, so a startup dip
+    /// warning would fire on the way to the first handshake.
+    pub fn publish_peers_startup(&mut self) {
+        let (connected, distinct_subnets) = self.side.peer_facts();
+        let summary = PeerSummary {
+            connected,
+            limit: self.peer_limit,
+            distinct_subnets,
+        };
+        self.peers.store(connected, Ordering::SeqCst);
+        if summary != self.peer_summary {
+            let now = Instant::now();
+            if self
+                .last_startup_peer_publish
+                .is_none_or(|last| now.duration_since(last) >= PEERS_CHANGED_THROTTLE)
+            {
+                self.peer_summary = summary;
+                self.last_startup_peer_publish = Some(now);
+                self.emit(Event::PeersChanged(summary));
+            }
         }
     }
 
@@ -5681,15 +5726,14 @@ pub fn spv_publish_peers() -> Result<(), CoreError> {
 /// after start always runs it (a fresh process reloaded the set from
 /// the ledger at startup, so nothing is lost across restarts), then it
 /// runs every [`REBROADCAST_SECS`] (10 minutes) while the set stays
-/// non-empty. It replaces the "on new peer" seam: `spv_on_new_peer` has
-/// no caller (Fable 011), and a peer arriving mid-cycle no longer
-/// matters — the timer does.
+/// non-empty. It replaces the "on new peer" seam (removed by P6-W13):
+/// a peer arriving mid-cycle no longer matters — the timer does.
 ///
 /// Runs on the driver thread inside its own round: the rebroadcast set,
 /// broadcaster and event sink are cloned OUT of the slot first — the
 /// broadcaster call may await, so the slot guard must not outlive the
-/// synchronous part (the `spv_on_new_peer` shape; a second runtime is
-/// never built, the driver's `small_runtime` block_on is the one used).
+/// synchronous part (a second runtime is never built, the driver's
+/// `small_runtime` block_on is the one used).
 /// `now` is the driver's clock (the test seam that jumps it past the
 /// period without real waiting). Returns how many txs were re-sent
 /// this round (0 when not due, nothing is unmined, or no broadcaster is
@@ -5759,53 +5803,6 @@ pub fn spv_rebroadcast_if_due(now: Instant) -> Result<u32, CoreError> {
             Ok(())
         })?;
     }
-    Ok(n)
-}
-
-/// Legacy new-connection hook: rebroadcast unmined own txs (PLAN §5.9,
-/// superseded). P5-FX-011 (Michael's D8) moved the rebroadcast to the
-/// steady round's timer ([`spv_rebroadcast_if_due`]) — this hook has no
-/// caller (it never did, Fable 011) and only keeps the `peers` counter
-/// increment + `PeersChanged` emit for callers that still route peer
-/// arrivals through it. The steady round's `spv_publish_peers` is the
-/// live count's source.
-///
-/// The rebroadcast set, broadcaster and event bus are cloned out of the
-/// slot first — the broadcaster call may await, so the slot guard must not
-/// outlive the synchronous part.
-pub async fn spv_on_new_peer() -> Result<u32, CoreError> {
-    let (txs, b, bus, peers) = crate::core::with_runtime(|rt| {
-        ensure_spv(rt)?;
-        let spv = rt
-            .spv
-            .as_ref()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        Ok((
-            spv.own.unmined(),
-            rt.broadcaster.clone(),
-            rt.events.clone(),
-            spv.peers.clone(),
-        ))
-    })?;
-    let mut n = 0u32;
-    if let Some(b) = &b {
-        for (id, tx) in &txs {
-            match b.broadcast(tx).await {
-                Ok(_) => n += 1,
-                Err(e) => bus.emit(Event::Warning(CoreWarning::Message(format!(
-                    "rebroadcast {id}: {e}",
-                )))),
-            }
-        }
-    }
-    // Same connection fact as `SpvRuntime::on_new_peer`: one new peer
-    // (row 492 `PeersChanged`), reported through the shared bus.
-    let connected = peers.fetch_add(1, Ordering::SeqCst) + 1;
-    bus.emit(Event::PeersChanged(PeerSummary {
-        connected,
-        limit: 0,
-        distinct_subnets: 0,
-    }));
     Ok(n)
 }
 
@@ -5882,7 +5879,7 @@ pub async fn fetch_hidden_blocks(
 }
 
 /// P4-B1-F5 decision 3: the hidden-tx confirmation pass — an async step
-/// beside [`spv_on_new_peer`], run by the sync loop after `pump` and
+/// beside [`spv_publish_peers`], run by the sync loop after `pump` and
 /// before `tick` (decision 4).
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
@@ -6172,8 +6169,8 @@ impl WalletWatch for RuntimeWatch {
 /// (frozen api.rs) feeds the runtime without a surface change.
 ///
 /// The registration re-acquires the process slot — safe because callers
-/// (`confirm`, `spv_on_new_peer`) always drop the guard before awaiting
-/// the broadcast.
+/// (`confirm`, `spv_rebroadcast_if_due`) always drop the guard before
+/// awaiting the broadcast.
 pub struct RecordingBroadcaster {
     inner: Arc<dyn Broadcaster>,
 }
@@ -6357,6 +6354,205 @@ pub(crate) mod tests {
         };
         let added = diff_watch(&before, &after);
         assert_eq!(added, vec![WatchElement::Hash160(h2)]);
+    }
+
+    /// P6-W13 (P6-A2a-R, report-only): every startup `Sync(SyncProgress)`
+    /// carried `peers: 0` while the side's scan peers worked — the counter
+    /// was fed only by the never-run `on_new_peer` seam (removed here) and
+    /// the steady round's `publish_peers` (which runs only after startup).
+    /// The startup phases now publish the side's facts themselves: a
+    /// scripted two-batch scan whose handshaken peers are 0 through
+    /// headers/finality, 3 at the first batch, and one that drops before
+    /// the second batch — the progress carries 3 then 2, exactly ONE
+    /// `PeersChanged` fires (during the scan), and the <1 s drop stays
+    /// under the 1 s throttle.
+    #[test]
+    fn startup_scan_counts_live_peers_and_throttles_peers_changed() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        /// The card's scripted side: all phases no-op; the scan streams
+        /// two batches and the handshaken peer facts change with them
+        /// (0 → 3 at batch one, the one peer dropping before batch two).
+        struct PeersScanSide {
+            connected: AtomicU32,
+            subnets: AtomicU32,
+            scan_calls: AtomicUsize,
+        }
+
+        impl PeersScanSide {
+            fn set_peers(&self, connected: u32, subnets: u32) {
+                self.connected.store(connected, AtomicOrdering::SeqCst);
+                self.subnets.store(subnets, AtomicOrdering::SeqCst);
+            }
+        }
+
+        impl SpvSide for PeersScanSide {
+            fn headers(&self) -> Result<HeaderPhase, SpvError> {
+                Ok(HeaderPhase {
+                    tip: 10,
+                    hash: Hash256::of(&[7u8; 32]),
+                    pow_verified_through: 10,
+                    forked_at: None,
+                    peers: 0,
+                    agreed: true,
+                })
+            }
+
+            fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+                Ok(tip)
+            }
+
+            fn sporks(&self) -> Result<(), SpvError> {
+                Ok(())
+            }
+
+            fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+                Ok(ClPhase {
+                    chainlocked_height: Some(10),
+                    live: true,
+                })
+            }
+
+            fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+                // The runtime drives the batched path (`scan_batch`,
+                // overridden below); this is the single-pass shape — the
+                // full range, the final peer facts.
+                self.set_peers(2, 1);
+                Ok(ScanPhase {
+                    scanned: 10,
+                    events: Vec::new(),
+                    withheld: Vec::new(),
+                })
+            }
+
+            fn scan_batch(&self, _watch: &WatchSet, _start: u64) -> Result<ScanBatch, SpvError> {
+                let n = self.scan_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                // The peers land during the scan: three handshaken at the
+                // first batch, one drops before the second.
+                if n == 0 {
+                    self.set_peers(3, 1);
+                    Ok(ScanBatch {
+                        scanned: 5,
+                        events: Vec::new(),
+                        withheld: Vec::new(),
+                        done: false,
+                    })
+                } else {
+                    self.set_peers(2, 1);
+                    Ok(ScanBatch {
+                        scanned: 10,
+                        events: Vec::new(),
+                        withheld: Vec::new(),
+                        done: true,
+                    })
+                }
+            }
+
+            fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+                Ok(MempoolPhase { events: Vec::new() })
+            }
+
+            fn pump(&self) -> Vec<SpvEvent> {
+                Vec::new()
+            }
+
+            fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+                Ok(())
+            }
+
+            fn peer_facts(&self) -> (u32, u32) {
+                (
+                    self.connected.load(AtomicOrdering::SeqCst),
+                    self.subnets.load(AtomicOrdering::SeqCst),
+                )
+            }
+        }
+
+        struct OneWatch;
+
+        impl WalletWatch for OneWatch {
+            fn watch(&self) -> Result<WatchSet, SpvError> {
+                Ok(WatchSet {
+                    hash160s: vec![Hash160::of(&[9u8; 20])],
+                    outpoints: Vec::new(),
+                })
+            }
+
+            fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+                Ok(())
+            }
+        }
+
+        let side: Arc<dyn SpvSide> = Arc::new(PeersScanSide {
+            connected: AtomicU32::new(0),
+            subnets: AtomicU32::new(0),
+            scan_calls: AtomicUsize::new(0),
+        });
+        let (tx, mut rx) = broadcast::channel::<Event>(64);
+        let mut rt = SpvRuntime::new(Chain::Regtest, side, None, tx, Box::new(|| 1_000_000), None);
+
+        rt.startup(&OneWatch)
+            .expect("the startup sequence completes");
+
+        let mut got = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            got.push(ev);
+        }
+        let syncs: Vec<(&SyncPhase, u32)> = got
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::Sync(s) => Some((&s.phase, s.peers)),
+                _ => None,
+            })
+            .collect();
+
+        // The scan's progress carries the phase's live peer count: 0
+        // through the pre-scan markers, 3 at the first batch, 2 once the
+        // peer drops mid-scan (P6-A2a-R saw all of these as 0).
+        let scanning: Vec<u32> = syncs
+            .iter()
+            .filter(|(p, _)| **p == SyncPhase::Scanning)
+            .map(|(_, peers)| *peers)
+            .collect();
+        assert_eq!(
+            scanning,
+            vec![0, 0, 3, 2],
+            "the scan's SyncProgress counts the scan's live peers"
+        );
+
+        // `PeersChanged` fires in those phases too — exactly once: the
+        // 3→2 drop lands under the 1 s throttle (the two publishes are
+        // microseconds apart), while the counter itself refreshed both
+        // times (the progress above proves it).
+        let peers_changed: Vec<u32> = got
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::PeersChanged(p) => Some(p.connected),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            peers_changed,
+            vec![3],
+            "one PeersChanged during the scan; the <1 s drop is throttled"
+        );
+        let first_scanning = got
+            .iter()
+            .position(|ev| matches!(ev, Event::Sync(s) if s.phase == SyncPhase::Scanning))
+            .expect("a scan progress was emitted");
+        let peers_changed_at = got
+            .iter()
+            .position(|ev| matches!(ev, Event::PeersChanged(_)))
+            .expect("a PeersChanged was emitted");
+        assert!(
+            peers_changed_at > first_scanning,
+            "the PeersChanged fired DURING the scan phase"
+        );
+
+        // The steady-state progress carries the reduced count.
+        let last = syncs.last().copied().expect("a final sync progress");
+        assert_eq!(last.0, &SyncPhase::SteadyState);
+        assert_eq!(last.1, 2, "the steady progress carries the drop");
     }
 
     /// A minimal decodable tx: n32bitVersion `1` (version 1, type 0), no
@@ -7461,8 +7657,21 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
-        let (tcs_a, tcs_b) = (tcs(&evs_a), tcs(&evs_b));
+        let (mut tcs_a, mut tcs_b) = (tcs(&evs_a), tcs(&evs_b));
         let (bcs_a, bcs_b) = (bcs(&evs_a), bcs(&evs_b));
+
+        // P6-W13 (P6-A2e-R): `TxSummary.timestamp` is stamped from the
+        // WALL clock (`ledger::now_secs`) — a scripted Mined carries no
+        // block time — so two runs that cross a second boundary differ
+        // by 1 s and the multiset compare flakes. The stamp is not the
+        // value under test (the multiset is about payloads: status,
+        // height, amount, label); zero it on both sides before comparing.
+        for s in &mut tcs_a {
+            s.timestamp = 0;
+        }
+        for s in &mut tcs_b {
+            s.timestamp = 0;
+        }
 
         assert_eq!(tcs_a.len(), N, "per-event run: one TxChanged per booked tx");
         assert_eq!(
@@ -7479,6 +7688,24 @@ pub(crate) mod tests {
             bcs_b.len(),
             1,
             "batched run: exactly one balance per scan batch"
+        );
+        // P6-W13 (P6-A2g-R finding 1): pin the emission ORDER — the
+        // batch's single BalanceChanged must sit BEFORE its first
+        // TxChanged (the documented snapshot-readback invariant: each
+        // TxChanged is preceded by a BalanceChanged). The multiset
+        // compare below filters balances out, so without this a flush
+        // emitting the balance AFTER the txs would still pass.
+        let bc_pos = evs_b
+            .iter()
+            .position(|ev| matches!(ev, Event::BalanceChanged(_)))
+            .expect("the batched run emitted its balance");
+        let first_tx_pos = evs_b
+            .iter()
+            .position(|ev| matches!(ev, Event::TxChanged(_)))
+            .expect("the batched run emitted a tx");
+        assert!(
+            bc_pos < first_tx_pos,
+            "the batch's BalanceChanged precedes its TxChanged events"
         );
         assert!(
             !evs_b.iter().any(|ev| matches!(ev, Event::Warning(_))),

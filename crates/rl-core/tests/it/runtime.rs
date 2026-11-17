@@ -14,9 +14,12 @@
 //!   Instant → Confirmed → rolled back to Pending on reorg; the conflict
 //!   tx → Conflicted) and the API stream carries the `Tip`/`Sync`/
 //!   `BalanceChanged` facts.
-//! - `rebroadcasts_on_new_connections_and_drops_after_48h` — own txs are
-//!   rebroadcast on every new connection until mined (B3-2's
-//!   `Broadcaster`) and drop to `Dropped` after 48 h unseen.
+//! - `own_txs_drop_after_48h` — an unconfirmed own tx unseen for
+//!   48 h drops to `Dropped`; a relay restarts the clock, and mining
+//!   settles the tx out of the rebroadcast set first. (The per-connection
+//!   rebroadcast this test used to drive was the dead `on_new_peer` seam,
+//!   removed by P6-W13; the 10-min `spv_rebroadcast_if_due` timer replaces
+//!   it and is pinned by the driver tests.)
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -25,8 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rl_core::api::{CoreError, Event, SyncPhase};
-use rl_core::broadcast::Broadcaster;
+use rl_core::api::{Event, SyncPhase};
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, OWN_DROP_SECS, ScanPhase, SpvError, SpvEvent, SpvRuntime,
     SpvSide, WalletWatch, WatchElement,
@@ -161,30 +163,6 @@ impl WalletWatch for FakeWallet {
         let mut ws = self.inner.lock().unwrap();
         ws.push(Hash160::of(&[0x40u8 + index as u8; 20]));
         Ok(())
-    }
-}
-
-/// Records every broadcasted txid (B3-2's `Broadcaster` seam).
-#[derive(Default)]
-struct FakeBroadcaster {
-    inner: Mutex<Vec<Txid>>,
-}
-
-impl FakeBroadcaster {
-    fn count(&self) -> usize {
-        self.inner.lock().unwrap().len()
-    }
-}
-
-impl Broadcaster for FakeBroadcaster {
-    fn broadcast<'a>(
-        &'a self,
-        tx: &'a RawTx,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
-    {
-        let id = tx.txid();
-        self.inner.lock().unwrap().push(id);
-        Box::pin(async move { Ok(id) })
     }
 }
 
@@ -466,45 +444,44 @@ fn spv_events_reach_the_ledger() {
 }
 
 // ---------------------------------------------------------------------------
-// (d) rebroadcast + 48 h drop
+// (d) 48 h drop
 
-#[tokio::test]
-async fn rebroadcasts_on_new_connections_and_drops_after_48h() {
+#[test]
+fn own_txs_drop_after_48h() {
     const T0: u64 = 1_000_000;
     let h = Hash160::of(&[7u8; 20]);
     let (dir, ledger) = make_ledger("drop", &h);
     let path = dir.join("wallet.sqlite");
     let side = Arc::new(RecorderSide::new());
-    let broadcaster = Arc::new(FakeBroadcaster::default());
     let (tx, _rx) = broadcast::channel::<Event>(64);
     let clock = Arc::new(AtomicU64::new(T0));
     let clock_for_rt = clock.clone();
     let mut rt = SpvRuntime::new(
         Chain::Regtest,
         side,
-        Some(broadcaster.clone()),
+        None,
         tx,
         Box::new(move || clock_for_rt.load(Ordering::SeqCst)),
         Some(ledger),
     );
 
+    // a relay restarts the 48 h drop clock …
     let tx1 = fund_tx(&h, 1_000, 1);
     let t1 = tx1.txid();
     rt.register_own(&tx1).unwrap();
     status_is(&path, &t1, TxStatus::Pending);
     assert!(rt.own().is_tracked(t1));
-
-    // every new connection re-sends every unmined own tx …
-    assert_eq!(rt.on_new_peer().await.unwrap(), 1);
-    assert_eq!(rt.on_new_peer().await.unwrap(), 1);
-    assert_eq!(broadcaster.count(), 2);
-    // … a relay restarts the 48 h clock …
     rt.on_event(SpvEvent::Seen {
         tx: tx1.clone(),
         peers: 1,
     })
     .unwrap();
-    // … and mining settles the tx: it leaves the rebroadcast set.
+    // … and mining settles the tx before it can run out: it leaves the
+    // rebroadcast set. (The per-connection rebroadcast this test used to
+    // drive — "every new connection re-sends every unmined own tx" — was
+    // the dead `on_new_peer` seam, removed by P6-W13: the 10-min
+    // `spv_rebroadcast_if_due` timer replaces it and is pinned by the
+    // driver tests.)
     rt.on_event(SpvEvent::ScanTx {
         tx: tx1,
         height: 50,
@@ -514,13 +491,7 @@ async fn rebroadcasts_on_new_connections_and_drops_after_48h() {
     status_is(&path, &t1, TxStatus::Confirmed);
     assert!(
         !rt.own().is_tracked(t1),
-        "a mined own tx stops being rebroadcast"
-    );
-    assert_eq!(rt.on_new_peer().await.unwrap(), 0);
-    assert_eq!(
-        broadcaster.count(),
-        2,
-        "nothing new is sent after the tx mined"
+        "a mined own tx leaves the rebroadcast set"
     );
 
     // an unconfirmed own tx unseen for 48 h is dropped (terminal)

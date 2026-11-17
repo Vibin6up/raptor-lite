@@ -86,9 +86,6 @@ pub use crate::spv::spv_startup;
 /// One steady-state pump (new tips, txs, locks).
 pub use crate::spv::spv_pump;
 
-/// New-connection hook: rebroadcast unmined own txs (PLAN §5.9).
-pub use crate::spv::spv_on_new_peer;
-
 /// The 48 h drop sweep (PLAN §5.9); returns the dropped txids.
 pub use crate::spv::spv_tick;
 

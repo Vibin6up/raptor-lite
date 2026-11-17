@@ -59,9 +59,10 @@ pub(crate) fn dead_receiver() -> broadcast::Receiver<Event> {
 /// [`crate::spv::SpvRuntime::with_bus`]; standalone test runtimes keep
 /// emitting through the plain sender passed at construction). All methods
 /// take `&self` — `emit` may run outside the process slot (the
-/// rebroadcast warning in `spv_on_new_peer` awaits past it), so the cache
-/// carries its own lock. Public so integration tests can drive a runtime
-/// against their own bus (the same pattern as [`crate::spv::SpvSide`]).
+/// rebroadcast warning in `spv_rebroadcast_if_due` awaits past it), so
+/// the cache carries its own lock. Public so integration tests can
+/// drive a runtime against their own bus (the same pattern as
+/// [`crate::spv::SpvSide`]).
 pub struct EventBus {
     tx: broadcast::Sender<Event>,
     snap: Mutex<Snapshot>,
