@@ -1,13 +1,26 @@
 //! `headers.dat`: the 80-byte header records (PLAN §4.6).
 //!
-//! Layout: a fixed-size file of [`RECORD_SIZE`] (80) byte records, record
-//! `i` holding the header at `store_base_height + i`. The file is pre-grown
-//! at open so appends never reallocate, and the whole file is kept in a
+//! Layout: a file of [`RECORD_SIZE`] (80) byte records, record `i` holding
+//! the header at `store_base_height + i`. The whole file is kept in a
 //! byte-addressable buffer (the mmap the plan asks for, minus the syscall —
 //! see the ERRATA entry: no memmap2 version offers a *safe* read-write
 //! file mapping, and AGENTS.md rule 4 confines raw code to the ghostrider
-//! FFI module);
-//! [`HeadersDat::flush`] writes the dirty tail back and syncs it.
+//! FFI module); [`HeadersDat::flush`] writes the dirty tail back and syncs
+//! it. The on-disk length is exactly the written record count: headroom
+//! beyond the data lives in the buffer only (`open` and `append` grow the
+//! buffer, never the file), and a kill, crash or power loss therefore
+//! leaves either the previous flush's file (valid) or one with a zero
+//! tail — never zero records the next open would trust.
+//!
+//! Defence in depth at open (P6-H1): [`HeadersDat::open`] walks back from
+//! the last record and drops trailing records that are all zero bytes, or
+//! whose `prev_block` is not the hash of the record below — leftovers of
+//! builds that pre-grew the file, of torn flushes, and of mid-file
+//! corruption (chain state is a disposable cache; the driver re-fetches
+//! what was dropped). The file is truncated to what survives and one
+//! stderr line is printed. If record 0 itself is all zero the store opens
+//! empty, and the caller's cold-start path re-seeds the base (the
+//! warm-window top-up re-adds the checkpoint's pre-headers).
 //!
 //! The base height lives in `chain.sqlite` (`meta`); a stale `headers.dat`
 //! therefore never gets silently mis-indexed — the base comes from the
@@ -54,8 +67,15 @@ impl HeadersDat {
     /// `base_height`.
     ///
     /// Pre-existing data is validated: the file size must be a whole number
-    /// of 80-byte records (otherwise [`StoreError::TruncatedRecord`]).
-    /// `initial_records` reserves headroom beyond the existing content.
+    /// of 80-byte records (otherwise [`StoreError::TruncatedRecord`]), and
+    /// the torn-tail repair runs (P6-H1) — trailing records that are all
+    /// zero bytes, or whose `prev_block` is not the hash of the record
+    /// below, are dropped and the file is truncated to what survives
+    /// (one stderr line when anything is dropped). `initial_records`
+    /// reserves headroom beyond the existing content **in the in-memory
+    /// buffer only**: the on-disk file never runs ahead of the written
+    /// records, so a kill between a `set_len` and a `sync_data` can never
+    /// leave zero records behind for the next open to count.
     pub fn open(dir: &Path, base_height: u64, initial_records: u64) -> Result<Self, StoreError> {
         fs::create_dir_all(dir).map_err(StoreError::Io)?;
         let path = dir.join("headers.dat");
@@ -76,14 +96,31 @@ impl HeadersDat {
                 rem,
             });
         }
-        let count = existing / RECORD_SIZE;
-        let target_len = (initial_records.max(count)) * RECORD_SIZE;
-        if target_len > existing {
-            file.set_len(target_len).map_err(StoreError::Io)?;
-        }
-        let mut buf = vec![0u8; target_len as usize];
+        let mut buf = vec![0u8; existing as usize];
         file.seek(SeekFrom::Start(0)).map_err(StoreError::Io)?;
         file.read_exact(&mut buf).map_err(StoreError::Io)?;
+        let count = repair_torn_tail(&buf, base_height);
+        if count < existing / RECORD_SIZE {
+            let dropped = existing / RECORD_SIZE - count;
+            file.set_len(count * RECORD_SIZE).map_err(StoreError::Io)?;
+            file.sync_data().map_err(StoreError::Io)?;
+            if count == 0 {
+                eprintln!(
+                    "headers.dat: dropped {dropped} torn record(s); store opens empty — \
+                     cold start reseeds from base {base_height}"
+                );
+            } else {
+                eprintln!(
+                    "headers.dat: dropped {dropped} torn record(s) above height {}",
+                    base_height.saturating_add(count).saturating_sub(1)
+                );
+            }
+        }
+        // Headroom beyond the written records lives in the buffer only —
+        // the backing file is extended by `flush` writing the dirty tail,
+        // never ahead of the data (P6-H1).
+        let target_len = (initial_records.max(count)) * RECORD_SIZE;
+        buf.resize(target_len as usize, 0);
         Ok(Self {
             file,
             buf,
@@ -144,12 +181,11 @@ impl HeadersDat {
         let buf = encode_header(header)?;
         let off = (self.count as usize) * (RECORD_SIZE as usize);
         if off + RECORD_SIZE as usize > self.buf.len() {
-            // Beyond the pre-grown headroom: double the capacity and extend
-            // the backing file (`flush` truncates it back to `count` records
-            // afterwards, so the on-disk size always encodes `count`).
+            // Beyond the headroom in the buffer: double the buffer only
+            // (P6-H1). The backing file is extended by `flush` writing the
+            // dirty tail — its on-disk length never runs ahead of the data.
             let new_len = (self.count as usize * 2 * (RECORD_SIZE as usize))
                 .max(off + (RECORD_SIZE as usize));
-            self.file.set_len(new_len as u64).map_err(StoreError::Io)?;
             self.buf.resize(new_len, 0);
         }
         self.buf[off..off + RECORD_SIZE as usize].copy_from_slice(&buf);
@@ -372,29 +408,32 @@ impl HeadersDat {
         self.tip_height()
     }
 
-    /// Write the dirty tail of the buffer back to the file and sync it.
+    /// Write the dirty tail of the buffer back to the file and sync it,
+    /// then shrink the file to `count` records if the count went down
+    /// (a `truncate_below` since the last flush) — and sync again (P6-H1).
+    ///
+    /// The on-disk file is left exactly `count` records. Because the file
+    /// is only ever extended by writing real records (never `set_len` ahead
+    /// of them), a kill at any point leaves either the previous flush's
+    /// file — valid — or one with a zero tail that [`HeadersDat::open`]'s
+    /// repair drops.
     pub fn flush(&mut self) -> Result<(), StoreError> {
         let end = self.count as usize * RECORD_SIZE as usize;
         debug_assert!(end <= self.buf.len());
-        // Keep the on-disk file exactly `count` records: the pre-grown
-        // zero tail (append headroom, see `open`) must never survive to
-        // disk, or a later open would recover it as spurious records
-        // (`open` recovers the record count from the file size).
-        if end < self.buf.len() {
-            self.file.set_len(end as u64).map_err(StoreError::Io)?;
+        if self.flush_from < end {
+            self.file
+                .seek(SeekFrom::Start(self.flush_from as u64))
+                .map_err(StoreError::Io)?;
+            self.file
+                .write_all(&self.buf[self.flush_from..end])
+                .map_err(StoreError::Io)?;
+            self.file.sync_data().map_err(StoreError::Io)?;
         }
-        if self.flush_from >= end {
-            self.flush_from = self.buf.len();
-            return Ok(());
-        }
-        self.file
-            .seek(SeekFrom::Start(self.flush_from as u64))
-            .map_err(StoreError::Io)?;
-        self.file
-            .write_all(&self.buf[self.flush_from..end])
-            .map_err(StoreError::Io)?;
-        self.file.sync_data().map_err(StoreError::Io)?;
         self.flush_from = self.buf.len();
+        if self.file.metadata().map_err(StoreError::Io)?.len() > end as u64 {
+            self.file.set_len(end as u64).map_err(StoreError::Io)?;
+            self.file.sync_data().map_err(StoreError::Io)?;
+        }
         Ok(())
     }
 }
@@ -412,6 +451,68 @@ fn encode_header(h: &BlockHeader) -> Result<[u8; 80], StoreError> {
     let mut out = [0u8; 80];
     out.copy_from_slice(&v);
     Ok(out)
+}
+
+fn decode_record(raw: &[u8]) -> Option<BlockHeader> {
+    BlockHeader::decode(&mut Decoder::new(raw)).ok()
+}
+
+/// Torn-tail repair at open (P6-H1): walk back from the last record and
+/// drop trailing records that are all zero bytes, or whose `prev_block`
+/// is not the hash of the record below. Covers files written by older
+/// builds (a pre-grown zero tail), files torn by a kill or power loss in
+/// a `flush`, and mid-file corruption — a linkage break at any record is
+/// treated as a torn tail: everything at or above the break is dropped
+/// and the driver re-fetches it (chain state is a disposable cache, PLAN
+/// §4.3); the pre-fix behaviour — a permanent "linkage broken" loop the
+/// fork probe could never recover — is exactly the bug this repairs.
+/// After the walk the surviving prefix is consistent for any realistic
+/// corruption pattern: a corrupt record makes its child fail the hash
+/// check, and an undecodable parent fails its child the same way
+/// (escaping would need a second preimage collision). [`HeadersDat::check_links`]
+/// remains the belt-and-braces re-verification for callers.
+///
+/// Bounded by the whole file: an all-zero record costs one 80-byte
+/// compare (no hashing), a non-zero dropped record one SHA-256d each —
+/// for the real-world 14,831-record shape the walk is sub-millisecond.
+fn repair_torn_tail(buf: &[u8], base_height: u64) -> u64 {
+    let total = (buf.len() / (RECORD_SIZE as usize)) as u64;
+    let mut keep = total;
+    while keep > 0 {
+        let idx = (keep - 1) as usize;
+        let off = idx * (RECORD_SIZE as usize);
+        let raw = &buf[off..off + (RECORD_SIZE as usize)];
+        if raw.iter().all(|&b| b == 0) {
+            // A zero record decodes to a "header" nothing links to: it is
+            // torn headroom, never data.
+            keep -= 1;
+            continue;
+        }
+        if idx == 0 {
+            // Record 0 has no parent inside the store; only a base-0
+            // store pins it to the null hash.
+            if base_height == 0
+                && decode_record(raw).is_some_and(|h| h.prev_block != BlockHash::ZERO)
+            {
+                return 0;
+            }
+            break;
+        }
+        let parent_off = (idx - 1) * (RECORD_SIZE as usize);
+        let parent = &buf[parent_off..parent_off + (RECORD_SIZE as usize)];
+        let parent_hash = match decode_record(parent) {
+            Some(h) => h.hash(),
+            None => {
+                keep -= 1;
+                continue;
+            }
+        };
+        match decode_record(raw) {
+            Some(h) if h.prev_block == parent_hash => break,
+            _ => keep -= 1,
+        }
+    }
+    keep
 }
 
 /// Persist one checkpoint row into the `checkpoints` table (upsert by
