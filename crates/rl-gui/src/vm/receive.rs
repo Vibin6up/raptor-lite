@@ -43,6 +43,11 @@ pub struct ReceiveData {
     /// The QR symbol encoding the address's display string (quiet zone
     /// included — src/qr.rs).
     pub qr: SharedPixelBuffer<Rgba8Pixel>,
+    /// The address's own label — its row in the address book's OWN half
+    /// (`Core::own_labels`, P6-BOOK-2: own labels left the book list and
+    /// belong on this screen), looked up in the same command pass;
+    /// `None` = the address is unlabelled.
+    pub label: Option<String>,
 }
 
 /// The receive screen view model: the current unused address, its QR symbol
@@ -67,6 +72,11 @@ pub struct ReceiveVm {
     amount: String,
     /// The label field text (raw, as typed; "" = none).
     label: String,
+    /// The saved label of the current address ("" = none): its own-label row
+    /// in the address book (`Core::own_labels`, P6-BOOK-2 — own labels left
+    /// the book list and belong on this screen); lands with each
+    /// `receive_address` result.
+    address_label: String,
     /// The amount validation line ("" = the text is empty or a valid
     /// non-zero RTM decimal — the field's error line, the send form's rules).
     amount_error: String,
@@ -87,6 +97,7 @@ impl Default for ReceiveVm {
             in_flight: false,
             amount: String::new(),
             label: String::new(),
+            address_label: String::new(),
             amount_error: String::new(),
             new_address_error: String::new(),
         }
@@ -149,6 +160,10 @@ impl ReceiveVm {
                 // the previous symbol (the P5-B2-1 rule).
                 let bare = data.address.display(params_for(self.network));
                 self.address = Some(data.address);
+                // The saved label of the address (P6-BOOK-2): the book's own
+                // half looked up in the same command pass; a next result
+                // without one clears the line.
+                self.address_label = data.label.unwrap_or_default();
                 self.rebuild_qr(Some((data.qr, bare)));
                 false
             }
@@ -214,6 +229,26 @@ impl ReceiveVm {
     #[must_use]
     pub fn label_text(&self) -> &str {
         &self.label
+    }
+
+    /// The saved label of the current address ("" = unlabelled): the screen
+    /// shows it under the address (P6-BOOK-2 — own labels left the book
+    /// list and belong here).
+    #[must_use]
+    pub fn address_label(&self) -> &str {
+        &self.address_label
+    }
+
+    /// The line the screen renders under the address (the formatting lives
+    /// here, not in the .slint — PLAN §7 rule 1): "" = unlabelled (the
+    /// screen collapses the row), otherwise ``Label: <name>``.
+    #[must_use]
+    pub fn address_label_line(&self) -> String {
+        if self.address_label.is_empty() {
+            String::new()
+        } else {
+            format!("Label: {}", self.address_label)
+        }
     }
 
     /// The amount validation line ("" = the text is empty or a valid
@@ -343,6 +378,7 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     g.set_amount_value(vm.amount_text().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_label_value(vm.label_text().into());
+    g.set_address_label(vm.address_label_line().into());
     g.set_hint(vm.hint().into());
     g.set_new_address_error(vm.new_address_error().into());
     g.set_busy(vm.in_flight);
@@ -408,6 +444,7 @@ mod tests {
             address: addr.clone(),
             qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
                 .expect("qr encodes"),
+            label: None,
         }));
         let expected = addr.display(params_for(Chain::Mainnet));
         assert!(!vm.address_text().is_empty(), "an address landed");
@@ -427,6 +464,37 @@ mod tests {
         let mut fake = FakeClipboard::default();
         assert!(vm.copy(&mut fake).is_err(), "no address → typed error");
         assert!(fake.copied.is_empty(), "nothing reached the clipboard");
+    }
+
+    #[test]
+    fn the_own_label_lands_with_the_address_and_clears_on_the_next() {
+        // P6-BOOK-2: the address's own label (the book's OWN half —
+        // Core::own_labels) lands with the result and shows under the
+        // address; a next result without one clears the line.
+        let mut vm = ReceiveVm::new();
+        assert_eq!(vm.address_label(), "");
+        assert_eq!(vm.address_label_line(), "", "no address yet: no line");
+
+        let addr = sample_address(1);
+        vm.apply_receive(Ok(ReceiveData {
+            address: addr.clone(),
+            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
+                .expect("qr encodes"),
+            label: Some("Rent".into()),
+        }));
+        assert_eq!(vm.address_label(), "Rent");
+        assert_eq!(vm.address_label_line(), "Label: Rent");
+
+        // The next address is unlabelled: the line clears.
+        let second = sample_address(3);
+        let second_text = second.display(params_for(Chain::Mainnet));
+        vm.apply_receive(Ok(ReceiveData {
+            address: second,
+            qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
+            label: None,
+        }));
+        assert_eq!(vm.address_label(), "");
+        assert_eq!(vm.address_label_line(), "");
     }
 
     #[test]
@@ -450,6 +518,7 @@ mod tests {
             address: addr.clone(),
             qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
                 .expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.address_text(), addr.display(params_for(Chain::Mainnet)));
         assert!(vm.qr_buffer().is_some());
@@ -470,6 +539,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: addr,
             qr: crate::qr::qr_to_pixels("a placeholder payload").expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.hint(), "", "no request yet");
 
@@ -509,6 +579,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: addr,
             qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.qr_payload(), text, "no amount: the bare address");
 
@@ -546,6 +617,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: addr,
             qr: crate::qr::qr_to_pixels(&text).expect("qr encodes"),
+            label: None,
         }));
 
         for bad in ["abc", "1.2.3", "0", "1.000000001"] {
@@ -579,6 +651,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: first,
             qr: crate::qr::qr_to_pixels(&first_text).expect("qr encodes"),
+            label: None,
         }));
         vm.set_amount("5");
         assert_eq!(
@@ -593,6 +666,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: second,
             qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.address_text(), second_text);
         assert_eq!(
@@ -626,6 +700,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: first,
             qr: crate::qr::qr_to_pixels(&first_text).expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.new_address_error(), "");
 
@@ -663,6 +738,7 @@ mod tests {
         vm.apply_receive(Ok(ReceiveData {
             address: second,
             qr: crate::qr::qr_to_pixels(&second_text).expect("qr encodes"),
+            label: None,
         }));
         assert_eq!(vm.new_address_error(), "");
         assert_eq!(vm.address_text(), second_text);

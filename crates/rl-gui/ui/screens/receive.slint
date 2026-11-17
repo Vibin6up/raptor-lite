@@ -60,6 +60,12 @@ export global Receive {
     // The optional label for the URI (two-way bound; P5-FX-009: the field
     // reports on every edit — the VM folds it into the URI live).
     in-out property<string> label-value: "";
+    // The saved label of the current address (P6-BOOK-2: own labels left
+    // the book list and belong on this screen; looked up from
+    // Core::own_labels in the same command pass). "" = unlabelled — the
+    // VM owns the line's text ("Label: <name>" once non-empty; the row
+    // collapses, the hint-row pattern).
+    in property<string> address-label: "";
     // Fired by the Copy button (pattern 25: the VM writes through the
     // Clipboard trait on the command thread; the outcome lands as a toast).
     callback copy-requested;
@@ -150,6 +156,26 @@ export component ReceiveScreen inherits Rectangle {
                     font-weight: 500;
                     accessible-role: AccessibleRole.text;
                     accessible-label: Receive.address-text != "" ? "address" : "No address yet";
+                }
+            }
+
+            // The saved-label line (P6-BOOK-2): the current address's own
+            // label — the address book's OWN half (Core::own_labels); the
+            // book list and the Send picker hold contacts only. The VM owns
+            // the text ("Label: <name>"); collapsed to 0 height when empty
+            // (a hidden item keeps its footprint in 1.18.1 — the hint-row
+            // pattern below), so no empty band.
+            own-label-row := HorizontalLayout {
+                width: column-width;
+                height: Receive.address-label != "" ? own-label-t.preferred-height : 0;
+                alignment: center;
+                own-label-t := Text {
+                    text: Receive.address-label;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    visible: Receive.address-label != "";
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "address label";
                 }
             }
 
