@@ -1,0 +1,11 @@
+# P6-W3b — rl-ghostrider: hardening flags for the vendored C/C++ (F31).
+#
+# build.rs adds `-fstack-protector-strong` and
+# `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` to the vendored C/C++ compile (both
+# targets; the always-present `-O2` satisfies `_FORTIFY_SOURCE`'s optimization
+# requirement; level 3 matches the gcc default and is never weaker than 2) and
+# prints a `cargo:warning=` when `BOOST_INCLUDEDIR` overrides the vendored boost
+# include path. Nothing else changes.
+crates/rl-ghostrider/build.rs
+.cards/P6-W3b.*
+RETRY-NOTES-p6-c-hardening.md
