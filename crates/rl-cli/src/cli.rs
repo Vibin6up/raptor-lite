@@ -82,6 +82,7 @@ EXIT CODES
 )]
 pub struct Cli {
     /// Data directory (default: `$RL_DATA_DIR`, else
+    /// `%APPDATA%\RaptorLite` on Windows, else
     /// `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`).
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
@@ -822,8 +823,10 @@ fn env_nonempty(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|s| !s.is_empty())
 }
 
-/// Default data dir (PLAN §4.6): flag, then `$RL_DATA_DIR`, then
-/// `$XDG_DATA_HOME/raptorlite`, then `~/.local/share/raptorlite`.
+/// Default data dir (PLAN §4.6, Fable 021 item 3): the flag, then rl-core's
+/// single shared resolver — a non-empty `$RL_DATA_DIR`, then
+/// `%APPDATA%\RaptorLite` on Windows, then `$XDG_DATA_HOME/raptorlite`, then
+/// `~/.local/share/raptorlite`.
 fn resolve_data_dir(flag: &Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(p) = flag {
         if p.as_os_str().is_empty() {
@@ -831,37 +834,20 @@ fn resolve_data_dir(flag: &Option<PathBuf>) -> Result<PathBuf, String> {
         }
         return Ok(p.clone());
     }
-    if let Some(p) = env_nonempty("RL_DATA_DIR") {
-        return Ok(PathBuf::from(p));
-    }
-    if let Some(p) = env_nonempty("XDG_DATA_HOME") {
-        return Ok(PathBuf::from(p).join("raptorlite"));
-    }
-    std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(".local/share/raptorlite"))
-        .map_err(|_| {
-            "cannot resolve default data dir: set --data-dir, $RL_DATA_DIR or $HOME".into()
-        })
+    rl_core::data_dir::resolve_data_dir().map_err(|e| format!("{e} — use --data-dir"))
 }
 
-/// Wallet-name rules (mirror B4-1's `validate_wallet_name`): 1-64 bytes,
-/// no `/`, `\` or NUL, no leading `.` (which would be a path escape inside
-/// the wallets dir).
+/// Wallet-name rules: delegates to Core's single validator
+/// ([`rl_core::wallet_name_error`]) so the CLI and the GUI share one rule
+/// set and can never drift (Fable 015/021): 1–64 characters (at most
+/// [`rl_core::MAX_WALLET_NAME_BYTES`] bytes), no control character, no
+/// `< > : " / \ | ? *`, no leading `.`, no trailing space or dot, and never
+/// a Windows reserved device name.
 fn validate_name(name: &str) -> Result<(), String> {
-    let b = name.as_bytes();
-    if b.is_empty() || b.len() > 64 {
-        return Err(format!(
-            "wallet name must be 1-64 characters (got {})",
-            b.len()
-        ));
+    match rl_core::wallet_name_error(name) {
+        Some(e) => Err(e.message().to_string()),
+        None => Ok(()),
     }
-    if b.contains(&b'/') || b.contains(&b'\\') || b.contains(&0) {
-        return Err("wallet name must not contain '/', '\\' or NUL".into());
-    }
-    if name.starts_with('.') {
-        return Err("wallet name must not start with '.'".into());
-    }
-    Ok(())
 }
 
 /// The vault password value (`--password` first, then `$RL_VAULT_PASSWORD`).
@@ -1517,9 +1503,10 @@ fn call_receive(
     };
     // A `--label` still names the fresh address in the address book
     // (P3-B4-4): written after allocation; a label failure is reported,
-    // not swallowed.
+    // not swallowed. P6-BOOK-1: the fresh address is our own (kind `own`),
+    // so no contact-overwrite guard can fire — `replace` is moot here.
     if let Some(l) = label.filter(|l| !l.is_empty()) {
-        match guard.run(|c, rt| rt.block_on(c.set_label(addr.clone(), Some(l.clone())))) {
+        match guard.run(|c, rt| rt.block_on(c.set_label(addr.clone(), Some(l.clone()), true))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) | Err(e) => {
                 return Err(receive_failure_message(&e.to_string(), had_password));
@@ -3845,6 +3832,67 @@ mod tests {
     use rl_core::BlockHash;
     use rl_core::Txid;
     use rl_core::api::{Balances, DraftId, PeerSummary, SyncProgress};
+
+    /// Fable 015/021: the CLI shares Core's single wallet-name validator —
+    /// every refused shape is refused on both sides, every safe name
+    /// accepted on both sides (the old CLI mirror counted bytes and let
+    /// Windows-hostile names through).
+    #[test]
+    fn validate_name_delegates_to_core() {
+        let mut refused: Vec<String> = vec![
+            "".into(),
+            "a:b".into(),
+            "a<b".into(),
+            "a>b".into(),
+            "a\"b".into(),
+            "a/b".into(),
+            "a\\b".into(),
+            "a|b".into(),
+            "a?b".into(),
+            "a*b".into(),
+            "con".into(),
+            "CON.txt".into(),
+            "Com2".into(),
+            "lpt9".into(),
+            "NUL.bak".into(),
+            "aux".into(),
+            "prn".into(),
+            "x.".into(),
+            "x ".into(),
+            "a\tb".into(),
+            "a\u{7f}b".into(),
+            ".hidden".into(),
+        ];
+        refused.push("a".repeat(65));
+        for name in &refused {
+            assert!(
+                validate_name(name).is_err(),
+                "{name:?} must be refused by the CLI"
+            );
+            assert!(
+                rl_core::wallet_name_error(name).is_some(),
+                "{name:?} must be refused by Core"
+            );
+        }
+        let mut accepted: Vec<String> = vec![
+            "Ünïcödé wallet 1".into(),
+            "my-savings_2".into(),
+            "COM10".into(), // not COM1–COM9
+            "CONX".into(),  // base is not CON
+            "null".into(),  // base is not NUL
+        ];
+        accepted.push("我".repeat(rl_core::MAX_WALLET_NAME_CHARS));
+        for name in &accepted {
+            assert!(
+                validate_name(name).is_ok(),
+                "{name:?} must be accepted by the CLI"
+            );
+            assert!(
+                rl_core::wallet_name_error(name).is_none(),
+                "{name:?} must be accepted by Core"
+            );
+        }
+    }
 
     #[test]
     fn rtm_formats_satoshis_to_eight_decimals() {

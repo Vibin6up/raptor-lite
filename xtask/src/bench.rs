@@ -1,4 +1,4 @@
-//! PLAN §2.3 budget enforcement — `cargo xtask bench --check` (P2-BENCH).
+//! PLAN §2.3 budgets — `cargo xtask bench --check` (P2-BENCH).
 //!
 //! v0 process model: there are no long-running daemons yet, so the §2.3
 //! budgets are measured **per CLI command** with the release `rl-cli`
@@ -9,15 +9,26 @@
 //!
 //! | budget line         | measured how                                                      | limit |
 //! |---------------------|-------------------------------------------------------------------|-------|
-//! | `cold_start_ms`     | median of 3 fresh `rl-cli version --json` processes (the "GUI row" stand-in in v0) | < 1000 ms |
-//! | `first_address_ms`  | median of 3 fresh data dirs: `create` then `address`              | < 2000 ms |
-//! | `peak_rss_*_bytes`  | peak RSS of the command itself via `/usr/bin/time -v` (`maxrss`): `create`, `restore` (313 KB dump fixture), `address`, `xpub` | < 150 MB |
-//! | `data_dir_bytes`    | total bytes of a data dir after `create` + 20 × `address`        | < 60 MB |
+//! | `cold_start_ms`     | median of 3 fresh `rl-cli version --json` processes (the "GUI row" stand-in in v0) | target < 1000 ms (soft: recorded, never a failure) |
+//! | `first_address_ms`  | median of 3 fresh data dirs: `create` then `address`              | target < 2000 ms (soft: recorded, never a failure) |
+//! | `peak_rss_*_bytes`  | peak RSS of the command itself via `/usr/bin/time -v` (`maxrss`): `create`, `restore` (313 KB dump fixture), `address`, `xpub` | < 150 MB (hard: a miss fails the run) |
+//! | `data_dir_bytes`    | total bytes of a data dir after `create` + 20 × `address`        | < 60 MB (hard: a miss fails the run) |
+//! | `gui_cold_start_ms` | GUI: process start → first rendered Home frame (warm dir, 5,000 rows) | target < 1000 ms (soft: recorded, never a failure) |
+//! | `gui_rss_bytes`     | GUI: RSS after 10 s idle                                          | < 150 MB (hard: a miss fails the run) |
+//! | `gui_max_frame_ms`  | GUI: longest frame while scrolling all 5,000 Activity rows        | target < 16 ms (soft: recorded, never a failure) |
+//!
+//! Soft targets (Michael 11-16, PLAN §2.3): every timing row is a target we
+//! strive for — measured and reported, never a pass/fail goal; a missed
+//! target is revisited once v1 runs fully. The RAM and disk rows stay hard:
+//! a miss there fails the run.
 //!
 //! "MB" is read decimal (10^6 bytes) — the strict reading; every value on
 //! this machine is far below either reading. One JSON line per budget is
 //! printed to stdout: `{"budget": …, "value_ms_or_bytes": …, "limit": …,
-//! "pass": …}`; the exit code is non-zero if ANY line misses.
+//! "pass": …}` (plus `"soft":true` on the timing rows); the exit code is
+//! non-zero if a HARD row (RAM/disk) misses. A timing row over its target
+//! never fails the run — it is reported with one stderr line:
+//! `bench: soft target(s) over (recorded): …`.
 //!
 //! Measurement notes (documented per the card):
 //! - Cold start is a **fresh process** each run. Page-cache eviction is not
@@ -145,13 +156,18 @@ fn override_limit(var: &str, default: u64) -> Result<u64, String> {
 /// budget name (`…_ms` → milliseconds, `…_bytes` → bytes); the JSON field
 /// carries the generic name `value_ms_or_bytes`. An `informational` line is
 /// reported but never budgeted (PLAN §2.3: a restore's peak RSS is reported,
-/// not limited) — it always passes.
+/// not limited) — it always passes. A `soft` line is a timing target
+/// (PLAN §2.3, Michael 11-16): recorded and reported, never a failure — its
+/// `pass` still says whether it met the target, but only hard lines shape
+/// the verdict.
 #[derive(Debug, Clone)]
 pub struct BudgetLine {
     pub budget: &'static str,
     pub value: u64,
     pub limit: u64,
     pub informational: bool,
+    /// A timing target: over-target is recorded, never a failure.
+    pub soft: bool,
 }
 
 impl BudgetLine {
@@ -167,6 +183,16 @@ impl BudgetLine {
             format!(
                 "{{\"budget\":\"{}\",\"value_ms_or_bytes\":{},\"informational\":true}}",
                 self.budget, self.value
+            )
+        } else if self.soft {
+            // Soft timing target: `soft:true` marks the recorded row; `pass`
+            // still says whether the target was met.
+            format!(
+                "{{\"budget\":\"{}\",\"value_ms_or_bytes\":{},\"limit\":{},\"pass\":{},\"soft\":true}}",
+                self.budget,
+                self.value,
+                self.limit,
+                self.pass()
             )
         } else {
             format!(
@@ -223,6 +249,12 @@ pub fn check() -> Result<(), String> {
     for line in &lines {
         println!("{}", line.json_line());
     }
+    // Soft timing targets over their target are recorded, never a failure
+    // (PLAN §2.3, Michael 11-16): one stderr line names them.
+    let soft = soft_over(&lines);
+    if !soft.is_empty() {
+        eprintln!("bench: soft target(s) over (recorded): {}", soft.join(", "));
+    }
     let missed = missed_budgets(&lines);
     if missed.is_empty() {
         Ok(())
@@ -235,13 +267,25 @@ pub fn check() -> Result<(), String> {
     }
 }
 
-/// The budgets whose value misses its limit (strict `<`; a value equal to
-/// the limit misses). Empty = the run passes. Pure: unit-testable without a
-/// release binary.
+/// The HARD budgets whose value misses its limit (strict `<`; a value equal
+/// to the limit misses). Soft timing targets never count here — they are
+/// recorded, not failures (PLAN §2.3, Michael 11-16); see `soft_over`.
+/// Empty = the run passes. Pure: unit-testable without a release binary.
 fn missed_budgets(lines: &[BudgetLine]) -> Vec<&'static str> {
     lines
         .iter()
-        .filter(|l| !l.pass())
+        .filter(|l| !l.soft && !l.pass())
+        .map(|l| l.budget)
+        .collect()
+}
+
+/// The soft timing targets that missed their target: they appear in the run
+/// output (and one stderr line) but never fail it. Pure: unit-testable
+/// without a release binary.
+fn soft_over(lines: &[BudgetLine]) -> Vec<&'static str> {
+    lines
+        .iter()
+        .filter(|l| l.soft && !l.pass())
         .map(|l| l.budget)
         .collect()
 }
@@ -289,6 +333,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         ),
         limit: lim.cold_start_ms,
         informational: false,
+        soft: true,
     });
 
     // 2. new wallet → first receive address: median of 3 (create + address)
@@ -322,6 +367,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         ),
         limit: lim.first_address_ms,
         informational: false,
+        soft: true,
     });
 
     // 3. peak RSS per command (`/usr/bin/time -v`, kernel maxrss → bytes).
@@ -346,6 +392,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: rss_create,
         limit: lim.peak_rss_bytes,
         informational: false,
+        soft: false,
     });
     let rss_dir2 = dir_arg(&work.join("rss-restore"))?;
     let dump_arg = dir_arg(&dump)?;
@@ -369,6 +416,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: rss_restore,
         limit: lim.peak_rss_bytes,
         informational: false,
+        soft: false,
     });
     let rss_address = run_rss(
         &time_bin,
@@ -381,6 +429,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: rss_address,
         limit: lim.peak_rss_bytes,
         informational: false,
+        soft: false,
     });
     let rss_xpub = run_rss(
         &time_bin,
@@ -393,6 +442,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: rss_xpub,
         limit: lim.peak_rss_bytes,
         informational: false,
+        soft: false,
     });
 
     // 4. data dir size: create + N address calls in one dir, then sum bytes.
@@ -420,6 +470,7 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: dir_size(&disk_dir)?,
         limit: lim.data_dir_bytes,
         informational: false,
+        soft: false,
     });
 
     // 5. GUI budgets (P5-T3, PLAN §2.3 / §11 P5-G): `gui_bench` (headless
@@ -448,24 +499,28 @@ fn measure(root: &Path, work: &Path, lim: Limits) -> Result<Vec<BudgetLine>, Str
         value: gui_value(&out, "gui_cold_start_ms")?,
         limit: lim.gui_cold_start_ms,
         informational: false,
+        soft: true,
     });
     lines.push(BudgetLine {
         budget: "gui_rss_bytes",
         value: gui_value(&out, "gui_rss_bytes")?,
         limit: lim.gui_rss_bytes,
         informational: false,
+        soft: false,
     });
     lines.push(BudgetLine {
         budget: "gui_max_frame_ms",
         value: gui_value(&out, "gui_max_frame_ms")?,
         limit: lim.gui_max_frame_ms,
         informational: false,
+        soft: true,
     });
     lines.push(BudgetLine {
         budget: "gui_restore_peak_rss_bytes",
         value: gui_value(&out, "gui_restore_peak_rss_bytes")?,
         limit: 0, // informational: not a budget (limit unused)
         informational: true,
+        soft: false,
     });
 
     Ok(lines)
@@ -829,6 +884,7 @@ mod tests {
             value: u64::MAX,
             limit: 0,
             informational: true,
+            soft: false,
         };
         assert!(info.pass(), "informational never misses");
         assert!(
@@ -841,16 +897,17 @@ mod tests {
             !json.contains("\"limit\""),
             "no limit on an informational line: {json}"
         );
-        // A normal line keeps its exact previous shape (gate report compat).
+        // A hard line keeps its exact previous shape (gate report compat).
         let plain = BudgetLine {
-            budget: "gui_cold_start_ms",
-            value: 900,
-            limit: 1000,
+            budget: "data_dir_bytes",
+            value: 50_000_000,
+            limit: 60_000_000,
             informational: false,
+            soft: false,
         };
         assert_eq!(
             plain.json_line(),
-            "{\"budget\":\"gui_cold_start_ms\",\"value_ms_or_bytes\":900,\"limit\":1000,\"pass\":true}"
+            "{\"budget\":\"data_dir_bytes\",\"value_ms_or_bytes\":50000000,\"limit\":60000000,\"pass\":true}"
         );
     }
 
@@ -889,7 +946,7 @@ gui_bench: cold_start 437 ms, rss 88.2 MiB, max frame 3 ms, restore peak 63.1 Mi
         );
     }
 
-    /// The card's negative test (fast, in-process): a budget value that
+    /// The card's negative test (fast, in-process): a HARD budget value that
     /// reaches or exceeds its limit misses (strict `<`), so `check()` returns
     /// `Err` → non-zero exit; a value under the limit passes. This is the
     /// verdict half of "env override breaks a limit → non-zero exit" (the
@@ -899,43 +956,102 @@ gui_bench: cold_start 437 ms, rss 88.2 MiB, max frame 3 ms, restore peak 63.1 Mi
     fn verdict_is_strict_and_detects_missed_budgets() {
         // Under the limit → pass.
         let pass = [BudgetLine {
-            budget: "cold_start_ms",
-            value: 999,
-            limit: 1000,
+            budget: "data_dir_bytes",
+            value: 50_000_000,
+            limit: 60_000_000,
             informational: false,
+            soft: false,
         }];
         assert!(missed_budgets(&pass).is_empty(), "value < limit passes");
         // Exactly the limit → miss (strict upper bound).
         let at = [BudgetLine {
-            budget: "cold_start_ms",
-            value: 1000,
-            limit: 1000,
+            budget: "data_dir_bytes",
+            value: 60_000_000,
+            limit: 60_000_000,
             informational: false,
+            soft: false,
         }];
         assert_eq!(
             missed_budgets(&at),
-            vec!["cold_start_ms"],
+            vec!["data_dir_bytes"],
             "value == limit misses"
         );
-        // Over the limit → miss, named in the verdict.
+        // Over the limit → miss, named in the verdict — even with a soft
+        // timing line also over its target (the soft one stays out).
         let over = [
             BudgetLine {
                 budget: "cold_start_ms",
                 value: 1500,
                 limit: 1000,
                 informational: false,
+                soft: true,
             },
             BudgetLine {
                 budget: "data_dir_bytes",
-                value: 50_000_000,
+                value: 70_000_000,
                 limit: 60_000_000,
                 informational: false,
+                soft: false,
             },
         ];
         assert_eq!(
             missed_budgets(&over),
-            vec!["cold_start_ms"],
-            "only the missed budget is reported"
+            vec!["data_dir_bytes"],
+            "only the missed hard budget is in the verdict"
         );
+        assert_eq!(soft_over(&over), vec!["cold_start_ms"]);
+    }
+
+    /// Soft timing targets (PLAN §2.3, Michael 11-16): a timing line over its
+    /// target is recorded — `soft:true` on its JSON line, named in the
+    /// stderr line — but never fails the run; a RAM line over its limit
+    /// still does.
+    #[test]
+    fn timing_targets_are_soft_and_recorded() {
+        let timing = [BudgetLine {
+            budget: "cold_start_ms",
+            value: 5000,
+            limit: 1000,
+            informational: false,
+            soft: true,
+        }];
+        assert!(
+            missed_budgets(&timing).is_empty(),
+            "a timing target over its target never fails the run"
+        );
+        assert_eq!(soft_over(&timing), vec!["cold_start_ms"]);
+        let json = timing[0].json_line();
+        assert!(json.contains("\"soft\":true"), "got: {json}");
+        assert!(json.contains("\"pass\":false"), "got: {json}");
+        // A RAM line over its limit still fails the run.
+        let rss = [BudgetLine {
+            budget: "gui_rss_bytes",
+            value: 200_000_000,
+            limit: 150_000_000,
+            informational: false,
+            soft: false,
+        }];
+        assert_eq!(missed_budgets(&rss), vec!["gui_rss_bytes"]);
+        assert!(soft_over(&rss).is_empty());
+        // Mix: a soft line over its target plus a hard line within its limit
+        // → the run passes, the soft miss is only recorded.
+        let mixed = [
+            BudgetLine {
+                budget: "gui_max_frame_ms",
+                value: 40,
+                limit: 16,
+                informational: false,
+                soft: true,
+            },
+            BudgetLine {
+                budget: "peak_rss_create_bytes",
+                value: 80_000_000,
+                limit: 150_000_000,
+                informational: false,
+                soft: false,
+            },
+        ];
+        assert!(missed_budgets(&mixed).is_empty(), "soft miss alone passes");
+        assert_eq!(soft_over(&mixed), vec!["gui_max_frame_ms"]);
     }
 }

@@ -206,7 +206,10 @@ impl Decodable for SmlEntry {
             port: u16::from_be_bytes([d.u8()?, d.u8()?]),
             pub_key_operator: d.fixed::<48>()?,
             key_id_voting: d.fixed::<20>()?,
-            is_valid: d.u8()? == 1,
+            // Strict 0/1 here (Core only ever writes 0 or 1, and a
+            // non-canonical byte would break the byte-exact mnlistdiff
+            // round-trip); the on-chain tx decoders keep `!= 0`.
+            is_valid: bool::decode(d)?,
         })
     }
 }
@@ -625,5 +628,48 @@ mod tests {
     fn bounded_capacity_huge_count_does_not_overflow() {
         assert_eq!(bounded_capacity(u64::MAX, 1_000, 8), 1_000 / 8);
         assert_eq!(bounded_capacity(u64::MAX, 0, 1), 0);
+    }
+
+    /// P6-A1a-F1: isValid 0 and 1 decode and re-encode byte-exactly.
+    #[test]
+    fn sml_entry_is_valid_zero_and_one_roundtrip() {
+        for is_valid in [false, true] {
+            let entry = SmlEntry {
+                pro_reg_tx_hash: Hash256::ZERO,
+                confirmed_hash: Hash256::ZERO,
+                service: [0u8; 16],
+                port: 0x1234,
+                pub_key_operator: [7u8; 48],
+                key_id_voting: [9u8; 20],
+                is_valid,
+            };
+            let mut e = Encoder::new();
+            entry.encode(&mut e).unwrap();
+            let bytes = e.finish();
+            assert_eq!(bytes.len(), 151);
+            assert_eq!(bytes[150], is_valid as u8);
+            let decoded = SmlEntry::decode(&mut Decoder::new(&bytes)).unwrap();
+            assert_eq!(decoded, entry);
+            // Re-encode must be byte-identical (the fuzz target's
+            // invariant).
+            let mut e2 = Encoder::new();
+            decoded.encode(&mut e2).unwrap();
+            assert_eq!(e2.finish(), bytes);
+        }
+    }
+
+    /// P6-A1a-F1: a non-canonical isValid byte (Core reads any nonzero
+    /// byte as true) is rejected, not mapped to false.
+    #[test]
+    fn sml_entry_is_valid_rejects_non_canonical_bytes() {
+        for b in [2u8, 0x26, 0xff] {
+            let mut bytes = vec![0u8; 151];
+            bytes[150] = b; // isValid is the last byte
+            let err = SmlEntry::decode(&mut Decoder::new(&bytes)).unwrap_err();
+            assert!(
+                matches!(err, DecodeError::Invalid(_)),
+                "isValid={b}: got {err:?}"
+            );
+        }
     }
 }

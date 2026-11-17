@@ -22,6 +22,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rl_primitives::block::Block;
 use rl_primitives::hash::Hash256;
@@ -39,6 +40,63 @@ use crate::spv::{
     ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
 };
 
+/// How long after the startup's mempool settle a first steady round may
+/// still reuse it instead of settling again (P6-A2q, Michael's choice B;
+/// docs/perf/P6-NEWWALLET.md §2 rows 8–11): seconds earlier in the SAME
+/// process the startup already fetched the peers' mempools (row 8, ~4.6 s),
+/// so a first round within this window skips the second settle (row 11,
+/// ~9.8 s). The next round — or a first round whose watch set grew since the
+/// startup — settles as today.
+pub const MEMPOOL_REUSE_WINDOW: Duration = Duration::from_secs(30);
+
+/// The steps a steady round runs (P6-A2q), computed by [`round_plan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundPlan {
+    /// Step 1: run the header pass (a peer announced a higher tip, or the
+    /// first round with no completed startup pass).
+    pub header_pass: bool,
+    /// Step 3: run the mempool step (always, except the first round that
+    /// reuses a fresh startup settle over an unchanged watch set).
+    pub mempool_step: bool,
+}
+
+/// The per-round decision for a steady pump ([`LiveSide::pump`]). Pure over
+/// the round's observable inputs so the scripted tests can drive it and count
+/// the steps without a live net (P6-A2q).
+///
+/// `announced` is the highest tip a peer ANNOUNCED this round (`None` when no
+/// peer answered); `stored` is the store's current tip;
+/// `startup_mempool_age` is how long ago this process's STARTUP mempool settle
+/// finished (`None` when the startup had no mempool phase before the pump);
+/// `watch_changed` is whether the watch set differs from the one the startup's
+/// mempool used.
+///
+/// - `header_pass`: a peer announced a tip above the stored one, or this is
+///   the first round and the startup did not already run a header pass (a
+///   fresh mesh with no startup pass still verifies its tip once, as before).
+/// - `mempool_step`: runs unless this is the first round right after a startup
+///   whose settle is younger than [`MEMPOOL_REUSE_WINDOW`] and the watch set
+///   hasn't changed since — the startup settled it seconds earlier in the same
+///   process.
+#[must_use]
+pub fn round_plan(
+    first_round: bool,
+    startup_headers_done: bool,
+    startup_mempool_age: Option<Duration>,
+    announced: Option<u64>,
+    stored: u64,
+    watch_changed: bool,
+) -> RoundPlan {
+    let header_pass =
+        (first_round && !startup_headers_done) || announced.is_some_and(|h| h > stored);
+    let mempool_fresh = startup_mempool_age.is_some_and(|age| age < MEMPOOL_REUSE_WINDOW);
+    let mempool_step = !(first_round && mempool_fresh && !watch_changed);
+    RoundPlan {
+        header_pass,
+        mempool_step,
+    }
+}
+
 /// The live SPV side: headers → SML → sporks → ChainLock → scan over real
 /// peers ([`LiveNet`]). One instance per `Core` process; the runtime
 /// (tokio + audit pool) is owned by the `LiveNet` and built in
@@ -48,10 +106,11 @@ pub struct LiveSide {
     /// The last `WatchSet` handed to [`LiveSide::scan`] — the live
     /// extension side (P3-B4-8) needs to know what is already watched.
     last_watch: Mutex<WatchSet>,
-    /// The first steady pump round (P4F-13, Fable F020): it runs the
-    /// header pass once even without a new announced tip (a fresh mesh
-    /// verifies its tip before settling); every later round advances
-    /// only on a higher announced height.
+    /// The first steady pump round (P4F-13, Fable F020; P6-A2q): on it, a
+    /// fresh mesh with no completed STARTUP header pass still verifies its tip
+    /// once (the forced first pass); after a startup that already ran a pass
+    /// the first round is quiet unless a peer announces a higher tip. Every
+    /// later round advances only on a higher announced height.
     first_pump: AtomicBool,
     /// P5-FX-011: the endpoint list this side dials — the diversity
     /// metric of the published peer facts (the distinct /16 subnets it
@@ -63,6 +122,22 @@ pub struct LiveSide {
     /// value; the runtime publishes it unchanged (only a real change
     /// emits `PeersChanged`). `None` before the first pass.
     handshaken: Mutex<Option<usize>>,
+    /// P6-A2q: when this process's STARTUP finished its header pass (its
+    /// [`LiveSide::headers`] — the startup phase; a pump re-sync goes through
+    /// `LiveNet::headers` directly and does not touch this). `None` until
+    /// then; the first steady round after a completed startup pass does not
+    /// force its own pass ([`round_plan`]).
+    startup_headers_at: Mutex<Option<Instant>>,
+    /// P6-A2q: when this process's STARTUP finished its mempool settle (its
+    /// [`LiveSide::mempool`] before the first pump). The first steady round
+    /// reuses it — skipping the ~10 s settle — when it is younger than
+    /// [`MEMPOOL_REUSE_WINDOW`] and the watch set hasn't changed since
+    /// ([`round_plan`]).
+    startup_mempool_at: Mutex<Option<Instant>>,
+    /// P6-A2q: the watch set the startup's mempool settle used — the first
+    /// steady round's mempool step runs only when the current watch set
+    /// differs from it (a grown watch set must settle again).
+    startup_mempool_watch: Mutex<WatchSet>,
 }
 
 impl LiveSide {
@@ -74,6 +149,9 @@ impl LiveSide {
             first_pump: AtomicBool::new(true),
             endpoints,
             handshaken: Mutex::new(None),
+            startup_headers_at: Mutex::new(None),
+            startup_mempool_at: Mutex::new(None),
+            startup_mempool_watch: Mutex::new(WatchSet::default()),
         }
     }
 
@@ -223,6 +301,16 @@ impl SpvSide for LiveSide {
         // P5-FX-011: the pass's handshake count is the side's peer
         // fact (the startup phase AND a pump re-sync both land here).
         self.note_handshake(t.peers);
+        // P6-A2q: this is the STARTUP's header pass (a pump re-sync goes
+        // through `LiveNet::headers` directly, not this method) — remember
+        // when it finished so the first steady round need not repeat it
+        // ([`round_plan`]). Before the first pump `first_pump` is still set.
+        if self.first_pump.load(Ordering::SeqCst) {
+            *self
+                .startup_headers_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        }
         Ok(HeaderPhase {
             tip: t.height,
             hash: t.hash,
@@ -336,6 +424,21 @@ impl SpvSide for LiveSide {
         // stay empty until a later live phase grows it.
         let watch = self.last_watch();
         let events = self.net.mempool(&watch).map_err(|e| phase("mempool", e))?;
+        // P6-A2q: the STARTUP's mempool settle finished (before the first
+        // pump `first_pump` is still set) — remember when, and the watch it
+        // used, so the first steady round reuses it instead of settling
+        // again ([`round_plan`]). A pump round's step 3 calls this with
+        // `first_pump` already clear and leaves both untouched.
+        if self.first_pump.load(Ordering::SeqCst) {
+            *self
+                .startup_mempool_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+            *self
+                .startup_mempool_watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = watch.clone();
+        }
         // rl-spv's `Seen.peers` is the peer-index set; rl-core counts
         // distinct deliverers (2+ ⇒ Pending).
         let events = events
@@ -378,6 +481,15 @@ impl SpvSide for LiveSide {
         // message — so a quiet round costs one handshake round and
         // nothing else, and its handshake results ride into the pass
         // when one runs (P4F-13, Fable F020).
+        // P6-A2b item 2: a quiet round handshakes a ROTATING subset of
+        // the ordered endpoints (three — `pick_slots` caps any /16 at
+        // two peers, so any three span ≥ 2 distinct /16 groups and the
+        // probe never probes fewer than tip agreement's floor); a
+        // round whose responders disagree (spread > 2) or that saw a
+        // NEW tip above the stored one widens the NEXT round to all
+        // endpoints, restoring today's all-peer view exactly when it
+        // matters. Detection is unchanged: the advance below still
+        // fires on any announced tip above the stored one.
         let first_round = self.first_pump.swap(false, Ordering::SeqCst);
         let best_announced = match self.net.peer_tips() {
             Ok(h) => h,
@@ -387,8 +499,38 @@ impl SpvSide for LiveSide {
             }
         };
         let stored = self.net.tip_height();
-        let advance = first_round || best_announced.is_some_and(|h| h > stored);
-        if advance {
+        // P6-A2q: the round's plan — the first round after a completed
+        // startup header pass does not force its own pass (a higher announced
+        // tip still runs it), and the first round after a fresh startup mempool
+        // settle with an unchanged watch reuses the startup's mempool instead
+        // of settling again.
+        let startup_headers_done = self
+            .startup_headers_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        let startup_mempool_age = self
+            .startup_mempool_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map(|t| Instant::now() - t);
+        let watch_changed = {
+            let current = self.last_watch();
+            let startup = self
+                .startup_mempool_watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            current != *startup
+        };
+        let plan = round_plan(
+            first_round,
+            startup_headers_done,
+            startup_mempool_age,
+            best_announced,
+            stored,
+            watch_changed,
+        );
+        if plan.header_pass {
             match self.net.headers() {
                 Ok(t) => {
                     // P5-FX-011: a pump re-sync is a header pass too —
@@ -479,10 +621,14 @@ impl SpvSide for LiveSide {
         }
 
         // Step 3: one mempool step over the last watched set — the same
-        // one-shot phase the startup runs (PLAN §5.9).
-        match self.mempool() {
-            Ok(mp) => events.extend(mp.events),
-            Err(e) => eprintln!("live pump: mempool step failed: {e}"),
+        // one-shot phase the startup runs (PLAN §5.9). P6-A2q: the first round
+        // skips it when it reuses the startup's settle over an unchanged watch
+        // (the plan above decided that); every other round runs it as before.
+        if plan.mempool_step {
+            match self.mempool() {
+                Ok(mp) => events.extend(mp.events),
+                Err(e) => eprintln!("live pump: mempool step failed: {e}"),
+            }
         }
         events
     }

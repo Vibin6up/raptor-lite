@@ -252,6 +252,44 @@ impl RetryPacer {
     }
 }
 
+/// P6-A2e (finding 023): what one pump iteration's wall measurements
+/// mean for the catch-up after a sleep/wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wake {
+    /// No jump: the round ran on the normal timer.
+    None,
+    /// The wall jumped more than [`WALL_JUMP_FACTOR`] × the round
+    /// interval ACROSS THE WAIT: the machine slept and woke — the just-
+    /// run round is the one catch-up pass (it ran at once; the timer is
+    /// already spent, so no extra wait).
+    Wait,
+    /// The wall jumped more than [`WALL_JUMP_FACTOR`] × the round
+    /// interval DURING THE ROUND (the machine slept while it ran): one
+    /// catch-up pass must run NOW instead of the next timer tick.
+    Round,
+}
+
+/// The pump's wake check (P6-A2e, finding 023): the wall jumped when a
+/// stretch of the round's life — the wait for the timer, or the round
+/// itself — took more than [`WALL_JUMP_FACTOR`] × `every` (the same
+/// 3× rule the pacer's backoff reset uses). `catchup_just_ran` keeps a
+/// slow catch-up pass from chaining another: one pass per wake.
+pub(crate) fn wake(
+    wait_wall: Duration,
+    round_wall: Duration,
+    every: Duration,
+    catchup_just_ran: bool,
+) -> Wake {
+    let bound = every * WALL_JUMP_FACTOR;
+    if wait_wall > bound {
+        return Wake::Wait;
+    }
+    if round_wall > bound && !catchup_just_ran {
+        return Wake::Round;
+    }
+    Wake::None
+}
+
 /// The pacing the driver shares with the SPV runtime (P5-FX-017c-F1):
 /// the retry pacer and the driver's clock, as one pairing. The runtime's
 /// steady finality retry backs off on the SAME pacer as the startup loop
@@ -736,16 +774,62 @@ impl LiveDriver {
                     }
                     std::thread::sleep(PUMP_POLL);
                 }
+                // P6-A2i: ONE long-lived runtime for this thread — every
+                // round's catch-up `block_on` runs on it instead of a fresh
+                // build per round (a tokio `Runtime` is `Send + Sync`; the
+                // old `!Send` premise was wrong). A build failure degrades
+                // to the pre-P6-A2i per-round build, so a bad machine never
+                // loses the pump.
+                let shared_rt = match small_runtime() {
+                    Ok(rt) => Some(rt),
+                    Err(e) => {
+                        tracing::error!("live driver: pump: cannot build the shared runtime: {e}");
+                        None
+                    }
+                };
+                // P6-A2e (finding 023): one catch-up pass per wake — a
+                // jump that already ran its pass must not chain another
+                // when the pass itself was slow.
+                let mut catchup_just_ran = false;
                 loop {
                     // `every` through the shared seam (P5-FX-017c): the
                     // stop check stays prompt (≤ 100 ms slices) and is
                     // injectable; the steady rounds — and their
                     // best-effort finality retries (P5-FX-017b) — follow
                     // this cadence.
+                    let wait_start = clock.now();
                     if !clock.sleep(every, &stop) {
                         return;
                     }
-                    round(None, clock.as_ref());
+                    let round_start = clock.now();
+                    round(None, clock.as_ref(), shared_rt.as_ref());
+                    let round_wall = clock.now().duration_since(round_start);
+                    let wait_wall = round_start.duration_since(wait_start);
+                    // P6-A2e (finding 023): the machine slept (the wall
+                    // jumped more than 3× the round interval across the
+                    // wait or the round) — the catch-up pass runs at
+                    // once, not after the next timer tick.
+                    match wake(wait_wall, round_wall, every, catchup_just_ran) {
+                        Wake::None => catchup_just_ran = false,
+                        Wake::Wait => {
+                            tracing::info!(
+                                "live driver: pump: wake detected ({wait_wall:?} across the wait, bound {:?}) — this round is the catch-up pass",
+                                every * WALL_JUMP_FACTOR
+                            );
+                            catchup_just_ran = true;
+                        }
+                        Wake::Round => {
+                            tracing::info!(
+                                "live driver: pump: wake detected ({round_wall:?} round wall, bound {:?}) — running one catch-up pass now",
+                                every * WALL_JUMP_FACTOR
+                            );
+                            let pass_start = clock.now();
+                            round(None, clock.as_ref(), shared_rt.as_ref());
+                            let pass_wall = clock.now().duration_since(pass_start);
+                            tracing::info!("live driver: pump: catch-up pass took {pass_wall:?}");
+                            catchup_just_ran = true;
+                        }
+                    }
                 }
             }) {
             Ok(t) => t,
@@ -775,7 +859,11 @@ impl LiveDriver {
     /// private runtime inside `spv_pump` — both panic from within a
     /// runtime context.
     pub fn steady_round(&self, deadline: Option<Instant>) {
-        round(deadline, self.clock.as_ref());
+        // P6-A2i: this entry point keeps the pre-P6-A2i per-call runtime —
+        // the caller (the CLI's follow loop, on a plain thread) is not the
+        // pump thread, whose one long-lived runtime `spawn_pump` owns. A
+        // current-thread build adds no OS threads anyway.
+        round(deadline, self.clock.as_ref(), None);
     }
 
     /// Mark an address used: extend the gap window and grow the watch
@@ -947,7 +1035,11 @@ impl LiveDriver {
 /// they change (the `LowPeers` dip latch rides along), and every own tx
 /// still unmined is re-sent on the 10-minute timer (`now` is the
 /// driver's clock — the scripted-clock seam the tests jump it).
-fn round(deadline: Option<Instant>, clock: &dyn RetryClock) {
+///
+/// P6-A2i: `rt` is the pump thread's ONE long-lived runtime for the
+/// catch-up seam (`None` — the CLI `steady_round` shape — builds the
+/// per-call runtime, as before).
+fn round(deadline: Option<Instant>, clock: &dyn RetryClock, rt: Option<&Runtime>) {
     let pr = spv_pump();
     if let Err(e) = pr {
         tracing::warn!("live driver: pump: {e} (warning, continuing)");
@@ -955,7 +1047,7 @@ fn round(deadline: Option<Instant>, clock: &dyn RetryClock) {
     if let Err(e) = spv_note_tip_time() {
         tracing::warn!("live driver: tip time: {e} (warning, continuing)");
     }
-    if let Err(e) = catch_up_hidden(deadline) {
+    if let Err(e) = catch_up_hidden(deadline, rt) {
         tracing::warn!("live driver: hidden catch-up: {e} (warning, continuing)");
     }
     if let Err(e) = spv_tick() {
@@ -977,18 +1069,57 @@ fn round(deadline: Option<Instant>, clock: &dyn RetryClock) {
 /// small current-thread runtime of the driver's own (P3-B4-9 item 3:
 /// never inside a tokio context; IO + timers enabled like the CLI's
 /// guard runtime — the fetcher dials peers).
-fn catch_up_hidden(deadline: Option<Instant>) -> Result<usize, CoreError> {
-    let rt = small_runtime()?;
+///
+/// P6-A2i: `rt` is the pump thread's ONE long-lived runtime (a tokio
+/// `Runtime` is `Send + Sync` — one per thread, not one per round);
+/// `None` (the CLI's `steady_round` shape) keeps the per-call build.
+fn catch_up_hidden(deadline: Option<Instant>, rt: Option<&Runtime>) -> Result<usize, CoreError> {
+    // P5-A0-F2 parity with the pump's other seams: a restart landed
+    // while this thread was running — the slot holds ANOTHER Core's
+    // runtime, so act on nothing instead of planning and fetching
+    // against it.
+    if crate::spv::stale_driver_thread() {
+        return Ok(0);
+    }
+    // P6-A2b item 1: peek the plan BEFORE building the small runtime —
+    // an empty plan (no spv yet, or no heights left to fetch) opens no
+    // connection, so a quiet round's catch-up costs nothing. A
+    // non-empty plan takes the exact old path (ensure_spv →
+    // spv_catch_up_hidden); the plan's catch-up warning (the gap over
+    // the full-block window) is emitted by the peek, once.
+    let has_plan = crate::core::with_runtime(|rt| {
+        let Some(spv) = rt.spv.as_mut() else {
+            return Ok(false);
+        };
+        Ok(!spv.plan_hidden_catchup()?.heights.is_empty())
+    })?;
+    if !has_plan {
+        return Ok(0);
+    }
+    let owned_rt = rt.is_none().then(small_runtime).transpose()?;
+    let rt = match (owned_rt.as_ref(), rt) {
+        (Some(r), _) => r,
+        (None, Some(r)) => r,
+        // Unreachable by construction (`owned_rt` exists exactly when `rt`
+        // is `None`) — but the seam reports it as a typed error anyway.
+        (None, None) => {
+            return Err(CoreError::Other(
+                "catch-up seam: no runtime to block on".into(),
+            ));
+        }
+    };
     rt.block_on(spv_catch_up_hidden(deadline))
 }
 
 /// The small current-thread runtime for the driver's `block_on` seams.
-/// The CLI's `CoreGuard` kept one per process; the driver builds one
-/// per call — the calls sit seconds apart on plain threads, and a
-/// per-call runtime cannot be shared across them anyway (a tokio
-/// `Runtime` is `!Send`). `pub(crate)`: the SPV module's
-/// [`crate::spv::spv_rebroadcast_if_due`] block_on runs on the same
-/// seam (P5-FX-011 — one runtime, built here, on the driver thread).
+/// P6-A2i: the pump thread builds ONE per thread (`spawn_pump`) and
+/// reuses it for every round — a tokio `Runtime` is `Send + Sync` (the
+/// old `!Send` premise was wrong), so a long-lived thread shares one.
+/// The remaining seams keep a per-call build: the CLI's `steady_round`
+/// shape (via `round(.., None)`), the teardown shutdown (once per driver
+/// lifetime), and the SPV module's block_ons
+/// ([`crate::spv::spv_rebroadcast_if_due`] and scan-resolve — P5-FX-011
+/// and P3-B4-9 item 3, built on their own threads).
 pub(crate) fn small_runtime() -> Result<Runtime, CoreError> {
     Builder::new_current_thread()
         .enable_all()
@@ -1057,4 +1188,99 @@ fn join_bounded(slot: &Mutex<Option<JoinHandle<()>>>, name: &str, deadline: Inst
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = handle.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P6-A2e (finding 023): the wake decision — the pump's round
+    /// interval is 5 s (the GUI's `spawn_pump(5 s)`), so the bound is
+    /// 15 s; a normal iteration (≤ 5 s wait + a fast round) never trips.
+    #[test]
+    fn wake_normal_iteration_never_trips() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_millis(200),
+                every,
+                false
+            ),
+            Wake::None
+        );
+        // The boundary: exactly 3× the interval is NOT a jump ("more
+        // than" — the same strict rule as the pacer's jump check).
+        assert_eq!(wake(every * 3, Duration::ZERO, every, false), Wake::None);
+        assert_eq!(wake(Duration::ZERO, every * 3, every, false), Wake::None);
+    }
+
+    /// A wall jump across the wait (the machine slept and woke): the
+    /// just-run round is the catch-up pass.
+    #[test]
+    fn wake_jump_across_the_wait_marks_the_round_the_catch_up() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(16),
+                Duration::from_millis(50),
+                every,
+                false
+            ),
+            Wake::Wait
+        );
+        // The wait-jump wins over a slow round (one report per wake).
+        assert_eq!(
+            wake(
+                Duration::from_secs(900),
+                Duration::from_secs(600),
+                every,
+                false
+            ),
+            Wake::Wait
+        );
+    }
+
+    /// A wall jump DURING the round (the machine slept while it ran):
+    /// one catch-up pass must run now, at once.
+    #[test]
+    fn wake_jump_during_the_round_runs_a_catch_up_pass_now() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(16),
+                every,
+                false
+            ),
+            Wake::Round
+        );
+    }
+
+    /// One catch-up pass per wake: a SLOW catch-up pass (itself stretched
+    /// by a further sleep) must not chain another.
+    #[test]
+    fn wake_a_slow_catch_up_pass_does_not_chain() {
+        let every = Duration::from_secs(5);
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(600),
+                every,
+                true
+            ),
+            Wake::None
+        );
+        // ...and after the next normal iteration the arming is back
+        // (a later genuine jump fires again).
+        assert_eq!(
+            wake(
+                Duration::from_secs(5),
+                Duration::from_secs(16),
+                every,
+                false
+            ),
+            Wake::Round
+        );
+    }
 }

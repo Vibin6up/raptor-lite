@@ -45,7 +45,7 @@ pub mod verifier;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -53,6 +53,7 @@ use rand::rngs::StdRng;
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
+use rl_p2p::Inv;
 use rl_p2p::finality::Clsig;
 use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
@@ -94,6 +95,7 @@ impl Drop for OwnRt {
     }
 }
 
+use crate::bloom::BloomFilter;
 use crate::bloom::policy::{
     self as policy, MIN_SCAN_PEERS, RandomSource, WatchSet, canonical_order, mempool_load,
 };
@@ -107,7 +109,7 @@ use crate::pow::HeaderMeta;
 use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, SyncContext};
 use crate::scan::headers::HeaderProvider;
-use crate::scan::peer::ScanPeer;
+use crate::scan::peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use crate::scan::scanner::{
     MAX_SCAN_PEERS, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
 };
@@ -119,8 +121,8 @@ use crate::sporks::fetch::fetch_sporks;
 use crate::store::headers_dat;
 use crate::store::{Checkpoint, CheckpointTable, Store, U256};
 use crate::sync::{
-    GhostRiderHasher, PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError, SyncMode,
-    TcpSegmentFetcher, TipAgreement,
+    GhostRiderHasher, MIN_TIP_PEERS, PeerTip, RunRequest, SegmentFetcher, SyncDriver, SyncError,
+    SyncMode, TcpSegmentFetcher, TipAgreement,
 };
 
 /// Core's `MAX_HEADERS_RESULTS` (spec 10) — the fork-probe walk bound:
@@ -145,11 +147,29 @@ const MAX_PASSES: u32 = 32;
 const SEGMENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Per-attempt connect/handshake budget (probes: 10 s).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// P6-A2r: how long an endpoint that FAILED in this process (its connect
+/// was refused, timed out, or never completed a handshake) is skipped by
+/// every dial round — 10 minutes. A successful handshake clears the mark
+/// immediately; at the window's edge the endpoint is tried again, and
+/// another failure restarts the window.
+const DIAL_FAIL_SKIP_SECS: u64 = 600;
 /// How long a steady-state tip probe's handshake results stay reusable
 /// by a following `headers` pass's pass 1 (P4F-13, Fable F020): within
 /// one pump round the gap is milliseconds; the window only guards a
 /// stale probe from an older round leaking into a fresh call.
 const PROBE_REUSE_SECS: u32 = 60;
+/// P6-A2b item 2: the steady tip probe's quiet-round width — a cyclic
+/// window of [`MIN_TIP_PEERS`] endpoints (tip agreement's floor: three
+/// responders on distinct /16 groups). `pick_slots` caps any /16 at two
+/// peers, so ANY three endpoints from its output span ≥ 2 distinct /16
+/// groups — the window never probes fewer than agreement needs.
+const PROBE_SUBSET: usize = MIN_TIP_PEERS;
+/// P6-A2b item 2: the spread (in blocks) between the highest and lowest
+/// announced tip that still counts as "the responders agree" — tip
+/// agreement's eligibility band (`tip_agreement.rs`: eligible peers
+/// spread by ≤ 2 blocks). A wider spread widens the next round to all
+/// endpoints.
+const PROBE_SPREAD: u64 = 2;
 /// mnlistdiff read timeout per frame (sml_probe: 120 s — full diffs are
 /// multi-megabyte on mainnet).
 pub(crate) const SML_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -165,6 +185,11 @@ const CLSIG_PEER_BUDGET: Duration = Duration::from_secs(20);
 /// Budget for one peer's spork burst (the fetch's own settle window is
 /// 500 ms; a slow peer gets the rest up to this deadline).
 const SPORK_DEADLINE: Duration = Duration::from_secs(30);
+/// P6-A2e: the spork freshness TTL — a stored spork set refreshed less
+/// than this long ago is still valid: a relaunched process skips the
+/// `getsporks` burst (≈ 9 s per process on mainnet, finding 023) and the
+/// next cycle past the TTL refreshes in the background.
+pub const SPORK_FRESH_SECS: u64 = 3600;
 /// The one-shot mempool call ends when nothing new has arrived for this
 /// long (PLAN §5.9 one-shot: the current view plus its locks).
 const MEMPOOL_QUIET_SECS: Duration = Duration::from_secs(3);
@@ -759,6 +784,83 @@ impl Drop for ScanSession {
     }
 }
 
+/// P6-A2r: the process's dial-failure memory, on the live side. An
+/// endpoint whose connect is refused, times out, or never completes a
+/// handshake is skipped by every later dial round for
+/// [`DIAL_FAIL_SKIP_SECS`] (a successful handshake clears the mark).
+///
+/// It is NOT a ban: the mark is in-process only (never persisted,
+/// `banned_until` untouched), the seed list stays as it is, and the
+/// address book's scoring (`settle_handshaken` / `PeerManager`) is
+/// unchanged — the dial rounds consult this memory only.
+#[derive(Default)]
+struct DialMemory {
+    /// Endpoint string (the `host:port` display form) → unix seconds of
+    /// its most recent dial failure.
+    failed: BTreeMap<String, u64>,
+}
+
+impl DialMemory {
+    /// Record that dialing `ep` at unix second `now` failed (refused,
+    /// timed out, or the handshake never completed). A repeated failure
+    /// refreshes the timestamp — the skip window restarts.
+    fn mark_failed(&mut self, ep: &Endpoint, now: u64) {
+        self.failed.insert(ep.to_string(), now);
+    }
+
+    /// Clear the mark after a successful handshake to `ep`.
+    fn clear(&mut self, ep: &Endpoint) {
+        self.failed.remove(&ep.to_string());
+    }
+
+    /// Whether `ep` is still inside its [`DIAL_FAIL_SKIP_SECS`] window at
+    /// unix second `now`.
+    fn still_failed(&self, ep: &Endpoint, now: u64) -> bool {
+        self.failed
+            .get(&ep.to_string())
+            .is_some_and(|t| now.saturating_sub(*t) < DIAL_FAIL_SKIP_SECS)
+    }
+
+    /// P6-A2r item 2: the endpoints a dial round dials from `eps` at unix
+    /// second `now`.
+    ///
+    /// The unmarked (or out-of-window) endpoints keep their input order.
+    /// The memory never starves a round: if skipping would leave fewer
+    /// candidates than the round needs (`need` — the round's outbound
+    /// slots, [`MIN_TIP_PEERS`] across distinct /16s, or
+    /// [`MIN_SCAN_PEERS`]), the LEAST RECENTLY FAILED marked endpoints are
+    /// taken back until `need` is reached (or the pool is exhausted).
+    /// Healthy peers always keep their positions ahead of a taken-back
+    /// one; taken-back ties keep input order.
+    #[must_use]
+    fn keep(&self, eps: &[Endpoint], need: usize, now: u64) -> Vec<Endpoint> {
+        let ok: Vec<Endpoint> = eps
+            .iter()
+            .filter(|ep| !self.still_failed(ep, now))
+            .cloned()
+            .collect();
+        if ok.len() >= need {
+            return ok;
+        }
+        let mut pulled: Vec<(u64, usize, &Endpoint)> = eps
+            .iter()
+            .enumerate()
+            .filter(|(_, ep)| self.still_failed(ep, now))
+            .map(|(i, ep)| (self.failed[&ep.to_string()], i, ep))
+            .collect();
+        // Least recently failed first; same-second ties by input order.
+        pulled.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut out = ok;
+        for (_, _, ep) in pulled {
+            if out.len() >= need {
+                break;
+            }
+            out.push(ep.clone());
+        }
+        out
+    }
+}
+
 /// Audit-pool ban hook (P2-A4): the pool runs on its own threads, so bans
 /// are recorded here and applied to the address book once the pass ends.
 #[derive(Default)]
@@ -888,6 +990,118 @@ impl ScanSink for BatchSink<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P6-A2e: per-phase freshness (finding 023) — a relaunched process skips
+// work that is still valid. Two phases carry state that outlives the
+// process: the stored spork set (a refresh younger than the TTL is good
+// enough) and the "ChainLocks not live" report (kept when the last
+// ACCEPTED ChainLock is more than `cl_live_window` behind the tip and the
+// peers announce the SAME best clsig the last process saw — instead of
+// paying the guard's quorum-history verification every round). SML stays
+// incremental as it already is.
+
+/// `meta` key: unix seconds of the last fully-verified spork refresh.
+const META_SPORKS_REFRESHED_AT: &str = "sporks_refreshed_at";
+/// `meta` key: the best clsig announcement the last process saw, as
+/// `<height>:<block hash, display hex>` (the announcement identity —
+/// height + block hash; the signature is not part of it).
+const META_CL_BEST_CLSIG: &str = "cl_best_clsig";
+
+/// The persisted best clsig announcement: `(height, block_hash)`.
+type ClsigAnnouncement = (u32, Hash256);
+
+/// Read one `meta` row (`None` on absent key; other errors log and
+/// degrade to `None` — freshness is an optimisation, never a blocker).
+fn meta_get(db: &Connection, key: &str) -> Option<String> {
+    match db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    }) {
+        Ok(v) => Some(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => {
+            eprintln!("live: phase-freshness: reading {key} failed: {e}");
+            None
+        }
+    }
+}
+
+/// Write one `meta` row (upsert; a failure logs — the next process
+/// simply re-runs the full phase).
+fn meta_set(db: &Connection, key: &str, value: &str) {
+    if let Err(e) = db.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    ) {
+        eprintln!("live: phase-freshness: writing {key} failed: {e}");
+    }
+}
+
+/// Read one `meta` row as unix seconds (`None` on absent key; other
+/// errors log and degrade to `None` — freshness is an optimisation,
+/// never a blocker).
+fn meta_get_u64(db: &Connection, key: &str) -> Option<u64> {
+    meta_get(db, key)?.parse::<u64>().ok()
+}
+
+/// Record one unix-seconds `meta` row (upsert; a failure logs — the next
+/// process simply re-runs the full phase).
+fn meta_set_u64(db: &Connection, key: &str, value: u64) {
+    meta_set(db, key, &value.to_string());
+}
+
+/// The spork phase's freshness decision: `true` when the stored set
+/// should be refreshed (last refresh unknown or at least
+/// [`SPORK_FRESH_SECS`] old — the burst runs); `false` skips it.
+pub(crate) fn spork_refresh_due(last_refreshed_at: Option<u64>, now: u64) -> bool {
+    last_refreshed_at.is_none_or(|t| now.saturating_sub(t) >= SPORK_FRESH_SECS)
+}
+
+/// The ChainLock phase's freshness decision: `true` when this process
+/// keeps the "not live" report instead of running the guard's
+/// verification — the last ACCEPTED ChainLock (`last_accepted`, from the
+/// `chainlocks` table) is more than `live_window` behind `tip`, AND the
+/// probed best clsig is the same announcement the last process saw
+/// (`last_best`, height + block hash). A first process (no `last_best`)
+/// or one without an accepted CL yet (`last_accepted == 0`) always
+/// verifies — and so does any gap within the window (`is_live` would
+/// report Live anyway).
+pub(crate) fn cl_keep_not_live(
+    tip: u64,
+    live_window: u32,
+    last_accepted: u32,
+    last_best: Option<&ClsigAnnouncement>,
+    probed: &Clsig,
+) -> bool {
+    if last_accepted == 0 {
+        return false;
+    }
+    if tip.saturating_sub(u64::from(last_accepted)) <= u64::from(live_window) {
+        return false;
+    }
+    last_best.is_some_and(|(h, x)| *h == probed.height.max(0) as u32 && *x == probed.block_hash)
+}
+
+/// Read the persisted best clsig announcement (see [`META_CL_BEST_CLSIG`]).
+fn read_clsig_announcement(db: &Connection) -> Option<ClsigAnnouncement> {
+    let s = meta_get(db, META_CL_BEST_CLSIG)?;
+    let (h, hex) = s.split_once(':')?;
+    let h = h.parse::<u32>().ok()?;
+    let x = Hash256::from_display_hex(hex).ok()?;
+    Some((h, x))
+}
+
+/// Persist the best clsig announcement this process saw (the next
+/// process's short-circuit compares against it).
+fn write_clsig_announcement(db: &Connection, c: &Clsig) {
+    let h = c.height.max(0) as u32;
+    meta_set(
+        db,
+        META_CL_BEST_CLSIG,
+        &format!("{h}:{}", c.block_hash.to_display_hex()),
+    );
+}
+
 /// The live network side (PLAN §5.2). One instance per wallet; the
 /// runtime is built in [`LiveNet::new`] and the phase methods below are
 /// the whole surface. The PoW policy (and its background audit pool) is
@@ -976,6 +1190,30 @@ pub struct LiveNet {
     /// grows, rebuilt when the base or tip hash moves (a fork follow).
     /// Quiet rounds reuse it without decoding a single header.
     mempool_index: Mutex<Option<Arc<MempoolCache>>>,
+    /// P6-A2b2 (finding 023): the mempool phase's bloom sessions, held
+    /// across pump rounds — a quiet round reuses them (no reconnect, no
+    /// fresh `mempool` dump: the installed filters keep relaying
+    /// matching txs as trickle `inv`s between rounds) and a dropped
+    /// session reconnects on the next round exactly as a fresh call did
+    /// before.
+    mempool_sessions: Mutex<Option<MempoolSessions>>,
+    /// P6-A2b item 2: the tip probe's widening flag — a round whose
+    /// responders disagreed (spread > [`PROBE_SPREAD`]), or that saw a
+    /// new tip above the stored one, widens the NEXT round to all
+    /// endpoints (and only that round: a quiet wide round narrows again).
+    probe_wide: AtomicBool,
+    /// P6-A2b item 2: the tip probe's rotation counter — each quiet
+    /// round probes a cyclic window of [`PROBE_SUBSET`] endpoints
+    /// starting here, so with `N` endpoints every endpoint is probed
+    /// within `N / PROBE_SUBSET` quiet rounds without one round
+    /// re-handshaking the whole list.
+    probe_round: AtomicU64,
+    /// P6-A2r: the process's dial-failure memory — an endpoint whose
+    /// dial failed in this process is skipped by every later dial round
+    /// for [`DIAL_FAIL_SKIP_SECS`] (a successful handshake clears the
+    /// mark; the floor logic in [`DialMemory::keep`] never starves a
+    /// round, see there).
+    dial_memory: Mutex<DialMemory>,
 }
 
 /// A cached tip probe (P4F-13, Fable F020): unix-seconds timestamp plus
@@ -1001,6 +1239,82 @@ struct MempoolCache {
     tip_hash: Hash256,
     pairs: Arc<RwLock<Vec<(u64, BlockHeader)>>>,
     by_hash: Arc<HashMap<Hash256, (u64, Hash256)>>,
+}
+
+/// P6-A2b2 (finding 023): the held mempool bloom sessions (one entry per
+/// session; `peers`/`endpoints`/`mempool_requested` in lockstep). A
+/// round that reuses them sends nothing but drains the relays — the
+/// installed filters already cover [`MempoolSessions::watch`] and the
+/// peers' Core-side filters keep queueing matching txs as trickle
+/// `inv`s; a round whose watch set, peer set or peer count changed
+/// reloads the filters (and only then) and asks for the `mempool` dump
+/// once per still-unserved session.
+struct MempoolSessions {
+    peers: Vec<TcpScanPeer>,
+    endpoints: Vec<Endpoint>,
+    mempool_requested: Vec<bool>,
+    /// The watch set the installed filters cover — a change reloads.
+    watch: WatchSet,
+    /// The endpoint list (canonical order) the filters were last loaded
+    /// for: equal to `endpoints` means the peer set is unchanged since
+    /// the last `filterload`, so a matching `watch` needs no reload.
+    /// Its length is also the peer count the split was computed for —
+    /// a change reloads too (the shares move with `n`).
+    loaded_endpoints: Vec<Endpoint>,
+    /// The height index the held sessions share (the peers' clones
+    /// share its arc — a rebuild replaces it; survivors keep theirs,
+    /// which only feeds the mempool phase's connect checks).
+    index: Option<crate::scan::tcp::HeightIndex>,
+}
+
+/// P6-A2b2 (finding 023): a lease over a held [`TcpScanPeer`] — the
+/// round's [`MempoolWatcher`] drives the session without moving it, so
+/// the session survives the `mempool()` call and the next round reuses
+/// it while it stays up.
+struct PeerLease<'a> {
+    inner: &'a mut TcpScanPeer,
+}
+
+impl ScanPeer for PeerLease<'_> {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+        self.inner.request_filtered_blocks(heights)
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.inner.next_message()
+    }
+    fn failure_reason(&self) -> Option<String> {
+        self.inner.failure_reason()
+    }
+    fn dead(&self) -> bool {
+        self.inner.dead()
+    }
+    fn exhausted(&self) -> bool {
+        self.inner.exhausted()
+    }
+    fn disconnect(&mut self) {
+        self.inner.disconnect()
+    }
+}
+
+impl MempoolPeer for PeerLease<'_> {
+    fn request_mempool(&mut self) -> Result<(), PeerError> {
+        self.inner.request_mempool()
+    }
+    fn request_invs(&mut self, invs: &[Inv]) -> Result<(), PeerError> {
+        self.inner.request_invs(invs)
+    }
+    fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), PeerError> {
+        self.inner.extend_heights(headers)
+    }
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -1981,6 +2295,10 @@ impl LiveNet {
             cover_from: AtomicU64::new(u64::MAX),
             smartnodes: Mutex::new(None),
             mempool_index: Mutex::new(None),
+            mempool_sessions: Mutex::new(None),
+            probe_wide: AtomicBool::new(false),
+            probe_round: AtomicU64::new(0),
+            dial_memory: Mutex::new(DialMemory::default()),
         })
     }
 
@@ -2530,8 +2848,80 @@ impl LiveNet {
             push_slot(&mut slots, &mut seen, ep.clone(), PeerTier::Seed, 0.0);
         }
         let cfg = ManagerConfig::default();
+        // P6-A2r: skip the endpoints that failed in this process (a dial
+        // round marks them; a success clears them). The floor is this
+        // round's OUTBOUND SLOTS: if skipping would leave fewer
+        // candidates than the round needs, the least recently failed
+        // ones are taken back — a small pool (e.g. the regtest
+        // harness's one-/16 cluster) dials everything exactly as before.
+        {
+            let now = now_unix() as u64;
+            let mem = self
+                .dial_memory
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let keep: BTreeSet<String> = mem
+                .keep(
+                    &slots.iter().map(|s| s.endpoint.clone()).collect::<Vec<_>>(),
+                    cfg.outbound_slots,
+                    now,
+                )
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            drop(mem);
+            slots.retain(|s| keep.contains(&s.endpoint.to_string()));
+        }
         let mut rng: StdRng = rand::make_rng();
         pick_slots(&slots, &cfg, &mut rng)
+    }
+
+    /// P6-A2r: the endpoints a dial round dials from `eps` right now —
+    /// the dial-failure memory's [`DialMemory::keep`] with the round's
+    /// own floor (`need`): outbound slots for the header-pass rounds,
+    /// [`MIN_TIP_PEERS`] for the tip probe, [`MIN_SCAN_PEERS`] for the
+    /// scan and mempool dials.
+    fn dialable(&self, eps: &[Endpoint], need: usize) -> Vec<Endpoint> {
+        let now = now_unix() as u64;
+        let mem = self
+            .dial_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        mem.keep(eps, need, now)
+    }
+
+    /// P6-A2r: fold a dial round's handshake results into the
+    /// failure memory — a successful handshake (`height` present) clears
+    /// the endpoint's mark; a failure (refused, timed out, or the
+    /// handshake never completed) marks it for [`DIAL_FAIL_SKIP_SECS`].
+    fn settle_dials(&self, results: &[(Endpoint, Option<u64>, u64)]) {
+        let now = now_unix() as u64;
+        let mut mem = self
+            .dial_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (ep, height, _) in results {
+            match height {
+                Some(_) => mem.clear(ep),
+                None => mem.mark_failed(ep, now),
+            }
+        }
+    }
+
+    /// P6-A2r: record ONE scan/mempool dial's outcome — those rounds
+    /// dial peer by peer (not via `handshake_all`), so each connect's
+    /// success or failure lands in the memory individually.
+    fn record_dial(&self, ep: &Endpoint, succeeded: bool) {
+        let now = now_unix() as u64;
+        let mut mem = self
+            .dial_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if succeeded {
+            mem.clear(ep);
+        } else {
+            mem.mark_failed(ep, now);
+        }
     }
 
     /// Smartnode endpoints from the stored SML (P4-A2-1 decision 2): valid
@@ -2645,23 +3035,85 @@ impl LiveNet {
             .unwrap_or(0)
     }
 
-    /// A lightweight tip probe (P4-A4-1): handshake the ordered endpoints
-    /// and return the highest tip any peer ANNOUNCED (the version
-    /// message's starting height) — `None` when no peer answered. No
-    /// header fetch: the caller compares the result against
-    /// [`Self::tip_height`] and runs [`Self::headers`] only when a new
-    /// tip was announced or its fallback timer fired.
+    /// A lightweight tip probe (P4-A4-1): handshake endpoints and return
+    /// the highest tip any peer ANNOUNCED (the version message's starting
+    /// height) — `None` when no peer answered. No header fetch: the
+    /// caller compares the result against [`Self::tip_height`] and runs
+    /// [`Self::headers`] only when a new tip was announced or its
+    /// fallback timer fired.
+    ///
+    /// P6-A2b item 2: a quiet round probes a ROTATING subset
+    /// (`probe_endpoints` — a cyclic window of `PROBE_SUBSET`, tip
+    /// agreement's floor, so the probe never falls below what agreement
+    /// needs) instead of every endpoint; a round whose responders
+    /// disagree (spread > `PROBE_SPREAD`) or that saw a NEW tip widens
+    /// the next round to all endpoints. Detection is unchanged: the pump
+    /// still advances on any announced tip above the stored one, and the
+    /// widened round restores the all-endpoint view.
     pub fn peer_tips(&self) -> Result<Option<u64>, LiveError> {
-        let eps = self.ordered_endpoints();
+        // P6-A2r: the probe round's floor is tip agreement's —
+        // [`MIN_TIP_PEERS`] responders; the dial-failure memory skips an
+        // endpoint that failed in this process unless the round would be
+        // left below that floor.
+        let eps = self.dialable(&self.probe_endpoints(), MIN_TIP_PEERS);
         let results = self
             .rt
             .block_on(handshake_all(&self.params, &eps, self.proxy));
+        // P6-A2r: fold this round's outcomes into the failure memory — a
+        // dead probe endpoint costs at most one probe round's timeout.
+        self.settle_dials(&results);
         // P4F-13 (Fable F020): keep this round's handshake results — a
         // `headers` pass that follows in the same pump round reuses them
         // on pass 1 instead of dialing every peer again.
         *self.last_probe.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((now_unix(), results.to_vec()));
-        Ok(results.iter().filter_map(|(_, h, _)| *h).max())
+        let announced: Vec<u64> = results.iter().filter_map(|(_, h, _)| *h).collect();
+        // P6-A2b item 2: widen the NEXT round when this one was not
+        // quiet — fewer than the agreement floor answered, the
+        // responders DISAGREE (spread > [`PROBE_SPREAD`]: a tip the
+        // subset caught out of step with the rest), or a NEW tip was
+        // announced above the stored one.
+        let quiet = match (announced.iter().max(), announced.iter().min()) {
+            (Some(&hi), Some(&lo)) => {
+                announced.len() >= MIN_TIP_PEERS
+                    && hi <= self.tip_height()
+                    && hi - lo <= PROBE_SPREAD
+            }
+            _ => false,
+        };
+        if !quiet {
+            self.probe_wide.store(true, Ordering::SeqCst);
+        }
+        Ok(announced.into_iter().max())
+    }
+
+    /// P6-A2b item 2: the endpoints this probe round handshakes. A
+    /// widened round (the previous one disagreed or saw a new tip) — or
+    /// a pool too small to rotate (≤ [`PROBE_SUBSET`], or fewer than two
+    /// distinct /16 groups, e.g. a loopback harness cluster: no
+    /// diversity to rotate across) — probes ALL endpoints, exactly as
+    /// before. Otherwise a quiet round probes a cyclic window of
+    /// [`PROBE_SUBSET`] starting at the rotation counter: with
+    /// `pick_slots`' per-/16 cap (two peers) any three span ≥ 2 distinct
+    /// groups, so the window never probes fewer than tip agreement
+    /// needs, and every endpoint is probed within `len / PROBE_SUBSET`
+    /// quiet rounds.
+    fn probe_endpoints(&self) -> Vec<Endpoint> {
+        let eps = self.ordered_endpoints();
+        if eps.len() <= PROBE_SUBSET {
+            return eps;
+        }
+        let groups: BTreeSet<u64> = eps.iter().map(|e| sixteen_key(&e.host)).collect();
+        if groups.len() < 2 {
+            return eps;
+        }
+        if self.probe_wide.swap(false, Ordering::SeqCst) {
+            return eps;
+        }
+        let start = (self.probe_round.fetch_add(1, Ordering::SeqCst) % eps.len() as u64) as usize;
+        (0..PROBE_SUBSET)
+            .map(|k| eps[(start + k) % eps.len()].clone())
+            .collect()
     }
 
     /// Phase 1 (PLAN §5.2 step 3): handshake all endpoints, run header
@@ -2732,6 +3184,19 @@ impl LiveNet {
             let store = lease
                 .store_mut()
                 .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
+            // P6-A2e: per-phase freshness — a stored set younger than the
+            // TTL is still valid: skip the burst (≈ 9 s per process on
+            // mainnet, finding 023); the next cycle past the TTL
+            // refreshes in the background.
+            let now = now_unix() as u64;
+            let last = meta_get_u64(store.db(), META_SPORKS_REFRESHED_AT);
+            if !spork_refresh_due(last, now) {
+                eprintln!(
+                    "live: sporks: {} s since the last refresh (< {SPORK_FRESH_SECS}) — skipping the burst",
+                    now.saturating_sub(last.unwrap_or(now))
+                );
+                return Ok(());
+            }
             let mut last_err = String::new();
             // P4-A2-1 decision 3: the handshaken list first, not the raw
             // endpoint order (dead seeds used to burn the connect budget
@@ -2749,6 +3214,7 @@ impl LiveNet {
                 {
                     Ok(sporks) => {
                         let mut inserted = 0usize;
+                        let mut verified_all = true;
                         for s in &sporks {
                             match crate::sporks::verify(s, &self.params) {
                                 Ok(()) => {
@@ -2762,15 +3228,30 @@ impl LiveNet {
                                     }
                                 }
                                 Err(e) => {
+                                    verified_all = false;
                                     eprintln!("live: skipping spork {} from {ep}: {e}", s.spork_id)
                                 }
                             }
                         }
-                        if inserted > 0 {
-                            eprintln!("live: sporks: inserted {inserted} from {ep}");
+                        if sporks.is_empty() || verified_all {
+                            // The responding peer's whole set verifies:
+                            // the state is as fresh as the peer knows —
+                            // a successful refresh (record it even when
+                            // nothing newer was inserted).
+                            meta_set_u64(store.db(), META_SPORKS_REFRESHED_AT, now);
+                            if inserted > 0 {
+                                eprintln!(
+                                    "live: sporks: inserted {inserted} from {ep} (refresh recorded)"
+                                );
+                            } else {
+                                eprintln!(
+                                    "live: sporks: {} verified, nothing newer to insert (refresh recorded)",
+                                    sporks.len()
+                                );
+                            }
                             return Ok(());
                         }
-                        last_err = format!("{ep}: no spork verified");
+                        last_err = format!("{ep}: {inserted}/{len} inserted; some sporks failed verification", len = sporks.len());
                     }
                     Err(e) => {
                         last_err = e.to_string();
@@ -2852,6 +3333,43 @@ impl LiveNet {
                 "live: clsig height {h} hash {}",
                 clsig.block_hash.to_display_hex()
             );
+            // P6-A2e: per-phase freshness — keep the "not live" report
+            // when the last accepted ChainLock is more than
+            // `cl_live_window` behind the tip and the peers announce the
+            // same best clsig the last process saw: the guard's
+            // verification cannot change the outcome (`is_live` reports
+            // NotLive on any gap over the window, whatever verifies), so
+            // the relaunch skips it and the announcement is persisted
+            // for the next process either way.
+            {
+                let mut lease = crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+                    .lease()
+                    .map_err(|e| LiveError::Store(e.to_string()))?;
+                let store = lease
+                    .store_mut()
+                    .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
+                let last_accepted = crate::chainlock::last_accepted_height(store)
+                    .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+                let last_best = read_clsig_announcement(store.db());
+                if cl_keep_not_live(
+                    tip,
+                    self.net.cl_live_window,
+                    last_accepted,
+                    last_best.as_ref(),
+                    &clsig,
+                ) {
+                    eprintln!(
+                        "live: chainlock: keeping 'not live' (last accepted {last_accepted} is {} blocks behind tip {tip}, > {} window; clsig announcement unchanged at {h}) — skipping the guard verification",
+                        tip.saturating_sub(u64::from(last_accepted)),
+                        self.net.cl_live_window
+                    );
+                    return Ok(LiveLock {
+                        height: None,
+                        live: false,
+                    });
+                }
+                write_clsig_announcement(store.db(), &clsig);
+            }
             // P4-A2-1: ordered list (handshaken first) for the guard's
             // quorum-score fetches too.
             let eps = self.ordered_endpoints();
@@ -3249,6 +3767,11 @@ impl LiveNet {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let eps = scan_dial_list(&partition_key, &self.ordered_endpoints(), &measured);
+        // P6-A2r: the scan dial's floor is [`MIN_SCAN_PEERS`] — the
+        // dial-failure memory skips an endpoint that failed in this
+        // process (its 15 s `HANDSHAKE_WAIT` included) unless the round
+        // would be left below that floor.
+        let eps = self.dialable(&eps, MIN_SCAN_PEERS);
         let mut peer_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
@@ -3263,8 +3786,15 @@ impl LiveNet {
                     eprintln!("live scan: peer up {ep}");
                     peers.push(Box::new(p));
                     peer_eps.push(ep.clone());
+                    self.record_dial(ep, true);
                 }
-                Err(e) => eprintln!("live scan: peer {ep}: {e}"),
+                // P6-A2r: report the scan dial's failure to the memory —
+                // the next scan round (and every other dial round) skips
+                // the endpoint for [`DIAL_FAIL_SKIP_SECS`].
+                Err(e) => {
+                    eprintln!("live scan: peer {ep}: {e}");
+                    self.record_dial(ep, false);
+                }
             }
         }
         let n = peers.len();
@@ -3411,6 +3941,18 @@ impl LiveNet {
     /// call (`Seen` / `Locked` / `Gone`) in delivery order; an empty
     /// watch set yields none at once. Following new tips while running
     /// is a later phase (the CLI is one-shot).
+    ///
+    /// P6-A2b2 (finding 023): the bloom sessions are HELD across calls —
+    /// a quiet round reuses the live ones (no reconnect, no fresh
+    /// `mempool` dump: the installed filters keep relaying matching txs
+    /// as trickle `inv`s between rounds, and the settling's confirming
+    /// rescan re-asks `mempool`, which Core answers as a
+    /// `filterInventoryKnown` diff). Filters reload only when the watch
+    /// set or the peer set changes; `mempool` is requested once per
+    /// session that hasn't been served; a dropped session reconnects on
+    /// the next round, dead ones are pruned, and the set is topped up
+    /// to the cap. Detection is unchanged: the same relay set is seen,
+    /// only the sessions are reused.
     pub fn mempool(&self, watch: &WatchSet) -> Result<Vec<MempoolEvent>, LiveError> {
         if watch.is_empty() {
             return Ok(Vec::new());
@@ -3444,20 +3986,58 @@ impl LiveNet {
         );
 
         let magic = self.params.magic;
-        let provider = StoreHeaders { store };
-        // P4F-15 (finding 030): ONE height index for the round — built
-        // once over `base..=tip` (the only range the store holds; the
-        // mempool view conceptually starts at genesis, but a fresh
-        // mainnet wallet cold-opens at the newest checkpoint, base far
-        // above 0, so the literal 0 used to fail every peer's index
-        // build — clamp like `scan` does), cloned by every peer.
-        let index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
-            Ok(i) => Some(i),
-            Err(e) => {
-                eprintln!("live mempool: height index: {e}");
-                None
+
+        // P6-A2b2 (finding 023): the held bloom sessions — take them
+        // out for the round and put them back at the end (dead ones
+        // pruned, gaps topped up). A round that finds them intact sends
+        // nothing but drains the relays their filters keep queueing.
+        let mut g = self
+            .mempool_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut pool: MempoolSessions = g.take().unwrap_or_else(|| MempoolSessions {
+            peers: Vec::new(),
+            endpoints: Vec::new(),
+            mempool_requested: Vec::new(),
+            watch: WatchSet::default(),
+            loaded_endpoints: Vec::new(),
+            index: None,
+        });
+        // Prune the sessions that died since the last round — dropping
+        // a `TcpScanPeer` closes its transport.
+        for i in (0..pool.peers.len()).rev() {
+            if pool.peers[i].dead() {
+                eprintln!(
+                    "live mempool: peer {} down since the last round — reconnecting",
+                    pool.endpoints[i]
+                );
+                pool.peers.remove(i);
+                pool.endpoints.remove(i);
+                pool.mempool_requested.remove(i);
             }
-        };
+        }
+        // P4F-15 (finding 030): ONE shared height index — built over
+        // `base..=tip` (the only range the store holds; the mempool view
+        // conceptually starts at genesis, but a fresh mainnet wallet
+        // cold-opens at the newest checkpoint, base far above 0, so the
+        // literal 0 used to fail every peer's index build — clamp like
+        // `scan` does). P6-A2b2: the held sessions share it (the peers'
+        // clones hold arcs of the same allocation); rebuild only when
+        // the stored range moved.
+        if pool
+            .index
+            .as_ref()
+            .is_none_or(|i| i.base() != base || i.tip() != Some(tip))
+        {
+            let provider = StoreHeaders { store };
+            pool.index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    eprintln!("live mempool: height index: {e}");
+                    None
+                }
+            };
+        }
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
         let mut rng: StdRng = rand::make_rng();
@@ -3483,30 +4063,76 @@ impl LiveNet {
         // relay pair becomes a function of its identity, so the same
         // peers in a different connect order get the same shares.
         let eps = canonical_peers(&partition_key, &eps);
-        let mut peers: Vec<TcpScanPeer> = Vec::new();
-        let mut connected_eps: Vec<Endpoint> = Vec::new();
+        // P6-A2r: the mempool dial's floor is [`MIN_SCAN_PEERS`] (same as
+        // the scan dial) — a failed endpoint is skipped for
+        // [`DIAL_FAIL_SKIP_SECS`] unless the round would be left below it.
+        let eps = self.dialable(&eps, MIN_SCAN_PEERS);
+        // Top the pool up to the cap: only endpoints with no held
+        // session are dialed (a held session was connected in an
+        // earlier round and is still up — dialing it again would be
+        // the re-handshake this exists to stop).
         for ep in &eps {
-            if peers.len() >= MAX_SCAN_PEERS {
+            if pool.peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            let Some(index) = index.as_ref() else {
+            if pool.endpoints.iter().any(|e| e == ep) {
+                continue;
+            }
+            let Some(index) = pool.index.as_ref().cloned() else {
                 eprintln!("live mempool: peer {ep}: no height index (see above)");
                 continue;
             };
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), index.clone(), self.proxy) {
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), index, self.proxy) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
-                    peers.push(p);
-                    connected_eps.push(ep.clone());
+                    pool.peers.push(p);
+                    pool.endpoints.push(ep.clone());
+                    pool.mempool_requested.push(false);
+                    self.record_dial(ep, true);
                 }
-                Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
+                // P6-A2r: report the mempool dial's failure to the memory
+                // (same floor and window as the scan dial).
+                Err(e) => {
+                    eprintln!("live mempool: peer {ep}: {e}");
+                    self.record_dial(ep, false);
+                }
             }
         }
-        let n = peers.len();
+        let n = pool.peers.len();
         if n < MIN_SCAN_PEERS {
+            // Keep what survived: the next round tops the pool up
+            // again (a fresh call would have dialed the whole list;
+            // the retry is the same shape).
+            *g = Some(pool);
             return Err(LiveError::Mempool(format!(
                 "need at least {MIN_SCAN_PEERS} mempool peers (NODE_BLOOM), connected {n}",
             )));
+        }
+        // A replacement peer sits where the dial order put it — bring
+        // the pool back to the canonical permutation so filter slot
+        // `i` stays a function of the endpoint's identity (P4F-14),
+        // not of the connect history.
+        {
+            let canon = canonical_peers(&partition_key, &pool.endpoints);
+            if canon != pool.endpoints {
+                let (mut np, mut ne, mut nr) = (
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                );
+                for c in canon {
+                    if let Some(i) = pool.endpoints.iter().position(|e| e == &c) {
+                        np.push(pool.peers.swap_remove(i));
+                        ne.push(pool.endpoints.swap_remove(i));
+                        nr.push(pool.mempool_requested.swap_remove(i));
+                    }
+                }
+                if np.len() == n {
+                    pool.peers = np;
+                    pool.endpoints = ne;
+                    pool.mempool_requested = nr;
+                }
+            }
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
         // not the §5.8 scan split's one: each element goes to its
@@ -3519,19 +4145,45 @@ impl LiveNet {
         // (P4-A2-3, Fable F26). Decoys/sizing follow the scan load.
         let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
-        for (i, p) in peers.iter_mut().enumerate() {
-            p.load_filter(&filters[i])
-                .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+        // A session loads its filter and asks for the `mempool` dump
+        // when it is new this round (a fresh connect — no filter
+        // installed yet) or when the split itself moved (the watch
+        // set, the peer set or the peer count changed the shares). A
+        // quiet reused session sends nothing: its filter already covers
+        // `watch`, and the settling below re-asks `mempool` at the
+        // first quiet expiry — Core answers that rescan as a
+        // `filterInventoryKnown` diff, new matches only.
+        let reload = pool.watch != *watch || pool.loaded_endpoints != pool.endpoints;
+        for (i, p) in pool.peers.iter_mut().enumerate() {
+            if reload || !pool.mempool_requested[i] {
+                p.load_filter(&filters[i])
+                    .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+                p.request_mempool()
+                    .map_err(|e| LiveError::Mempool(format!("mempool peer {i}: {e}")))?;
+                pool.mempool_requested[i] = true;
+            }
+        }
+        if reload {
+            pool.watch = watch.clone();
+            pool.loaded_endpoints = pool.endpoints.clone();
         }
 
-        let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // The round drives the sessions THROUGH LEASES — the watcher
+        // never moves a peer, so each session survives the call and
+        // the next round reuses it (P6-A2b2).
+        let leases: Vec<PeerLease> = pool
+            .peers
+            .iter_mut()
+            .map(|p| PeerLease { inner: p })
+            .collect();
+        let mut watcher = MempoolWatcher::new(leases, instant_send);
         // F17's rest (P4-A2-4): the second-relay upgrade needs the
         // relaying peers in different /16s — the keys come from the
         // endpoints just dialed (IPv4 first two octets; a hostname its
         // own network). P4-A2-F3: regtest is ONE /16 (a local harness),
         // so the gate is off there — the chain decides, never the
         // addresses ([`relay_networks`]).
-        if let Some(keys) = relay_networks(self.chain, &connected_eps) {
+        if let Some(keys) = relay_networks(self.chain, &pool.endpoints) {
             watcher.with_peer_networks(keys);
         }
         watcher.set_tip(tip);
@@ -3566,10 +4218,6 @@ impl LiveNet {
             .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
             watcher.with_verifier(Box::new(verifier));
         }
-        watcher
-            .request_mempool()
-            .map_err(|e| LiveError::Mempool(e.to_string()))?;
-
         // Drain until the view settles. The settling rule — including the
         // P4-A5 confirming rescan at the first quiet expiry — lives in
         // [`MempoolWatcher::drain_until_settled`]; `step` is non-blocking
@@ -3590,6 +4238,22 @@ impl LiveNet {
             start.elapsed().as_secs_f32(),
             events.len()
         );
+        // Drop the watcher FIRST (its leases borrow the sessions), then
+        // reap the ones that died mid-drain — each reconnects on the
+        // next round exactly as a fresh call would have dialed it.
+        drop(watcher);
+        for i in (0..pool.peers.len()).rev() {
+            if pool.peers[i].dead() {
+                eprintln!(
+                    "live mempool: peer {} dropped — reconnecting next round",
+                    pool.endpoints[i]
+                );
+                pool.peers.remove(i);
+                pool.endpoints.remove(i);
+                pool.mempool_requested.remove(i);
+            }
+        }
+        *g = Some(pool);
         Ok(events)
     }
 
@@ -4402,26 +5066,66 @@ impl LiveNet {
             // results instead of opening one more connection per peer.
             // Passes 2+ always dial: they exist because pass 1 did not
             // converge, so its handshake round is spent.
+            // P6-A2b item 2: the quiet round's probe handshakes a
+            // ROTATING SUBSET of the pass's endpoints, so the cache
+            // covers `eps` only partially — SUPERSET reuse: take every
+            // fresh (< [`PROBE_REUSE_SECS`]) cached handshake whose
+            // endpoint is in the round, and dial exactly the rest. A
+            // widened probe (or a too-small / single-/16 pool, which
+            // probes everything) cached the whole list and dials none.
             let cached = if pass == 1 {
                 let g = self.last_probe.lock().unwrap_or_else(|p| p.into_inner());
                 g.as_ref()
-                    .filter(|(ts, c)| {
-                        now.saturating_sub(*ts) < PROBE_REUSE_SECS && same_endpoints(&eps, c)
-                    })
+                    .filter(|(ts, _)| now.saturating_sub(*ts) < PROBE_REUSE_SECS)
                     .map(|(_, c)| c.clone())
             } else {
                 None
             };
-            let results = match cached {
+            let (results, reused, dialed) = match cached {
                 Some(c) => {
-                    eprintln!("live: pass {pass}: reusing the round's tip-probe handshakes");
-                    c
+                    let key = |e: &Endpoint| (e.host.clone(), e.port);
+                    let in_cache: Vec<(Endpoint, Option<u64>, u64)> = c
+                        .into_iter()
+                        .filter(|(ep, _, _)| eps.iter().any(|e| key(e) == key(ep)))
+                        .collect();
+                    let missing: Vec<Endpoint> = eps
+                        .iter()
+                        .filter(|e| !in_cache.iter().any(|(ce, _, _)| key(ce) == key(e)))
+                        .cloned()
+                        .collect();
+                    if in_cache.is_empty() {
+                        let r = handshake_all(&self.params, &eps, self.proxy).await;
+                        (r, 0, eps.len())
+                    } else {
+                        let fresh = handshake_all(&self.params, &missing, self.proxy).await;
+                        let reused_n = in_cache.len();
+                        (
+                            in_cache.into_iter().chain(fresh).collect(),
+                            reused_n,
+                            missing.len(),
+                        )
+                    }
                 }
                 None => {
-                    eprintln!("live: pass {pass}: handshaking {} peers", eps.len());
-                    handshake_all(&self.params, &eps, self.proxy).await
+                    let r = handshake_all(&self.params, &eps, self.proxy).await;
+                    (r, 0, eps.len())
                 }
             };
+            // P6-A2r: fold this round's handshake outcomes into the
+            // failure memory — an endpoint that just failed (refused,
+            // timed out, or never completed its handshake) is skipped by
+            // every later dial round for [`DIAL_FAIL_SKIP_SECS`]; a
+            // successful handshake clears its mark. (Cached pass-1
+            // results carry the probe round's own outcomes — re-folding
+            // them is idempotent: the probe already settled them.)
+            self.settle_dials(&results);
+            if reused > 0 {
+                eprintln!(
+                    "live: pass {pass}: reusing {reused} tip-probe handshakes, dialing {dialed} more"
+                );
+            } else {
+                eprintln!("live: pass {pass}: handshaking {} peers", dialed);
+            }
             // P5-FX-016g: keep the round's raw handshakes for the scan
             // phase's dial list — fastest responders first (probe parity,
             // P4-G-F4). Cached pass-1 results carry the probe's own
@@ -4881,20 +5585,6 @@ pub async fn handshake_grace_pass(
         }
     }
     out
-}
-
-/// P4F-13 (Fable F020): the probe's cached endpoints cover exactly the
-/// pass's current endpoint set (order-insensitive — `ordered_endpoints`
-/// re-sorts across passes while the peer set itself is unchanged).
-/// `Endpoint` is `Eq` but neither `Ord` nor `Hash`, so compare the
-/// sorted (host, port) key multisets.
-fn same_endpoints(eps: &[Endpoint], cached: &[(Endpoint, Option<u64>, u64)]) -> bool {
-    let key = |e: &Endpoint| (e.host.clone(), e.port);
-    let mut a: Vec<(String, u16)> = eps.iter().map(key).collect();
-    let mut b: Vec<(String, u16)> = cached.iter().map(|(ep, _, _)| key(ep)).collect();
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
 }
 
 /// Handshake the ordered endpoint list concurrently; return (endpoint,
@@ -6789,6 +7479,240 @@ mod tests {
         assert_eq!(
             scan_dial_list(&key, &all, &measured),
             canonical_peers(&key, &all)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // P6-A2e: per-phase freshness decisions (finding 023).
+
+    fn clsig_at(height: i32, hash_byte: u8) -> Clsig {
+        let mut bh = [0u8; 32];
+        bh[0] = hash_byte;
+        Clsig {
+            height,
+            block_hash: Hash256::from_stored(bh),
+            signature: [0u8; 96],
+        }
+    }
+
+    /// A gap at or inside the window is Live territory — the guard runs
+    /// (`is_live` would report Live, so skipping would be wrong).
+    #[test]
+    fn cl_keep_not_live_fresh_within_window_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        assert!(!cl_keep_not_live(110, 24, 100, Some(&last_best), &c));
+        assert!(!cl_keep_not_live(124, 24, 100, Some(&last_best), &c));
+    }
+
+    /// The first process (no persisted announcement) — and a process
+    /// without an accepted CL yet — always verifies.
+    #[test]
+    fn cl_keep_not_live_first_process_always_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        assert!(!cl_keep_not_live(200, 24, 100, None, &c));
+        assert!(!cl_keep_not_live(200, 24, 0, Some(&last_best), &c));
+    }
+
+    /// Stale (gap > window) with the UNCHANGED best clsig announcement:
+    /// keep the "not live" report — the verification cannot change it.
+    #[test]
+    fn cl_keep_not_live_stale_unchanged_announcement_keeps() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        // One past the window (the boundary: 25 > 24).
+        assert!(cl_keep_not_live(125, 24, 100, Some(&last_best), &c));
+        assert!(cl_keep_not_live(200, 24, 100, Some(&last_best), &c));
+    }
+
+    /// A CHANGED announcement (new block hash or height) re-runs the
+    /// guard — the new CL may advance `last_accepted` back into the
+    /// window.
+    #[test]
+    fn cl_keep_not_live_changed_announcement_verifies() {
+        let c = clsig_at(100, 1);
+        let last_best = (100, c.block_hash);
+        let other_block = clsig_at(100, 2);
+        assert!(!cl_keep_not_live(
+            200,
+            24,
+            100,
+            Some(&last_best),
+            &other_block
+        ));
+        let higher = clsig_at(101, 1);
+        assert!(!cl_keep_not_live(200, 24, 100, Some(&last_best), &higher));
+    }
+
+    #[test]
+    fn spork_refresh_due_decisions() {
+        let now = 1_700_000_000u64;
+        assert!(spork_refresh_due(None, now)); // unknown → refresh
+        assert!(!spork_refresh_due(Some(now - 3599), now)); // fresh
+        assert!(spork_refresh_due(Some(now - SPORK_FRESH_SECS), now)); // exactly the TTL
+        assert!(spork_refresh_due(Some(now - SPORK_FRESH_SECS - 1), now));
+        // A clock that went backwards never refreshes on this cycle
+        // (saturating age stays under the TTL).
+        assert!(!spork_refresh_due(Some(now + 100), now));
+    }
+
+    /// The `meta` persistence behind both freshness decisions round-trips
+    /// (absent reads, upsert, a newer process overwriting the
+    /// announcement).
+    #[test]
+    fn phase_freshness_meta_roundtrip() {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rl-spv-live-p6a2e-meta-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut store = Store::open_cold(&dir, MAINNET.newest_checkpoint_height).unwrap();
+        let db = store.db();
+        assert_eq!(meta_get_u64(db, META_SPORKS_REFRESHED_AT), None);
+        assert_eq!(read_clsig_announcement(db), None);
+        meta_set_u64(db, META_SPORKS_REFRESHED_AT, 1_700_000_000);
+        assert_eq!(
+            meta_get_u64(db, META_SPORKS_REFRESHED_AT),
+            Some(1_700_000_000)
+        );
+        let c = clsig_at(1234, 7);
+        write_clsig_announcement(db, &c);
+        assert_eq!(read_clsig_announcement(db), Some((1234, c.block_hash)));
+        let c2 = clsig_at(1235, 8);
+        write_clsig_announcement(db, &c2);
+        assert_eq!(read_clsig_announcement(db), Some((1235, c2.block_hash)));
+        store.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── P6-A2r: the scripted dial-failure memory (card item 4) ────────
+    // No network: the rounds are scripted sequences of marks, keeps and
+    // clears over a fixed pool; `now` is an explicit unix-second input.
+    // (`ep` is the module's existing host→:10226 helper.)
+
+    /// A dead endpoint is dialed once, then skipped by every later round
+    /// inside the window (the floor is not hit: enough live peers remain).
+    #[test]
+    fn a_dead_endpoint_is_dialed_once_and_skipped_by_later_rounds() {
+        let a = ep("1.1.1.1");
+        let b = ep("2.2.2.2");
+        let c = ep("3.3.3.3");
+        let d = ep("4.4.4.4");
+        let pool = vec![a.clone(), b, c, d];
+        let mut mem = DialMemory::default();
+        // Round 1: nothing marked — the dead endpoint is dialed.
+        assert_eq!(mem.keep(&pool, MIN_TIP_PEERS, 1_000), pool);
+        // Its handshake times out; the round records the failure.
+        mem.mark_failed(&a, 1_001);
+        // Every later round within the window skips it (need 3 of 4).
+        for now in [1_002_u64, 1_300, 1_599] {
+            let r = mem.keep(&pool, MIN_TIP_PEERS, now);
+            assert!(!r.contains(&a), "round at {now} redialed the dead endpoint");
+            assert_eq!(r.len(), 3);
+        }
+    }
+
+    /// At the window's edge the mark is expired: the endpoint is tried
+    /// again; inside it, it is still skipped.
+    #[test]
+    fn a_failed_endpoint_is_tried_again_after_the_window() {
+        let a = ep("1.1.1.1");
+        let b = ep("2.2.2.2");
+        let pool = vec![a.clone(), b.clone()];
+        let mut mem = DialMemory::default();
+        mem.mark_failed(&a, 1_000);
+        assert_eq!(
+            mem.keep(&pool, 1, 1_000 + DIAL_FAIL_SKIP_SECS - 1),
+            vec![b.clone()]
+        );
+        assert_eq!(
+            mem.keep(&pool, 1, 1_000 + DIAL_FAIL_SKIP_SECS),
+            vec![a.clone(), b.clone()]
+        );
+    }
+
+    /// A successful handshake clears the mark — the endpoint is dialable
+    /// again immediately, not only at the window's edge.
+    #[test]
+    fn a_successful_handshake_clears_the_mark() {
+        let a = ep("1.1.1.1");
+        let b = ep("2.2.2.2");
+        let pool = vec![a.clone(), b];
+        let mut mem = DialMemory::default();
+        mem.mark_failed(&a, 1_000);
+        assert!(!mem.keep(&pool, 1, 1_001).contains(&a));
+        mem.clear(&a);
+        assert_eq!(mem.keep(&pool, 2, 1_002), pool);
+        // Long past where the old window would have ended — gone for good.
+        assert_eq!(mem.keep(&pool, 2, 1_000 + DIAL_FAIL_SKIP_SECS + 60), pool);
+    }
+
+    /// A pool of mostly dead endpoints still dials enough: the floor
+    /// takes back the least recently failed ones, healthy peers first.
+    #[test]
+    fn a_mostly_dead_pool_still_dials_enough() {
+        let pool: Vec<Endpoint> = (0..8u16).map(|i| ep(&format!("{i}.0.0.1"))).collect();
+        let mut mem = DialMemory::default();
+        // Seven of eight fail, at distinct times within the window
+        // (pool[0] oldest … pool[6] newest).
+        for (i, e) in pool.iter().enumerate().take(7) {
+            mem.mark_failed(e, 900 + i as u64);
+        }
+        // The pass round needs its outbound slots (8): everything comes
+        // back, oldest-failure first behind the one healthy peer.
+        let r = mem.keep(&pool, ManagerConfig::default().outbound_slots, 1_000);
+        assert_eq!(r.len(), 8);
+        assert_eq!(r[0], pool[7]); // the only healthy peer, first
+        assert_eq!(r[1], pool[0]); // oldest failure pulled back second
+        assert_eq!(r[7], pool[6]); // newest failure last
+        // The probe needs tip agreement (3): healthy + the two oldest.
+        assert_eq!(
+            mem.keep(&pool, MIN_TIP_PEERS, 1_000),
+            vec![pool[7].clone(), pool[0].clone(), pool[1].clone()]
+        );
+        // The scan needs MIN_SCAN_PEERS (2).
+        assert_eq!(
+            mem.keep(&pool, MIN_SCAN_PEERS, 1_000),
+            vec![pool[7].clone(), pool[0].clone()]
+        );
+    }
+
+    /// Same-second failure ties pull back in input order.
+    #[test]
+    fn tied_failures_pull_back_in_input_order() {
+        let pool: Vec<Endpoint> = (0..4u16).map(|i| ep(&format!("{i}.0.0.1"))).collect();
+        let mut mem = DialMemory::default();
+        mem.mark_failed(&pool[0], 900);
+        mem.mark_failed(&pool[1], 900); // same second as pool[0]
+        mem.mark_failed(&pool[2], 850); // oldest of all
+        // need 3: pool[3] (healthy) + pool[2] (oldest) + pool[0] (the tie
+        // breaks by input order, before pool[1]).
+        assert_eq!(
+            mem.keep(&pool, 3, 1_000),
+            vec![pool[3].clone(), pool[2].clone(), pool[0].clone()]
+        );
+    }
+
+    /// A failure at the window's edge (the endpoint was tried again and
+    /// failed again) restarts the skip window.
+    #[test]
+    fn repeated_failures_restart_the_skip_window() {
+        let a = ep("1.1.1.1");
+        let b = ep("2.2.2.2");
+        let pool = vec![a.clone(), b];
+        let mut mem = DialMemory::default();
+        mem.mark_failed(&a, 1_000);
+        // The floor pulls it back at the window's edge…
+        assert!(mem.keep(&pool, 2, 1_000 + DIAL_FAIL_SKIP_SECS).contains(&a));
+        // …it fails again there — the window restarts…
+        mem.mark_failed(&a, 1_000 + DIAL_FAIL_SKIP_SECS);
+        // …so it is skipped again, while the original mark alone would
+        // long since have expired.
+        assert!(
+            !mem.keep(&pool, 1, 1_000 + 2 * DIAL_FAIL_SKIP_SECS - 1)
+                .contains(&a)
         );
     }
 }

@@ -20,6 +20,14 @@ path = "fuzz_targets/header.rs"
 name = "pmt"
 path = "fuzz_targets/pmt.rs"
 
+[[bin]]
+name = "tx"
+path = "fuzz_targets/tx.rs"
+
+[[bin]]
+name = "uri"
+path = "fuzz_targets/uri.rs"
+
 # This crate is not part of the workspace (see the empty [workspace] table):
 # it only builds under `cargo +nightly fuzz` run from crates/rl-primitives.
 [workspace]

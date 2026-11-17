@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::{Address, wif_encode};
 use rl_primitives::network::{Chain, Params};
+use rl_primitives::tx::RawTx;
 use rl_store::{StoreError, VaultSecrets, WalletDb};
 use rl_wallet::import::{ImportResult, WifImport, decode_wif, import_dump, import_wif};
 use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, WatchOnly};
@@ -104,6 +105,23 @@ pub(crate) struct CoreRuntime {
     /// The built SPV runtime (lazy: first `spv_*` call); `None` while no
     /// SPV side is wired.
     pub(crate) spv: Option<crate::spv::SpvRuntime>,
+    /// Fable 013 (P6-W4): the runtime is **checked out** — the driver took
+    /// `spv` out of the slot for a network sequence (the startup scan or a
+    /// pump round). While set, [`crate::spv::ensure_spv`] must not build a
+    /// second runtime: calls that need the runtime queue their facts in
+    /// `pending_own` / `pending_used`, and the driver drains them when it
+    /// stores the runtime back. Never held across network I/O (the whole
+    /// point of the take-and-put pattern).
+    pub(crate) spv_out: bool,
+    /// Fable 013: own broadcasts made while `spv_out` — replayed through
+    /// [`crate::spv::spv_register_own`] when the runtime is stored back. The
+    /// durable `OwnBroadcast` ledger fact is written at queue time (so a Core
+    /// that stops before the drain still repairs on restart).
+    pub(crate) pending_own: Vec<RawTx>,
+    /// Fable 013: used-address marks made while `spv_out` — applied to the
+    /// stored runtime (gap window + watch set) and `extend_watch`ed when it
+    /// is back. FIFO: drained in the order they queued.
+    pub(crate) pending_used: Vec<(bool, u32)>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -171,6 +189,9 @@ impl CoreRuntime {
             events,
             spv_side: None,
             spv: None,
+            spv_out: false,
+            pending_own: Vec::new(),
+            pending_used: Vec::new(),
         };
         // PLAN §3.13: the persisted counters give the exact scan range —
         // seed the gap window so a reopened wallet watches its allocated
@@ -644,12 +665,9 @@ impl CoreRuntime {
             && !l.is_empty()
         {
             let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-            db.conn()
-                .execute(
-                    "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
-                    rusqlite::params![addr.display(&self.params), l],
-                )
-                .map_err(|e| map_store(StoreError::Db(e)))?;
+            // P6-BOOK-1: the address is ours (just persisted above) — the
+            // row is kind `own`, never a sendable contact.
+            upsert_label_row(db, &addr.display(&self.params), l, "own")?;
         }
         Ok(addr)
     }
@@ -715,10 +733,19 @@ impl CoreRuntime {
     /// 1–64 visible characters, no control characters — a violation is
     /// the typed [`CoreError::BadLabel`] (the GUI mirrors the check in its
     /// form, but this is the single authority).
+    ///
+    /// P6-BOOK-1 (contract change): every write carries the row's `kind` —
+    /// `own` when the address is the wallet's own (it has a row in the
+    /// `addresses` table: allocated, watch-only or imported), else
+    /// `contact`. Overwriting an existing CONTACT name needs the explicit
+    /// `replace` flag (the GUI asks first); without it the typed
+    /// [`CoreError::LabelAlreadySaved`] names the saved name. Own-address
+    /// labels upsert without the flag.
     pub(crate) fn set_label(
         &mut self,
         address: &Address,
         label: Option<&str>,
+        replace: bool,
     ) -> Result<(), CoreError> {
         if let Some(l) = label
             && let Some(e) = label_name_error(l)
@@ -727,36 +754,75 @@ impl CoreRuntime {
         }
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let s = address.display(&self.params);
-        let res = match label {
-            Some(l) => db
-                .conn()
-                .execute(
-                    "INSERT INTO address_book (address, label)\n             VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
-                    rusqlite::params![s, l],
-                ),
+        let res: Result<(), CoreError> = match label {
+            Some(l) => {
+                // The overwrite guard (P6-BOOK-1) applies to contact names
+                // only: an existing `contact` row refuses a new name until
+                // the caller passes `replace`. Own-address labels (the
+                // wallet's own) upsert freely.
+                let existing: Option<(String, String)> = match db.conn().query_row(
+                    "SELECT label, kind FROM address_book WHERE address = ?1",
+                    rusqlite::params![s],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ) {
+                    Ok(v) => Some(v),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                    Err(e) => return Err(map_store(StoreError::Db(e))),
+                };
+                if let Some((name, kind)) = &existing
+                    && kind == "contact"
+                    && !replace
+                {
+                    return Err(CoreError::LabelAlreadySaved {
+                        existing: name.clone(),
+                    });
+                }
+                let ours = address_is_ours(db, &s)?;
+                upsert_label_row(db, &s, l, if ours { "own" } else { "contact" })
+            }
             None => db
                 .conn()
                 .execute(
                     "DELETE FROM address_book WHERE address = ?1",
                     rusqlite::params![s],
-                ),
+                )
+                .map(|_| ())
+                .map_err(|e| map_store(StoreError::Db(e))),
         };
-        res.map_err(|e| map_store(StoreError::Db(e)))?;
+        res?;
         Ok(())
     }
 
-    /// The full address book (P5-C1-1 decision 2): address → label,
-    /// ordered by address — the test reader's shape promoted to the API.
-    /// A stored row that no longer parses as an address is corrupt wallet
-    /// data: a typed error, not a skip.
+    /// The address book's CONTACT half (P6-BOOK-1, contract change):
+    /// labels on addresses that are not the wallet's own, address →
+    /// label, ordered by address. Own-address labels come from
+    /// [`Self::own_labels`]. A stored row that no longer parses as an
+    /// address is corrupt wallet data: a typed error, not a skip.
     pub(crate) fn address_book(&self) -> Result<Vec<(Address, String)>, CoreError> {
+        self.book_kind("contact")
+    }
+
+    /// The address book's OWN half (P6-BOOK-1, contract change): labels
+    /// on the wallet's own addresses (dump-import, `receive_address`,
+    /// tx-detail edits — kind `own`), address → label, ordered by
+    /// address. Same no-wallet and corrupt-data rules as
+    /// [`Self::address_book`].
+    pub(crate) fn own_labels(&self) -> Result<Vec<(Address, String)>, CoreError> {
+        self.book_kind("own")
+    }
+
+    /// One `kind` half of the book (P6-BOOK-1): that kind's rows,
+    /// address → label, ordered by address.
+    fn book_kind(&self, kind: &str) -> Result<Vec<(Address, String)>, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let mut stmt = db
             .conn()
-            .prepare("SELECT address, label FROM address_book ORDER BY address")
+            .prepare("SELECT address, label FROM address_book WHERE kind = ?1 ORDER BY address")
             .map_err(|e| map_store(StoreError::Db(e)))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([kind], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
             .map_err(|e| map_store(StoreError::Db(e)))?;
         let mut out = Vec::new();
         for row in rows {
@@ -909,6 +975,43 @@ fn label_name_error(l: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Whether `address` (display form) is the wallet's own (P6-BOOK-1): it
+/// has a row in the `addresses` table — every allocated, watch-only and
+/// imported key persists one there (imported addresses are re-written on
+/// every unlock). The same check the v6 migration's backfill uses, so a
+/// write and a pre-migration row agree on the split.
+fn address_is_ours(db: &WalletDb, address: &str) -> Result<bool, CoreError> {
+    let row: Option<i64> = match db.conn().query_row(
+        "SELECT 1 FROM addresses WHERE address = ?1 LIMIT 1",
+        rusqlite::params![address],
+        |r| r.get(0),
+    ) {
+        Ok(v) => Some(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(map_store(StoreError::Db(e))),
+    };
+    Ok(row.is_some())
+}
+
+/// Upsert an `address_book` row carrying its `kind` (P6-BOOK-1) — the
+/// single write shape for every book writer (user `set_label`,
+/// `receive_address`, dump/WIF import). A re-write also refreshes the
+/// kind, so a row follows the address if ownership ever changes.
+fn upsert_label_row(
+    db: &WalletDb,
+    address: &str,
+    label: &str,
+    kind: &str,
+) -> Result<(), CoreError> {
+    db.conn()
+        .execute(
+            "INSERT INTO address_book (address, label, kind)\n             VALUES (?1, ?2, ?3)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label, kind = excluded.kind",
+            rusqlite::params![address, label, kind],
+        )
+        .map(|_| ())
+        .map_err(|e| map_store(StoreError::Db(e)))
 }
 
 /// Read the stored account xpub of the wallet in `data_dir` without starting
@@ -1160,12 +1263,9 @@ fn persist_dump_restore(
     }
 
     for al in &res.labels {
-        db.conn()
-            .execute(
-                "INSERT INTO address_book (address, label) VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
-                rusqlite::params![al.address, al.label],
-            )
-            .map_err(|e| map_store(StoreError::Db(e)))?;
+        // P6-BOOK-1: dump-import labels name the wallet's own keys —
+        // kind `own`, never a sendable contact.
+        upsert_label_row(db, &al.address, &al.label, "own")?;
     }
     if let Some(b) = res.birthday {
         db.settings_set("birthday", &b.to_string())
@@ -1195,12 +1295,8 @@ fn persist_wif_restore(
     if let Some(label) = imp.label.as_deref()
         && !label.is_empty()
     {
-        db.conn()
-            .execute(
-                "INSERT INTO address_book (address, label) VALUES (?1, ?2)\n             ON CONFLICT(address) DO UPDATE SET label = excluded.label",
-                rusqlite::params![imp.address, label],
-            )
-            .map_err(|e| map_store(StoreError::Db(e)))?;
+        // P6-BOOK-1: the WIF's own address — kind `own`.
+        upsert_label_row(db, &imp.address, label, "own")?;
     }
     if let Some(b) = imp.birthday {
         db.settings_set("birthday", &b.to_string())
@@ -1219,6 +1315,16 @@ fn discard_wallet_files(path: &Path) {
         let _ = std::fs::remove_file(p);
     }
 }
+
+/// The maximum wallet-name length, in characters (Unicode scalar values).
+/// One constant shared by Core, the GUI and the CLI (Fable 015): the length
+/// is counted in characters everywhere, never in bytes.
+pub const MAX_WALLET_NAME_CHARS: usize = 64;
+
+/// The maximum wallet-name length, in bytes — a UTF-8 backstop behind
+/// [`MAX_WALLET_NAME_CHARS`] (64 four-byte characters would be 256 bytes,
+/// which both NTFS and POSIX would truncate).
+pub const MAX_WALLET_NAME_BYTES: usize = 200;
 
 /// A failed wallet-name check, naming the rule that was violated. A wallet
 /// name becomes a file name (`<name>.sqlite`) on every supported OS, so the
@@ -1284,10 +1390,10 @@ pub fn wallet_name_error(name: &str) -> Option<WalletNameError> {
     if name.is_empty() {
         return Some(WalletNameError::Empty);
     }
-    if name.chars().count() > 64 {
+    if name.chars().count() > MAX_WALLET_NAME_CHARS {
         return Some(WalletNameError::TooManyCharacters);
     }
-    if name.len() > 200 {
+    if name.len() > MAX_WALLET_NAME_BYTES {
         return Some(WalletNameError::TooManyBytes);
     }
     if name.bytes().any(|b| b.is_ascii_control()) {
@@ -1511,14 +1617,27 @@ mod tests {
     fn wallet_name_error_table() {
         // Fable 015 table: each name maps to the exact rule that fails, and
         // the shared validator is the single source of truth (Core + GUI).
-        let table: [(&str, WalletNameError); 8] = [
+        let table: [(&str, WalletNameError); 21] = [
             ("a:b", WalletNameError::ForbiddenCharacter),
             ("a*b", WalletNameError::ForbiddenCharacter),
+            ("a/b", WalletNameError::ForbiddenCharacter),
+            ("a\\b", WalletNameError::ForbiddenCharacter),
+            ("a<b", WalletNameError::ForbiddenCharacter),
+            ("a>b", WalletNameError::ForbiddenCharacter),
+            ("a\"b", WalletNameError::ForbiddenCharacter),
+            ("a|b", WalletNameError::ForbiddenCharacter),
+            ("a?b", WalletNameError::ForbiddenCharacter),
             ("con", WalletNameError::WindowsDeviceName),
             ("CON.txt", WalletNameError::WindowsDeviceName),
+            ("Com2", WalletNameError::WindowsDeviceName),
+            ("lpt9", WalletNameError::WindowsDeviceName),
+            ("NUL.bak", WalletNameError::WindowsDeviceName),
+            ("aux", WalletNameError::WindowsDeviceName),
+            ("prn", WalletNameError::WindowsDeviceName),
             ("x.", WalletNameError::TrailingDot),
             ("x ", WalletNameError::TrailingSpace),
             ("a\tb", WalletNameError::ControlCharacter),
+            ("a\u{7f}b", WalletNameError::ControlCharacter),
             (".hidden", WalletNameError::LeadingDot),
         ];
         for (name, want) in table {
@@ -1530,34 +1649,42 @@ mod tests {
         }
         // 65 characters → too long (65 bytes would still be fine).
         assert_eq!(
-            wallet_name_error(&"a".repeat(65)),
+            wallet_name_error(&"a".repeat(MAX_WALLET_NAME_CHARS + 1)),
             Some(WalletNameError::TooManyCharacters)
         );
         // Empty → the Empty rule.
         assert_eq!(wallet_name_error(""), Some(WalletNameError::Empty));
         // 64 four-byte emoji = 256 bytes → too many bytes (char count is fine).
         assert_eq!(
-            wallet_name_error(&"\u{1F600}".repeat(64)),
+            wallet_name_error(&"\u{1F600}".repeat(MAX_WALLET_NAME_CHARS)),
             Some(WalletNameError::TooManyBytes)
         );
         // Accepted: an accented name (16 chars / 20 bytes) and 64 CJK chars
         // (64 chars / 192 bytes — the byte cap still holds).
         assert_eq!(wallet_name_error("Ünïcödé wallet 1"), None);
-        assert_eq!(wallet_name_error(&"我".repeat(64)), None);
+        assert_eq!(wallet_name_error(&"我".repeat(MAX_WALLET_NAME_CHARS)), None);
+        // Device-name edges: the base (before the first dot) is matched
+        // exactly and case-insensitively — `COM10`/`CONX`/`null` are legal
+        // file names on Windows.
+        assert_eq!(wallet_name_error("COM10"), None);
+        assert_eq!(wallet_name_error("CONX"), None);
+        assert_eq!(wallet_name_error("null"), None);
     }
 
-    /// The address book as a map (test-only read-back).
-    fn address_book(rt: &CoreRuntime) -> BTreeMap<String, String> {
+    /// The address book as a map (test-only read-back): address →
+    /// (label, kind) — P6-BOOK-1's split, read straight from the table.
+    fn address_book(rt: &CoreRuntime) -> BTreeMap<String, (String, String)> {
         let db = rt.db.as_ref().expect("db");
         let mut stmt = db
             .conn()
-            .prepare("SELECT address, label FROM address_book ORDER BY address")
+            .prepare("SELECT address, label, kind FROM address_book ORDER BY address")
             .expect("prepare");
         let rows = stmt
             .query_map([], |r| {
                 let a = r.get::<_, String>(0)?;
                 let b = r.get::<_, String>(1)?;
-                Ok((a, b))
+                let k = r.get::<_, String>(2)?;
+                Ok((a, (b, k)))
             })
             .expect("query")
             .collect::<Result<Vec<_>, _>>()
@@ -1773,11 +1900,23 @@ mod tests {
             assert_eq!(imported.len(), 1, "only the non-HD line is ingested");
             assert!(rt.watch_only.is_some(), "xpub row stored → public cache");
             // Label round-trip (moved from B3): B3's parsed labels are in
-            // B1's address book, read back exactly.
+            // B1's address book, read back exactly — P6-BOOK-1: BOTH rows
+            // are kind `own`. The "Friend" line names the restored
+            // keychain's own m/44'/200'/0'/0/0 (its hdkeypath), and the
+            // WIF line names its imported key — dump-import labels
+            // always name the wallet's own addresses, never contacts.
             let book = address_book(rt);
             assert_eq!(
-                book.get("RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9"),
-                Some(&"Friend".to_string())
+                book.get("RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9")
+                    .map(|(l, _)| l.as_str()),
+                Some("Friend"),
+                "import label on our restored derivation read back"
+            );
+            assert_eq!(
+                book.get("RASnNhEeAfsrepCLefsugW57A5A1ZLSMW9")
+                    .map(|(_, k)| k.as_str()),
+                Some("own"),
+                "the restored derivation is ours — kind own"
             );
             let old_addr = imported
                 .keys()
@@ -1785,7 +1924,16 @@ mod tests {
                 .expect("k")
                 .address(&rt.params)
                 .expect("a");
-            assert_eq!(book.get(&old_addr), Some(&"OldKey".to_string()));
+            assert_eq!(
+                book.get(&old_addr).map(|(l, _)| l.as_str()),
+                Some("OldKey"),
+                "the imported key's label read back"
+            );
+            assert_eq!(
+                book.get(&old_addr).map(|(_, k)| k.as_str()),
+                Some("own"),
+                "the imported key's own address"
+            );
             // Scan-range counters + birthday written to the store.
             let db = rt.db.as_ref().expect("db");
             assert_eq!(
@@ -2020,7 +2168,11 @@ mod tests {
             assert_eq!(stored_indices(rt), vec![0, 1, 2, 3]);
             let book = address_book(rt);
             let a1s = a1.display(&rt.params);
-            assert_eq!(book.get(&a1s), Some(&"lbl".to_string()));
+            assert_eq!(
+                book.get(&a1s),
+                Some(&("lbl".to_string(), "own".to_string())),
+                "the receive label is an own-address label"
+            );
             Ok(())
         })
         .expect("check");

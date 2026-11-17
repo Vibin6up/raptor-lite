@@ -1,0 +1,12 @@
+# P6-BOOK-1 — rl-core: contacts vs own labels; label rules (contract change).
+crates/rl-store/src/migrations/**
+crates/rl-store/tests/it/migrations.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/asset_meta.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+.cards/P6-BOOK-1.*
+RETRY-NOTES-p6-book.md

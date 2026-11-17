@@ -35,14 +35,17 @@
 #                  full history (--from 1, the first mined block — the probe
 #                  rejects --from 0): the delivered history and balance equal
 #                  ElectrumX's for every corpus address (electrum_match).
-#                  Wall time is always recorded; the PLAN §2.3 10-minute
-#                  full-history budget is ENFORCED only under --nightly. If
+#                  Wall time is always recorded against the PLAN §2.3
+#                  10-minute full-history target, never enforced (soft
+#                  target: Michael 11-16, PLAN §2.3 — the miss is a finding
+#                  to record, revisited once v1 runs fully). If
 #                  ~/.config/raptor-lite-tests/mainnet.env (written by
 #                  P3-B5-1's mainnet-spend) holds the test wallet's xpub, a
 #                  birthday restore of it runs too — from RL_TEST_BIRTH
 #                  (the node height at wallet creation, P3-G-F3; a missing
 #                  birthday falls back to the 1-year-old row) — its
-#                  < 60 s budget always enforced.
+#                  < 60 s target is recorded, never enforced (soft target:
+#                  Michael 11-16).
 #   7. bloom       records the bloom privacy stats of the section-6 scan
 #                  (no threshold — record only).
 #   8. fast_restore  PLAN §5.11 oracle mode, timed (P4-A1-4): for the test
@@ -52,8 +55,9 @@
 #                  (scan_from 1). Its balance and history must equal the
 #                  section-6 P2P scan of the same xpub in the same run (the
 #                  birthday restore's report). Each restore is timed; the
-#                  PLAN §2.3 < 30 s budget is ENFORCED only under --nightly,
-#                  as for the P2P full-history budget. Disagreement is a
+#                  PLAN §2.3 < 30 s target is recorded, never enforced (soft
+#                  target: Michael 11-16, as for the P2P full-history
+#                  target). Disagreement is a
 #                  FAIL (PLAN §5.11 oracle mode): both views are printed.
 #                  The watch-set (corpus) addresses cannot be restored
 #                  watch-only in v0: rl-cli restore has no bare-address
@@ -74,13 +78,35 @@
 #                  "predates the stored chain" line appears (a clamped scan
 #                  — finding 016, gated by P5-FX-016b). The wall time is
 #                  recorded only; correctness is enforced.
+#   11. new_wallet  the product path nobody measured (P6-A2p): `rl-cli
+#                  create` + `rl-cli sync` in a fresh data dir (a brand-new
+#                  wallet). The `sync` section is the sync_probe (headers
+#                  only, no wallet, no scan — its 13.7 s is what the PLAN
+#                  §2.3 row recorded); this section is what a user runs.
+#                  Wall time is recorded against the PLAN §2.3 15 s target,
+#                  never enforced (same as sync, Michael 11-07), plus the
+#                  blocks scanned (the wallet scans one batch, birthday
+#                  height -> tip, P6-A2n) and the live peers. Every sync
+#                  stderr line is timestamped EXTERNALLY (a background
+#                  reader loop adds monotonic seconds from sync start; no
+#                  product change — the phase lines are the driver's
+#                  unconditional stderr, and RL_SCAN_TRACE is the existing
+#                  P3-A4-11 env knob for the per-batch scan lines) and the
+#                  non-TRACE lines are printed: the phase table, where the
+#                  wall went (handshakes, header batches, tip-window gates,
+#                  audit slices, SML/sporks/clsig, the scan, mempool settle,
+#                  second pass, exit).
 #
-# Flags: --nightly (or NIGHTLY=1) enforces the 10-minute full-history and
-# 30-second fast-restore budgets; --selftest first checks that BIRTH_GAP
+# Flags: --nightly (or NIGHTLY=1) is still parsed and accepted; since the
+# timing targets became soft (recorded, never enforced — Michael 11-16), it
+# no longer changes pass or fail (it used to enforce the 10-minute
+# full-history and 30-second fast-restore budgets). --selftest first
+# checks that BIRTH_GAP
 # still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
-# then runs the fast_restore and p2p_restore sections against a stub rl-cli
-# (python3, no network) and exits; --dry-run prints the plan and exits 0 (no
-# builds, no network); --only NAME runs just the named section plus its
+# then runs the fast_restore, p2p_restore and asset_resolve sections
+# against a stub rl-cli (python3, no network) and exits; --dry-run prints
+# the plan and exits 0 (no builds, no network); --only NAME runs just the
+# named section plus its
 # prerequisites (bloom needs the section-6 scan report and fast_restore needs
 # the section-6 birthday P2P reference, so
 # --only fast_restore / --only bloom run watch first; p2p_restore needs the
@@ -92,9 +118,11 @@
 # Thresholds are PLAN constants, NOT worker-tunable (P2-A5-3): the recorded
 # A5-2 acceptance numbers (newest->tip synced at 23.8 s, tip 1,462,026,
 # 165,266 bytes, single-threaded tip-window gate) are the assertion baseline
-# — a miss against an enforced PLAN budget is a finding to block on, never
-# a threshold to tune — except sync (Michael 11-07): recorded against the
-# PLAN §2.3 target, not enforced; revisit at the end of v1 (SYNC_BUDGET_MS).
+# for the correctness checks. Every TIMING target is a soft target (PLAN
+# §2.3, Michael 11-16): wall time is recorded against the target
+# (over_budget, budget_enforced:false), never a FAIL; a missed target is a
+# finding to record and revisit once v1 runs fully, not a threshold to tune.
+# Correctness checks and hang guards (a run that never finishes) still FAIL.
 # P2-A4-F parallelized the tip-window PoW gate (ADR-0002), after which cold
 # runs measure ~8 s.
 #
@@ -141,8 +169,11 @@
 #                   ~/.cache/raptor-lite/p0-04-node/.cookie) — same
 #                   defaults as gen_seeds; the value is never printed.
 #      NIGHTLY=1    equivalent to the `--nightly` arg (the xtask suite hook
-#                   forwards no arguments): enforce the watch section's
-#                   10-minute full-history budget (PLAN §2.3).
+#                   forwards no arguments): still parsed and accepted; since
+#                   the timing targets became soft (recorded, never
+#                   enforced — Michael 11-16), it no longer changes pass or
+#                   fail (it used to enforce the watch section's 10-minute
+#                   full-history budget, PLAN §2.3).
 #      RL_TEST_ENV_FILE  override the test-wallet env file location (default
 #                   ~/.config/raptor-lite-tests/mainnet.env); --selftest
 #                   points it at a fixture.
@@ -156,10 +187,12 @@ fail_top() {
     exit 1
 }
 
-# --nightly (or NIGHTLY=1): enforce the watch section's 10-minute
-# full-history budget AND the fast_restore section's 30-second budget.
-# The xtask suite hook forwards no arguments, so the env form is how a
-# nightly profile would flip it; a direct `sh tools/suites/mainnet-ro.sh
+# --nightly (or NIGHTLY=1): still parsed and accepted; since the timing
+# targets became soft (recorded, never enforced — Michael 11-16), it no
+# longer changes pass or fail (it used to enforce the watch section's
+# 10-minute full-history budget AND the fast_restore section's 30-second
+# budget). The xtask suite hook forwards no arguments, so the env form is
+# how a nightly profile would set it; a direct `sh tools/suites/mainnet-ro.sh
 # --nightly` works too. --selftest / --dry-run / --only NAME are direct
 # invocations only (see the Flags note up top).
 NIGHTLY="${NIGHTLY:-0}"
@@ -181,8 +214,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$ONLY" in
-    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore | p2p_restore | asset_resolve) : ;;
-    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore, p2p_restore, asset_resolve)" ;;
+    '' | p2p | sync | checkpoints | sml | chainlock | is | watch | bloom | fast_restore | p2p_restore | asset_resolve | new_wallet) : ;;
+    *) fail_top "--only '$ONLY' is not a section (p2p, sync, checkpoints, sml, chainlock, is, watch, bloom, fast_restore, p2p_restore, asset_resolve, new_wallet)" ;;
 esac
 
 # --only fast_restore and --only p2p_restore need only the section-6
@@ -210,7 +243,7 @@ CL_TIMEOUT_S=420     # cl_probe outer hang guard (P2P clsig + SML jump diff)
 FR_TIMEOUT_S=180     # fast_restore outer hang guard, not a budget (Michael 11-07):
                      # gate attempt 8 hit the old 90 s guard at 93.5 s — the restore
                      # misses 30 s by design today (PLAN §2.3 note). 180 s catches
-                     # a real hang only; the 30 s target stays, --nightly enforced.
+                     # a real hang only; the 30 s target stays, recorded (soft).
 PR_RESTORE_TIMEOUT_S=120  # p2p_restore restore hang guard (store-only: no network)
 PR_SYNC_TIMEOUT_S=5400    # p2p_restore sync runaway cutoff (not a budget): the
                           # birthday restore scans from below the newest checkpoint
@@ -226,21 +259,42 @@ ASR_SYNC_TIMEOUT_S=1800    # asset_resolve sync hang guard: a fresh wallet start
                            # state lands well inside; the guard only kills a true hang.
                            # The headers stay on disk either way — resolve is the oracle.
 ASR_RESOLVE_TIMEOUT_S=300  # asset resolve hang guard (one Electrum rung, seconds)
+# P6-A2l: where a non-zero-exit asset_resolve sync keeps sync.out/sync.err —
+# OUTSIDE $WORK, which the EXIT trap rm -rf's (P5-G: a fresh-wallet sync hit
+# the 1800 s hang guard and the deleted sync.err left the cause unknown).
+# Per-run UTC-timestamped subdir; the section prints the exact dir. The env
+# default exists only so --selftest can redirect it (like FAST_BUDGET_MS).
+ASR_LOG_KEEP="${ASR_LOG_KEEP:-$HOME/.cache/raptor-lite/mainnet-ro/asset-resolve}"
+NW_SYNC_TIMEOUT_S=1800     # new_wallet sync hang guard: same class as ASR's —
+                           # a fresh wallet starts at the newest checkpoint, so a
+                           # full steady state lands well inside; the guard only
+                           # kills a true hang. The wall is recorded, never
+                           # enforced (P6-A2p).
+NW_BUDGET_MS="${NW_BUDGET_MS:-$SYNC_BUDGET_MS}"  # PLAN §2.3 15 s target,
+                                           # recorded not enforced (same as
+                                           # sync, Michael 11-07). The env
+                                           # override exists only so --selftest
+                                           # can shrink it (the FAST_BUDGET_MS
+                                           # precedent); real runs and the xtask
+                                           # hook never set NW_BUDGET_MS.
 WATCH_FROM=1         # full history: the first mined block (the probe rejects --from 0)
 WATCH_TIMEOUT_S=10800 # per-attempt outer hang guard for the full-history scan.
-                      # PLAN §2.3 budgets <10 min; at ~90 blocks/s that is hours
+                      # PLAN §2.3 targets <10 min; at ~90 blocks/s that is hours
                       # for 1.4M blocks, so we need the true rate. 3 h is the
                       # runaway cutoff, not a target. (Operator 2026-11-01.)
 WATCH_ATTEMPTS=1     # one attempt (the probe itself retries x1 -> x2); more
                      # attempts only if ElectrumX is down (operator 2026-11-01)
-WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (--nightly only)
+WATCH_BUDGET_MS=600000  # PLAN §2.3: full-history restore < 10 min (soft target:
+                        # recorded, never enforced — Michael 11-16)
 FAST_BUDGET_MS="${FAST_BUDGET_MS:-30000}"  # PLAN §2.3: full-history restore,
-                                           # Electrum on < 30 s (--nightly only).
-                                           # The env default exists only so
-                                           # --selftest can shrink it; real
+                                           # Electrum on < 30 s (soft target:
+                                           # recorded, never enforced — Michael
+                                           # 11-16). The env default exists only
+                                           # so --selftest can shrink it; real
                                            # runs (and the xtask hook) never set
                                            # FAST_BUDGET_MS.
-BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (always enforced)
+BIRTH_BUDGET_MS=60000   # PLAN §2.3: birthday restore < 60 s (soft target:
+                        # recorded, never enforced — Michael 11-16)
 BIRTH_GAP=50           # xpub derivation gap for the birthday restore. MUST equal
                       # rl-wallet's DEFAULT_GAP (crates/rl-wallet/src/keys/gap.rs;
                       # spec 13): fast_restore compares rl-cli's restore (which uses
@@ -289,13 +343,15 @@ if [ "$DRYRUN" = 1 ]; then
     printf '  4. sml         %s --seeds %s\n' "$BIN_SML" "$SEEDS_JSON"
     printf '  5. chainlock   %s --chain mainnet --oracle %s\n' "$BIN_CL" "${RPC_URL#http://}"
     printf '  5b. is        getmempoolinfo + spork active against the local Core node at %s (read-only; live = notable change, not a FAIL)\n' "$RPC_URL"
-    printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (budget %s ms, enforced under --nightly)\n' \
+    printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (target %s ms, recorded not enforced)\n' \
         "$BIN_SCAN" "$WATCH_FROM" "$WATCH_BUDGET_MS"
     printf '  7. bloom       reads the section-6 report (record only)\n'
-    printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (budget %s ms, enforced under --nightly); balance+history must equal the section-6 P2P scan\n' \
+    printf '  8. fast_restore %s restore --fast --xpub <test wallet xpub from %s> --data-dir <fresh temp dir> (target %s ms, recorded not enforced); balance+history must equal the section-6 P2P scan\n' \
         "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$FAST_BUDGET_MS"
     printf '  9. p2p_restore  %s restore --xpub <test wallet xpub from %s> --birthday <a month before the first payment> --data-dir <fresh temp dir> (no --fast) + %s sync until steady; the txid set must equal the fast_restore section set (time recorded only)\n' \
         "$BIN_RLCLI_RELEASE" "$TEST_ENV" "$BIN_RLCLI_RELEASE"
+    printf '  11. new_wallet  %s create + %s sync in a fresh temp dir (the product path; PLAN §2.3 target %s ms, recorded not enforced; every stderr line timestamped externally)\n' \
+        "$BIN_RLCLI_RELEASE" "$BIN_RLCLI_RELEASE" "$NW_BUDGET_MS"
     printf '%s: dry-run — done\n' "$SUITE"
     exit 0
 fi
@@ -834,12 +890,8 @@ section_watch() {
     if [ "$WATCH_CORPUS" = 1 ]; then
     printf '%s: watch: scan_probe --watch test-vectors/mainnet/watch.json over full history (--from %s)\n' \
         "$SUITE" "$WATCH_FROM"    
-    if [ "$NIGHTLY" = "1" ]; then    
-        printf '%s: watch: PLAN §2.3 full-history budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$WATCH_BUDGET_MS"    
-    else    
-        printf '%s: watch: wall time recorded; PLAN §2.3 budget %s ms enforced only under --nightly\n' \
-            "$SUITE" "$WATCH_BUDGET_MS"    
-    fi    
+    printf '%s: watch: wall time recorded; PLAN §2.3 full-history target %s ms is a soft target (recorded, never enforced)\n' \
+        "$SUITE" "$WATCH_BUDGET_MS"    
 
     CORPUS_ADS=$(jq '.addresses | length' test-vectors/mainnet/watch.json 2>/dev/null)    
     case "$CORPUS_ADS" in    
@@ -913,6 +965,11 @@ section_watch() {
     [ -n "$W_BLOCKS" ] && W_FIELDS="$W_FIELDS,\"blocks_scanned\":$W_BLOCKS"    
     [ -n "$W_BAL" ] && W_FIELDS="$W_FIELDS,\"balance_sats\":$W_BAL"    
     [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"ms\":$W_MS"    
+    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
+    W_OVER=false
+    [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ] && W_OVER=true
+    [ -n "$W_MS" ] && W_FIELDS="$W_FIELDS,\"over_budget\":$W_OVER,\"budget_enforced\":false"    
     [ -n "$W_EP" ] && W_FIELDS="$W_FIELDS,\"electrum\":\"$W_EP\""    
     [ -n "$W_HIDDEN" ] && W_FIELDS="$W_FIELDS,\"hidden_expected\":$W_HIDDEN"
 
@@ -923,17 +980,13 @@ section_watch() {
                 "$SUITE" "$CORPUS_ADS" "${W_ADS:-0}" >&2    
         printf '%s: watch: FAIL — electrum_match=%s (missing=%s extra=%s unmatched_payments=%s) — balance/history do not equal ElectrumX\n' \
             "$SUITE" "${W_MATCH:-?}" "${W_MISS:-?}" "${W_EXTRA:-?}" "${W_UNM:-?}" >&2    
-    elif [ "$NIGHTLY" = "1" ] && [ -n "$W_MS" ] && [ "$W_MS" -ge "$WATCH_BUDGET_MS" ]; then    
-        W_RC=1    
-        printf '%s: watch: FAIL — electrum_match=true but %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-            "$SUITE" "$W_MS" "$WATCH_BUDGET_MS" >&2    
     else    
-        if [ "$NIGHTLY" = "1" ]; then    
-            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms < %s ms budget\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+        if [ "$W_OVER" = "true" ]; then    
+            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (PLAN §2.3 target %s ms: over — recorded, not enforced)\n' \
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "${W_MS:-?}" "$WATCH_BUDGET_MS"    
         else    
-            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (budget %s ms not enforced; --nightly)\n' \
-                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "$W_MS" "$WATCH_BUDGET_MS"    
+            printf '%s: watch: PASS — %s/%s address(es) equal ElectrumX (%s), %s blocks, balance %s sats, %s ms (PLAN §2.3 target %s ms: met; recorded, not enforced)\n' \
+                "$SUITE" "$W_ADS" "$CORPUS_ADS" "${W_EP:-?}" "${W_BLOCKS:-?}" "${W_BAL:-?}" "${W_MS:-?}" "$WATCH_BUDGET_MS"    
         fi    
     fi    
     if [ "${W_HIDDEN:-0}" -gt 0 ]; then
@@ -951,8 +1004,8 @@ section_watch() {
 
     # Birthday restore of the test wallet's xpub (P3-B5-1's env file). Runs
     # only when the env exists and holds an xpub; an absent env is a recorded
-    # note, not a section-level outcome. Its < 60 s budget (PLAN §2.3) is
-    # always enforced.
+    # note, not a section-level outcome. Its < 60 s target (PLAN §2.3) is
+    # recorded, never enforced (soft target: Michael 11-16).
     B_RC=0
     B_FIELDS=""
     if [ ! -f "$TEST_ENV" ]; then
@@ -1022,8 +1075,8 @@ section_watch() {
                 B_FIELDS="\"birthday\":\"skipped: no usable birthday in env file\""
                 printf '%s: watch: birthday restore skipped — no usable birthday in %s\n' "$SUITE" "$TEST_ENV"
             else
-                B_TIMEOUT=180   # 3x the 60 s budget: hang guard, not a soft limit
-                printf '%s: watch: birthday restore: scan_probe --xpub <test wallet xpub> --gap %s --from %s (budget %s ms)\n' \
+                B_TIMEOUT=180   # 3x the 60 s target: hang guard (the target is soft)
+                printf '%s: watch: birthday restore: scan_probe --xpub <test wallet xpub> --gap %s --from %s (target %s ms, recorded not enforced)\n' \
                     "$SUITE" "$BIRTH_GAP" "$B_FROM" "$BIRTH_BUDGET_MS"
                 timeout "$B_TIMEOUT" "$BIN_SCAN" \
                     --xpub "$B_XPUB" --gap "$BIRTH_GAP" --from "$B_FROM" \
@@ -1033,15 +1086,20 @@ section_watch() {
                     B_MATCH=$(jq -r '.electrum_match // empty' "$WORK/birth.out")
                     B_MS=$(jq -r '.ms // empty' "$WORK/birth.out")
                     B_ADS=$(jq -r '.addresses | length' "$WORK/birth.out")
-                    if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ] && [ -n "$B_MS" ] && [ "$B_MS" -lt "$BIRTH_BUDGET_MS" ]; then
-                        B_FIELDS="\"birthday\":{\"from\":$B_FROM,\"addresses\":$B_ADS,\"ms\":$B_MS,\"budget_ms\":$BIRTH_BUDGET_MS}"
-                        printf '%s: watch: birthday restore PASS — xpub derives %s address(es), %s ms < %s ms\n' \
-                            "$SUITE" "${B_ADS:-?}" "$B_MS" "$BIRTH_BUDGET_MS"
+                    if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ] && [ -n "$B_MS" ]; then
+                        # Wall time is a soft target (PLAN §2.3, Michael 11-16):
+                        # recorded as over_budget / budget_enforced:false, never
+                        # a FAIL (same shape as sync).
+                        B_OVER=false
+                        [ "$B_MS" -ge "$BIRTH_BUDGET_MS" ] && B_OVER=true
+                        B_FIELDS="\"birthday\":{\"from\":$B_FROM,\"addresses\":$B_ADS,\"ms\":$B_MS,\"budget_ms\":$BIRTH_BUDGET_MS,\"over_budget\":$B_OVER,\"budget_enforced\":false}"
+                        printf '%s: watch: birthday restore PASS — xpub derives %s address(es), %s ms (PLAN §2.3 target %s ms: %s; recorded, not enforced)\n' \
+                            "$SUITE" "${B_ADS:-?}" "$B_MS" "$BIRTH_BUDGET_MS" "$( [ "$B_OVER" = "true" ] && printf over || printf met )"
                     else
                         B_RC=1
                         if [ "$B_ST" -eq 0 ] && [ "$B_MATCH" = "true" ]; then
-                            printf '%s: watch: birthday restore FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-                                "$SUITE" "$B_MS" "$BIRTH_BUDGET_MS" >&2
+                            printf '%s: watch: birthday restore FAIL — electrum_match=true but no wall time recorded (ms missing)\n' \
+                                "$SUITE" >&2
                         else
                             printf '%s: watch: birthday restore FAIL — exit %s electrum_match=%s (from %s)\n' \
                                 "$SUITE" "$B_ST" "${B_MATCH:-?}" "$B_FROM" >&2
@@ -1141,14 +1199,10 @@ section_bloom() {
 # recorded note, never a section-level outcome.
 
 section_fast_restore() {
-    printf '%s: fast_restore: rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P scan; PLAN §2.3 budget %s ms\n' \
+    printf '%s: fast_restore: rl-cli restore --fast (watch-only, fresh temp dir) vs the section-6 P2P scan\n' \
+        "$SUITE"
+    printf '%s: fast_restore: wall time recorded; PLAN §2.3 target %s ms is a soft target (recorded, never enforced)\n' \
         "$SUITE" "$FAST_BUDGET_MS"
-    if [ "$NIGHTLY" = 1 ]; then
-        printf '%s: fast_restore: budget %s ms ENFORCED (--nightly)\n' "$SUITE" "$FAST_BUDGET_MS"
-    else
-        printf '%s: fast_restore: wall time recorded; budget %s ms enforced only under --nightly\n' \
-            "$SUITE" "$FAST_BUDGET_MS"
-    fi
 
     FR_BASE="${FR_WORK:-$WORK}"
 
@@ -1395,20 +1449,16 @@ PYUTXO
         return 1
     fi
 
-    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_set\":$FR_NREF,\"ref_from\":$FR_REF_FROM}"
-    if [ "$NIGHTLY" = 1 ] && [ "$FR_MS" -ge "$FAST_BUDGET_MS" ]; then
-        printf '%s: fast_restore: FAIL — %s ms >= %s ms budget (PLAN §2.3 miss — a finding, threshold not tunable)\n' \
-            "$SUITE" "$FR_MS" "$FAST_BUDGET_MS" >&2
-        section_summary "fast_restore" "FAIL" "$FR_FIELDS,$FR_XF"
-        rm -f "${FR_TMP}".*
-        return 1
-    fi
-
-    if [ "$NIGHTLY" = 1 ]; then
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms < %s ms budget\n' \
+    # Wall time is a soft target (PLAN §2.3, Michael 11-16): recorded as
+    # over_budget / budget_enforced:false, never a FAIL (same shape as sync).
+    FR_OVER=false
+    [ "$FR_MS" -ge "$FAST_BUDGET_MS" ] && FR_OVER=true
+    FR_XF="\"xpub\":{\"ms\":$FR_MS,\"budget_ms\":$FAST_BUDGET_MS,\"balance_sats\":$FR_BAL,\"txs\":$FR_N,\"ref_set\":$FR_NREF,\"ref_from\":$FR_REF_FROM,\"over_budget\":$FR_OVER,\"budget_enforced\":false}"
+    if [ "$FR_OVER" = "true" ]; then
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (PLAN §2.3 target %s ms: over — recorded, not enforced)\n' \
             "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     else
-        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (budget %s ms not enforced; --nightly)\n' \
+        printf '%s: fast_restore: PASS — fast restore equals the section-6 P2P scan (balance %s sats, %s txid(s) match the reference set of %s), %s ms (PLAN §2.3 target %s ms: met; recorded, not enforced)\n' \
             "$SUITE" "$FR_BAL" "$FR_NFAST" "$FR_NREF" "$FR_MS" "$FAST_BUDGET_MS"
     fi
     section_summary "fast_restore" "PASS" "$FR_FIELDS,$FR_XF"
@@ -1454,6 +1504,28 @@ section_asset_resolve() {
     RL_VAULT_PASSWORD="$ASR_PW" timeout "$ASR_SYNC_TIMEOUT_S" "$BIN_RLCLI" sync \
         --data-dir "$ASR_DIR" --json > "$ASR_DIR/sync.out" 2> "$ASR_DIR/sync.err"
     ASR_SYNC_ST=$?
+    # P6-A2l: a non-zero sync exit (the hang guard is exit 124) used to leave
+    # the cause unknown — the EXIT trap rm -rf's $WORK, so sync.out/sync.err
+    # died with the run (P5-G open issue 8). Keep them in $ASR_LOG_KEEP
+    # (outside $WORK), print where, and print the last 30 lines of sync.err.
+    # This is a log hook, not a failure: the resolve step still runs — it is
+    # the oracle, and a sync that dies mid-scan leaves the on-disk headers
+    # standing (the section's header note).
+    if [ "$ASR_SYNC_ST" -ne 0 ]; then
+        ASR_KEEP_DIR="$ASR_LOG_KEEP/$(date -u +%Y%m%dT%H%M%SZ)"
+        if mkdir -p "$ASR_KEEP_DIR" 2>/dev/null; then
+            cp "$ASR_DIR/sync.out" "$ASR_KEEP_DIR/sync.out" 2>/dev/null
+            cp "$ASR_DIR/sync.err" "$ASR_KEEP_DIR/sync.err" 2>/dev/null
+            printf '%s: asset_resolve: sync exited %s (non-zero) — sync.out/sync.err kept in %s\n' \
+                "$SUITE" "$ASR_SYNC_ST" "$ASR_KEEP_DIR"
+        else
+            printf '%s: asset_resolve: sync exited %s (non-zero) — could not create the keep dir under %s\n' \
+                "$SUITE" "$ASR_SYNC_ST" "$ASR_LOG_KEEP" >&2
+        fi
+        printf '%s: asset_resolve: last 30 lines of sync.err (empty if the default log level is quiet)\n' \
+            "$SUITE"
+        err_tail "$ASR_DIR/sync.err" 30
+    fi
     ASR_SYNCED=$(jq -r '.synced // empty' "$ASR_DIR/sync.out" 2>/dev/null)
     ASR_TIP=$(jq -r '.tip_height // empty' "$ASR_DIR/sync.out" 2>/dev/null)
 
@@ -1481,6 +1553,115 @@ section_asset_resolve() {
     err_tail "$ASR_DIR/resolve.err" 10
     section_summary "asset_resolve" "FAIL" \
         "\"fail\":\"resolve mismatch\",\"source\":\"${ASR_SRC:-none}\",\"name\":\"${ASR_NAME:-none}\",\"decimals\":${ASR_DEC:-null},\"resolve_exit\":$ASR_RES_ST,\"sync_exit\":$ASR_SYNC_ST,\"synced\":${ASR_SYNCED:-false},\"tip\":${ASR_TIP:-null}"
+    return 1
+}
+
+# --- section 11: new_wallet (P6-A2p) ----------------------------------------
+# The product path nobody measured: `rl-cli create` + `rl-cli sync` in a fresh
+# data dir (a brand-new wallet). The `sync` section (2) is the sync_probe —
+# headers only, no wallet, no scan — so its 13.7 s is not what a user's first
+# sync costs (P6-A2n found 47.6/50.0 s, once 358 s, for this path).
+#
+# Verdict: synced=true is a PASS at any time; the wall is recorded against
+# the PLAN §2.3 15 s target, never enforced (Michael 11-07, same as sync).
+# Also recorded: the blocks scanned (the wallet scans one batch, birthday
+# height -> tip, P6-A2n) and the live peers.
+#
+# Every sync stderr line is timestamped EXTERNALLY — a background reader
+# loop pulls the lines off a FIFO and prepends monotonic seconds from sync
+# start. No product change: the phase lines (handshakes, batches, gates,
+# audit slices, mempool) are the driver's unconditional stderr, and
+# RL_SCAN_TRACE is the existing P3-A4-11 env knob that adds the per-batch
+# scan lines the blocks-scanned count needs. The timestamped non-TRACE
+# lines are printed at the end — the phase table, where the wall went.
+
+section_new_wallet() {
+    printf '%s: new_wallet: rl-cli create + rl-cli sync in a fresh data dir (the product path; PLAN §2.3 target %s ms, recorded not enforced)\n' \
+        "$SUITE" "$NW_BUDGET_MS"
+
+    NW_DIR=$(mktemp -d "$WORK/new-wallet.XXXXXX") || fail_top "mktemp for the new-wallet dir failed"
+    # Throwaway vault password for the throwaway temp-dir wallet (random;
+    # never printed — AGENTS rule 8).
+    NW_PW=$(od -An -v -N 16 -t x1 /dev/urandom | tr -d ' \n')
+
+    printf '%s: new_wallet: rl-cli create (fresh dir, hang guard 120 s)\n' "$SUITE"
+    NW_T0=$(date +%s%N)
+    RL_VAULT_PASSWORD="$NW_PW" timeout 120 "$BIN_RLCLI_RELEASE" create \
+        --data-dir "$NW_DIR" --json > "$NW_DIR/create.out" 2> "$NW_DIR/create.err"
+    NW_CREATE_ST=$?
+    NW_CMS=$(( ( $(date +%s%N) - NW_T0 ) / 1000000 ))
+    if [ "$NW_CREATE_ST" -ne 0 ] || ! jq -e '.ok == true' "$NW_DIR/create.out" >/dev/null 2>&1; then
+        printf '%s: new_wallet: FAIL — wallet create failed\n' "$SUITE" >&2
+        err_tail "$NW_DIR/create.err" 10
+        section_summary "new_wallet" "FAIL" "\"fail\":\"wallet create failed\",\"create_ms\":$NW_CMS"
+        return 1
+    fi
+    printf '%s: new_wallet: created in %s ms\n' "$SUITE" "$NW_CMS"
+
+    printf '%s: new_wallet: rl-cli sync until steady (fresh wallet, hang guard %s s)\n' \
+        "$SUITE" "$NW_SYNC_TIMEOUT_S"
+    NW_FIFO="$NW_DIR/err.fifo"
+    mkfifo "$NW_FIFO"
+    NW_T0=$(date +%s%N)
+    (
+        while IFS= read -r line; do
+            T=$(( ( $(date +%s%N) - NW_T0 ) / 1000000 ))
+            printf '[%s.%03d] %s\n' "$(( T / 1000 ))" "$(( T % 1000 ))" "$line"
+        done > "$NW_DIR/sync.trace"
+    ) < "$NW_FIFO" &
+    NW_READER=$!
+    RL_SCAN_TRACE=1 RL_VAULT_PASSWORD="$NW_PW" timeout "$NW_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
+        --data-dir "$NW_DIR" --json > "$NW_DIR/sync.out" 2> "$NW_FIFO"
+    NW_ST=$?
+    NW_MS=$(( ( $(date +%s%N) - NW_T0 ) / 1000000 ))
+    wait "$NW_READER" 2>/dev/null
+
+    # JSON fields carry the verdict (the probe pattern from section 2); the
+    # exit code only classifies a run that emitted none. has(), not
+    # `// empty`: jq's `false // empty` swallows a synced=false object.
+    NW_SYNCED=$(jq -r 'if has("synced") then .synced else empty end' "$NW_DIR/sync.out" 2>/dev/null)
+    NW_TIP=$(jq -r '.tip_height // empty' "$NW_DIR/sync.out" 2>/dev/null)
+    NW_SCANH=$(jq -r '.scanned_height // empty' "$NW_DIR/sync.out" 2>/dev/null)
+    # Blocks scanned: the FIRST batch's n (the fresh wallet scans one batch,
+    # birthday height -> tip, P6-A2n; the later second-pass batches are a few
+    # blocks and come after it). Null when the scan emitted no batch line.
+    NW_BLOCKS=$(grep -m1 'TRACE batch ' "$NW_DIR/sync.trace" 2>/dev/null | sed 's/.* n=\([0-9][0-9]*\) lo=.*/\1/')
+    NW_PEERS=$(grep -c 'live scan: peer up ' "$NW_DIR/sync.trace" 2>/dev/null)
+    [ -n "$NW_PEERS" ] || NW_PEERS=0
+
+    # The phase table (every non-TRACE stderr line, timestamped): where the
+    # wall went — handshakes, header batches, tip-window gates, audit slices,
+    # SML/sporks/clsig, the scan, mempool settle, second pass, exit.
+    grep -v 'TRACE ' "$NW_DIR/sync.trace" 2>/dev/null | sed 's/^/  /'
+
+    if [ -n "$NW_SYNCED" ]; then
+        if [ "$NW_SYNCED" = "true" ]; then
+            if [ "$NW_MS" -ge "$NW_BUDGET_MS" ]; then
+                TARGET_STATE=over
+                NW_OVER=true
+            else
+                TARGET_STATE=met
+                NW_OVER=false
+            fi
+            printf '%s: new_wallet: PASS — synced=true, tip %s, scanned through %s, %s block(s) scanned, %s live peer(s), sync %s ms (PLAN §2.3 target %s ms: %s; recorded, not enforced), create %s ms\n' \
+                "$SUITE" "${NW_TIP:-?}" "${NW_SCANH:-?}" "${NW_BLOCKS:-0}" "$NW_PEERS" \
+                "$NW_MS" "$NW_BUDGET_MS" "$TARGET_STATE" "$NW_CMS"
+            section_summary "new_wallet" "PASS" \
+                "\"synced\":true,\"tip\":${NW_TIP:-null},\"scanned_height\":${NW_SCANH:-null},\"blocks_scanned\":${NW_BLOCKS:-null},\"live_peers\":$NW_PEERS,\"time_ms\":$NW_MS,\"budget_ms\":$NW_BUDGET_MS,\"over_budget\":$NW_OVER,\"budget_enforced\":false,\"create_ms\":$NW_CMS"
+            return 0
+        fi
+        printf '%s: new_wallet: FAIL — not synced (synced=false, tip %s, %s ms)\n' \
+            "$SUITE" "${NW_TIP:-?}" "$NW_MS" >&2
+        section_summary "new_wallet" "FAIL" \
+            "\"synced\":false,\"reason\":\"not synced\",\"tip\":${NW_TIP:-null},\"time_ms\":$NW_MS,\"create_ms\":$NW_CMS"
+        return 1
+    fi
+
+    REASON="hard error (exit $NW_ST, no JSON)"
+    [ "$NW_ST" -eq 124 ] && REASON="outer timeout ($NW_SYNC_TIMEOUT_S s), no JSON"
+    printf '%s: new_wallet: FAIL — %s\n' "$SUITE" "$REASON" >&2
+    err_tail "$NW_DIR/sync.trace" 10 2>/dev/null
+    section_summary "new_wallet" "FAIL" "\"reason\":\"$REASON\",\"time_ms\":$NW_MS,\"create_ms\":$NW_CMS"
     return 1
 }
 
@@ -1801,7 +1982,8 @@ selftest_fast_restore() {
 
     cat > "$ST/rl-cli" <<'STUB'
 #!/usr/bin/env python3
-"""Selftest stub rl-cli: scripted restore/balance/history, no network.
+"""Selftest stub rl-cli: scripted restore/balance/history/create/asset,
+no network (P6-A2l added create/asset for asset_resolve).
 restore also persists a throwaway wallet db (P4F-17: the section's
 per-utxo spent-state check reads it); rows come from the history file,
 and STUB_UTXOS_SPENT ("TXID:N ..." space-separated) marks rows spent."""
@@ -1868,10 +2050,36 @@ elif "balance" in a:
 elif "sync" in a:
     # p2p_restore's sync (P5-FX-016c): steady by default; STUB_SYNC_MS
     # simulates the wall time (the section records it), STUB_SYNC_EXIT != 0
-    # simulates a hard error (no JSON).
+    # simulates a hard error (no JSON — the hang-guard shape; one stderr
+    # line so the kept sync.err, P6-A2l, is non-empty). P6-A2p:
+    # STUB_SYNC_NOTSYNCED=1 emits a synced=false object, and
+    # STUB_SYNC_TRACE=1 prints the stderr phase lines the new_wallet
+    # section parses (gated, so the other sections' stub runs are
+    # unchanged).
     time.sleep(int(os.environ.get("STUB_SYNC_MS", "0")) / 1000.0)
     if os.environ.get("STUB_SYNC_EXIT", "0") != "0":
+        print("stub sync: simulated failure, exit %s"
+              % os.environ["STUB_SYNC_EXIT"], file=sys.stderr)
         sys.exit(int(os.environ["STUB_SYNC_EXIT"]))
+    if os.environ.get("STUB_SYNC_NOTSYNCED") == "1":
+        print(json.dumps({"ok": True, "synced": False, "phase": "DownloadingHeaders",
+                          "height": 1460000, "target_height": 1465000, "peers": 3,
+                          "eta_secs": None, "uncovered_below": None,
+                          "tip_height": 1465000, "tip_hash": "00" * 32,
+                          "tip_chainlocked": True, "assets_resolved": 0,
+                          "scanned_height": None, "tip_agreed": False,
+                          "phase_error": None}))
+        sys.exit(0)
+    if os.environ.get("STUB_SYNC_TRACE") == "1":
+        for _l in (
+            "live: pass 1: handshaking 2 peers",
+            "live scan: peer up 10.1.2.3:10226",
+            "live scan: peer up 10.4.5.6:10226",
+            "TRACE batch peer=0 phase=0 b=0 n=58 lo=1464942 hi=1465000",
+            "mempool: quiet after 3.0s — confirming rescan",
+            "live mempool: settled after 6.0s, 0 events",
+        ):
+            print(_l, file=sys.stderr)
     print(json.dumps({"ok": True, "synced": True, "phase": "SteadyState",
                       "height": 1465000, "target_height": 1465000, "peers": 3,
                       "eta_secs": None, "uncovered_below": None,
@@ -1879,9 +2087,31 @@ elif "sync" in a:
                       "tip_chainlocked": True, "assets_resolved": 0,
                       "scanned_height": 1465000, "tip_agreed": True,
                       "phase_error": None}))
+elif "create" in a:
+    # asset_resolve's throwaway wallet (P6-A2l): --json .ok == true.
+    if os.environ.get("STUB_CREATE_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_CREATE_EXIT"]))
+    print(json.dumps({"ok": True, "name": "main", "warnings": []}))
+elif "asset" in a:
+    # asset_resolve's Electrum rung (P6-A2l): the source/name/decimals the
+    # section asserts come from STUB_ASSET_* (default = the suite asset,
+    # verified).
+    if os.environ.get("STUB_ASSET_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_ASSET_EXIT"]))
+    print(json.dumps({"ok": True,
+                      "name": os.environ.get("STUB_ASSET_NAME", "RAPTOR_LITE"),
+                      "decimals": int(os.environ.get("STUB_ASSET_DEC", "8")),
+                      "source": os.environ.get("STUB_ASSET_SRC", "verified"),
+                      "height": 1464619}))
 elif "history" in a:
     with open(os.environ["STUB_HIST_FILE"]) as f:
         sys.stdout.write(f.read() + "\n")
+elif "create" in a:
+    # P6-A2p: the new_wallet section's wallet create. STUB_CREATE_EXIT != 0
+    # simulates a hard error (no JSON).
+    if os.environ.get("STUB_CREATE_EXIT", "0") != "0":
+        sys.exit(int(os.environ["STUB_CREATE_EXIT"]))
+    print(json.dumps({"ok": True, "name": "main", "warnings": []}))
 else:
     print("stub rl-cli: unknown command", file=sys.stderr)
     sys.exit(2)
@@ -1940,7 +2170,8 @@ STUB
     st_ok "disagreement prints the P2P view" 0 0 'p2p view' "$FR_WORK/out"
     STUB_BAL_SATS=1000000
 
-    # 3. over budget under --nightly -> FAIL (budget)
+    # 3. over the target under --nightly -> PASS with over_budget:true (soft
+    #    target: --nightly no longer changes pass or fail)
     FR_WORK="$ST/c3"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
@@ -1949,9 +2180,10 @@ STUB
     NIGHTLY=1
     STUB_RESTORE_MS=4000
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "over budget under --nightly -> FAIL" "$?" 1 'budget' "$FR_WORK/out"
+    st_ok "over the target under --nightly -> PASS (recorded)" "$?" 0 '"over_budget":true' "$FR_WORK/out"
 
-    # 4. over budget WITHOUT --nightly -> PASS (time recorded, not enforced)
+    # 4. over the target WITHOUT --nightly -> PASS (the same recorded shape,
+    #    soft target either way)
     FR_WORK="$ST/c4"
     mkdir -p "$FR_WORK"
     cp "$ST/watch-report.json" "$ST/birth.out" "$ST/hist.json" "$FR_WORK/"
@@ -1960,7 +2192,7 @@ STUB
     NIGHTLY=0
     STUB_RESTORE_MS=4000
     section_fast_restore > "$FR_WORK/out" 2>&1
-    st_ok "over budget without --nightly -> PASS" "$?" 0 'not enforced' "$FR_WORK/out"
+    st_ok "over the target without --nightly -> PASS" "$?" 0 'not enforced' "$FR_WORK/out"
     FAST_BUDGET_MS=30000
     STUB_RESTORE_MS=0
 
@@ -2095,7 +2327,7 @@ STUB
         printf '%s: selftest: FAIL — %s check(s) failed\n' "$SUITE" "$FR_FAILS" >&2
         return 1
     fi
-    printf '%s: selftest: PASS — fast_restore section (14 cases: match, balance disagreement, txid-set extra, txid-set substitution (equal counts), hidden-tx set (match + missing), utxo spent state (match + mismatch + spent-by-hidden), budget ±nightly, no report, no env, hard error)\n' "$SUITE"
+    printf '%s: selftest: PASS — fast_restore section (14 cases: match, balance disagreement, txid-set extra, txid-set substitution (equal counts), hidden-tx set (match + missing), utxo spent state (match + mismatch + spent-by-hidden), over-target recorded ±nightly, no report, no env, hard error)\n' "$SUITE"
     return 0
 }
 
@@ -2215,6 +2447,213 @@ selftest_p2p_restore() {
     printf '%s: selftest: p2p_restore scenarios PASS\n' "$SUITE"
 }
 
+# --- selftest: asset_resolve against the same stub (no network, no build) --
+# P6-A2l: the log-keep behaviour on a non-zero sync exit (P5-G: the 1800 s
+# hang guard left sync.err deleted and the cause unknown). Three cases:
+# (1) sync ok + resolve verified -> PASS, the keep dir stays empty;
+# (2) sync exit 124 (the hang-guard shape) + resolve verified -> PASS
+#     (resolve is the oracle) AND sync.out/sync.err are kept in a printed
+#     subdir of ASR_LOG_KEEP, with the stderr tail printed;
+# (3) sync ok + resolve source unverified -> FAIL (oracle mismatch).
+# The keep dir is redirected into $WORK for the selftest (ASR_LOG_KEEP is
+# re-pointed at the section) — it must never touch the real $HOME/.cache
+# location.
+selftest_asset_resolve() {
+    SAR="$WORK/selftest-asr"
+    mkdir -p "$SAR"
+    printf '%s: selftest: asset_resolve section against the stub rl-cli (no network, no build)\n' "$SUITE"
+
+    if [ ! -x "$ST/rl-cli" ]; then
+        printf '%s: selftest asset_resolve: FAIL — the fast_restore stub is missing (selftest_fast_restore did not run?)\n' "$SUITE" >&2
+        return 1
+    fi
+
+    # Point the section at the stub + a WORK-local keep dir (same-shell
+    # globals; a real run never reaches this code).
+    BIN_RLCLI="$ST/rl-cli"
+    ASR_LOG_KEEP="$SAR/keep"
+    mkdir -p "$ASR_LOG_KEEP"
+
+    SAR_FAILS=0
+    # sar_ok NAME GOT_RC WANT_RC: the exit code must match.
+    sar_ok() {
+        if [ "$2" != "$3" ]; then
+            printf '%s: selftest asset_resolve: %s — exit %s, want %s\n' "$SUITE" "$1" "$2" "$3" >&2
+            SAR_FAILS=$((SAR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+    # sar_grep NAME PATTERN OUT: the marker line must appear in the output.
+    sar_grep() {
+        if ! grep -q "$2" "$3"; then
+            printf '%s: selftest asset_resolve: %s — missing marker: %s\n' "$SUITE" "$1" "$2" >&2
+            SAR_FAILS=$((SAR_FAILS+1))
+            return 1
+        fi
+        return 0
+    }
+
+    # Case 1: sync ok + resolve verified -> PASS; a clean sync must not
+    # create any keep entry.
+    STUB_SYNC_EXIT=0
+    STUB_ASSET_SRC=verified STUB_ASSET_NAME=RAPTOR_LITE STUB_ASSET_DEC=8
+    export STUB_SYNC_EXIT STUB_ASSET_SRC STUB_ASSET_NAME STUB_ASSET_DEC
+    section_asset_resolve > "$SAR/c1.out" 2>&1
+    RC=$?
+    sar_ok "clean sync + verified -> PASS" "$RC" 0
+    sar_grep "clean sync + verified -> PASS" '"status":"PASS"' "$SAR/c1.out"
+    sar_grep "clean sync + verified -> PASS" 'sync: exit 0 synced=true tip 1465000' "$SAR/c1.out"
+    NKEPT=$(find "$ASR_LOG_KEEP" -mindepth 1 | wc -l | tr -d ' ')
+    if [ "$NKEPT" != "0" ]; then
+        printf '%s: selftest asset_resolve: clean sync must not create keep entries (found %s)\n' "$SUITE" "$NKEPT" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+
+    # Case 2: sync exit 124 (the hang guard) + resolve verified -> PASS,
+    # and the keep dir gets both files (the stderr one non-empty), with the
+    # dir named and the tail printed.
+    STUB_SYNC_EXIT=124
+    export STUB_SYNC_EXIT
+    section_asset_resolve > "$SAR/c2.out" 2>&1
+    RC=$?
+    sar_ok "hang guard + verified -> PASS" "$RC" 0
+    sar_grep "hang guard + verified -> PASS" '"status":"PASS"' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" '"sync_exit":124' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'sync.out/sync.err kept in' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'last 30 lines of sync.err' "$SAR/c2.out"
+    sar_grep "hang guard + verified -> PASS" 'stub sync: simulated failure, exit 124' "$SAR/c2.out"
+    KEPT_ERR=$(find "$ASR_LOG_KEEP" -name sync.err | head -1)
+    if [ -z "$KEPT_ERR" ] || [ ! -s "$KEPT_ERR" ]; then
+        printf '%s: selftest asset_resolve: hang guard -> kept sync.err missing or empty (%s)\n' \
+            "$SUITE" "${KEPT_ERR:-none}" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+    KEPT_OUT=$(find "$ASR_LOG_KEEP" -name sync.out | head -1)
+    if [ -z "$KEPT_OUT" ] || [ ! -f "$KEPT_OUT" ]; then
+        printf '%s: selftest asset_resolve: hang guard -> kept sync.out missing (%s)\n' \
+            "$SUITE" "${KEPT_OUT:-none}" >&2
+        SAR_FAILS=$((SAR_FAILS+1))
+    fi
+
+    # Case 3: sync ok + resolve source unverified -> FAIL (oracle mismatch).
+    STUB_SYNC_EXIT=0
+    STUB_ASSET_SRC=unverified
+    export STUB_SYNC_EXIT STUB_ASSET_SRC
+    section_asset_resolve > "$SAR/c3.out" 2>&1
+    RC=$?
+    sar_ok "unverified -> FAIL" "$RC" 1
+    sar_grep "unverified -> FAIL" '"status":"FAIL"' "$SAR/c3.out"
+    sar_grep "unverified -> FAIL" '"fail":"resolve mismatch"' "$SAR/c3.out"
+
+    if [ "$SAR_FAILS" -gt 0 ]; then
+        printf '%s: selftest: asset_resolve scenarios FAILED (%s check(s))\n' "$SUITE" "$SAR_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: asset_resolve scenarios PASS (clean sync keeps nothing; hang guard keeps sync.out/sync.err; unverified -> FAIL)\n' "$SUITE"
+}
+
+# --- selftest: new_wallet against the same stub (no network, no build) ----
+# P6-A2p: the section's parsing — the create+sync flow, the recorded-never-
+# enforced budget verdict (NW_BUDGET_MS shrinks the target so the over-budget
+# case needs a 0.4 s sleep, not 15 — the FAST_BUDGET_MS precedent), the
+# blocks-scanned count (the first TRACE batch's n), the live-peer count, and
+# the failure classifications (create hard error, sync hard error, not
+# synced). The stub's sync emits its stderr phase lines only when
+# STUB_SYNC_TRACE=1, so the other sections' stub runs are unchanged.
+selftest_new_wallet() {
+    if [ ! -x "$ST/rl-cli" ]; then
+        printf '%s: selftest new_wallet: FAIL — the fast_restore stub is missing (selftest_fast_restore did not run?)\n' "$SUITE" >&2
+        return 1
+    fi
+    printf '%s: selftest: new_wallet section against the stub rl-cli (no network, no build)\n' "$SUITE"
+    NWST="$WORK/selftest-nw"
+    mkdir -p "$NWST"
+    NW_FAILS=0
+    # nw_ok NAME GOT_RC WANT_RC / nw_grep NAME PATTERN OUT
+    nw_ok() {
+        if [ "$2" != "$3" ]; then
+            printf '%s: selftest new_wallet: %s — exit %s, want %s\n' "$SUITE" "$1" "$2" "$3" >&2
+            NW_FAILS=$((NW_FAILS+1))
+        fi
+    }
+    nw_grep() {
+        if ! grep -q -- "$2" "$3"; then
+            printf '%s: selftest new_wallet: %s — missing marker: %s\n' "$SUITE" "$1" "$2" >&2
+            sed 's/^/  /' "$3" >&2
+            NW_FAILS=$((NW_FAILS+1))
+        fi
+    }
+
+    # Point the section at the stub + the shrunk budget (same-shell globals;
+    # a real run never reaches this code).
+    BIN_RLCLI_RELEASE="$ST/rl-cli"
+    NW_BUDGET_MS=100
+    export NW_BUDGET_MS
+    STUB_CREATE_EXIT=0
+    STUB_SYNC_MS=0
+    STUB_SYNC_EXIT=0
+    STUB_SYNC_NOTSYNCED=0
+    STUB_SYNC_TRACE=1
+    export STUB_CREATE_EXIT STUB_SYNC_MS STUB_SYNC_EXIT STUB_SYNC_NOTSYNCED STUB_SYNC_TRACE
+
+    # 1. happy path -> PASS; wall recorded; blocks scanned + live peers
+    #    parsed from the stderr lines; over_budget false (0 ms < 100 ms).
+    NWST_WORK="$NWST/c1"
+    mkdir -p "$NWST_WORK"
+    section_new_wallet > "$NWST_WORK/out" 2>&1
+    nw_ok "happy path -> PASS" "$?" 0
+    nw_grep "happy path -> PASS" '"status":"PASS"' "$NWST_WORK/out"
+    nw_grep "happy path parses blocks_scanned" '"blocks_scanned":58' "$NWST_WORK/out"
+    nw_grep "happy path parses live_peers" '"live_peers":2' "$NWST_WORK/out"
+    nw_grep "happy path under target" '"over_budget":false' "$NWST_WORK/out"
+    nw_grep "happy path prints the phase table" 'live scan: peer up 10.1.2.3:10226' "$NWST_WORK/out"
+
+    # 2. over the (shrunk) target -> PASS with over_budget true: recorded,
+    #    never enforced (the PLAN §2.3 sync rule, Michael 11-07).
+    NWST_WORK="$NWST/c2"
+    mkdir -p "$NWST_WORK"
+    STUB_SYNC_MS=400
+    section_new_wallet > "$NWST_WORK/out" 2>&1
+    nw_ok "over target -> PASS (not enforced)" "$?" 0
+    nw_grep "over target -> PASS (not enforced)" '"over_budget":true' "$NWST_WORK/out"
+    nw_grep "over target -> PASS (not enforced)" '"budget_enforced":false' "$NWST_WORK/out"
+    STUB_SYNC_MS=0
+
+    # 3. create hard error -> FAIL (no sync attempted).
+    NWST_WORK="$NWST/c3"
+    mkdir -p "$NWST_WORK"
+    STUB_CREATE_EXIT=7
+    section_new_wallet > "$NWST_WORK/out" 2>&1
+    nw_ok "create hard error -> FAIL" "$?" 1
+    nw_grep "create hard error -> FAIL" 'wallet create failed' "$NWST_WORK/out"
+    STUB_CREATE_EXIT=0
+
+    # 4. sync hard error (exit 7, no JSON) -> FAIL.
+    NWST_WORK="$NWST/c4"
+    mkdir -p "$NWST_WORK"
+    STUB_SYNC_EXIT=7
+    section_new_wallet > "$NWST_WORK/out" 2>&1
+    nw_ok "sync hard error -> FAIL" "$?" 1
+    nw_grep "sync hard error -> FAIL" 'hard error (exit 7, no JSON)' "$NWST_WORK/out"
+    STUB_SYNC_EXIT=0
+
+    # 5. not synced (valid JSON, synced=false) -> FAIL, not a hard error.
+    NWST_WORK="$NWST/c5"
+    mkdir -p "$NWST_WORK"
+    STUB_SYNC_NOTSYNCED=1
+    section_new_wallet > "$NWST_WORK/out" 2>&1
+    nw_ok "not synced -> FAIL" "$?" 1
+    nw_grep "not synced -> FAIL" '"reason":"not synced"' "$NWST_WORK/out"
+    STUB_SYNC_NOTSYNCED=0
+
+    if [ "$NW_FAILS" -gt 0 ]; then
+        printf '%s: selftest: new_wallet scenarios FAILED (%s case(s))\n' "$SUITE" "$NW_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: new_wallet scenarios PASS (5 cases: happy path + parsing, over target recorded-not-enforced, create hard error, sync hard error, not synced)\n' "$SUITE"
+}
+
 # --- selftest: gap drift — BIRTH_GAP must track rl-wallet's DEFAULT_GAP ----
 # P4-G-F13: fast_restore compares rl-cli's restore (rl-wallet's DEFAULT_GAP)
 # against the section-6 birthday scan (BIRTH_GAP). A silent drift between the
@@ -2248,6 +2687,8 @@ if [ "$SELFTEST" = 1 ]; then
     selftest_gap_drift || ST_RC=1
     selftest_fast_restore || ST_RC=1
     selftest_p2p_restore || ST_RC=1
+    selftest_asset_resolve || ST_RC=1
+    selftest_new_wallet || ST_RC=1
     exit "$ST_RC"
 fi
 
@@ -2281,6 +2722,7 @@ if sel bloom; then section_bloom || RC=1; fi
 if sel fast_restore; then section_fast_restore || RC=1; fi
 if sel p2p_restore; then section_p2p_restore || RC=1; fi
 if sel asset_resolve; then section_asset_resolve || RC=1; fi
+if sel new_wallet; then section_new_wallet || RC=1; fi
 
 if [ "$RC" -eq 0 ]; then
     printf '%s: PASS — all sections PASS or documented SKIP\n' "$SUITE"

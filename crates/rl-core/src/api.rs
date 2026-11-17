@@ -102,6 +102,14 @@ pub enum CoreError {
     /// it is not 1–64 visible characters, or it contains a control
     /// character (the string is the user-safe reason).
     BadLabel(String),
+    /// `set_label` refused to overwrite an existing CONTACT label without
+    /// the replace flag (P6-BOOK-1): the address is already saved under
+    /// `existing`. Own-address labels upsert without the flag (they are
+    /// the wallet's own, not a contact's name).
+    LabelAlreadySaved {
+        /// The name the address is already saved under.
+        existing: String,
+    },
     /// The node rejected a broadcast (fee, policy, finality).
     BroadcastRejected(String),
     /// A draft id that does not exist (expired or never built).
@@ -155,6 +163,12 @@ impl std::fmt::Display for CoreError {
                 "insufficient funds: need {required_sats}, have {available_sats}"
             ),
             CoreError::BadLabel(reason) => write!(f, "address book name rejected: {reason}"),
+            CoreError::LabelAlreadySaved { existing } => {
+                write!(
+                    f,
+                    "address is already saved as \"{existing}\" (pass replace to overwrite)"
+                )
+            }
             CoreError::BroadcastRejected(msg) => write!(f, "broadcast rejected: {msg}"),
             CoreError::UnknownDraft => write!(f, "unknown draft id"),
             CoreError::NotACid(cid) => write!(f, "not a CID: {cid}"),
@@ -1089,22 +1103,47 @@ impl Core {
     /// History labels resolve through this book — a tx row shows the
     /// label of its first labelled output (P3-B4-1). Typed errors for a
     /// not-started runtime or missing wallet.
+    ///
+    /// P6-BOOK-1 (contract change): the book splits into contacts and
+    /// own-address labels by the `kind` column. Overwriting an existing
+    /// CONTACT name needs the explicit `replace` flag (the GUI asks first);
+    /// without it Core returns the typed
+    /// [`CoreError::LabelAlreadySaved`] naming the saved name. Labels on
+    /// the wallet's OWN addresses (receive, dump import, tx-detail edits)
+    /// upsert without the flag. Name validation is unchanged (P5-FX-025).
     pub async fn set_label(
         &self,
         address: Address,
         label: Option<String>,
+        replace: bool,
     ) -> Result<(), CoreError> {
-        crate::core::with_runtime(|rt| rt.set_label(&address, label.as_deref()))
+        crate::core::with_runtime(|rt| rt.set_label(&address, label.as_deref(), replace))
     }
 
-    /// The full address book (address → label), ordered by address. No
-    /// wallet reads as an empty book, as in [`Self::history`]; corrupt
-    /// book data fails loudly.
+    /// The address book's CONTACT half (P6-BOOK-1, contract change):
+    /// labels on addresses that are not the wallet's own (address →
+    /// label), ordered by address. No wallet reads as an empty book, as
+    /// in [`Self::history`]; corrupt book data fails loudly. Own-address
+    /// labels — the other half — come from [`Self::own_labels`]; history
+    /// keeps resolving through both.
     pub async fn address_book(&self) -> Vec<(Address, String)> {
         match crate::core::with_runtime(|rt| rt.address_book()) {
             Ok(rows) => rows,
             Err(CoreError::NoWallet) => Vec::new(),
             Err(e) => panic!("address_book failed (wallet data): {e}"),
+        }
+    }
+
+    /// The address book's OWN half (P6-BOOK-1, contract change): labels
+    /// on the wallet's own addresses (dump-import, `receive_address`,
+    /// tx-detail edits — kind `own`), address → label, ordered by
+    /// address. Same no-wallet and corrupt-data behaviour as
+    /// [`Self::address_book`].
+    pub async fn own_labels(&self) -> Vec<(Address, String)> {
+        match crate::core::with_runtime(|rt| rt.own_labels()) {
+            Ok(rows) => rows,
+            Err(CoreError::NoWallet) => Vec::new(),
+            Err(e) => panic!("own_labels failed (wallet data): {e}"),
         }
     }
 

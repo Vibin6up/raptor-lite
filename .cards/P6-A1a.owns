@@ -1,0 +1,7 @@
+# P6-A1a — fuzz campaign: three new targets for untrusted parsers
+crates/rl-primitives/fuzz/**
+crates/rl-p2p/fuzz/**
+crates/rl-wallet/fuzz/**
+tools/suites/fuzz-smoke.sh
+.cards/P6-A1a.owns
+RETRY-NOTES-p6-fuzz.md

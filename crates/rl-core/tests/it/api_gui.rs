@@ -180,20 +180,27 @@ async fn label_round_trip_shows_in_history_and_book() {
     let (core, dir) = start_wallet("label").await;
     let addr = core.receive_address(None).await;
 
-    // Fresh wallet: the book is empty.
+    // Fresh wallet: both halves of the book are empty.
     assert!(core.address_book().await.is_empty());
+    assert!(core.own_labels().await.is_empty());
 
-    // Set the label: `address_book` lists it.
-    core.set_label(addr.clone(), Some("Alice".into()))
+    // Set the label: P6-BOOK-1 — the address is OURS, so the row lands
+    // in the OWN half, not the contact book (and needs no replace flag).
+    core.set_label(addr.clone(), Some("Alice".into()), false)
         .await
         .unwrap_or_else(|e| panic!("set_label: {e}"));
-    let book = core.address_book().await;
-    assert_eq!(book.len(), 1, "{book:?}");
-    assert_eq!(book[0].0, addr);
-    assert_eq!(book[0].1, "Alice");
+    assert!(
+        core.address_book().await.is_empty(),
+        "an own label is no contact"
+    );
+    let own = core.own_labels().await;
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(own[0].0, addr);
+    assert_eq!(own[0].1, "Alice");
 
     // A funded tx to that address carries the label in `history` — the
-    // label resolves through the address book (P3-B4-1).
+    // label resolves through the address book (P3-B4-1), own rows
+    // included.
     let f = synthetic_funding(&addr, 100_000);
     feed_ledger(&dir, &f, 10, Hash256::of(b"block-10"));
     let rows = core.history(HistoryQuery::default()).await;
@@ -211,21 +218,25 @@ async fn label_round_trip_shows_in_history_and_book() {
     assert_eq!(by_label.len(), 1, "{by_label:?}");
     assert_eq!(by_label[0].txid, f.txid());
 
-    // Upsert: relabel in place (no second row).
-    core.set_label(addr.clone(), Some("Bob".into()))
+    // Upsert: relabel in place without the replace flag — an own-address
+    // label is the wallet's own name, never a contact overwrite (no
+    // second row).
+    core.set_label(addr.clone(), Some("Bob".into()), false)
         .await
         .unwrap_or_else(|e| panic!("relabel: {e}"));
-    let book2 = core.address_book().await;
-    assert_eq!(book2.len(), 1, "one row after upsert: {book2:?}");
-    assert_eq!(book2[0].1, "Bob");
+    let own2 = core.own_labels().await;
+    assert_eq!(own2.len(), 1, "one row after upsert: {own2:?}");
+    assert_eq!(own2[0].1, "Bob");
+    assert!(core.address_book().await.is_empty());
     let rows2 = core.history(HistoryQuery::default()).await;
     assert_eq!(rows2[0].label.as_deref(), Some("Bob"));
 
     // Delete (`None`): the row leaves the book and history.
-    core.set_label(addr, None)
+    core.set_label(addr, None, false)
         .await
         .unwrap_or_else(|e| panic!("delete: {e}"));
     assert!(core.address_book().await.is_empty());
+    assert!(core.own_labels().await.is_empty());
     let rows3 = core.history(HistoryQuery::default()).await;
     assert_eq!(rows3.len(), 1);
     assert_eq!(rows3[0].label, None);
@@ -250,8 +261,9 @@ async fn gui_label_choice_reads_back_on_the_labelled_tx_only() {
     feed_ledger(&dir, &fb, 11, Hash256::of(b"block-11"));
 
     // The first tx's edit writes its receiving output (a): the label shows
-    // on THAT tx in `history` — and on no other.
-    core.set_label(a.clone(), Some("Alice".into()))
+    // on THAT tx in `history` — and on no other. (Own-address labels,
+    // P6-BOOK-1: no replace flag needed.)
+    core.set_label(a.clone(), Some("Alice".into()), false)
         .await
         .unwrap_or_else(|e| panic!("set_label: {e}"));
     let rows = core.history(HistoryQuery::default()).await;
@@ -273,7 +285,7 @@ async fn gui_label_choice_reads_back_on_the_labelled_tx_only() {
 
     // The second tx's edit writes its OWN receiving output (b): the labels
     // resolve per-tx from the outputs, never cross-wired.
-    core.set_label(b.clone(), Some("Bob".into()))
+    core.set_label(b.clone(), Some("Bob".into()), false)
         .await
         .unwrap_or_else(|e| panic!("set_label: {e}"));
     let rows = core.history(HistoryQuery::default()).await;
@@ -316,12 +328,13 @@ async fn label_api_without_wallet_is_typed_or_empty() {
     let addr = Address::p2pkh(Hash160::ZERO);
 
     // No wallet: `set_label` is a typed error…
-    match core.set_label(addr, Some("x".into())).await {
+    match core.set_label(addr, Some("x".into()), true).await {
         Err(rl_core::api::CoreError::NoWallet) => {}
         other => panic!("expected NoWallet, got {other:?}"),
     }
-    // …`address_book` reads as empty (the history pattern).
+    // …both halves of the book read as empty (the history pattern).
     assert!(core.address_book().await.is_empty());
+    assert!(core.own_labels().await.is_empty());
     core.shutdown().await;
 }
 
@@ -336,7 +349,7 @@ async fn set_label_refuses_control_chars_and_long_names() {
 
     // A control character is refused…
     match core
-        .set_label(addr.clone(), Some("Al\u{1}ice".to_string()))
+        .set_label(addr.clone(), Some("Al\u{1}ice".to_string()), false)
         .await
     {
         Err(rl_core::api::CoreError::BadLabel(reason)) => {
@@ -345,29 +358,189 @@ async fn set_label_refuses_control_chars_and_long_names() {
         other => panic!("expected BadLabel, got {other:?}"),
     }
     // …so is a 65-character name…
-    match core.set_label(addr.clone(), Some("a".repeat(65))).await {
+    match core
+        .set_label(addr.clone(), Some("a".repeat(65)), false)
+        .await
+    {
         Err(rl_core::api::CoreError::BadLabel(reason)) => {
             assert!(reason.contains("longer"), "{reason}")
         }
         other => panic!("expected BadLabel, got {other:?}"),
     }
     // …and a whitespace-only name (empty after trimming).
-    match core.set_label(addr.clone(), Some("   ".into())).await {
+    match core
+        .set_label(addr.clone(), Some("   ".into()), false)
+        .await
+    {
         Err(rl_core::api::CoreError::BadLabel(reason)) => {
             assert!(reason.contains("empty"), "{reason}")
         }
         other => panic!("expected BadLabel, got {other:?}"),
     }
-    // The refusals wrote nothing.
+    // The refusals wrote nothing (to either half of the book).
     assert!(core.address_book().await.is_empty());
+    assert!(core.own_labels().await.is_empty());
 
-    // 64 characters is accepted (the limit is inclusive)…
-    core.set_label(addr.clone(), Some("a".repeat(64)))
+    // 64 characters is accepted (the limit is inclusive). P6-BOOK-1:
+    // the address is ours, so the row lands in the OWN half and the
+    // replace flag never fires there.
+    core.set_label(addr.clone(), Some("a".repeat(64)), false)
         .await
         .unwrap_or_else(|e| panic!("64-char name: {e}"));
+    assert!(
+        core.address_book().await.is_empty(),
+        "an own label is no contact"
+    );
+    let own = core.own_labels().await;
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(own[0].1, "a".repeat(64));
+    core.shutdown().await;
+}
+
+/// P6-BOOK-1 (contract change): overwriting an existing CONTACT name
+/// needs the explicit replace flag — without it the typed
+/// `LabelAlreadySaved` names the saved name and nothing is written;
+/// with it the row updates in place. Own-address labels bypass the
+/// guard entirely (they are the wallet's own name, not a contact's).
+#[tokio::test]
+async fn set_label_contact_overwrite_needs_the_replace_flag() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("bookreplace").await;
+    // A foreign address (not derivable from this wallet's keys): a
+    // contact.
+    let contact = Address::p2pkh(Hash160::ZERO);
+
+    // First write: no existing row — always allowed, lands in the
+    // contact half (never the own half).
+    core.set_label(contact.clone(), Some("Rent".into()), false)
+        .await
+        .unwrap_or_else(|e| panic!("first contact write: {e}"));
     let book = core.address_book().await;
     assert_eq!(book.len(), 1, "{book:?}");
-    assert_eq!(book[0].1, "a".repeat(64));
+    assert_eq!(book[0].0, contact);
+    assert_eq!(book[0].1, "Rent");
+    assert!(
+        core.own_labels().await.is_empty(),
+        "a contact label is never an own label"
+    );
+
+    // Overwriting the name WITHOUT replace: the typed error names the
+    // saved name, and the row is untouched.
+    match core
+        .set_label(contact.clone(), Some("Rent 2".into()), false)
+        .await
+    {
+        Err(rl_core::api::CoreError::LabelAlreadySaved { existing }) => {
+            assert_eq!(existing, "Rent");
+        }
+        other => panic!("expected LabelAlreadySaved, got {other:?}"),
+    }
+    let book = core.address_book().await;
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!(book[0].1, "Rent", "the refused write changed nothing");
+
+    // WITH replace: the row updates in place (still one row, new name).
+    core.set_label(contact.clone(), Some("Rent 2".into()), true)
+        .await
+        .unwrap_or_else(|e| panic!("replace write: {e}"));
+    let book = core.address_book().await;
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!(book[0].1, "Rent 2");
+
+    // Deleting a contact works without the flag (deletion is not an
+    // overwrite).
+    core.set_label(contact, None, false)
+        .await
+        .unwrap_or_else(|e| panic!("contact delete: {e}"));
+    assert!(core.address_book().await.is_empty());
+
+    // Own-address labels bypass the guard: a fresh receive address
+    // re-labelled WITHOUT the flag just upserts (kind `own`).
+    let own = core.receive_address(None).await;
+    core.set_label(own.clone(), Some("Home".into()), false)
+        .await
+        .unwrap_or_else(|e| panic!("own first write: {e}"));
+    core.set_label(own.clone(), Some("Home 2".into()), false)
+        .await
+        .unwrap_or_else(|e| panic!("own re-label needs no flag: {e}"));
+    let owns = core.own_labels().await;
+    assert_eq!(owns.len(), 1, "{owns:?}");
+    assert_eq!(owns[0].0, own);
+    assert_eq!(owns[0].1, "Home 2");
+    core.shutdown().await;
+}
+
+/// P6-BOOK-1: history label resolution reads BOTH halves of the book —
+/// an own-address label (kind `own`) and a contact label (kind
+/// `contact`) resolve exactly as before the split (P3-B4-1 must not
+/// change).
+#[tokio::test]
+async fn history_resolves_labels_through_both_book_halves() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("bookhist").await;
+
+    // Half one (own): a payment to our labelled receive address.
+    let own = core.receive_address(None).await;
+    core.set_label(own.clone(), Some("Coffee".into()), false)
+        .await
+        .unwrap_or_else(|e| panic!("label own: {e}"));
+    let f = synthetic_funding(&own, 100_000);
+    feed_ledger(&dir, &f, 10, Hash256::of(b"block-10"));
+
+    // Half two (contact): a tx that pays a labelled contact AND one of
+    // our addresses (so the ledger keeps it). The FIRST labelled output
+    // is the contact's — its label wins.
+    let contact = Address::p2pkh(Hash160::ZERO);
+    core.set_label(contact.clone(), Some("Rent".into()), false)
+        .await
+        .unwrap_or_else(|e| panic!("label contact: {e}"));
+    let other = core.receive_address(None).await;
+    let spend = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![
+            TxOut {
+                value: 50_000,
+                script: p2pkh_script(&contact),
+            },
+            TxOut {
+                value: 40_000,
+                script: p2pkh_script(&other),
+            },
+        ],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir, &spend, 11, Hash256::of(b"block-11"));
+
+    let rows = core.history(HistoryQuery::default()).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let by_own = rows
+        .iter()
+        .find(|r| r.txid == f.txid())
+        .expect("funding tx");
+    assert_eq!(
+        by_own.label.as_deref(),
+        Some("Coffee"),
+        "own label resolves"
+    );
+    let by_contact = rows
+        .iter()
+        .find(|r| r.txid == spend.txid())
+        .expect("spend tx");
+    assert_eq!(
+        by_contact.label.as_deref(),
+        Some("Rent"),
+        "contact label resolves"
+    );
     core.shutdown().await;
 }
 

@@ -10,6 +10,8 @@ pub mod v2_ledger;
 pub mod v3_assets;
 pub mod v4_asset_meta;
 pub mod v5_tx_status;
+pub mod v6_address_book_kind;
+pub mod v7_tx_is_own;
 
 use rusqlite::Connection;
 
@@ -31,6 +33,8 @@ pub const MIGRATIONS: &[Migration] = &[
     v3_assets::MIGRATION,
     v4_asset_meta::MIGRATION,
     v5_tx_status::MIGRATION,
+    v6_address_book_kind::MIGRATION,
+    v7_tx_is_own::MIGRATION,
 ];
 
 const SCHEMA_VERSION_DDL: &str = "

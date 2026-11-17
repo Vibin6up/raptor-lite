@@ -1,0 +1,19 @@
+# P6-FUT-2 — rl-gui: the Futures screen's Outgoing section shows futures sent to others
+crates/rl-gui/ui/screens/futures.slint
+# The futures view-model in crates/rl-gui/src/vm/: the VM itself (futures.rs)
+# plus its wiring in mod.rs (VmResult::Futures / apply_futures / issue_futures
+# stop feeding the now-deleted creating-tx nets to the VM — P6-FUT-1 makes
+# `FutureLock.direction` authoritative).
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/mod.rs
+# The futures shot scene
+crates/rl-gui/src/shots/futures.rs
+# Its tests
+crates/rl-gui/tests/it/ui_futures.rs
+# Scope extension (disclosed in commit + card comment): P6-FUT-1 reclassifies
+# a future sent to OUR OWN address as Incoming, so ui_send_live's
+# self-future countdown lifecycle moved from the Outgoing section to the
+# Incoming one. The test-only fix for that stale expectation lives here.
+crates/rl-gui/tests/ui_send_live.rs
+.cards/P6-FUT-2.owns
+RETRY-NOTES-p6-futures-out.md

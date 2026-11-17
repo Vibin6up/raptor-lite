@@ -75,7 +75,11 @@ pub(crate) enum SpvStoreOutcome {
 /// to this check: a stale driver thread can never write the PREVIOUS
 /// Core's runtime into the next Core's slot (a check and a write in
 /// separate acquisitions left a window for exactly that clobber).
-/// On `Stale` the runtime is dropped here (its `Drop` stops the side).
+/// On `Stale` the runtime is simply dropped here — `SpvRuntime` has no
+/// `Drop` impl; its side is an `Arc` shared with `rt.spv_side`, so dropping
+/// one reference stops nothing (the side lives on while the driver holds
+/// it). On `Stored` the runtime was checked out by this thread, so the
+/// `spv_out` marker is cleared for the next take (Fable 013).
 pub(crate) fn store_spv(spv: crate::spv::SpvRuntime) -> Result<SpvStoreOutcome, CoreError> {
     let mut slot = slot();
     if crate::spv::stale_driver_thread() {
@@ -83,6 +87,7 @@ pub(crate) fn store_spv(spv: crate::spv::SpvRuntime) -> Result<SpvStoreOutcome, 
     }
     let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
     rt.spv = Some(spv);
+    rt.spv_out = false;
     Ok(SpvStoreOutcome::Stored)
 }
 
@@ -421,6 +426,104 @@ mod gen_guard_tests {
         let r = crate::core::store_spv(standalone_spv());
         assert_eq!(r, Ok(crate::core::SpvStoreOutcome::Stored));
         assert!(with_runtime(|rt| Ok(rt.spv.is_some())).unwrap());
+
+        shutdown();
+        test_reset();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publish_peers_skips_a_stale_thread() {
+        // P6-W7 (P5-FX-RB-R N2): `spv_publish_peers` takes the
+        // stale-driver guard like `spv_pump` and `spv_rebroadcast_if_due`
+        // — a pre-restart driver thread must not publish peer facts into
+        // the NEXT core: no runtime may be built for that core by the
+        // stale call, and no `PeersChanged` (or `LowPeers` dip) may land
+        // on the new core's bus. Best-effort at the call site, so a skip
+        // is a quiet `Ok(())` the next FRESH round retries.
+        let _guard = guard();
+        let dir = fresh_dir();
+        let builds_before = crate::spv::spv_build_count();
+        let cfg = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg).unwrap();
+        let g1 = generation();
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            crate::spv::set_thread_generation();
+            assert!(!crate::spv::stale_driver_thread(), "fresh at spawn");
+            report_tx.send("ready".to_string()).unwrap();
+            wake_rx.recv().unwrap();
+            assert!(
+                crate::spv::stale_driver_thread(),
+                "the restart landed while the thread was away"
+            );
+            let r = crate::spv::spv_publish_peers();
+            report_tx.send(format!("{r:?}")).unwrap();
+        });
+        assert_eq!(report_rx.recv().unwrap(), "ready");
+
+        // The restart lands while the thread is away.
+        shutdown();
+        let cfg2 = CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        start(cfg2).unwrap();
+        let g2 = generation();
+        assert!(g2 > g1, "restart must bump the generation ({g1} -> {g2})");
+        // Give the new core a side: without the guard the stale publish
+        // would build a runtime from it and emit its peer facts onto the
+        // new core's bus.
+        crate::spv::set_spv_side(std::sync::Arc::new(crate::spv::tests::NullSide)).unwrap();
+        let mut rx = with_runtime(|rt| Ok(rt.events.subscribe())).unwrap();
+
+        // The old thread wakes and publishes.
+        wake_tx.send(()).unwrap();
+        assert_eq!(
+            report_rx.recv().unwrap(),
+            "Ok(())",
+            "the stale publish skips quietly (best-effort)"
+        );
+        worker.join().unwrap();
+
+        // The next core is untouched: no runtime built for it, and no
+        // stale peer summary (or LowPeers warning) on its bus.
+        assert!(
+            !with_runtime(|rt| Ok(rt.spv.is_some())).unwrap(),
+            "the stale thread must not build a runtime into the next Core's slot"
+        );
+        assert_eq!(
+            crate::spv::spv_build_count(),
+            builds_before,
+            "the stale publish must not build a runtime at all"
+        );
+        let mut stale = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            stale.push(ev);
+        }
+        assert!(
+            !stale.iter().any(|ev| matches!(ev, Event::PeersChanged(_))),
+            "no stale peer summary may reach the next core's bus; got {stale:?}"
+        );
+        assert!(
+            !stale.iter().any(|ev| matches!(ev, Event::Warning(_))),
+            "no stale LowPeers warning may reach the next core's bus; got {stale:?}"
+        );
 
         shutdown();
         test_reset();

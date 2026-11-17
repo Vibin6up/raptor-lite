@@ -2,9 +2,11 @@
 # fuzz-smoke — G2 phase-gate suite (PLAN §9.5): 60 s smoke per fuzz target.
 #
 # Targets in scope for the phase 1 profile:
-#   rl-primitives: header, pmt   (P1-A1 harness, crates/rl-primitives/fuzz)
-#   rl-p2p:        p2p_frame     (P1-A3 harness, crates/rl-p2p/fuzz)
-#   rl-wallet:     dumpwallet    (P2-B3 harness, crates/rl-wallet/fuzz)
+#   rl-primitives: header, pmt, tx, uri   (P1-A1 harness + P6-A1a,
+#                                          crates/rl-primitives/fuzz)
+#   rl-p2p:        p2p_frame, mnlistdiff  (P1-A3 harness + P6-A1a,
+#                                          crates/rl-p2p/fuzz)
+#   rl-wallet:     dumpwallet             (P2-B3 harness, crates/rl-wallet/fuzz)
 #
 # Semantics: a crash inside the window is a gate FAILURE; surviving the window
 # is a pass (timeout exit 124), as is corpus exhaustion (exit 0). If
@@ -53,10 +55,13 @@ run_target() {
 rc=0
 run_target crates/rl-primitives header || rc=1
 run_target crates/rl-primitives pmt || rc=1
+run_target crates/rl-primitives tx || rc=1
+run_target crates/rl-primitives uri || rc=1
 run_target crates/rl-p2p p2p_frame || rc=1
+run_target crates/rl-p2p mnlistdiff || rc=1
 run_target crates/rl-wallet dumpwallet || rc=1
 
 if [ "$rc" -eq 0 ]; then
-    echo "fuzz-smoke: PASS — 4 targets x ${SMOKE_SECONDS}s"
+    echo "fuzz-smoke: PASS — 7 targets x ${SMOKE_SECONDS}s"
 fi
 exit "$rc"

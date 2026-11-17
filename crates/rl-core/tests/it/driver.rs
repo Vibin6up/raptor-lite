@@ -64,6 +64,14 @@ struct FakeSide {
     fail_headers: Arc<Mutex<u32>>,
     headers_sleep: Duration,
     pump_sleep: Duration,
+    /// P6-A2e: the wall-clock jump to apply DURING a `pump` round (the
+    /// machine slept while the round ran). Advances the shared scripted
+    /// clock by this much inside `pump`, so the driver's `round_wall`
+    /// measurement sees a jump beyond 3× the round interval.
+    pump_wall_jump: Duration,
+    /// The scripted clock `pump_wall_jump` advances (P6-A2e). `None` for
+    /// every pre-existing shape (no mid-round jump).
+    jump_clock: Option<Arc<ScriptedClock>>,
     slow_scan: bool,
     scan_calls: Arc<AtomicU32>,
     hang: Arc<AtomicBool>,
@@ -78,9 +86,14 @@ struct FakeSide {
     /// it).
     sml_calls: Arc<AtomicU32>,
     /// P5-FX-011: this round's peer facts `(connected, distinct /16)` —
-    /// the test mutates it between rounds to drive `PeersChanged` and
-    /// the `LowPeers` dip latch.
+    /// the test mutates it between rounds to drive `PeersChanged` and the
+    /// `LowPeers` dip latch.
     facts: Arc<Mutex<(u32, u32)>>,
+    /// Fable 013 (P6-W4): true while a `pump()` round is running (from its
+    /// entry to its exit) — by the time this is set, `spv_pump` has taken the
+    /// runtime out of the slot (`spv_out`). Lets a test wait for the checkout
+    /// to actually be in effect before driving `spv_register_own`.
+    pump_active: Arc<AtomicBool>,
 }
 
 impl FakeSide {
@@ -89,6 +102,8 @@ impl FakeSide {
             fail_headers: Arc::new(Mutex::new(fail_headers)),
             headers_sleep,
             pump_sleep: Duration::ZERO,
+            pump_wall_jump: Duration::ZERO,
+            jump_clock: None,
             slow_scan: false,
             scan_calls: Arc::new(AtomicU32::new(0)),
             hang: Arc::new(AtomicBool::new(false)),
@@ -98,6 +113,7 @@ impl FakeSide {
             sml_fail: Arc::new(Mutex::new(0)),
             sml_calls: Arc::new(AtomicU32::new(0)),
             facts: Arc::new(Mutex::new((0, 0))),
+            pump_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -120,6 +136,17 @@ impl FakeSide {
         *self.facts.lock().unwrap() = (connected, distinct);
     }
 
+    /// P6-A2e: the wall-clock jump a `pump` round applies to the shared
+    /// scripted clock (the machine slept while the round ran). `jump`
+    /// must be the clock the driver's pump measures against.
+    #[must_use]
+    fn with_wall_jump(self, jump: Duration, clock: Arc<ScriptedClock>) -> Self {
+        let mut s = self;
+        s.pump_wall_jump = jump;
+        s.jump_clock = Some(clock);
+        s
+    }
+
     /// The slow-scan shape: `headers` succeeds at once, `scan` spins
     /// until the stop flag trips (P5-A0-3).
     fn slow_scan() -> Self {
@@ -131,6 +158,13 @@ impl FakeSide {
     /// Release the hung threads (the "syscall" returns).
     fn release(&self) {
         self.release.store(true, Ordering::SeqCst);
+    }
+
+    /// Fable 013 (P6-W4): a round is inside `pump()` (the runtime is checked
+    /// out in the slot). The test polls this to wait for the checkout before
+    /// driving `spv_register_own`.
+    fn pump_active(&self) -> bool {
+        self.pump_active.load(Ordering::SeqCst)
     }
 
     /// One hung slice: stick until `release` (the stop flag is
@@ -238,11 +272,23 @@ impl SpvSide for FakeSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
+        // Fable 013 (P6-W4): the runtime is checked out by the time we enter
+        // (spv_pump took it out before calling here) — expose that so a test
+        // can wait for the checkout to be in effect before driving confirm.
+        self.pump_active.store(true, Ordering::SeqCst);
         self.hang_while();
         if self.pump_sleep > Duration::ZERO {
             std::thread::sleep(self.pump_sleep);
         }
+        // P6-A2e: the machine slept while the round ran — advance the
+        // shared scripted clock so the driver's `round_wall` sees it.
+        if let Some(clock) = &self.jump_clock
+            && self.pump_wall_jump > Duration::ZERO
+        {
+            clock.jump(self.pump_wall_jump);
+        }
         self.pump_calls.lock().unwrap().push(Instant::now());
+        self.pump_active.store(false, Ordering::SeqCst);
         Vec::new()
     }
 
@@ -502,7 +548,13 @@ impl rl_core::driver::RetryClock for ScriptedClock {
             return rl_core::driver::RealClock.sleep(Duration::from_millis(600), stop);
         }
         if self.speedup == 0 {
-            return true; // record only — no real waiting
+            // Record only — no real waiting. Stop still wins (checked
+            // before returning), so a stop lands on the next pump
+            // iteration even when the cadence is nominal-only.
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            return true;
         }
         rl_core::driver::RealClock.sleep(gap / self.speedup, stop)
     }
@@ -1277,6 +1329,118 @@ fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
     );
 }
 
+/// P6-A2e (finding 023): the machine sleeps WHILE A ROUND RUNS — the
+/// round's wall stretches beyond 3× the round interval. The pump runs
+/// ONE catch-up pass at once (no timer wait), and a slow pass never
+/// chains another: over 9 pump iterations the fake side's 25 s
+/// mid-round jump (bound 3×7 s = 21 s) fires a pass on iterations 1, 3
+/// and 5 — pump calls go 2, 1, 2, 1, 2, 1, 2, 1, 2 (= 14, not 18 and
+/// not 9).
+#[test]
+fn a_mid_round_wall_jump_runs_one_catch_up_pass_at_once() {
+    let dir = data_dir();
+    // speedup 0: the waits are nominal-only (instant real); the park
+    // freezes both counters in a 600 ms read window.
+    let scripted = Arc::new(ScriptedClock::new(0, Some(9)));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    // The machine slept 25 s mid-round on every round — beyond the 3×
+    // bound of the 7 s cadence (21 s).
+    let side =
+        FakeSide::new(0, Duration::ZERO).with_wall_jump(Duration::from_secs(25), scripted.clone());
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+    driver.spawn_pump(CADENCE);
+
+    // Park at the 10th wait: 9 iterations done (the 5th round is still
+    // its own), so the counters freeze at (10 waits, 14 pump calls).
+    let t0 = Instant::now();
+    let mut stable = 0;
+    loop {
+        let rec = scripted.recorded().len();
+        let rnd = side.pump_calls.lock().unwrap().len();
+        if rec == 10 && rnd == 14 {
+            stable += 1;
+            if stable >= 3 {
+                break; // three frozen reads inside the 600 ms park
+            }
+        } else {
+            stable = 0;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "no park window within 30 s (recorded {rec}, calls {rnd})"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let t1 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t1.elapsed() < Duration::from_secs(5),
+        "stop took {:?} (the 5 s bound holds mid park)",
+        t1.elapsed()
+    );
+}
+
+/// P6-A2e (finding 023): the quiet negative — without a wall jump the
+/// pump NEVER runs a catch-up pass: exactly one round per timer tick
+/// (frozen at the park: 10 waits recorded, 9 rounds done, the 10th
+/// waiting).
+#[test]
+fn a_quiet_steady_cadence_runs_no_catch_up_passes() {
+    let dir = data_dir();
+    let scripted = Arc::new(ScriptedClock::new(0, Some(9)));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    let side = FakeSide::new(0, Duration::ZERO); // fast rounds, no jump
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
+
+    driver.spawn_startup();
+    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
+    driver.spawn_pump(CADENCE);
+
+    let t0 = Instant::now();
+    let mut stable = 0;
+    loop {
+        let rec = scripted.recorded().len();
+        let rnd = side.pump_calls.lock().unwrap().len();
+        if rec == 10 && rnd == 9 {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "no park window within 30 s (recorded {rec}, calls {rnd})"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let t1 = Instant::now();
+    driver.stop(core);
+    assert!(
+        t1.elapsed() < Duration::from_secs(5),
+        "stop took {:?} (the 5 s bound holds mid park)",
+        t1.elapsed()
+    );
+}
+
 /// P5-FX-005 (contract change): a restart whose new config the parser
 /// refuses (the `socks5` URL has no host:port — refused BEFORE any
 /// teardown, no DNS involved) must NOT cost the running Core: it
@@ -1544,6 +1708,120 @@ fn rebroadcast_repeats_every_ten_minutes() {
     );
 
     driver.stop(core);
+}
+
+/// Fable 013 (P6-W4): guarantees `driver.stop(core)` runs even when an
+/// assertion panics mid-test. Without it, a panic skips the stop, the process
+/// slot leaks this test's runtime, and EVERY later test in the binary cascades
+/// red (one early panic took ~76 tests down at the first gate run).
+struct CheckoutGuard {
+    driver: Option<LiveDriver>,
+    core: Option<rl_core::api::Core>,
+}
+
+impl Drop for CheckoutGuard {
+    fn drop(&mut self) {
+        if let (Some(driver), Some(core)) = (self.driver.take(), self.core.take()) {
+            driver.stop(core);
+        }
+    }
+}
+
+/// Fable 013 (P6-W4): a confirm made while the driver has the SPV runtime
+/// checked out ends with the tx in the STORED runtime's own set — not in a
+/// second, throwaway runtime that the put-back drops. `spv_register_own` must
+/// not build a second runtime while `spv_out`; it queues the fact and the
+/// driver drains it on put-back (FIFO). Red on main: the unfixed path builds
+/// a second runtime (one extra `RecordingBroadcaster` layer per confirm) and
+/// registers the tx into it, so the stored runtime never tracks it.
+#[test]
+fn confirm_during_checked_out_runtime_lands_in_stored_runtime() {
+    let dir = data_dir().join("checkout-confirm");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scripted = Arc::new(ScriptedClock::new(0, None));
+    let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
+    let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
+        .expect("the driver starts a core");
+    // Cleanup on every exit path (including assertion panics) — see CheckoutGuard.
+    let guard = CheckoutGuard {
+        driver: Some(driver),
+        core: Some(core),
+    };
+    let side = FakeSide::new(0, Duration::ZERO);
+    set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
+    let broadcaster = FakeBroadcaster::default();
+    set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
+    guard
+        .driver
+        .as_ref()
+        .expect("the guard holds the driver")
+        .spawn_startup();
+    wait_snapshot(
+        guard.core.as_ref().expect("the guard holds the core"),
+        "steady state",
+        Duration::from_secs(30),
+        |s| s.sync.phase == SyncPhase::SteadyState,
+    );
+
+    // Baseline: the process-wide build counter. It accumulates across every
+    // test in this binary (each one's startup `ensure_spv` builds a runtime),
+    // so we measure the DELTA, never the absolute value. A confirm made while
+    // the runtime is checked out must not build a second one.
+    let builds_before = rl_core::spv::spv_build_count();
+
+    // Block the next pump round inside the side: it takes the runtime OUT of
+    // the slot (spv_out) and parks in `pump` until released.
+    side.hang.store(true, Ordering::SeqCst);
+    let pump_thread = std::thread::spawn(|| {
+        let _ = rl_core::spv::spv_pump();
+    });
+
+    // Wait for the checkout to actually be in effect (the round has taken the
+    // runtime out and is parked in the side's pump) — a condition wait, not a
+    // fixed sleep.
+    let t0 = Instant::now();
+    loop {
+        if side.pump_active() {
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the round never reached the side's pump (runtime never checked out)"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // THREE confirms while the runtime is checked out: each must queue (not
+    // build a second runtime). They drain FIFO when the round puts it back.
+    let txs = [own_tx(1), own_tx(2), own_tx(3)];
+    for tx in &txs {
+        rl_core::spv::spv_register_own(tx);
+    }
+
+    // Release the round: it completes, stores the runtime back, and drains the
+    // queued facts into it.
+    side.release();
+    pump_thread.join().expect("the pump round thread joins");
+
+    // One runtime identity: the confirms did not build a second runtime (which
+    // would also have added a RecordingBroadcaster layer to the slot's
+    // broadcaster — the build count is the layer count's proxy).
+    let builds_after = rl_core::spv::spv_build_count();
+    assert_eq!(
+        builds_after, builds_before,
+        "a confirm during a checked-out runtime must not build a second runtime"
+    );
+
+    // Drain order: all three queued confirms are replayed (FIFO) into the
+    // stored runtime's own set.
+    for (i, tx) in txs.iter().enumerate() {
+        assert!(
+            rl_core::spv::spv_own_tracked(tx.txid()),
+            "queued confirm #{i} landed in the stored runtime's own set"
+        );
+    }
+    // `guard` drops here -> driver.stop(core) on every exit path.
 }
 
 /// The card's test 3 (a fresh process with an unmined `OwnBroadcast` row

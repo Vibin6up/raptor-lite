@@ -42,21 +42,25 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::names;
+use rl_p2p::discovery::{Inv, InvList, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
 use rl_p2p::peer::transport::Transport;
 use rl_primitives::address::Address as PrimAddress;
-use rl_primitives::hash::Hash256;
+use rl_primitives::block::{BlockHash, BlockHeader};
+use rl_primitives::encoding::{Encodable, Encoder};
+use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::{Chain, Params as PrimParams};
-use rl_primitives::tx::Txid;
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::live::LiveNet;
 use rl_spv::mempool::watch::MempoolEvent;
+use rl_spv::peers::{AddressStore, Endpoint, PeerRecord, SqliteAddressStore};
 use rl_spv::scan::scanner::ScanEvent;
 use rl_spv::store::Store;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 type Json = serde_json::Value;
@@ -499,18 +503,30 @@ fn new_watched_address(faucet: &Node) -> (String, rl_primitives::hash::Hash160) 
 /// process ends.
 struct ScriptedPeer {
     addr: (String, u16),
+    /// The height announced on each NEW handshake (P6-A2b: the
+    /// detection test flips it while the wallet sits idle).
+    height: Arc<AtomicU32>,
     handshakes: Arc<AtomicUsize>,
     rounds: Arc<AtomicUsize>,
 }
 
 impl ScriptedPeer {
     fn on(host: &str, starting_height: u32, delay: Duration) -> Self {
+        Self::on_height(host, Arc::new(AtomicU32::new(starting_height)), delay)
+    }
+
+    /// As [`Self::on`] but with a DYNAMIC announced height: the peer
+    /// loads it on every handshake, so a test can flip one peer's tip
+    /// mid-run (P6-A2b detection — a new tip announced while the wallet
+    /// is idle must still be caught by the rotating probe).
+    fn on_height(host: &str, height: Arc<AtomicU32>, delay: Duration) -> Self {
         let handshakes = Arc::new(AtomicUsize::new(0));
         let rounds = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&handshakes);
         let round_count = Arc::clone(&rounds);
         let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
         let host = host.to_string();
+        let height_self = Arc::clone(&height);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -524,7 +540,9 @@ impl ScriptedPeer {
                     let (stream, _) = listener.accept().await.expect("accept");
                     let cfg = HandshakeConfig {
                         magic: PrimParams::REGTEST.magic,
-                        starting_height: starting_height as i32,
+                        // P6-A2b: read per connection — the test flips
+                        // the height while the wallet is idle.
+                        starting_height: height.load(Ordering::SeqCst) as i32,
                         ..HandshakeConfig::new(PrimParams::REGTEST.magic)
                     };
                     let mut hs = Handshake::new(Transport::Direct(stream), cfg);
@@ -593,6 +611,7 @@ impl ScriptedPeer {
         let addr = rx.recv().expect("peer bound");
         Self {
             addr: (addr.ip().to_string(), addr.port()),
+            height: height_self,
             handshakes,
             rounds,
         }
@@ -1714,4 +1733,582 @@ fn a_header_pass_reuses_a_fresh_tip_probe() {
         1,
         "three passes after one probe open no further connections (peer B)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P6-A2b: the steady tip probe — rotating subset, widening, counter
+// ---------------------------------------------------------------------------
+
+/// The round's completed handshakes since `prev`, polled until stable —
+/// the peer counts its handshake a scheduling tick after the client
+/// side's `peer_tips` returns (a condition wait, not a fixed sleep).
+fn stable_round_connects(peers: &[ScriptedPeer], prev: &[usize]) -> usize {
+    let delta = |peers: &[ScriptedPeer]| -> usize {
+        peers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p.round_handshake_count() - prev[i])
+            .sum()
+    };
+    let mut last = delta(peers);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        let cur = delta(peers);
+        if cur == last {
+            return cur;
+        }
+        last = cur;
+    }
+    last
+}
+
+/// P6-A2b card test (tip half of items 2 + 3): a steady round probes a
+/// ROTATING SUBSET of its peers, never all of them. Six scripted peers
+/// sit across three loopback /16s (127.0/127.1/127.2 — `pick_slots`'
+/// per-/16 cap of two keeps all six in the ordered list) and announce
+/// the stored tip (0), so every round is quiet: each one handshakes
+/// exactly the 3-window (tip agreement's floor) — 3 connects/round,
+/// 36/min over a quiet minute — where BEFORE this card every round
+/// re-handshaked all six endpoints (12 × 6 = 72/min). A tip announced
+/// by one peer is still detected within its rotation window (at most
+/// `len / 3` = 4 rounds here); the round that saw a NEW tip widens the
+/// NEXT round to all endpoints, and the round after a QUIET wide round
+/// narrows back to the window. Scripted: no regtest env needed.
+#[test]
+fn steady_tip_probe_rotates_a_subset_and_widens() {
+    let dir = fresh_dir();
+    // Three loopback /16s × 2 peers: enough diversity to rotate (≥ 2
+    // distinct /16 groups), and the per-/16 cap keeps all six slots.
+    let mut peers: Vec<ScriptedPeer> = Vec::new();
+    for host in ["127.0.0.1", "127.1.0.1", "127.2.0.1"] {
+        for _ in 0..2 {
+            peers.push(ScriptedPeer::on_height(
+                host,
+                Arc::new(AtomicU32::new(0)),
+                Duration::ZERO,
+            ));
+        }
+    }
+    // Distinct seeded scores → a DETERMINISTIC ordered list (score
+    // descending, no tie shuffle): peers[0]..peers[5] highest → lowest,
+    // so the deviator (peers[5]) sits LAST.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    {
+        let mut book = SqliteAddressStore::open(&dir.join("chain.sqlite"))
+            .unwrap_or_else(|e| panic!("address book open: {e}"));
+        let records: Vec<PeerRecord> = peers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let endpoint = Endpoint {
+                    host: p.addr.0.clone(),
+                    port: p.addr.1,
+                };
+                PeerRecord {
+                    endpoint,
+                    services: 1,
+                    score: (peers.len() - i) as f64,
+                    first_seen: now,
+                    last_handshake: 0,
+                    banned_until: None,
+                    ban_reason: None,
+                }
+            })
+            .collect();
+        book.save(&records)
+            .unwrap_or_else(|e| panic!("address book save: {e}"));
+    }
+
+    let net = LiveNet::new(
+        Chain::Regtest,
+        &dir,
+        peers.iter().map(|p| p.addr.clone()).collect(),
+        None,
+    )
+    .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+
+    // The quiet minute: 12 rounds × the 3-window = 3 connects/round,
+    // 36 total. BEFORE P6-A2b every round re-handshaked all six
+    // endpoints (12 × 6 = 72).
+    let mut prev: Vec<usize> = peers.iter().map(|p| p.round_handshake_count()).collect();
+    let mut quiet_total = 0usize;
+    for _ in 0..12 {
+        assert_eq!(
+            net.peer_tips().unwrap(),
+            Some(0),
+            "a quiet round announces nothing new"
+        );
+        let round = stable_round_connects(&peers, &prev);
+        prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+        assert!(
+            round <= 3,
+            "a quiet round probes the 3-window, not all 6 endpoints (got {round})"
+        );
+        quiet_total += round;
+    }
+    assert!(
+        quiet_total <= 36,
+        "the quiet minute opens ≤ 36 connects (pre-fix: 72 — got {quiet_total})"
+    );
+
+    // Detection: the LAST peer in the ordered list announces a tip 7
+    // above the stored 0. Its rotation window reaches it within 4
+    // rounds; the detecting round is still the NARROW window.
+    peers[5].height.store(7, Ordering::SeqCst);
+    let mut detected = false;
+    for _ in 0..4 {
+        let got = net.peer_tips().unwrap();
+        let round = stable_round_connects(&peers, &prev);
+        prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+        if got == Some(7) {
+            assert!(!detected, "the tip was detected in an earlier round");
+            assert_eq!(round, 3, "the detecting round is the narrow window");
+            detected = true;
+        } else {
+            assert_eq!(got, Some(0), "no new tip yet");
+            assert_eq!(round, 3, "the pre-detection rounds are narrow");
+        }
+    }
+    assert!(
+        detected,
+        "a new tip on one peer is detected within the rotation window (≤ 4 rounds)"
+    );
+
+    // The round after a non-quiet one WIDENS: all six endpoints, still
+    // seeing the 7 (it is above the stored tip, so the round stays
+    // non-quiet and the next one is wide too).
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+    assert_eq!(got, Some(7), "the widened round still sees the new tip");
+    assert_eq!(round, 6, "the widened round probes every endpoint");
+
+    // The deviator falls back to the stored tip: the still-wide round
+    // goes QUIET (all 0, in agreement) and narrows the NEXT one back
+    // to the window.
+    peers[5].height.store(0, Ordering::SeqCst);
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    prev = peers.iter().map(|p| p.round_handshake_count()).collect();
+    assert_eq!(
+        got,
+        Some(0),
+        "the reset is observed on the still-wide round"
+    );
+    assert_eq!(
+        round, 6,
+        "the reset round is wide (the previous one disagreed)"
+    );
+    let got = net.peer_tips().unwrap();
+    let round = stable_round_connects(&peers, &prev);
+    assert_eq!(got, Some(0), "back to quiet");
+    assert_eq!(
+        round, 3,
+        "a quiet wide round narrows the next one back to the window"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P6-A2b2: the mempool step keeps its bloom sessions across rounds
+// ---------------------------------------------------------------------------
+
+/// P6-A2b2 (finding 023): a scripted NODE_BLOOM peer for the held-session
+/// test: a loopback listener that handshakes every connection, drains
+/// `filterload`/`filteradd`, dumps the scripted `initial` txs (plus the
+/// relayed one while set) on every `mempool`, serves `getdata` for them,
+/// and — once the test sets `relay` — announces that tx by `inv` on the
+/// next trickle tick while idle (a relay during the round's drain
+/// envelope, like Core's Poisson open). Every accepted handshake counts
+/// one CONNECT: the test asserts the held sessions stop reconnecting
+/// while they stay up, and that a killed peer reconnects on the next
+/// round. Runs scripted (no regtest env), like the P4F-13 test.
+struct BloomScriptedPeer {
+    addr: (String, u16),
+    connects: Arc<AtomicUsize>,
+    /// One-shot: closes the open transport (the client's worker sees EOF
+    /// → dead). Consumed on fire so a LATER reconnect stays up.
+    kill: Arc<AtomicBool>,
+    /// Set when the (killed) connection's loop ended — the test polls it
+    /// before the reconnecting round (condition-based, ≤ 1 s ticker).
+    conn_closed: Arc<AtomicBool>,
+    /// A tx to announce by `inv` on the next trickle tick — at most once
+    /// per peer (a Core node re-relays only when its filter changes).
+    relay: Arc<std::sync::Mutex<Option<RawTx>>>,
+}
+
+impl BloomScriptedPeer {
+    /// A peer whose initial mempool holds `initial` (dumped on every
+    /// `mempool`; the relayed tx joins the list while set).
+    fn on(initial: Vec<RawTx>) -> Self {
+        let connects = Arc::new(AtomicUsize::new(0));
+        let kill = Arc::new(AtomicBool::new(false));
+        let conn_closed = Arc::new(AtomicBool::new(false));
+        let relay: Arc<std::sync::Mutex<Option<RawTx>>> = Arc::new(std::sync::Mutex::new(None));
+        let announced = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
+        let count = Arc::clone(&connects);
+        let kill_self = Arc::clone(&kill);
+        let closed = Arc::clone(&conn_closed);
+        let relay_self = Arc::clone(&relay);
+        let announced_self = Arc::clone(&announced);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("peer runtime builds");
+            rt.block_on(async move {
+                let listener = TcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .expect("bind loopback:0");
+                let addr = listener.local_addr().expect("local addr");
+                tx.send(addr).expect("addr channel open");
+                loop {
+                    let (stream, _) = listener.accept().await.expect("accept");
+                    let cfg = HandshakeConfig {
+                        magic: PrimParams::REGTEST.magic,
+                        starting_height: 0,
+                        services: 0x0004, // NODE_BLOOM — connect requires it
+                        ..HandshakeConfig::new(PrimParams::REGTEST.magic)
+                    };
+                    let mut hs = Handshake::new(Transport::Direct(stream), cfg);
+                    match hs.start(Duration::from_secs(10)).await {
+                        Ok(_info) => {
+                            let mut t = hs.into_inner();
+                            count.fetch_add(1, Ordering::SeqCst);
+                            let magic = PrimParams::REGTEST.magic;
+                            // Core's filterInventoryKnown, per connection:
+                            // an announced txid is not re-announced by the
+                            // `mempool` dumps until the filter changes
+                            // (a fresh filterload resets it — like a fresh
+                            // connection here).
+                            let mut known: std::collections::HashSet<Hash256> =
+                                std::collections::HashSet::new();
+                            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                            ticker.set_missed_tick_behavior(
+                                tokio::time::MissedTickBehavior::Delay,
+                            );
+                            loop {
+                                tokio::select! {
+                                    raw = t.read_frame() => {
+                                        let Ok(raw) = raw else { break }; // client closed
+                                        let Ok(f) = Frame::decode(&raw) else { continue };
+                                        match f.command.as_str() {
+                                            // BIP37 filter state — installed; the
+                                            // scripted peer keeps its mempool list
+                                            // fixed instead.
+                                            names::FILTERLOAD | names::FILTERADD | names::VERACK => {}
+                                            names::PING => {
+                                                if let Ok(
+                                                    rl_p2p::payload::Payload::Ping(nonce),
+                                                ) = rl_p2p::payload::Payload::decode(
+                                                    &f.command,
+                                                    &f.payload,
+                                                ) {
+                                                    let mut e = Encoder::new();
+                                                    e.u64(nonce);
+                                                    if !send_frame(&mut t, magic, names::PONG, e.finish()).await {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            names::MEMPOOL => {
+                                                let mut invs: Vec<Inv> = Vec::new();
+                                                let relay_now =
+                                                    relay_self.lock().unwrap().clone();
+                                                let mut pool: Vec<&RawTx> =
+                                                    initial.iter().collect();
+                                                if let Some(t) = relay_now.as_ref() {
+                                                    pool.push(t);
+                                                }
+                                                for t in pool {
+                                                    // filterInventoryKnown
+                                                    if known.insert(t.txid()) {
+                                                        invs.push(Inv {
+                                                            inv_type: InvType::Tx,
+                                                            hash: t.txid(),
+                                                        });
+                                                    }
+                                                }
+                                                if !invs.is_empty() {
+                                                    let mut e = Encoder::new();
+                                                    InvList(invs).encode(&mut e).unwrap();
+                                                    if !send_frame(&mut t, magic, names::INV, e.finish()).await {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            names::GETDATA => {
+                                                if let Ok(
+                                                    rl_p2p::payload::Payload::GetData(want),
+                                                ) = rl_p2p::payload::Payload::decode(
+                                                    &f.command,
+                                                    &f.payload,
+                                                ) {
+                                                    let relay_now = relay_self.lock().unwrap().clone();
+                                                    for w in want {
+                                                        if w.inv_type != InvType::Tx {
+                                                            continue;
+                                                        }
+                                                        let tx = initial
+                                                            .iter()
+                                                            .chain(relay_now.iter())
+                                                            .find(|t| t.txid() == w.hash)
+                                                            .cloned();
+                                                        if let Some(tx) = tx {
+                                                            let mut e = Encoder::new();
+                                                            tx.encode(&mut e).unwrap();
+                                                            if !send_frame(&mut t, magic, names::TX, e.finish()).await {
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            other => eprintln!("bloom scripted peer: unexpected {other}"),
+                                        }
+                                    }
+                                    _ = ticker.tick() => {
+                                        if kill_self.swap(false, Ordering::SeqCst) {
+                                            break; // drop t → transport closes → EOF
+                                        }
+                                        let relay_now = relay_self.lock().unwrap().clone();
+                                        if let Some(tx) = relay_now.as_ref() {
+                                            let fresh = !announced_self.swap(true, Ordering::SeqCst)
+                                                && !known.contains(&tx.txid());
+                                            if fresh {
+                                                let mut e = Encoder::new();
+                                                InvList(vec![Inv {
+                                                    inv_type: InvType::Tx,
+                                                    hash: tx.txid(),
+                                                }])
+                                                .encode(&mut e)
+                                                .unwrap();
+                                                known.insert(tx.txid());
+                                                if !send_frame(&mut t, magic, names::INV, e.finish()).await {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            closed.store(true, Ordering::SeqCst);
+                        }
+                        Err(e) => eprintln!("bloom scripted peer: handshake failed: {e}"),
+                    }
+                }
+            });
+        });
+        let addr = rx.recv().expect("peer bound");
+        Self {
+            addr: (addr.ip().to_string(), addr.port()),
+            connects,
+            kill,
+            conn_closed,
+            relay,
+        }
+    }
+
+    /// Completed handshakes so far — one per (re)connect.
+    fn connects(&self) -> usize {
+        self.connects.load(Ordering::SeqCst)
+    }
+
+    /// Queue the one-shot kill (the open transport closes within the 1 s
+    /// trickle tick; a later reconnect is unaffected).
+    fn kill(&self) {
+        self.kill.store(true, Ordering::SeqCst);
+    }
+
+    /// True once the (killed) connection's loop ended.
+    fn conn_closed(&self) -> bool {
+        self.conn_closed.load(Ordering::SeqCst)
+    }
+}
+
+/// Write one frame to the scripted peer's transport (`false` on failure —
+/// the caller breaks its loop then).
+async fn send_frame(t: &mut Transport, magic: [u8; 4], command: &str, payload: Vec<u8>) -> bool {
+    let Ok(cmd) = rl_p2p::cmd::Command::new(command) else {
+        return false;
+    };
+    let Ok(frame) = Frame::new(magic, cmd, payload) else {
+        return false;
+    };
+    t.write_frame(&frame).await.is_ok()
+}
+
+/// A fake payment to the watched P2PKH (the held-session test's fixture):
+/// one input, one 0.5 RTM output paying `h160`, version 1 / type 0.
+fn fake_tx(prev_txid: Hash256, h160: [u8; 20]) -> RawTx {
+    let mut script = Vec::with_capacity(25);
+    script.extend_from_slice(&[0x76, 0xa9, 0x14]);
+    script.extend_from_slice(&h160);
+    script.extend_from_slice(&[0x88, 0xac]);
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: prev_txid,
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xFFFF_FFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 50_000_000,
+            script,
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+/// P6-A2b2 (finding 023): the mempool step keeps its bloom sessions
+/// across rounds — scripted (no regtest env):
+///
+/// (a) rounds after the first open NO new connects while the sessions
+/// stay up;
+/// (b) a payment relayed while idle is `Seen` within the same drain
+/// envelope as today (the held sessions' installed filters keep relaying
+/// it as a trickle `inv`);
+/// (c) a killed peer reconnects on the next round, and the survivor's
+/// session is never re-dialed.
+///
+/// On main every round dials fresh peers (connects grow per round); the
+/// asserts below fail there.
+#[test]
+fn mempool_sessions_reuse_across_rounds_and_detect() {
+    let dir = fresh_dir();
+    // The store: base 1 + ten synthetic headers (the caught-up regtest
+    // shape) — the mempool phase's index covers `base..=tip`.
+    {
+        let mut store = Store::open_cold(&dir, 1).unwrap();
+        let mut prev = BlockHash::ZERO;
+        for _ in 0..10 {
+            let hdr = BlockHeader {
+                version: 0x04,
+                prev_block: prev,
+                merkle_root: BlockHash::ZERO,
+                time: 1_700_000_000,
+                bits: 0x2000_ffff,
+                nonce: 0,
+            };
+            prev = hdr.hash();
+            store.append(&hdr).unwrap();
+        }
+        store.close().unwrap();
+    }
+    // Both peers hold the initial payment; tx2 joins a's mempool while
+    // the wallet sits idle (the relay scenario).
+    let watched = Hash160::from_stored([9u8; 20]);
+    let tx1 = fake_tx(Hash256::from_stored([1u8; 32]), [9u8; 20]);
+    let tx2 = fake_tx(Hash256::from_stored([2u8; 32]), [9u8; 20]);
+    let watch = WatchSet {
+        hash160s: vec![watched],
+        outpoints: Vec::new(),
+    };
+    let a = BloomScriptedPeer::on(vec![tx1.clone()]);
+    let b = BloomScriptedPeer::on(vec![tx1.clone()]);
+    let net = LiveNet::new(
+        Chain::Regtest,
+        &dir,
+        vec![a.addr.clone(), b.addr.clone()],
+        None,
+    )
+    .unwrap_or_else(|e| panic!("LiveNet::new: {e}"));
+
+    let seen_txids = |events: &[MempoolEvent]| -> Vec<Hash256> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                MempoolEvent::Seen { tx, .. } => Some(tx.txid()),
+                _ => None,
+            })
+            .collect()
+    };
+    let known = |got: &[Hash256]| got.iter().all(|h| *h == tx1.txid() || *h == tx2.txid());
+
+    // Round 1 — a FRESH call dials both peers (the pre-P6-A2b2 shape,
+    // still required on a cold start) and sees the initial payment. Both
+    // peers deliver it: the first delivery is a `Seen`, the second fires
+    // the Verified-upgrade `Seen` again (regtest has no /16 keys, so the
+    // legacy any-two-peers rule applies).
+    let ev = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool round 1: {e}"));
+    let got = seen_txids(&ev);
+    assert!(
+        !got.is_empty() && got.iter().all(|h| *h == tx1.txid()),
+        "round 1: only the initial payment, from both peers ({got:?})"
+    );
+    assert_eq!(a.connects(), 1, "round 1 dials peer a");
+    assert_eq!(b.connects(), 1, "round 1 dials peer b");
+
+    // Round 2 — a payment relayed while idle: the HELD sessions surface
+    // it inside the same drain envelope WITHOUT reconnecting (a and b
+    // keep their round-1 connections; no fresh filterload/mempool).
+    *a.relay.lock().unwrap() = Some(tx2.clone());
+    let ev = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool round 2: {e}"));
+    let got = seen_txids(&ev);
+    assert_eq!(
+        got,
+        vec![tx2.txid()],
+        "round 2: the idle-relayed payment, once, same envelope"
+    );
+    assert_eq!(
+        a.connects(),
+        1,
+        "round 2: a stays connected (no re-handshake)"
+    );
+    assert_eq!(
+        b.connects(),
+        1,
+        "round 2: b stays connected (no re-handshake)"
+    );
+
+    // Round 3 — kill peer a: it dies within the 1 s trickle tick, and
+    // the round settles on b alone. b's held filter (unchanged) means
+    // its confirming rescan re-announces nothing (Core's
+    // filterInventoryKnown): the round must surface NO new txid.
+    a.kill();
+    let ev = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool round 3: {e}"));
+    let got = seen_txids(&ev);
+    assert!(known(&got), "round 3: no unknown tx ({got:?})");
+    assert!(
+        !got.contains(&tx2.txid()),
+        "round 3: the relayed tx is not re-emitted"
+    );
+
+    // The killed connection's loop ends within the ticker (≤ ~2 s); the
+    // NEXT round then tops the pool up: a reconnects, b holds.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !a.conn_closed() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(a.conn_closed(), "the killed connection closed");
+    let ev = net
+        .mempool(&watch)
+        .unwrap_or_else(|e| panic!("mempool round 4: {e}"));
+    let got = seen_txids(&ev);
+    assert!(known(&got), "round 4: no unknown tx ({got:?})");
+    assert!(
+        got.iter().any(|h| *h == tx1.txid()) && got.iter().any(|h| *h == tx2.txid()),
+        "round 4: both payments arrive (a's fresh dump; b's rescan re-upgrades tx1)"
+    );
+    assert!(
+        got.len() <= 3,
+        "round 4: one event per delivery, plus the upgrade"
+    );
+    assert_eq!(a.connects(), 2, "round 4: the killed peer reconnects");
+    assert_eq!(b.connects(), 1, "round 4: b's session survived every round");
 }

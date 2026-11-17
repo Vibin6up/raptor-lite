@@ -194,6 +194,10 @@ impl PaymentUri {
         // render in fixed order: amount → label → message.
         let mut s = format!("raptoreum:{}", self.address);
         if let Some(a) = &self.amount {
+            // A decoded amount can hold any character, so percent-encode it
+            // exactly like label and message; otherwise the rendered URI
+            // would not re-parse to the same struct (the uri fuzz invariant).
+            let a = percent_encode(a);
             s.push_str(&format!("?amount={a}"));
         }
         if let Some(l) = &self.label {
@@ -214,10 +218,20 @@ impl PaymentUri {
     }
 
     /// Parse and validate a `raptoreum:` URI. Frozen shape; P1-B2 implements.
+    ///
+    /// The scheme matches case-insensitively (RFC 3986: schemes are
+    /// case-insensitive; Core's `QUrl` compares the same way) — uppercase QR
+    /// codes are common — while the address part keeps its original case
+    /// (base58 is case-sensitive).
     pub fn parse(s: &str) -> Result<Self, DecodeError> {
-        let s = s
-            .strip_prefix("raptoreum:")
-            .ok_or_else(|| DecodeError::Invalid("missing raptoreum: scheme".into()))?;
+        const SCHEME: &str = "raptoreum:";
+        let Some(prefix) = s.get(..SCHEME.len()) else {
+            return Err(DecodeError::Invalid("missing raptoreum: scheme".into()));
+        };
+        if !prefix.eq_ignore_ascii_case(SCHEME) {
+            return Err(DecodeError::Invalid("not a raptoreum: URI".into()));
+        }
+        let s = &s[SCHEME.len()..];
         let (addr_part, query) = match s.split_once('?') {
             Some((a, q)) => (a, Some(q)),
             None => (s, None),
@@ -948,6 +962,31 @@ mod tests {
     }
 
     #[test]
+    fn uri_amount_percent_encoded_round_trip() {
+        // A decoded amount can hold any character (parse percent-decodes
+        // every value); render must percent-encode it so the rendered URI
+        // always re-parses to the identical struct (the uri fuzz target's
+        // invariant). Pre-fix this crashed: amount "1&" rendered raw as
+        // `…?amount=1&` and the re-parse failed on the empty pair.
+        let p = PaymentUri::parse("raptoreum:RTYTest?amount=1%26")
+            .unwrap_or_else(|e| panic!("raptoreum:RTYTest?amount=1%26: {e}"));
+        assert_eq!(p.address, "RTYTest");
+        assert_eq!(p.amount.as_deref(), Some("1&"));
+        assert_eq!(p.render(), "raptoreum:RTYTest?amount=1%26");
+        assert_eq!(PaymentUri::parse(&p.render()).unwrap(), p);
+
+        // Normal amounts render byte-for-byte unchanged (percent_encode
+        // keeps digits and '.'): no recorded vector moves.
+        let addr = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
+        for a in ["0.5", "12"] {
+            let u = PaymentUri::parse(&format!("raptoreum:{addr}?amount={a}"))
+                .unwrap_or_else(|e| panic!("amount={a}: {e}"));
+            assert_eq!(u.amount.as_deref(), Some(a));
+            assert_eq!(u.render(), format!("raptoreum:{addr}?amount={a}"));
+        }
+    }
+
+    #[test]
     fn uri_rejections() {
         // wrong scheme
         assert!(PaymentUri::parse("bitcoin:R…").is_err());
@@ -965,5 +1004,25 @@ mod tests {
         assert!(PaymentUri::parse("raptoreum:R…?amount").is_err());
         // empty query (trailing '?')
         assert!(PaymentUri::parse("raptoreum:R…?").is_err());
+        // a wrong scheme in ANY case is still rejected
+        assert!(PaymentUri::parse("BITCOIN:RM8D…UFh").is_err());
+        assert!(PaymentUri::parse("Bitcoin:RM8D…UFh").is_err());
+    }
+
+    #[test]
+    fn uri_scheme_matches_case_insensitively() {
+        // Uppercase QR codes are common: the scheme matches
+        // case-insensitively (RFC 3986; Core's QUrl compares the same way),
+        // while the address keeps its original case (base58 is
+        // case-sensitive).
+        const ADDR: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
+        for prefix in ["RAPTOREUM:", "Raptoreum:", "raptoreum:"] {
+            let p = PaymentUri::parse(&format!("{prefix}{ADDR}?amount=1.5"))
+                .unwrap_or_else(|e| panic!("{prefix}{ADDR}: {e}"));
+            assert_eq!(p.address, ADDR, "{prefix}");
+            assert_eq!(p.amount.as_deref(), Some("1.5"), "{prefix}");
+            // the render stays canonical lowercase
+            assert_eq!(p.render(), format!("raptoreum:{ADDR}?amount=1.5"));
+        }
     }
 }
