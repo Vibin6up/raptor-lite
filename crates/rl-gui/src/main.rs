@@ -17,12 +17,34 @@
 //! window: the start-failure window offers "Reset network settings" (gui.toml
 //! rewritten without socks5/electrum, then start again) and "Quit" (Fable 005
 //! item 4) — never a silent direct connection.
+//!
+//! `--smoke` (P6-W5c, Fable P5 028 item 5): a headless self-test the live
+//! test drives. The software-renderer platform is installed (the ui_shots
+//! shape — the testing backend is a dev-dependency and can't be linked into
+//! a bin), the SAME `bootstrap` runs, and the create flow is driven through
+//! the app's own wiring with the same VM calls the UI callbacks make
+//! (welcome → create → words → verify → outbound services → Home). The
+//! binary prints `SMOKE …` markers on stdout, reaches Home, waits for the
+//! quit signal (a `smoke-quit` file in the data dir — stable Rust has no
+//! signal API and the allowlist is closed, so the live test writes the file
+//! instead of sending a signal), then stops through the normal close path
+//! and exits 0.
 #![forbid(unsafe_code)]
 
+use std::time::{Duration, Instant};
+
 use rl_gui::config::GuiConfig;
+use rl_gui::events::UiFlush;
+use slint::ComponentHandle;
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = if args.iter().any(|a| a == "--smoke") {
+        run_smoke()
+    } else {
+        run()
+    };
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("raptor-lite: {e}");
@@ -82,4 +104,247 @@ fn run() -> Result<(), String> {
         running.stop();
         return loop_result;
     }
+}
+
+// ---------------------------------------------------------------------------
+// --smoke (P6-W5c): headless self-test
+
+/// The software-renderer platform (the ui_shots shape): one window, no
+/// display. The `i-slint-backend-testing` backend is a dev-dependency and
+/// can't be linked into a bin, so the production binary's headless mode
+/// renders through Slint's software renderer.
+struct SmokePlatform(std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+
+impl slint::platform::Platform for SmokePlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The wallet the smoke create flow makes (the db lands at
+/// `<data>/regtest/wallets/smoke-live.sqlite`).
+const SMOKE_WALLET: &str = "smoke-live";
+/// The vault password the smoke create flow types (a test fixture, never
+/// printed — closed lane).
+const SMOKE_PASSWORD: &str = "smoke-vault-1";
+/// The quit-signal file the live test writes into the data dir (stable Rust
+/// has no signal API and the allowlist is closed — no `signal` crate,
+/// P4-A4-1 precedent).
+const SMOKE_QUIT_FILE: &str = "smoke-quit";
+/// How long each phase may take (generous: a cold harness node warms up
+/// while the binary's Core scans).
+const STEADY_LIMIT: Duration = Duration::from_secs(180);
+const CREATE_LIMIT: Duration = Duration::from_secs(120);
+const VERIFY_LIMIT: Duration = Duration::from_secs(60);
+const SERVICES_LIMIT: Duration = Duration::from_secs(120);
+const QUIT_LIMIT: Duration = Duration::from_secs(600);
+
+/// `--smoke`: boot the app exactly like production and drive the create
+/// flow to Home (the markers on stdout are the live test's assertions).
+fn run_smoke() -> Result<(), String> {
+    let window = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+        slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+    );
+    slint::platform::set_platform(Box::new(SmokePlatform(window)))
+        .map_err(|e| format!("smoke: set the software platform: {e}"))?;
+
+    // gui.toml from `$RL_DATA_DIR` (the live test sets it to a fresh dir and
+    // pre-writes `network = "regtest"` + the harness's P2P ports).
+    let cfg = GuiConfig::load_default().map_err(|e| format!("smoke: gui.toml: {e}"))?;
+    let running =
+        rl_gui::bootstrap::bootstrap(&cfg).map_err(|e| format!("smoke: bootstrap: {e}"))?;
+    println!("SMOKE boot-ok");
+
+    // A failed run still stops through the close path (tick off, Core stop
+    // within the 5 s bound, DB flushed) before the non-zero exit.
+    match smoke_drive(&running, &cfg) {
+        Ok(()) => {
+            running.stop();
+            println!("SMOKE exit-ok");
+            Ok(())
+        }
+        Err(e) => {
+            running.stop();
+            Err(e)
+        }
+    }
+}
+
+/// One phase of the smoke state machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmokePhase {
+    /// Wait for the Core's SPV side to be steady while the wallet is still
+    /// empty (the dead-ledger scan gap — the live tests' `wait_steady_before_ui`).
+    Steady,
+    /// Welcome shown; fill the form and press Create.
+    Create,
+    /// Words shown once; "I wrote them down".
+    Words,
+    /// Verify the three picked positions.
+    Verify,
+    /// Outbound services: wait for the load, then Done/Continue.
+    Services,
+    /// Home reached; wait for the quit signal.
+    WaitQuit,
+}
+
+/// Drive the create flow to Home on the running app (the manual pump: under
+/// the software platform there is no event loop, so the repeating 200 ms
+/// tick never fires on its own — `RunningApp::tick` is exactly the
+/// documented hook for that case: it runs the timer body, draining the
+/// pump's flushes into the VM and running one auto-lock tick). Returns when
+/// the quit-signal file appears in the data dir.
+fn smoke_drive(running: &rl_gui::bootstrap::RunningApp, cfg: &GuiConfig) -> Result<(), String> {
+    use rl_core::api::SyncPhase;
+    use rl_gui::vm::router::Screen;
+
+    let app = running.app.clone();
+    let vm = running.app_vm.clone();
+    let latest = running.latest.clone();
+    let quit_file = cfg.data_dir.join(SMOKE_QUIT_FILE);
+
+    let mut phase = SmokePhase::Steady;
+    let mut phase_since = Instant::now();
+    let mut words: Vec<String> = Vec::new();
+    let mut create_fired = false;
+    let mut home_reported = false;
+
+    loop {
+        if phase == SmokePhase::WaitQuit && quit_file.is_file() {
+            println!("SMOKE quit-signal-received");
+            break;
+        }
+
+        let limit = match phase {
+            SmokePhase::Steady => STEADY_LIMIT,
+            SmokePhase::Create => CREATE_LIMIT,
+            SmokePhase::Words | SmokePhase::Verify => VERIFY_LIMIT,
+            SmokePhase::Services => SERVICES_LIMIT,
+            SmokePhase::WaitQuit => QUIT_LIMIT,
+        };
+        if phase_since.elapsed() > limit {
+            return Err(format!("smoke: stuck in {phase:?} past {limit:?}"));
+        }
+
+        // One 200 ms tick by hand (the app VM is NOT locked here — the tick
+        // body takes it on this thread). The tick drained the pump's flushes
+        // AND ran one auto-lock tick (which drains the pending `Core`
+        // results — what routes Home once the services save lands), so both
+        // reads below see fresh state.
+        running.tick();
+
+        // Read the steady-state predicate off the latest flush slot BEFORE
+        // taking the app VM (the tick takes `latest` then the VM; keeping the
+        // same order here avoids any lock-order surprise).
+        let steady = latest
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|f: &UiFlush| f.sync.as_ref())
+            .is_some_and(|s| s.phase == SyncPhase::SteadyState);
+
+        let mut v = vm.lock().unwrap_or_else(|p| p.into_inner());
+        // Real user input resets the idle clock; keep the wallet unlocked
+        // for the whole run (auto-lock is 10 min by default, but the run
+        // may idle inside a phase wait).
+        v.note_activity();
+        match phase {
+            SmokePhase::Steady => {
+                // A data dir that already holds a wallet opens on the lock
+                // screen — the live test uses a fresh dir, so a Lock route
+                // here is a setup error, not a flow step.
+                if v.route() == Screen::Lock {
+                    return Err("smoke: the data dir already holds a wallet (route Lock); \
+                         the live test must use a fresh dir"
+                        .into());
+                }
+                // The same predicate the live tests' `wait_steady_before_ui`
+                // applies to the snapshot.
+                if steady {
+                    println!("SMOKE steady");
+                    // The welcome screen's "Create" choice.
+                    v.navigate(Screen::OnboardingCreate);
+                    phase = SmokePhase::Create;
+                    phase_since = Instant::now();
+                }
+            }
+            SmokePhase::Create => {
+                if !create_fired {
+                    // What the user would type and press: the same globals
+                    // the form fields two-way-bind, and the same callback
+                    // the "Create wallet" button fires.
+                    let o = app.global::<rl_gui::Onboarding>();
+                    o.set_name(SMOKE_WALLET.into());
+                    o.set_password(SMOKE_PASSWORD.into());
+                    o.set_confirm_password(SMOKE_PASSWORD.into());
+                    v.request_create();
+                    create_fired = true;
+                    println!("SMOKE create-requested");
+                } else {
+                    let oc = v.onboarding_create();
+                    if oc.created() && oc.step() == rl_gui::vm::onboarding_create::Step::Words {
+                        words = oc.words();
+                        println!("SMOKE words-shown");
+                        phase = SmokePhase::Words;
+                        phase_since = Instant::now();
+                    } else if !oc.create_in_flight() && !oc.error().is_empty() {
+                        return Err(format!("smoke: create failed: {}", oc.error()));
+                    }
+                }
+            }
+            SmokePhase::Words => {
+                v.onboarding_create_mut().i_wrote_them_down();
+                println!("SMOKE wrote-down");
+                phase = SmokePhase::Verify;
+                phase_since = Instant::now();
+            }
+            SmokePhase::Verify => {
+                let positions = v.onboarding_create().verify_positions();
+                let answers: Vec<String> = positions.iter().map(|p| words[*p].clone()).collect();
+                let done = v.onboarding_create_mut().submit_verify(&answers);
+                if done {
+                    // The wire callback does exactly this when the submit
+                    // verifies.
+                    v.finish_onboarding();
+                    println!("SMOKE verified");
+                    phase = SmokePhase::Services;
+                    phase_since = Instant::now();
+                }
+            }
+            SmokePhase::Services => match v.route() {
+                Screen::OnboardingServices => {
+                    // The "Done" button. Idempotent: a no-op until the
+                    // autoloaded settings land (nothing to save yet — the
+                    // pump retries the load each tick), then exactly one
+                    // `set_settings` flies (the in-flight guard), and the
+                    // save landing routes Home through `pump_results`.
+                    v.request_services_done();
+                }
+                // The save result routes Home (above); the route moved —
+                // the "Done" press is done.
+                Screen::Home => {
+                    println!("SMOKE services-done");
+                    phase = SmokePhase::WaitQuit;
+                    phase_since = Instant::now();
+                }
+                _ => {}
+            },
+            // Home is stable: report it ONCE, then wait for the quit signal
+            // (the `smoke-quit` file in the data dir — the loop's top breaks
+            // when it appears and the process stops through the normal close
+            // path). A route change away from Home while waiting shows in the
+            // loop's stuck-limit error (the route must stay Home).
+            SmokePhase::WaitQuit => {
+                if v.route() == Screen::Home && !home_reported {
+                    println!("SMOKE home-reached");
+                    home_reported = true;
+                }
+            }
+        }
+        drop(v);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
