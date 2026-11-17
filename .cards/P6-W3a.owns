@@ -1,0 +1,14 @@
+# P6-W3a — vendor dash-pkc 0.2.0-beta (Fable F31).
+#
+# Vendoring turns the pinned registry dep into a path dep; the version pin and
+# features stay identical (deps-check compares them; cargo resolves from the path).
+vendor/dash-pkc/**
+Cargo.toml
+Cargo.lock
+deny.toml
+deps-allowlist.toml
+# Third-party-dependency watchlist entry (distinct from the Core protocol
+# watchlist in xtask/src/upstream.rs, which is locked to Appendix D pathspecs).
+docs/UPSTREAM-WATCH.md
+.cards/P6-W3a.*
+RETRY-NOTES-p6-vendor-bls.md

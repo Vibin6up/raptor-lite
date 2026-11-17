@@ -16,6 +16,14 @@ members = [
     "crates/rl-gui",
     "xtask",
 ]
+# P6-W3a-F2 (P6-W3a-R): cargo makes every path dependency under the workspace
+# root an implicit member, so `cargo metadata` listed vendor/dash-pkc as a
+# member and `cargo check --workspace --all-targets` built its own test
+# modules, which import upstream's unpublished `dash-dev` dev-dependency
+# (stripped from the manifest by `cargo publish`) -> 15x E0432. Excluding it
+# keeps the path dependency below resolvable for members while dropping it
+# from the workspace (and from `--workspace` builds).
+exclude = ["vendor/dash-pkc"]
 
 [workspace.package]
 edition = "2024"
@@ -49,7 +57,11 @@ secp256k1 = { version = "0.29" }
 # P6-W1 (P3 Fable F3): `zeroize` feature — bip39::Mnemonic derives
 # Zeroize/ZeroizeOnDrop so the mnemonic wrapper wipes its words on drop.
 bip39 = { version = "3.0", features = ["zeroize"] }
-dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }
+# P6-W3a (Fable F31): vendored at vendor/dash-pkc — a beta third-party crate on the
+# consensus-critical BLS path (ADR-0003). Path dep so a yanked/retracted crates.io
+# release can't move the protocol code under the pin; `version` retained for
+# deps-check, cargo resolves the package from the path (manifest 0.2.0-beta).
+dash-pkc = { path = "vendor/dash-pkc", version = "=0.2.0-beta", features = ["bls", "portable"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = "0.6"
 chacha20poly1305 = "0.11"

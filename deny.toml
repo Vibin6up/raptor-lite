@@ -102,3 +102,10 @@ unknown-registry = "deny"
 # git dependency (Fable F29).
 unknown-git = "deny"
 allow-git = []
+# P6-W3a (Fable F31): dash-pkc is now vendored at vendor/dash-pkc (a path dep in
+# Cargo.toml) so the beta BLS crate can't move under the pin or disappear from
+# crates.io (ADR-0003). Its source is a local path, not a registry or git source.
+# cargo-deny 0.20.2's sources check does not flag local path sources — verified:
+# `cargo deny check` reports "sources ok" with this vendored path dep present —
+# so no allow key is required. dash-pkc's license (MIT), advisories and bans are
+# still checked like every other package; only its *source* is local by design.

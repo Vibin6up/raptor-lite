@@ -29,6 +29,9 @@ secp256k1 = { version = "0.29", features = ["recovery"] }
 # P6-W1: `zeroize` feature (Mnemonic zeroizes on drop).
 bip39 = { version = "3.0", features = ["zeroize"] }
 # Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
+# P6-W3a (Fable F31): vendored at vendor/dash-pkc (path dep in Cargo.toml). The
+# version+features pin below stays the single value deps-check compares against
+# the workspace spec; the path source is allowed in deny.toml.
 dash-pkc = { version = "=0.2.0-beta", features = ["bls", "portable"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = { version = "0.6" }

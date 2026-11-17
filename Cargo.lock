@@ -1743,8 +1743,6 @@ dependencies = [
 [[package]]
 name = "dash-pkc"
 version = "0.2.0-beta"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc1610019433a13282d011a7294bf661d2937990f2cea01b28b3f3695583611a"
 dependencies = [
  "aes",
  "base58ck 0.5.0",
