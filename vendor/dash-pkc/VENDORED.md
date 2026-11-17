@@ -16,26 +16,23 @@ path (ADR-0003) cannot move under the pin or disappear from crates.io before v1
 - **Vendored:** 2026-11-17 (P6-W3a).
 - **License:** MIT (see `LICENSE`).
 
-## Fidelity / formatting note (important)
+## Fidelity (byte-identical)
 
-At vendor time the directory was a **byte-identical** copy of the extracted
-registry source (`diff -r vendor/dash-pkc ~/.cargo/registry/src/*/<this>/` was
-empty apart from this `VENDORED.md`). The on-disk `.rs` files were then
-**rustfmt-normalized** so the crate satisfies the repo's `cargo xtask gate`
-`fmt` step (`cargo fmt --check`, which in this virtual workspace also covers
-local path-based dependencies).
+Every vendored file is a **byte-identical** copy of the extracted registry
+source. `diff -rq vendor/dash-pkc ~/.cargo/registry/src/*/dash-pkc-0.2.0-beta`
+prints only the two files added by vendoring, listed below; every other file
+(`src/**`, `LICENSE`, `README.md`, `CHANGELOG.md`, `Cargo.toml`,
+`Cargo.toml.orig`, `Cargo.lock`) matches the `.crate` contents exactly, so the
+`.crate` sha256 above pins this directory as well and a later upstream diff or
+audit reads cleanly against the registry source.
 
-- The normalization is **whitespace/formatting only** — indentation, line
-  wrapping, and blank lines. No logic, identifiers, literals, or byte of the
-  algorithm changed. It is deterministic and reproducible: fetch
-  `dash-pkc 0.2.0-beta.crate` (sha256 above), extract it, and run `cargo fmt`
-  to reproduce these files exactly.
-- Because of that, a final `diff -r` against the unformatted registry source
-  shows formatting-only deltas. The provenance of the *code* is pinned by the
-  `.crate` sha256 above, not by a byte-for-byte on-disk match.
-- `LICENSE`, `README.md`, `CHANGELOG.md`, `Cargo.toml`, `Cargo.toml.orig`,
-  `Cargo.lock` and the non-`.rs` files are byte-identical to the registry
-  source (rustfmt does not touch them).
+Files added by vendoring (not part of the published artifact):
+
+- `VENDORED.md` — this document; provenance, fidelity and consumption notes.
+- `rustfmt.toml` — holds exactly `disable_all_formatting = true`; rustfmt
+  resolves its config from each file's own folder upward, so formatting is
+  off for the vendored crate only (the repo's `cargo fmt --check` gate step
+  walks local path dependencies) while the rest of the repo stays checked.
 
 ## How it is consumed
 

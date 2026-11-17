@@ -24,11 +24,11 @@ make_hash! {
 
 #[cfg(feature = "codec")]
 impl EcdsaPkHash {
-    /// Encode as a Base58Check address with the given version prefix.
-    pub fn to_base58c(&self, prefix: u8) -> String {
-        let mut buf = ArrayBuf::<21>::new();
-        buf.push(prefix);
-        self.encode(&mut buf);
-        String::from(Base58CkString::encode_unbounded(&buf.into_array()).as_str())
-    }
+  /// Encode as a Base58Check address with the given version prefix.
+  pub fn to_base58c(&self, prefix: u8) -> String {
+    let mut buf = ArrayBuf::<21>::new();
+    buf.push(prefix);
+    self.encode(&mut buf);
+    String::from(Base58CkString::encode_unbounded(&buf.into_array()).as_str())
+  }
 }

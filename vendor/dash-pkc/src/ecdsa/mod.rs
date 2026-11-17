@@ -9,8 +9,7 @@
 mod error;
 mod public_bytes;
 mod public_hash;
-#[cfg_attr(feature = "codec", expect(unsafe_code, reason = "buffer zeroization"))]
-// nosemgrep: pkc-no-unsafe-code
+#[cfg_attr(feature = "codec", expect(unsafe_code, reason = "buffer zeroization"))] // nosemgrep: pkc-no-unsafe-code
 mod secret_bytes;
 mod sig_bytes;
 mod sig_rec_bytes;
@@ -30,27 +29,27 @@ pub use sig_rec_bytes::{EcdsaRecSigBytes, ECDSA_REC_SIG_LEN};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[cfg_attr(feature = "codec", derive(Unencodable))]
 pub enum Compression {
-    /// The public key serializes compressed.
-    Compressed,
-    /// The public key serializes uncompressed.
-    Uncompressed,
+  /// The public key serializes compressed.
+  Compressed,
+  /// The public key serializes uncompressed.
+  Uncompressed,
 }
 
 impl Compression {
-    /// Whether this is the compressed form.
-    pub const fn is_compressed(self) -> bool {
-        matches!(self, Self::Compressed)
-    }
+  /// Whether this is the compressed form.
+  pub const fn is_compressed(self) -> bool {
+    matches!(self, Self::Compressed)
+  }
 }
 
 impl From<bool> for Compression {
-    fn from(compressed: bool) -> Self {
-        if compressed {
-            Self::Compressed
-        } else {
-            Self::Uncompressed
-        }
+  fn from(compressed: bool) -> Self {
+    if compressed {
+      Self::Compressed
+    } else {
+      Self::Uncompressed
     }
+  }
 }
 
 cfg_if::cfg_if! {

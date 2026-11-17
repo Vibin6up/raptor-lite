@@ -9,10 +9,10 @@
 /// Errors produced by Ed25519 operations.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, thiserror::Error)]
 pub enum EddsaError {
-    /// public key bytes are not a usable curve point
-    #[error("public key bytes are not a usable curve point")]
-    InvalidPublicKey,
-    /// signature verification failed
-    #[error("signature verification failed")]
-    VerifyFailed,
+  /// public key bytes are not a usable curve point
+  #[error("public key bytes are not a usable curve point")]
+  InvalidPublicKey,
+  /// signature verification failed
+  #[error("signature verification failed")]
+  VerifyFailed,
 }

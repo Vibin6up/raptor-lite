@@ -14,8 +14,8 @@ use dash_types::type_id::Unencodable;
 #[cfg_attr(feature = "codec", derive(Unencodable))]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 pub enum BlsSigId {
-    /// Basic scheme (NUL augmentation).
-    Basic,
-    /// Proof of Possession scheme.
-    ProofOfPossession,
+  /// Basic scheme (NUL augmentation).
+  Basic,
+  /// Proof of Possession scheme.
+  ProofOfPossession,
 }

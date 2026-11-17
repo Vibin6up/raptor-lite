@@ -35,11 +35,11 @@ make_bytes! {
 }
 
 impl Hashable for BlsPkBytes {
-    type Hash = BlsPkHash;
+  type Hash = BlsPkHash;
 
-    fn hash(&self) -> Self::Hash {
-        BlsPkHash::from_bytes(Sha256d::hash(self.as_bytes()).to_byte_array())
-    }
+  fn hash(&self) -> Self::Hash {
+    BlsPkHash::from_bytes(Sha256d::hash(self.as_bytes()).to_byte_array())
+  }
 }
 
 make_bytes! {
@@ -48,11 +48,11 @@ make_bytes! {
 }
 
 impl Hashable for BlsSigBytes {
-    type Hash = Hash256;
+  type Hash = Hash256;
 
-    fn hash(&self) -> Self::Hash {
-        Hash256::from_lendian(Sha256d::hash(self.as_bytes()).to_byte_array())
-    }
+  fn hash(&self) -> Self::Hash {
+    Hash256::from_lendian(Sha256d::hash(self.as_bytes()).to_byte_array())
+  }
 }
 
 make_sbytes! {
@@ -61,9 +61,9 @@ make_sbytes! {
 }
 
 impl Hashable for BlsSkBytes {
-    type Hash = Hash256;
+  type Hash = Hash256;
 
-    fn hash(&self) -> Self::Hash {
-        Hash256::from_lendian(Sha256d::hash(self.as_bytes()).to_byte_array())
-    }
+  fn hash(&self) -> Self::Hash {
+    Hash256::from_lendian(Sha256d::hash(self.as_bytes()).to_byte_array())
+  }
 }

@@ -1,0 +1,20 @@
+# P6-W3a-F1 — vendored dash-pkc goes back to byte-identical (Fable F31 follow-up).
+#
+# P6-W3a's reviewer flagged that 019aaf8a rustfmt-normalized the 48 vendored .rs
+# files because the gate's `cargo fmt --check` walks local path dependencies.
+# Planner decision (11-17): restore the registry bytes and add
+# `vendor/dash-pkc/rustfmt.toml` holding exactly `disable_all_formatting = true` —
+# rustfmt resolves its config from each file's own folder upward, so formatting
+# turns off for the vendored crate only. No xtask change, no #[rustfmt::skip].
+vendor/dash-pkc/**
+.cards/P6-W3a-F1.*
+# Predecessor P6-W3a's commit (019aaf8a) rides this same unmerged branch; the
+# owned-check diffs the whole branch vs the merge-base with main, so its files
+# must be declared here too (P6-A1a-F1 / P5-A4-F2 shared-branch superset
+# precedent). P6-W3a-F1 itself changes none of these.
+.cards/P6-W3a.*
+Cargo.toml
+Cargo.lock
+deny.toml
+deps-allowlist.toml
+docs/UPSTREAM-WATCH.md

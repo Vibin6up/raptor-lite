@@ -13,35 +13,32 @@ use cfg_if::cfg_if;
 use hex_conservative::hex;
 
 /// BLS12-381 scalar field order r, big-endian.
-pub const GROUP_ORDER: [u8; 32] =
-    hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
+pub const GROUP_ORDER: [u8; 32] = hex!("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
 
 /// Negate a scalar below the group order, as `order - s`.
 ///
 /// Builds the tweak that cancels a key without going through the field code
 /// under test.
 pub fn negate_scalar(s: &[u8; 32]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    let mut borrow = 0i16;
+  let mut out = [0u8; 32];
+  let mut borrow = 0i16;
 
-    for i in (0..32).rev() {
-        let diff = i16::from(GROUP_ORDER[i]) - i16::from(s[i]) - borrow;
-        borrow = i16::from(diff < 0);
-        out[i] = diff.rem_euclid(256) as u8;
-    }
-    out
+  for i in (0..32).rev() {
+    let diff = i16::from(GROUP_ORDER[i]) - i16::from(s[i]) - borrow;
+    borrow = i16::from(diff < 0);
+    out[i] = diff.rem_euclid(256) as u8;
+  }
+  out
 }
 
 /// Fixed 32-byte IKMs for deterministic test keys (all 0x00, 0x01, 0x02, 0x03).
 pub const RSEED: [[u8; 32]; 4] = [[0u8; 32], [1u8; 32], [2u8; 32], [3u8; 32]];
 
 /// Test message.
-pub const MSG_DEADBEEF: [u8; 32] =
-    hex!("deadbeefdeadbeefdeadbeefdeadbeefcafebabecafebabecafebabecafebabe");
+pub const MSG_DEADBEEF: [u8; 32] = hex!("deadbeefdeadbeefdeadbeefdeadbeefcafebabecafebabecafebabecafebabe");
 
 /// A message distinct from [`MSG_DEADBEEF`].
-pub const MSG_8BADFOOD: [u8; 32] =
-    hex!("8badf00d8badf00d8badf00d8badf00dfeedfacefeedfacefeedfacefeedface");
+pub const MSG_8BADFOOD: [u8; 32] = hex!("8badf00d8badf00d8badf00d8badf00dfeedfacefeedfacefeedfacefeedface");
 
 /// Smallest off-subgroup G1 point, Chia-encoded: `x = 4` is the least `x`
 /// with `x^3 + 4` a residue mod `p` and `[r]P != O`.
@@ -83,8 +80,8 @@ pub const G2_OFF_SUBGROUP_IETF: [u8; 96] = hex!(concat!(
 
 /// Re-encode a Chia G1 coordinate under the IETF compression bit.
 pub const fn ietf_g1_encoding(mut chia: [u8; 48]) -> [u8; 48] {
-    chia[0] |= 0x80;
-    chia
+  chia[0] |= 0x80;
+  chia
 }
 
 cfg_if! {
