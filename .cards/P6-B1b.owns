@@ -1,0 +1,9 @@
+# P6-B1b — cargo xtask dist windows: zip + NSIS installer, cross-built in WSL
+#
+# Everything dist/ produces (zip, setup.exe, staging dir) lives under the
+# build dir's dist/, never in the repo tree, so no glob is needed for it.
+xtask/src/dist.rs
+xtask/src/dispatch.rs
+packaging/windows/**
+.cards/P6-B1b.*
+RETRY-NOTES-p6-dist.md
