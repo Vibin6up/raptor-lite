@@ -150,6 +150,19 @@ pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailure
 /// The Slint backend must already be initialised (real platform in `main`;
 /// `i_slint_backend_testing` in the tests).
 pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
+    bootstrap_with_send_door(cfg, None)
+}
+
+/// [`bootstrap`] with the send door injected (P6-W8 — the P5-FX-JRN-R note):
+/// the production wiring builds a `vm::send::CoreDoor` from the process Core
+/// handle; the tests pass a recording fake so the bootstrapped form's Next
+/// reaches a door they observe. Slint callbacks are single-handler — a
+/// second `vm::wire_send` would REPLACE the bootstrapped handler, not tee
+/// it — so the door must exist at construction time.
+pub fn bootstrap_with_send_door(
+    cfg: &GuiConfig,
+    send_door: Option<Arc<dyn vm::send::ReviewDoor>>,
+) -> Result<RunningApp, String> {
     // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
     // runtime, exactly as the CLI always did (PLAN §4.5).
     // The startup config doubles as the base for the restore screen's
@@ -217,8 +230,12 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
     // Next and a Next press reaches Core (the live test drives the same
     // calls with its teed door). The VMs are bound into the callbacks; the
     // `RunningApp` keeps them alive for the run.
-    let send_door: Arc<dyn vm::send::ReviewDoor> =
-        Arc::new(vm::send::CoreDoor::new(handle.clone()));
+    // P6-W8 seam: an injected door (a recording fake in the tests) stands
+    // in for the Core door; production passes `None`.
+    let send_door: Arc<dyn vm::send::ReviewDoor> = match send_door {
+        Some(door) => door,
+        None => Arc::new(vm::send::CoreDoor::new(handle.clone())),
+    };
     let (send_vm, review) = vm::wire_send(&app, cfg.network, send_door.clone(), Some(&app_vm));
     // The ASSET send (P5-A4-1b, decision 2): the asset detail's form fires
     // `Core::draft_asset_send` through the SAME door and opens the SAME

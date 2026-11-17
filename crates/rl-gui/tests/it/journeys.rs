@@ -16,8 +16,9 @@
 //! 3. Home → every main screen through the rail, and back: Activity,
 //!    Assets, Futures, Address book, Settings → Network / Security / About;
 //! 4. Send with Custom fee 50 and a label → the recorded request (a fake
-//!    `ReviewDoor` teed onto the bootstrapped form's callbacks) carries
-//!    both;
+//!    `ReviewDoor` the bootstrap takes at construction — the same slot the
+//!    production `CoreDoor` occupies) carries both, and the failed draft's
+//!    error rides the result channel as the toast;
 //! 5. Settings: the Dark theme and a currency change take effect;
 //! 6. Restore → Cancel → the paused banner (node-less: the vault work is
 //!    local and the scan stalls on the dead peer, so Cancel pauses it
@@ -55,14 +56,13 @@ use rl_core::api::{
     AssetSendRequest, Balances, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest,
 };
 use rl_core::{Address, Chain, Params, Txid};
-use rl_gui::bootstrap::{RunningApp, bootstrap};
+use rl_gui::bootstrap::{RunningApp, bootstrap, bootstrap_with_send_door};
 use rl_gui::config::{GuiConfig, Theme};
 use rl_gui::events::UiFlush;
 use rl_gui::vm::onboarding_create::Step;
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::send::ReviewDoor;
-use rl_gui::vm::{self, send};
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
@@ -334,7 +334,17 @@ fn journey_first_run_unlock_nav_send_settings() {
     //    lock screen is the only stack entry (finding 001's shape); the
     //    right password lands on Home, and Escape on Home STAYS (Home is
     //    the new root — nothing pops back to the lock).
-    let running = bootstrap(&cfg).expect("second bootstrap runs the real wiring");
+    //
+    // App #2's send door is journey 4's recording fake: the bootstrap takes
+    // it at construction (Slint callbacks are single-handler — a second
+    // `wire_send` would REPLACE the bootstrapped handler, not tee it,
+    // P5-FX-JRN-R). It stands in for the production `CoreDoor`; the
+    // node-less wallet holds no coins, so the draft it receives fails the
+    // way the real door would.
+    let fake_door = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake_door.clone();
+    let running =
+        bootstrap_with_send_door(&cfg, Some(door)).expect("second bootstrap runs the real wiring");
     set_window(running.app.as_ref(), 1024.0, 900.0);
     {
         let v = running.app_vm.lock().unwrap_or_else(|p| p.into_inner());
@@ -397,11 +407,11 @@ fn journey_first_run_unlock_nav_send_settings() {
     pump(&running, |v| v.route() == Screen::Home);
 
     // ── Journey 4: Send with Custom fee 50 and a label → the recorded
-    //    request carries both. The bootstrap wires its own Core door, so
-    //    the request is observed through a fake `ReviewDoor` teed onto
-    //    the SAME form callbacks the production wiring binds (`wire_send`
-    //    adds its handler beside the bootstrapped one — the Next press
-    //    fires both).
+    //    request carries both — through the door the bootstrap itself took
+    //    (the fake stands in for the production `CoreDoor`; a second
+    //    `wire_send` would replace the bootstrapped handler, not tee it,
+    //    P5-FX-JRN-R). The failed draft's error rides the result channel
+    //    as the toast.
     //
     // The spendable balance arrives through the production handoff: the
     // `UiFlush` a balance event would carry, applied by `handle_flush` —
@@ -433,18 +443,6 @@ fn journey_first_run_unlock_nav_send_settings() {
     find(running.app.as_ref(), "Send").mock_single_click(PointerEventButton::Left);
     pump(&running, |v| v.route() == Screen::Send);
 
-    // The teed door: a fresh form VM the same field callbacks feed (the
-    // spendable pushed through the same `sync` the UI thread runs —
-    // tests/ui_send_form.rs's pattern).
-    let fake = Arc::new(FakeDoor::default());
-    let door: Arc<dyn ReviewDoor> = fake.clone();
-    let (teed_form, _teed_review) = vm::wire_send(&running.app, Chain::Regtest, door, None);
-    {
-        let mut g = teed_form.lock().unwrap_or_else(|p| p.into_inner());
-        g.set_spendable(SPENDABLE_SATS);
-        send::sync(&running.app, &mut g);
-    }
-
     // Fill the form through the UI: address + 1 RTM, Custom fee 50, a
     // label (the per-edit reports reach the VMs).
     find(running.app.as_ref(), "Address").set_accessible_value(REGTEST_ADDR);
@@ -462,7 +460,7 @@ fn journey_first_run_unlock_nav_send_settings() {
     );
 
     find(running.app.as_ref(), "Next").mock_single_click(PointerEventButton::Left);
-    let reqs = fake.requests();
+    let reqs = fake_door.requests();
     assert_eq!(reqs.len(), 1, "the door got the draft request");
     assert_eq!(
         reqs[0].to,
@@ -488,18 +486,28 @@ fn journey_first_run_unlock_nav_send_settings() {
         assert_eq!(
             v.route(),
             Screen::Send,
-            "no sheet opens (the live draft has no coins to select)"
+            "the failed draft never opens the sheet — the form stays open"
         );
     }
-    // The bootstrapped (Core) door heard the same press: the draft fails
-    // on the empty wallet (no coins) and queues an error toast. Dismiss
-    // the toast (it would swallow the next Escape), then the route pops
-    // Send → Home — the form stays open behind the sheet-less failure.
+    // The same press failed the draft through the bootstrapped door: the
+    // empty wallet's error rides the result channel as the queued toast
+    // (P5-FX-010) — asserted now (an earlier run waited without checking).
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline && !running.app.get_toast_visible() {
         running.tick();
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(
+        running.app.get_toast_visible(),
+        "the failed draft's error toast shows"
+    );
+    assert_eq!(
+        running.app.get_toast_message().as_str(),
+        "Not enough funds: the send needs 1 RTM but only 0 RTM is spendable",
+        "the empty-wallet error message"
+    );
+    // Dismiss the toast (it would swallow the next Escape), then the route
+    // pops Send → Home.
     drain_toasts(&running);
     escape(running.app.as_ref());
     {
@@ -662,9 +670,11 @@ fn journey_restore_cancel_keeps_the_wallet_and_pauses_the_scan() {
 
 // ---------------------------------------------------------------------------
 // The fake `ReviewDoor` (the journey 4 recording door — the
-// tests/ui_send_form.rs pattern): records the draft requests; the other
-// calls are no-ops (the confirm path is a closed lane and never runs
-// here — the node-less draft never lands, and the journey ends at Next).
+// tests/ui_send_form.rs pattern): records the draft requests and completes
+// them the way the real `CoreDoor` would for the node-less empty wallet —
+// `InsufficientFunds`, so the error rides the result channel as the toast
+// (the other calls are no-ops: the confirm path is a closed lane and never
+// runs here — the journey ends at Next).
 
 #[derive(Default)]
 struct FakeDoor {
@@ -681,9 +691,21 @@ impl ReviewDoor for FakeDoor {
     fn draft_send(
         &self,
         req: SendRequest,
-        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     ) {
+        let required_sats = match req.amount {
+            SendAmount::Sats(sats) => sats,
+            // The form's spendable line is the only available number
+            // node-less; journey 4 sends a fixed amount.
+            SendAmount::Max => SPENDABLE_SATS,
+        };
         self.draft_reqs.lock().unwrap().push(req);
+        // The wallet on disk holds no coins (nothing can be funded
+        // node-less): the draft fails exactly as the real door would.
+        on_done(Err(CoreError::InsufficientFunds {
+            required_sats,
+            available_sats: 0,
+        }));
     }
 
     fn draft_asset_send(
