@@ -15,27 +15,25 @@
 //! real first-use session (create → close → reopen → fund). (The original
 //! reason — a wallet born mid-run stayed unscanned until the next start —
 //! is fixed in main by P5-A0-F2's appear-rescan; the restart stays because
-//! one process hosts at most two syncing Cores, and phases 2/3 need their
-//! own fresh data dirs.)
+//! phases 2/3 need their own fresh data dirs.)
 //!
 //! Self-managing (card decision 3): brings the harness up, runs, and takes it
 //! down again — also on failure (the `HarnessDown` guard). If the harness
 //! cannot be brought up, it prints an `E2E-SKIP:` marker and passes: G0 allows
 //! a skip (the marker is informational) but G1 fails on any marker (P5-T1).
 //!
-//! One `Core` per process (the runtime slot is global) — and a process
-//! hosts AT MOST TWO started Cores whose SPV side actually runs its startup
-//! sequence: the third start inherits the process's earlier synced state and
-//! never syncs a fresh wallet (verified live, run 8). So each phase runs in
-//! its OWN child process (the test binary re-executes itself with
-//! `RL_ONBOARD_PHASE` set): the parent brings the harness up, runs the three
-//! children in order, and takes the harness down (card decision 3). Each
-//! child mirrors `main.rs` exactly: `LiveDriver::start` (with the harness
-//! `connect` list read from `regtest-env.json`), then `driver.spawn_startup()`
-//! (the SPV startup thread — header sync + scan; without it sync stays
-//! `Idle`) and `driver.spawn_pump(5s)` (the steady-state rounds), then
-//! `CoreHandle::new` — twice per child: once for the UI onboarding flow,
-//! once for the balance check after the in-process restart.
+//! One `Core` per process (the runtime slot is global). P5-A0-F2's appear-
+//! rescan lets one process host its phases' Cores SEQUENTIALLY — each start
+//! after the previous stopped — and still run its startup scan, so the three
+//! phases now run IN-PROCESS (verified live with all three: six sequential
+//! Cores, P6-W11); the per-phase child wrapper is retired. The test brings
+//! the harness up, runs the three phases in order, and takes the harness down
+//! (card decision 3). Each phase mirrors `main.rs` exactly: `LiveDriver::start`
+//! (with the harness `connect` list read from `regtest-env.json`), then
+//! `driver.spawn_startup()` (the SPV startup thread — header sync + scan;
+//! without it sync stays `Idle`) and `driver.spawn_pump(5s)` (the steady-state
+//! rounds), then `CoreHandle::new` — twice per phase: once for the UI
+//! onboarding flow, once for the balance check after the in-process restart.
 //!
 //! Each phase also pumps the driver's events the way `main.rs` does: an
 //! `events::spawn_pump` on `handle.subscribe()` (re-spawned after every
@@ -346,7 +344,7 @@ fn blocking_snapshot(handle: &CoreHandle) -> String {
     }
 }
 
-/// A timestamped lifecycle marker for the child logs.
+/// A timestamped lifecycle marker for the run log.
 fn mark(msg: &str) {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -792,50 +790,30 @@ fn watch_balance(handle: &CoreHandle, min: f64) {
 fn onboarding_live_create_restore_import() {
     init_no_event_loop();
 
-    // CHILD mode: the parent re-executed this binary for one phase
-    // (`RL_ONBOARD_PHASE` set; the harness is already up). Run the phase,
-    // exit with its outcome.
-    if let Ok(p) = std::env::var("RL_ONBOARD_PHASE") {
-        let phase: u8 = p.parse().unwrap_or_default();
-        let dir = PathBuf::from(std::env::var("RL_ONBOARD_DIR").unwrap_or_default());
-        let words_file = std::env::var("RL_ONBOARD_WORDS_FILE")
-            .ok()
-            .map(PathBuf::from);
-        let ok = match phase {
-            1 => phase1(&dir, words_file.as_deref()),
-            2 => phase2(&dir, words_file.as_deref()),
-            3 => phase3(&dir),
-            _ => false,
-        };
-        // The parent distinguishes only zero vs non-zero: a failed phase
-        // panics (test failure, exit 101); a passing one returns (exit 0).
-        if !ok {
-            panic!("phase {phase} failed");
-        }
-        return;
-    }
-
-    // PARENT mode: bring the harness up (decision 3: down at the end / on
-    // any panic), run the three phase children in order, take it down.
-    // Decision 2: no harness → the marker, then pass (G0 allows, G1 fails).
+    // Bring the harness up (decision 3: down at the end / on any panic), run
+    // the three phases in order IN-PROCESS, then take it down. P5-A0-F2's
+    // appear-rescan lets one process host the phases' sequential Cores (each
+    // start after the previous stopped), so the per-phase child wrapper is
+    // retired (P6-W11). Decision 2: no harness → the marker, then pass (G0
+    // allows, G1 fails).
     let connect = match bring_up() {
         Some(ports) => ports,
         None => return,
     };
     let _guard = HarnessDown;
 
-    // The created words travel between the phase-1 and phase-2 children
-    // through a 0600 temp file (the app's own dump-wallet lane writes the
-    // same kind of file); the parent deletes it. Never printed.
+    // The created words travel between phase 1 and phase 2 through a 0600
+    // temp file (the app's own dump-wallet lane writes the same kind of
+    // file); the test deletes it. Never printed.
     let words_file = temp_dir("words").join("mnemonic.txt");
-    run_phase_child(1, "live-create", &words_file);
-    run_phase_child(2, "live-restore", &words_file);
-    run_phase_child(3, "live-import", &words_file);
+    run_phase(1, "live-create", &words_file);
+    run_phase(2, "live-restore", &words_file);
+    run_phase(3, "live-import", &words_file);
     let _ = std::fs::remove_file(&words_file);
     let _ = connect;
 }
 
-/// Print the wallet files' `settings` table into the child log (mark line) —
+/// Print the wallet files' `settings` table into the run log (mark line) —
 /// diagnostics for the scan resume point (`scanned_height`) at each phase
 /// transition. Read-only; run only while no Core in this process holds the
 /// file (between stops / right after a start, before its scan).
@@ -866,7 +844,7 @@ for db in sorted(glob.glob(os.path.join(sys.argv[1], 'regtest', 'wallets', '*.sq
 /// Dump a failed phase's wallet files (settings/utxos/transactions rows;
 /// `keys` as a count only — its content is secret, rule 8). Tells whether the
 /// coin row was ever written in the file, independently of whatever snapshot
-/// the child printed.
+/// the run printed.
 fn dump_wallet_dbs(dir: &Path) -> String {
     let out = Command::new("python3")
         .arg("-c")
@@ -911,44 +889,26 @@ for db in sorted(dbs):
     }
 }
 
-/// Run one phase in a fresh child process (this binary re-executed with
-/// `RL_ONBOARD_PHASE`). A fresh process gets a fresh SPV side, so BOTH of
-/// its Cores (UI flow + post-restart balance check) run their startup
-/// sequence and scan the wallet — in one process the third Core would not
-/// (see the module docs). Panics with the child's stderr tail on failure.
-fn run_phase_child(phase: u8, tag: &str, words_file: &Path) {
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current exe: {e}"));
+/// Run one phase in-process. P5-A0-F2's appear-rescan lets a single process
+/// host the phase's sequential Cores (each start after the previous stopped),
+/// so the per-phase child wrapper is retired (P6-W11). The phase gets a FRESH
+/// data dir (phases 2/3 need their own). Panics with a wallet-db dump on
+/// failure.
+fn run_phase(phase: u8, tag: &str, words_file: &Path) {
     let dir = temp_dir(tag);
-    let out = Command::new(exe)
-        .arg("onboarding_live_create_restore_import")
-        .arg("--exact")
-        .arg("--nocapture")
-        .env("RL_ONBOARD_PHASE", phase.to_string())
-        .env("RL_ONBOARD_DIR", &dir)
-        .env("RL_ONBOARD_WORDS_FILE", words_file)
-        .output()
-        .unwrap_or_else(|e| panic!("spawn phase {phase} child: {e}"));
-    if !out.status.success() {
-        // Full child logs to files (the scan trace can run long); the
-        // panic names the paths so the operator reads them directly.
-        let so = std::env::temp_dir().join(format!("rl-gui-live-child{phase}-{tag}.stdout.log"));
-        let se = std::env::temp_dir().join(format!("rl-gui-live-child{phase}-{tag}.stderr.log"));
-        let _ = std::fs::write(&so, &out.stdout);
-        let _ = std::fs::write(&se, &out.stderr);
+    let ok = match phase {
+        1 => phase1(&dir, Some(words_file)),
+        2 => phase2(&dir, Some(words_file)),
+        3 => phase3(&dir),
+        _ => panic!("unknown phase {phase}"),
+    };
+    if !ok {
         let dbdump = dump_wallet_dbs(&dir);
-        panic!(
-            "phase {phase} ({tag}) failed (exit {:?}); FULL child logs: {} and {}\n--- child wallet dbs ---\n{}\n--- child stdout (tail) ---\n{}\n--- child stderr (tail) ---\n{}",
-            out.status.code(),
-            so.display(),
-            se.display(),
-            dbdump,
-            tail(&out.stdout, 60),
-            tail(&out.stderr, 60)
-        );
+        panic!("phase {phase} ({tag}) failed\n--- wallet dbs ---\n{dbdump}");
     }
 }
 
-/// Phase 1 (child): create through the UI; after the in-process restart on
+/// Phase 1: create through the UI; after the in-process restart on
 /// the same data dir, fund the wallet and watch the coin land on Home;
 /// write the words to the shared file for phase 2.
 fn phase1(dir: &Path, words_file: Option<&Path>) -> bool {
@@ -978,7 +938,7 @@ fn phase1(dir: &Path, words_file: Option<&Path>) -> bool {
     true
 }
 
-/// Phase 2 (child): restore the SAME words in a fresh data dir; after the
+/// Phase 2: restore the SAME words in a fresh data dir; after the
 /// in-process restart, the SAME balance must show on Home (same keys).
 fn phase2(dir: &Path, words_file: Option<&Path>) -> bool {
     let words = match words_file {
@@ -1011,7 +971,7 @@ fn phase2(dir: &Path, words_file: Option<&Path>) -> bool {
     true
 }
 
-/// Phase 3 (child): import a WIF; after the in-process restart, fund its
+/// Phase 3: import a WIF; after the in-process restart, fund its
 /// address and see its coin on Home.
 fn phase3(dir: &Path) -> bool {
     let connect = read_p2p_ports().unwrap_or_else(|e| panic!("harness ports: {e}"));

@@ -1,0 +1,9 @@
+# P6-W11 — rl-gui live tests: one shared helper module (tests/support/mod.rs)
+# used by ui_send_live and ui_assets_live; retire ui_onboarding_live's per-phase
+# child-process wrapper (P5-A0-F2 lets one process host the phases' sequential
+# Cores, verified green twice on fresh harnesses).
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-gui/tests/ui_assets_live.rs
+crates/rl-gui/tests/ui_onboarding_live.rs
+crates/rl-gui/tests/support/mod.rs
+.cards/P6-W11.*

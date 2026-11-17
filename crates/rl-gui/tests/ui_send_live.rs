@@ -40,23 +40,25 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{
-    AssetSendRequest, CoreConfig, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, SecretString, SendAmount, SendRequest,
 };
-use rl_core::driver::LiveDriver;
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::router::Screen;
-use rl_gui::vm::{self, AppVm, send};
+use rl_gui::vm::{AppVm, send};
 use slint::ComponentHandle;
 use slint::Model;
-use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::platform::PointerEventButton;
+
+mod support;
+use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
 /// constant, never printed — closed lane).
@@ -74,258 +76,8 @@ const BALANCE_WAIT: Duration = Duration::from_secs(240);
 // ---------------------------------------------------------------------------
 // harness plumbing (the ui_onboarding_live.rs shape)
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("."))
-}
-
-/// `cargo xtask regtest <verb…>` from the repo root.
-fn xtask_regtest(verb: &str, extra: &[&str]) -> Output {
-    let mut args = vec!["run", "-q", "-p", "xtask", "--", "regtest", verb];
-    args.extend_from_slice(extra);
-    Command::new("cargo")
-        .args(&args)
-        .current_dir(repo_root())
-        .output()
-        .unwrap_or_else(|e| panic!("spawn cargo xtask regtest {verb}: {e}"))
-}
-
-/// The env json `regtest up` writes (faucet + nodes + ports).
-fn env_path() -> PathBuf {
-    repo_root().join("tools/regtest/regtest-env.json")
-}
-
-/// Bring the harness up (idempotent: `up` tears down any existing env first)
-/// and return the node P2P ports. `None` → the harness could not come up;
-/// the caller prints `E2E-SKIP:` and passes (decision 2).
-fn bring_up() -> Option<Vec<(String, u16)>> {
-    let up = xtask_regtest("up", &[]);
-    if !up.status.success() {
-        eprintln!(
-            "E2E-SKIP: regtest harness did not come up\n--- stderr tail ---\n{}",
-            tail(&up.stderr, 12)
-        );
-        return None;
-    }
-    match read_p2p_ports() {
-        Ok(ports) if !ports.is_empty() => Some(ports),
-        other => {
-            let msg = match other {
-                Err(e) => e,
-                Ok(_) => "regtest env json lists no node P2P ports".to_string(),
-            };
-            eprintln!("E2E-SKIP: {msg}");
-            let _ = xtask_regtest("down", &[]);
-            None
-        }
-    }
-}
-
-/// Parse the `"p2p_port": <n>` values (in order) out of the env json without
-/// a JSON dependency (rl-gui's deps are closed).
-fn read_p2p_ports() -> Result<Vec<(String, u16)>, String> {
-    let raw = std::fs::read_to_string(env_path()).map_err(|e| {
-        format!(
-            "no regtest env ({:?}): {e} — run `cargo xtask regtest up`",
-            env_path()
-        )
-    })?;
-    let mut ports = Vec::new();
-    let mut rest = raw.as_str();
-    while let Some(i) = rest.find("\"p2p_port\"") {
-        let after = &rest[i + "\"p2p_port\"".len()..];
-        let digits_start = after
-            .find(|c: char| c.is_ascii_digit())
-            .ok_or_else(|| "no digit after \"p2p_port\"".to_string())?;
-        let digits = &after[digits_start..];
-        let len = digits
-            .chars()
-            .take_while(|c: &char| c.is_ascii_digit())
-            .count();
-        let n: u16 = digits[..len]
-            .parse()
-            .map_err(|_| format!("p2p_port not a u16: {}", &digits[..len]))?;
-        ports.push(("127.0.0.1".to_string(), n));
-        rest = &digits[len..];
-    }
-    Ok(ports)
-}
-
-fn tail(bytes: &[u8], lines: usize) -> String {
-    let s = String::from_utf8_lossy(bytes).into_owned();
-    let mut v: Vec<&str> = s.lines().rev().take(lines).collect();
-    v.reverse();
-    v.join("\n")
-}
-
-/// Takes the harness down when dropped — covers both normal return and a
-/// mid-test panic (card decision 2: `regtest down` at the end).
-struct HarnessDown;
-impl Drop for HarnessDown {
-    fn drop(&mut self) {
-        let out = xtask_regtest("down", &[]);
-        if !out.status.success() {
-            eprintln!(
-                "warning: regtest down did not succeed:\n{}",
-                tail(&out.stderr, 8)
-            );
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // small helpers
-
-fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let p = std::env::temp_dir().join(format!(
-        "rl-gui-send-live-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&p).unwrap_or_else(|e| panic!("test temp dir: {e}"));
-    p
-}
-
-fn regtest_cfg(data_dir: PathBuf) -> CoreConfig {
-    CoreConfig {
-        data_dir,
-        network: Chain::Regtest,
-        peer_limit: 4,
-        socks5: None,
-        electrum_enabled: false,
-        electrum_servers: Vec::new(),
-        paranoid: false,
-    }
-}
-
-fn mark(msg: &str) {
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
-    eprintln!("[{t:.1}] {msg}");
-}
-
-/// One phase's event pump: a channel receiving the pump's `UiFlush`es
-/// (mirrors `main.rs`; a new pump is required after every `CoreHandle`
-/// start because the old bus dies with the old `Core`). Each pump posts one
-/// initial snapshot through the same channel on start (mirrors `main.rs`'s
-/// post-spawn flush, P5-A2-E): state booked before the pump subscribed never
-/// replays.
-struct Pumped {
-    rx: mpsc::Receiver<rl_gui::events::UiFlush>,
-}
-
-impl Pumped {
-    /// Spawn the pump on the handle's current event bus.
-    fn start(handle: &CoreHandle) -> Self {
-        let (tx, rx) = mpsc::channel::<rl_gui::events::UiFlush>();
-        let pump_handle = handle.clone();
-        let lag_tx = tx.clone();
-        let init_tx = tx.clone(); // the initial snapshot posts through it
-        let deliver_tx = tx;
-        let pump = rl_gui::events::spawn_pump(
-            handle.subscribe(),
-            move || {
-                let h = pump_handle.clone();
-                let tx = lag_tx.clone();
-                h.snapshot(move |res| match res {
-                    Ok(snap) => {
-                        let flush = rl_gui::events::snapshot_to_flush(snap);
-                        let _ = tx.send(flush);
-                    }
-                    Err(e) => eprintln!("event pump: lag recovery snapshot failed: {e}"),
-                });
-            },
-            move |flush: rl_gui::events::UiFlush| {
-                if deliver_tx.send(flush).is_err() {
-                    eprintln!("event pump: the UI flush receiver is gone");
-                }
-            },
-        );
-        if let Err(e) = pump {
-            panic!("spawn the event pump: {e}");
-        }
-        let init_handle = handle.clone();
-        init_handle.snapshot(move |res| match res {
-            Ok(snap) => {
-                let _ = init_tx.send(rl_gui::events::snapshot_to_flush(snap));
-            }
-            Err(e) => eprintln!("event pump: initial snapshot failed: {e}"),
-        });
-        Self { rx }
-    }
-
-    /// Apply every pending flush to the app VM (what the app's 200 ms tick
-    /// does) and feed the send form its spendable balance the production
-    /// bootstrap would: `confirmed + unconfirmed` sats (the future-locked
-    /// bucket is reserved, never spendable).
-    fn drain(
-        &self,
-        app: &Rc<rl_gui::App>,
-        vm: &Mutex<AppVm>,
-        send_vm: Option<&Mutex<send::SendVm>>,
-    ) {
-        while let Ok(flush) = self.rx.try_recv() {
-            {
-                let mut v = vm.lock().expect("vm lock");
-                v.handle_flush(&flush);
-            }
-            if let Some(sv) = send_vm
-                && let Some(balances) = flush.balances
-            {
-                let mut g = sv.lock().expect("send vm lock");
-                g.set_spendable(
-                    balances
-                        .confirmed_sats
-                        .saturating_add(balances.unconfirmed_sats),
-                );
-                send::sync(app, &mut g);
-            }
-        }
-    }
-
-    /// One wait pass: advance one Slint evaluation pass (a
-    /// `set_accessible_value` reaches the VM only on the next evaluation —
-    /// the headless restore test's `flush`, P5-A2-1), drain the pump, pump
-    /// the app VM's `Core` results.
-    fn pass(
-        &self,
-        app: &Rc<rl_gui::App>,
-        vm: &Mutex<AppVm>,
-        send_vm: Option<&Mutex<send::SendVm>>,
-    ) {
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
-        self.drain(app, vm, send_vm);
-        let mut v = vm.lock().expect("vm lock");
-        let _ = v.pump_results();
-    }
-}
-
-fn key(app: &Rc<rl_gui::App>, k: Key) {
-    app.window()
-        .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
-}
-
-/// An element by its accessible label (the headless send tests' `find`).
-fn find(app: &rl_gui::App, label: &str) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(app, label)
-        .next()
-        .unwrap_or_else(|| panic!("no element with accessible label {label:?}"))
-}
-
-/// The available balance in RTM shown on Home (`available-text`).
-fn home_rtm(app: &rl_gui::App) -> f64 {
-    let t = app.global::<rl_gui::Home>().get_available_text();
-    let num = t.as_str().split_whitespace().next().unwrap_or("0");
-    num.parse::<f64>().unwrap_or(0.0)
-}
 
 /// The locked (futures) balance in RTM shown on Home (`locked-text`).
 fn locked_rtm(app: &rl_gui::App) -> f64 {
@@ -334,381 +86,14 @@ fn locked_rtm(app: &rl_gui::App) -> f64 {
     num.parse::<f64>().unwrap_or(0.0)
 }
 
-/// A one-shot snapshot (blocks on the callback).
-fn snapshot_once(handle: &CoreHandle) -> rl_core::api::Snapshot {
-    let (tx, rx) = mpsc::channel::<Result<rl_core::api::Snapshot, CoreError>>();
-    handle.snapshot(move |r| {
-        let _ = tx.send(r);
-    });
-    match rx.recv() {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => panic!("snapshot: {e}"),
-        Err(_) => panic!("snapshot channel closed"),
-    }
-}
-
-/// The wallet's CONFIRMED balance (sats).
-fn confirmed_sats(handle: &CoreHandle) -> u64 {
-    snapshot_once(handle).balances.confirmed_sats
-}
-
-/// A one-line snapshot (sync phase + heights + peers + balances), for the
-/// diagnostics.
-fn snapshot_line(handle: &CoreHandle) -> String {
-    let s = snapshot_once(handle);
-    format!(
-        "sync={:?} h{}/{} peers={} bal(c/u/l)={}/{}/{}",
-        s.sync.phase,
-        s.sync.height,
-        s.sync.target_height,
-        s.sync.peers,
-        s.balances.confirmed_sats,
-        s.balances.unconfirmed_sats,
-        s.balances.future_locked_sats,
-    )
-}
-
-/// Wait until the Core's SPV side is steady while the wallet is still empty,
-/// BEFORE the UI onboarding runs (the dead-ledger scan gap — see
-/// ui_onboarding_live.rs `wait_steady_before_ui`).
-fn wait_steady_before_ui(handle: &CoreHandle, label: &str) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < end {
-        if snapshot_line(handle).contains("sync=SteadyState") {
-            mark(&format!("{label}: steady before UI (wallet still empty)"));
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    panic!(
-        "{label}: no steady state within 60s (snapshot: {})",
-        snapshot_line(handle)
-    );
-}
-
-/// Pump until Home shows at least `rtm` RTM available AND the Core reports
-/// that many confirmed sats (the coin landed in a block and synced).
-fn wait_home_confirmed(
-    app: &Rc<rl_gui::App>,
-    vm: &Mutex<AppVm>,
-    pump: &Pumped,
-    handle: &CoreHandle,
-    rtm: f64,
-    deadline: Duration,
-) {
-    let target = (rtm * 1e8).round() as u64;
-    let end = Instant::now() + deadline;
-    loop {
-        pump.pass(app, vm, None);
-        let got = home_rtm(app);
-        let conf = confirmed_sats(handle);
-        if got >= rtm - 1e-6 && conf >= target {
-            return;
-        }
-        if Instant::now() >= end {
-            panic!(
-                "wait_home_confirmed: Home showed {got} RTM (< {rtm}) or \
-                 confirmed sats {conf} (< {target}) within {:?}; \
-                 home-text={:?} core-snapshot={}",
-                deadline,
-                app.global::<rl_gui::Home>().get_available_text(),
-                snapshot_line(handle),
-            );
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-/// Build a fresh `App` + `AppVm` on `screen`, wired, started.
-fn fresh_app(handle: &CoreHandle, screen: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
-    let app = Rc::new(rl_gui::App::new().expect("app builds"));
-    app.show().expect("app shows");
-    // P5-FX-002a: the default test window (480x693) is below the 720 px rail
-    // threshold, so the narrow-window top bar now shows and pushes the ~650
-    // px-tall send form below the fold ("Next" missing from the visibility
-    // search) — an explicit 1024x900 keeps everything above the fold, as in
-    // the headless send-form tests.
-    app.window()
-        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 900.0,
-        }));
-    let vm = Rc::new(Mutex::new(AppVm::new(
-        app.clone(),
-        Some(handle.clone()),
-        Duration::from_secs(3600),
-        screen,
-    )));
-    {
-        let mut v = vm.lock().expect("vm lock");
-        v.start();
-    }
-    vm::wire(&app, &vm);
-    (app, vm)
-}
-
-/// A fresh `Core` on `dir` (takes the process's runtime slot), with the
-/// driver's startup + steady-state pump threads spawned exactly as
-/// `main.rs` does.
-fn start_core(dir: PathBuf, connect: Vec<(String, u16)>) -> CoreHandle {
-    mark("start_core begin");
-    let (core, driver) = LiveDriver::start(regtest_cfg(dir), Some(connect))
-        .unwrap_or_else(|e| panic!("LiveDriver start: {e}"));
-    driver.spawn_startup();
-    driver.spawn_pump(Duration::from_secs(5));
-    let h = CoreHandle::new(core, driver).unwrap_or_else(|e| panic!("handle build: {e}"));
-    mark("start_core done");
-    h
-}
-
-/// A fresh receive address from the current `Core` (blocks on the callback).
-fn receive_address(handle: &CoreHandle) -> Address {
-    let (tx, rx) = mpsc::channel::<Result<Address, CoreError>>();
-    handle.receive_address(None, move |r| {
-        let _ = tx.send(r);
-    });
-    rx.recv()
-        .unwrap_or_else(|e| panic!("receive_address channel closed: {e}"))
-        .unwrap_or_else(|e| panic!("receive_address: {e}"))
-}
-
-/// Fill name / vault password / confirm from the onboarding form.
-fn fill_id_fields(app: &Rc<rl_gui::App>, name: &str) {
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Wallet name")
-        .next()
-        .expect("the name field")
-        .set_accessible_value(name);
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
-        .next()
-        .expect("the password field")
-        .set_accessible_value(PASSWORD);
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Repeat the password")
-        .next()
-        .expect("the confirm field")
-        .set_accessible_value(PASSWORD);
-}
-
-/// Create a wallet through the UI (the ui_onboarding_live phase-create
-/// shape): name/password → Create → words → "I wrote them down" → verify the
-/// three named positions → the services screen (P5-FX-002a item 5: the
-/// create flow ends there, like import). Returns the words (never printed).
-fn ui_create_wallet(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, pump: &Pumped) -> Vec<String> {
-    // Tab to the name field (the testing backend lands no initial focus).
-    for _ in 0..16 {
-        if app.get_onboarding_name_focused() {
-            break;
-        }
-        key(app, Key::Tab);
-    }
-    assert!(
-        app.get_onboarding_name_focused(),
-        "Tab lands in the name field"
-    );
-    fill_id_fields(app, "live-send");
-    find(app, "Create wallet").mock_single_click(PointerEventButton::Left);
-
-    pump_until(app, vm, pump, None, Duration::from_secs(60), |v| {
-        !v.onboarding_create().create_in_flight()
-    });
-    let words = {
-        let v = vm.lock().expect("vm lock");
-        assert_eq!(
-            v.onboarding_create().step(),
-            rl_gui::vm::onboarding_create::Step::Words
-        );
-        assert!(v.onboarding_create().created());
-        v.onboarding_create().words()
-    };
-    assert!(
-        words.len() == 12 || words.len() == 24,
-        "a BIP39 mnemonic has 12 or 24 words, got {}",
-        words.len()
-    );
-
-    find(app, "I wrote them down").mock_single_click(PointerEventButton::Left);
-    pump_until(app, vm, pump, None, Duration::from_secs(30), |v| {
-        v.onboarding_create().step() == rl_gui::vm::onboarding_create::Step::Verify
-    });
-    {
-        let v = vm.lock().expect("vm lock");
-        let labels = v.onboarding_create().verify_labels();
-        let positions = v.onboarding_create().verify_positions();
-        for (i, label) in labels.iter().enumerate() {
-            ElementHandle::find_by_accessible_label(app.as_ref(), label)
-                .next()
-                .unwrap_or_else(|| panic!("verify field {i} ({label})"))
-                .set_accessible_value(&words[positions[i]]);
-        }
-    }
-    find(app, "Verify").mock_single_click(PointerEventButton::Left);
-    // P5-FX-002a item 5: create ends on the outbound-services screen
-    // (like the import flow) — the route is no longer straight to Home.
-    pump_until(app, vm, pump, None, Duration::from_secs(60), |v| {
-        v.route() == Screen::OnboardingServices
-    });
-    words
-}
-
-/// Drain the pump (and the app VM's results) until `pred` holds (or the
-/// deadline). `send_vm` is `Some` once the send flow is wired, so every
-/// balance flush also feeds the form's spendable line.
-fn pump_until(
-    app: &Rc<rl_gui::App>,
-    vm: &Rc<Mutex<AppVm>>,
-    pump: &Pumped,
-    send_vm: Option<&Mutex<send::SendVm>>,
-    deadline: Duration,
-    pred: impl Fn(&AppVm) -> bool,
-) {
-    let end = Instant::now() + deadline;
-    loop {
-        pump.pass(app, vm, send_vm);
-        let v = vm.lock().expect("vm lock");
-        let done = pred(&v);
-        drop(v);
-        if done {
-            return;
-        }
-        if Instant::now() >= end {
-            panic!("pump_until: the expected state was not reached within {deadline:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Push the route (the same `AppVm::navigate` the navigation buttons fire).
-fn navigate(
-    app: &Rc<rl_gui::App>,
-    vm: &Rc<Mutex<AppVm>>,
-    pump: &Pumped,
-    send_vm: Option<&Mutex<send::SendVm>>,
-    screen: Screen,
-) {
-    {
-        let mut v = vm.lock().expect("vm lock");
-        v.navigate(screen);
-    }
-    mark(&format!("route → {screen:?}"));
-    pump.pass(app, vm, send_vm);
-}
-
-/// Fund `addr` from the harness faucet, mine the payment (`mine-tx`: waits
-/// for the IS lock), settle the ChainLock up to the tip (the coin is final
-/// on Home). Returns the funded txid.
-fn fund_and_settle(addr: &str, rtm: f64) -> String {
-    let amt = format!("{rtm}");
-    let out = xtask_regtest("fund", &[addr, &amt]);
-    if !out.status.success() {
-        panic!(
-            "regtest fund {addr} {amt} failed:\n{}",
-            tail(&out.stderr, 10)
-        );
-    }
-    let txid = fund_txid(&out.stdout);
-    mine_tx(&txid);
-    settle();
-    txid
-}
-
-/// The `txid=<hex>` the `fund` verb prints (`fund ok txid=… instantlock=…`).
-fn fund_txid(stdout: &[u8]) -> String {
-    let s = String::from_utf8_lossy(stdout).into_owned();
-    for line in s.lines() {
-        if let Some(i) = line.find("txid=") {
-            let hex = &line[i + "txid=".len()..];
-            let len = hex.chars().take_while(|c| c.is_ascii_hexdigit()).count();
-            if len > 0 {
-                return hex[..len].to_string();
-            }
-        }
-    }
-    panic!("no txid in the fund output:\n{}", tail(s.as_bytes(), 5));
-}
-
-/// `regtest mine-tx <txid>`: waits for the IS lock, mines the block, retries
-/// through the 3 s / 601 s fallback paths, dies if the tx stays unmined.
-fn mine_tx(txid: &str) {
-    let out = xtask_regtest("mine-tx", &[txid]);
-    if !out.status.success() {
-        panic!(
-            "regtest mine-tx {txid} failed:\n{}{}",
-            tail(&out.stdout, 10),
-            tail(&out.stderr, 10)
-        );
-    }
-    mark(&format!("mined {txid}"));
-}
-
-/// `regtest settle`: the ChainLock up to the tip (finality for the
-/// just-mined blocks).
-fn settle() {
-    let out = xtask_regtest("settle", &[]);
-    if !out.status.success() {
-        panic!("regtest settle failed:\n{}", tail(&out.stderr, 10));
-    }
-    mark("settled (ChainLock up to the tip)");
-}
-
 /// `regtest mine <n>`: n empty blocks (maturity advance; the mempool is
 /// empty by then).
 fn mine_blocks(n: u32) {
-    let out = xtask_regtest("mine", &[&n.to_string()]);
+    let out = xtask_regtest(&["mine", &n.to_string()]);
     if !out.status.success() {
         panic!("regtest mine {n} failed:\n{}", tail(&out.stderr, 10));
     }
     mark(&format!("mined {n} block(s)"));
-}
-
-/// One `regtest rpc` passthrough (node0 = the faucet/controller), stdout as
-/// text (pretty JSON).
-fn rpc(node: &str, method: &str, extra: &[&str]) -> String {
-    let mut args = vec![node, method];
-    args.extend_from_slice(extra);
-    let out = xtask_regtest("rpc", &args);
-    if !out.status.success() {
-        panic!(
-            "regtest rpc {node} {method} failed:\n{}",
-            tail(&out.stderr, 10)
-        );
-    }
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// A fresh faucet address (`getnewaddress` on node0) — the plain send's
-/// destination (a "harness address": the wallet's payment lands in the
-/// faucet's wallet).
-fn faucet_address() -> String {
-    let out = rpc("0", "getnewaddress", &[]);
-    let t = out.trim();
-    let t = t
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(t);
-    let t = t.trim();
-    assert!(!t.is_empty(), "getnewaddress returned nothing:\n{out}");
-    t.to_string()
-}
-
-/// Wait until `txid` is in node0's mempool (the harness saw the wallet's
-/// P2P broadcast). Display-order hex == the Core RPC format, so the
-/// `Txid::Display` text matches `getrawmempool` verbatim.
-fn wait_mempool_contains(txid: &str, what: &str) {
-    let end = Instant::now() + Duration::from_secs(60);
-    let mut last = String::new();
-    loop {
-        if Instant::now() >= end {
-            panic!("{what}: {txid} not in node0's mempool after 60 s:\n{last}");
-        }
-        let m = rpc("0", "getrawmempool", &[]);
-        if m.contains(txid) {
-            mark(&format!(
-                "{what}: {txid} is in node0's mempool (the harness saw it)"
-            ));
-            return;
-        }
-        last = m;
-        std::thread::sleep(Duration::from_millis(250));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,7 +109,6 @@ struct LiveDoor {
 }
 
 type DraftResult = Result<Draft, CoreError>;
-type ConfirmResult = Result<Txid, CoreError>;
 
 impl LiveDoor {
     fn new(
@@ -821,24 +205,6 @@ fn wait_door_result<T: Clone>(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// A diagnostic snapshot line from the LAST global handle — the door waits
-/// run before a handle exists in scope at the panic site, so keep one.
-static LAST_SNAPSHOT: Mutex<Option<String>> = Mutex::new(None);
-
-fn snapshot_line_probe() -> String {
-    LAST_SNAPSHOT
-        .lock()
-        .expect("last snapshot lock")
-        .clone()
-        .unwrap_or_else(|| "<no snapshot taken yet>".to_string())
-}
-
-/// Pump a few passes and refresh the diagnostic snapshot (called at the top
-/// of the wait loops that need the probe).
-fn note_snapshot(handle: &CoreHandle) {
-    *LAST_SNAPSHOT.lock().expect("last snapshot lock") = Some(snapshot_line(handle));
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,7 +378,7 @@ fn send_phase(dir: &Path) {
     wait_steady_before_ui(&handle, "send core#1");
     let (app, appvm) = fresh_app(&handle, Screen::OnboardingCreate);
     let pump = Pumped::start(&handle);
-    ui_create_wallet(&app, &appvm, &pump);
+    ui_create_wallet(&app, &appvm, &pump, "live-send", PASSWORD);
     mark("send: UI create done; stopping core#1");
     handle.stop();
 
@@ -1481,7 +847,7 @@ fn send_live_plain_and_future() {
     };
     let _guard = HarnessDown;
 
-    let dir = temp_dir("send-phase");
+    let dir = temp_dir("send", "send-phase");
     let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current exe: {e}"));
     let out = Command::new(exe)
         .arg("send_live_plain_and_future")
