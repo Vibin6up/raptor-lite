@@ -3,8 +3,10 @@
 A fast, light, self-verifying desktop wallet for the Raptoreum (RTM) network.
 Rust core, Slint UI, light-client (SPV) sync over P2P with ChainLock verification.
 
-Status: **planning complete, Phase 0 not started.**
+Status: **1.0.0-rc1** — release candidate; see [CHANGELOG.md](CHANGELOG.md).
 
+- User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md) (install, first run, restore, send, assets, settings, troubleshooting, CLI reference)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Master plan: [docs/PLAN.md](docs/PLAN.md)
 - Built by a two-GPU Hermes swarm (`worker-gpu0` = lane A chain, `worker-gpu1` = lane B wallet/app);
   workers follow `AGENTS.md` (created by card P0-01).

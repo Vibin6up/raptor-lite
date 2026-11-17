@@ -1,0 +1,9 @@
+# P6-B2a-F1 — CHANGELOG: the speed-targets line matches today's measurements (docs-only; G0 tools-only)
+CHANGELOG.md
+docs/USER-GUIDE.md
+.cards/P6-B2a-F1.*
+RETRY-NOTES-p6-docs-user.md
+# Predecessor card P6-B2a (6ab89e86, same branch, unmerged): its files show up in the
+# merge-base(main, HEAD) diff — listed per the P3-H5-F1 precedent.
+README.md
+.cards/P6-B2a.*
