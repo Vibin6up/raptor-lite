@@ -1,0 +1,8 @@
+# P6-W4 — rl-core: one SPV runtime identity while the driver has it checked out (Fable P5 013).
+crates/rl-core/src/spv.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/tests/it/driver.rs
+.cards/P6-W4.*
+RETRY-NOTES-p6-runtime-slot.md
