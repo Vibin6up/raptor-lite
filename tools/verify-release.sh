@@ -24,6 +24,9 @@
 set -euo pipefail
 
 die() { printf 'verify-release: %s\n' "$1" >&2; exit 1; }
+# Exit 2 per the header: usage / missing SHA256SUMS / missing key file.
+# Checksum and signature failures stay exit 1 (via die / $status).
+missing() { printf 'verify-release: %s\n' "$1" >&2; exit 2; }
 usage() { printf 'usage: %s <dir> [pubkey-file]\n' "${0##*/}" >&2; exit 2; }
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
@@ -34,7 +37,7 @@ shift
 pubkey=${1:-}
 
 [ -d "$dir" ] || die "not a directory: $dir"
-[ -f "$dir/SHA256SUMS" ] || die "no SHA256SUMS in $dir (run \`cargo xtask dist <platform>\` first)"
+[ -f "$dir/SHA256SUMS" ] || missing "no SHA256SUMS in $dir (run \`cargo xtask dist <platform>\` first)"
 
 # 1. Checksums — sha256sum -c exits non-zero on any mismatch or missing file.
 ( cd "$dir" && sha256sum --strict --check SHA256SUMS )
@@ -43,7 +46,7 @@ printf 'verify-release: SHA256SUMS ok (%s entries)\n' "$(wc -l < "$dir/SHA256SUM
 # 2. Signatures.
 key=
 if [ -n "$pubkey" ]; then
-    [ -f "$pubkey" ] || die "public key not found: $pubkey"
+    [ -f "$pubkey" ] || missing "public key not found: $pubkey"
     key=$pubkey
 elif [ -f "$dir/minisign.pub" ]; then
     key=$dir/minisign.pub

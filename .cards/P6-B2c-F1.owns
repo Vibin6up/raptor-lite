@@ -1,0 +1,4 @@
+packaging/windows/installer.nsi
+tools/verify-release.sh
+.cards/P6-B2c-F1.*
+RETRY-NOTES-p6-dist.md
