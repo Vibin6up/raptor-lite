@@ -53,6 +53,7 @@ use rand::rngs::StdRng;
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
+use rl_p2p::Inv;
 use rl_p2p::finality::Clsig;
 use rl_p2p::peer::address::{AddressStore, endpoint_key};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
@@ -94,6 +95,7 @@ impl Drop for OwnRt {
     }
 }
 
+use crate::bloom::BloomFilter;
 use crate::bloom::policy::{
     self as policy, MIN_SCAN_PEERS, RandomSource, WatchSet, canonical_order, mempool_load,
 };
@@ -107,7 +109,7 @@ use crate::pow::HeaderMeta;
 use crate::pow::pool::{AuditPool, pool_size};
 use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, SyncContext};
 use crate::scan::headers::HeaderProvider;
-use crate::scan::peer::ScanPeer;
+use crate::scan::peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use crate::scan::scanner::{
     MAX_SCAN_PEERS, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
 };
@@ -1105,6 +1107,13 @@ pub struct LiveNet {
     /// grows, rebuilt when the base or tip hash moves (a fork follow).
     /// Quiet rounds reuse it without decoding a single header.
     mempool_index: Mutex<Option<Arc<MempoolCache>>>,
+    /// P6-A2b2 (finding 023): the mempool phase's bloom sessions, held
+    /// across pump rounds — a quiet round reuses them (no reconnect, no
+    /// fresh `mempool` dump: the installed filters keep relaying
+    /// matching txs as trickle `inv`s between rounds) and a dropped
+    /// session reconnects on the next round exactly as a fresh call did
+    /// before.
+    mempool_sessions: Mutex<Option<MempoolSessions>>,
     /// P6-A2b item 2: the tip probe's widening flag — a round whose
     /// responders disagreed (spread > [`PROBE_SPREAD`]), or that saw a
     /// new tip above the stored one, widens the NEXT round to all
@@ -1141,6 +1150,82 @@ struct MempoolCache {
     tip_hash: Hash256,
     pairs: Arc<RwLock<Vec<(u64, BlockHeader)>>>,
     by_hash: Arc<HashMap<Hash256, (u64, Hash256)>>,
+}
+
+/// P6-A2b2 (finding 023): the held mempool bloom sessions (one entry per
+/// session; `peers`/`endpoints`/`mempool_requested` in lockstep). A
+/// round that reuses them sends nothing but drains the relays — the
+/// installed filters already cover [`MempoolSessions::watch`] and the
+/// peers' Core-side filters keep queueing matching txs as trickle
+/// `inv`s; a round whose watch set, peer set or peer count changed
+/// reloads the filters (and only then) and asks for the `mempool` dump
+/// once per still-unserved session.
+struct MempoolSessions {
+    peers: Vec<TcpScanPeer>,
+    endpoints: Vec<Endpoint>,
+    mempool_requested: Vec<bool>,
+    /// The watch set the installed filters cover — a change reloads.
+    watch: WatchSet,
+    /// The endpoint list (canonical order) the filters were last loaded
+    /// for: equal to `endpoints` means the peer set is unchanged since
+    /// the last `filterload`, so a matching `watch` needs no reload.
+    /// Its length is also the peer count the split was computed for —
+    /// a change reloads too (the shares move with `n`).
+    loaded_endpoints: Vec<Endpoint>,
+    /// The height index the held sessions share (the peers' clones
+    /// share its arc — a rebuild replaces it; survivors keep theirs,
+    /// which only feeds the mempool phase's connect checks).
+    index: Option<crate::scan::tcp::HeightIndex>,
+}
+
+/// P6-A2b2 (finding 023): a lease over a held [`TcpScanPeer`] — the
+/// round's [`MempoolWatcher`] drives the session without moving it, so
+/// the session survives the `mempool()` call and the next round reuses
+/// it while it stays up.
+struct PeerLease<'a> {
+    inner: &'a mut TcpScanPeer,
+}
+
+impl ScanPeer for PeerLease<'_> {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), PeerError> {
+        self.inner.load_filter(filter)
+    }
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), PeerError> {
+        self.inner.request_filtered_blocks(heights)
+    }
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), PeerError> {
+        self.inner.request_txs(txids)
+    }
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), PeerError> {
+        self.inner.add_elements(items)
+    }
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        self.inner.next_message()
+    }
+    fn failure_reason(&self) -> Option<String> {
+        self.inner.failure_reason()
+    }
+    fn dead(&self) -> bool {
+        self.inner.dead()
+    }
+    fn exhausted(&self) -> bool {
+        self.inner.exhausted()
+    }
+    fn disconnect(&mut self) {
+        self.inner.disconnect()
+    }
+}
+
+impl MempoolPeer for PeerLease<'_> {
+    fn request_mempool(&mut self) -> Result<(), PeerError> {
+        self.inner.request_mempool()
+    }
+    fn request_invs(&mut self, invs: &[Inv]) -> Result<(), PeerError> {
+        self.inner.request_invs(invs)
+    }
+    fn extend_heights(&mut self, headers: &dyn HeaderProvider) -> Result<(), PeerError> {
+        self.inner.extend_heights(headers)
+    }
 }
 
 // P4-A6-2: the open scan session of the current thread (see
@@ -2121,6 +2206,7 @@ impl LiveNet {
             cover_from: AtomicU64::new(u64::MAX),
             smartnodes: Mutex::new(None),
             mempool_index: Mutex::new(None),
+            mempool_sessions: Mutex::new(None),
             probe_wide: AtomicBool::new(false),
             probe_round: AtomicU64::new(0),
         })
@@ -3674,6 +3760,18 @@ impl LiveNet {
     /// call (`Seen` / `Locked` / `Gone`) in delivery order; an empty
     /// watch set yields none at once. Following new tips while running
     /// is a later phase (the CLI is one-shot).
+    ///
+    /// P6-A2b2 (finding 023): the bloom sessions are HELD across calls —
+    /// a quiet round reuses the live ones (no reconnect, no fresh
+    /// `mempool` dump: the installed filters keep relaying matching txs
+    /// as trickle `inv`s between rounds, and the settling's confirming
+    /// rescan re-asks `mempool`, which Core answers as a
+    /// `filterInventoryKnown` diff). Filters reload only when the watch
+    /// set or the peer set changes; `mempool` is requested once per
+    /// session that hasn't been served; a dropped session reconnects on
+    /// the next round, dead ones are pruned, and the set is topped up
+    /// to the cap. Detection is unchanged: the same relay set is seen,
+    /// only the sessions are reused.
     pub fn mempool(&self, watch: &WatchSet) -> Result<Vec<MempoolEvent>, LiveError> {
         if watch.is_empty() {
             return Ok(Vec::new());
@@ -3707,20 +3805,58 @@ impl LiveNet {
         );
 
         let magic = self.params.magic;
-        let provider = StoreHeaders { store };
-        // P4F-15 (finding 030): ONE height index for the round — built
-        // once over `base..=tip` (the only range the store holds; the
-        // mempool view conceptually starts at genesis, but a fresh
-        // mainnet wallet cold-opens at the newest checkpoint, base far
-        // above 0, so the literal 0 used to fail every peer's index
-        // build — clamp like `scan` does), cloned by every peer.
-        let index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
-            Ok(i) => Some(i),
-            Err(e) => {
-                eprintln!("live mempool: height index: {e}");
-                None
+
+        // P6-A2b2 (finding 023): the held bloom sessions — take them
+        // out for the round and put them back at the end (dead ones
+        // pruned, gaps topped up). A round that finds them intact sends
+        // nothing but drains the relays their filters keep queueing.
+        let mut g = self
+            .mempool_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut pool: MempoolSessions = g.take().unwrap_or_else(|| MempoolSessions {
+            peers: Vec::new(),
+            endpoints: Vec::new(),
+            mempool_requested: Vec::new(),
+            watch: WatchSet::default(),
+            loaded_endpoints: Vec::new(),
+            index: None,
+        });
+        // Prune the sessions that died since the last round — dropping
+        // a `TcpScanPeer` closes its transport.
+        for i in (0..pool.peers.len()).rev() {
+            if pool.peers[i].dead() {
+                eprintln!(
+                    "live mempool: peer {} down since the last round — reconnecting",
+                    pool.endpoints[i]
+                );
+                pool.peers.remove(i);
+                pool.endpoints.remove(i);
+                pool.mempool_requested.remove(i);
             }
-        };
+        }
+        // P4F-15 (finding 030): ONE shared height index — built over
+        // `base..=tip` (the only range the store holds; the mempool view
+        // conceptually starts at genesis, but a fresh mainnet wallet
+        // cold-opens at the newest checkpoint, base far above 0, so the
+        // literal 0 used to fail every peer's index build — clamp like
+        // `scan` does). P6-A2b2: the held sessions share it (the peers'
+        // clones hold arcs of the same allocation); rebuild only when
+        // the stored range moved.
+        if pool
+            .index
+            .as_ref()
+            .is_none_or(|i| i.base() != base || i.tip() != Some(tip))
+        {
+            let provider = StoreHeaders { store };
+            pool.index = match crate::scan::tcp::HeightIndex::build(&provider, base) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    eprintln!("live mempool: height index: {e}");
+                    None
+                }
+            };
+        }
         // rand 0.10: `StdRng::from_entropy` is gone; `make_rng` seeds an
         // `StdRng` from the OS (infallible for practical purposes).
         let mut rng: StdRng = rand::make_rng();
@@ -3746,30 +3882,66 @@ impl LiveNet {
         // relay pair becomes a function of its identity, so the same
         // peers in a different connect order get the same shares.
         let eps = canonical_peers(&partition_key, &eps);
-        let mut peers: Vec<TcpScanPeer> = Vec::new();
-        let mut connected_eps: Vec<Endpoint> = Vec::new();
+        // Top the pool up to the cap: only endpoints with no held
+        // session are dialed (a held session was connected in an
+        // earlier round and is still up — dialing it again would be
+        // the re-handshake this exists to stop).
         for ep in &eps {
-            if peers.len() >= MAX_SCAN_PEERS {
+            if pool.peers.len() >= MAX_SCAN_PEERS {
                 break;
             }
-            let Some(index) = index.as_ref() else {
+            if pool.endpoints.iter().any(|e| e == ep) {
+                continue;
+            }
+            let Some(index) = pool.index.as_ref().cloned() else {
                 eprintln!("live mempool: peer {ep}: no height index (see above)");
                 continue;
             };
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), index.clone(), self.proxy) {
+            match TcpScanPeer::connect_proxied(magic, ep.clone(), index, self.proxy) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
-                    peers.push(p);
-                    connected_eps.push(ep.clone());
+                    pool.peers.push(p);
+                    pool.endpoints.push(ep.clone());
+                    pool.mempool_requested.push(false);
                 }
                 Err(e) => eprintln!("live mempool: peer {ep}: {e}"),
             }
         }
-        let n = peers.len();
+        let n = pool.peers.len();
         if n < MIN_SCAN_PEERS {
+            // Keep what survived: the next round tops the pool up
+            // again (a fresh call would have dialed the whole list;
+            // the retry is the same shape).
+            *g = Some(pool);
             return Err(LiveError::Mempool(format!(
                 "need at least {MIN_SCAN_PEERS} mempool peers (NODE_BLOOM), connected {n}",
             )));
+        }
+        // A replacement peer sits where the dial order put it — bring
+        // the pool back to the canonical permutation so filter slot
+        // `i` stays a function of the endpoint's identity (P4F-14),
+        // not of the connect history.
+        {
+            let canon = canonical_peers(&partition_key, &pool.endpoints);
+            if canon != pool.endpoints {
+                let (mut np, mut ne, mut nr) = (
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                    Vec::with_capacity(n),
+                );
+                for c in canon {
+                    if let Some(i) = pool.endpoints.iter().position(|e| e == &c) {
+                        np.push(pool.peers.swap_remove(i));
+                        ne.push(pool.endpoints.swap_remove(i));
+                        nr.push(pool.mempool_requested.swap_remove(i));
+                    }
+                }
+                if np.len() == n {
+                    pool.peers = np;
+                    pool.endpoints = ne;
+                    pool.mempool_requested = nr;
+                }
+            }
         }
         // PLAN §5.9's second-relay rule needs every element on TWO peers,
         // not the §5.8 scan split's one: each element goes to its
@@ -3782,19 +3954,45 @@ impl LiveNet {
         // (P4-A2-3, Fable F26). Decoys/sizing follow the scan load.
         let load = mempool_load(watch, n, &partition_key, &mut rng);
         let filters = load.filters();
-        for (i, p) in peers.iter_mut().enumerate() {
-            p.load_filter(&filters[i])
-                .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+        // A session loads its filter and asks for the `mempool` dump
+        // when it is new this round (a fresh connect — no filter
+        // installed yet) or when the split itself moved (the watch
+        // set, the peer set or the peer count changed the shares). A
+        // quiet reused session sends nothing: its filter already covers
+        // `watch`, and the settling below re-asks `mempool` at the
+        // first quiet expiry — Core answers that rescan as a
+        // `filterInventoryKnown` diff, new matches only.
+        let reload = pool.watch != *watch || pool.loaded_endpoints != pool.endpoints;
+        for (i, p) in pool.peers.iter_mut().enumerate() {
+            if reload || !pool.mempool_requested[i] {
+                p.load_filter(&filters[i])
+                    .map_err(|e| LiveError::Mempool(format!("filterload peer {i}: {e}")))?;
+                p.request_mempool()
+                    .map_err(|e| LiveError::Mempool(format!("mempool peer {i}: {e}")))?;
+                pool.mempool_requested[i] = true;
+            }
+        }
+        if reload {
+            pool.watch = watch.clone();
+            pool.loaded_endpoints = pool.endpoints.clone();
         }
 
-        let mut watcher = MempoolWatcher::new(peers, instant_send);
+        // The round drives the sessions THROUGH LEASES — the watcher
+        // never moves a peer, so each session survives the call and
+        // the next round reuses it (P6-A2b2).
+        let leases: Vec<PeerLease> = pool
+            .peers
+            .iter_mut()
+            .map(|p| PeerLease { inner: p })
+            .collect();
+        let mut watcher = MempoolWatcher::new(leases, instant_send);
         // F17's rest (P4-A2-4): the second-relay upgrade needs the
         // relaying peers in different /16s — the keys come from the
         // endpoints just dialed (IPv4 first two octets; a hostname its
         // own network). P4-A2-F3: regtest is ONE /16 (a local harness),
         // so the gate is off there — the chain decides, never the
         // addresses ([`relay_networks`]).
-        if let Some(keys) = relay_networks(self.chain, &connected_eps) {
+        if let Some(keys) = relay_networks(self.chain, &pool.endpoints) {
             watcher.with_peer_networks(keys);
         }
         watcher.set_tip(tip);
@@ -3829,10 +4027,6 @@ impl LiveNet {
             .map_err(|e| LiveError::Mempool(format!("verifier runtime: {e}")))?;
             watcher.with_verifier(Box::new(verifier));
         }
-        watcher
-            .request_mempool()
-            .map_err(|e| LiveError::Mempool(e.to_string()))?;
-
         // Drain until the view settles. The settling rule — including the
         // P4-A5 confirming rescan at the first quiet expiry — lives in
         // [`MempoolWatcher::drain_until_settled`]; `step` is non-blocking
@@ -3853,6 +4047,22 @@ impl LiveNet {
             start.elapsed().as_secs_f32(),
             events.len()
         );
+        // Drop the watcher FIRST (its leases borrow the sessions), then
+        // reap the ones that died mid-drain — each reconnects on the
+        // next round exactly as a fresh call would have dialed it.
+        drop(watcher);
+        for i in (0..pool.peers.len()).rev() {
+            if pool.peers[i].dead() {
+                eprintln!(
+                    "live mempool: peer {} dropped — reconnecting next round",
+                    pool.endpoints[i]
+                );
+                pool.peers.remove(i);
+                pool.endpoints.remove(i);
+                pool.mempool_requested.remove(i);
+            }
+        }
+        *g = Some(pool);
         Ok(events)
     }
 

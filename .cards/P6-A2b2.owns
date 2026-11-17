@@ -1,0 +1,6 @@
+# P6-A2b2 — steady state: the mempool step keeps its bloom sessions across rounds
+
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/live_regtest.rs
+.cards/P6-A2b2.*
+RETRY-NOTES-p6-mempool-hold.md
