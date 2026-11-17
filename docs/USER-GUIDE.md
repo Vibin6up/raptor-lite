@@ -327,7 +327,9 @@ password.
 Sync speed depends on peer and network conditions, which are outside the wallet's control. The
 recorded targets (see the changelog's known limitations) are: a new wallet under 15 s, a
 full-history P2P restore under 10 minutes, and an Electrum fast restore under 30 s — all soft
-targets, not guarantees.
+targets, not guarantees. As of this release, a new wallet and a full-history P2P restore take
+longer than their targets, and a fast restore runs close to 30 s (sometimes over); the details
+are in the changelog's known limitations.
 
 - To catch a stale wallet up quickly, run `rl-cli sync`, which runs until the wallet is steady
   (add `--timeout 5m` to stop after a duration). A one-shot short `sync` saves progress per scan

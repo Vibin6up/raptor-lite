@@ -75,5 +75,7 @@ needed — the wallet keeps working if the Electrum servers disappear.
   used them, restore in Fast mode.
 - Speed targets are recorded, not enforced: new-wallet sync (under 15 s), full-history P2P
   restore (under 10 min) and Electrum fast restore (under 30 s) are soft targets measured
-  against live peers; fast restore currently misses 30 s by design. Peer and network
-  conditions are outside the client's control.
+  against live peers. As of this release, a new wallet and a full-history P2P restore take
+  longer than their targets, and a fast restore runs close to 30 s (sometimes over); the
+  measured numbers are in `docs/perf/`. Peer and network conditions are outside the
+  client's control.
