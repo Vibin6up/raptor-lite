@@ -1,0 +1,15 @@
+# P6-W10 — raptoreum: URIs follow BIP-21 strictly (Fable 025 item 5)
+# The Send-form path (crates/rl-gui/src/vm/uri.rs + tests/it/uri.rs) already
+# met all three requirements as of P5-FX-025 (5d461adf, on main): unknown
+# req- params rejected, repeated amount rejected, scheme matched
+# case-insensitively, each rejection surfaced on the Send form's error line
+# (SendVm::apply_uri -> address_error, send.slint's address-error binding).
+# The remaining gap in scope: rl-primitives' PaymentUri (the spec-13 frozen
+# parser, address.rs) still matched the scheme case-sensitively — a
+# `RAPTOREUM:` URI from an uppercase QR code was rejected with "missing
+# raptoreum: scheme". This card makes it case-insensitive (RFC 3986; Core's
+# QUrl compares the same way), with tests for each scheme case plus the
+# existing rejection corpus (wrong scheme in any case still rejected) and
+# the uri.json vector corpus (unchanged).
+crates/rl-primitives/src/address.rs
+.cards/P6-W10.*
