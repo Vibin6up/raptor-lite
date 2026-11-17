@@ -71,9 +71,25 @@ its words can be shown again from Settings → Security.
 
 From the command line the same thing is `rl-cli create`:
 ```
-rl-cli create --name main --password '...' 
+rl-cli create --name main --password-file pw.txt
 ```
 It prints the mnemonic **exactly once** to standard output.
+
+**Passing secrets.** The CLI reads secrets from a **file or stdin**, not the command
+line (a `--password` there sits in your shell history and is visible to other users in
+the process list for the process's life):
+
+- `--<name>-file <PATH>` — the value comes from a file; one trailing newline is trimmed.
+- `--<name>-file -` — the value is read from **stdin** to EOF.
+- The inline `--password` / `--passphrase` / `--words` / `--wif` still work but are
+  hidden from `--help` and print a one-line warning to stderr each time.
+- With nothing given, `$RL_VAULT_PASSWORD` (vault password only) is the fallback;
+  precedence is file > inline flag > environment.
+
+`create`, `restore`, `import`, `address`, `receive`, `send`, `sweep`, `asset send` and
+`future send` take `--password-file`; `create`/`restore` also take `--passphrase-file`;
+`restore` takes `--words-file` and `--wif-file`; `import`'s positional `WIF_FILE`
+accepts `-` for stdin.
 
 ---
 
@@ -116,16 +132,17 @@ and the app shows what that costs before you start).
 
 From the command line:
 ```
-rl-cli restore --words 'word1 word2 ... word24' --password '...'
-rl-cli restore --file dump.txt --password '...'
-rl-cli restore --wif '<WIF>' --password '...'
+rl-cli restore --words-file words.txt --password-file pw.txt
+rl-cli restore --file dump.txt --password-file pw.txt
+rl-cli restore --wif-file wif.txt --password-file pw.txt
 rl-cli restore --xpub '<account xpub>'
 ```
-Exactly one of `--words / --file / --wif / --xpub` is required.
+Exactly one of `--words / --file / --wif / --xpub` is required (the `--words-file` /
+`--wif-file` forms read the same values from a file or stdin).
 
 To bring a single WIF key into a wallet you already have, use `rl-cli import <WIF_FILE>` (it
-reads the first non-comment line's first token). Imported keys spend like any other coin; see
-*sweep* in the CLI reference.
+reads the first non-comment line's first token; `-` reads the key from stdin). Imported keys
+spend like any other coin; see *sweep* in the CLI reference.
 
 ---
 
@@ -143,8 +160,8 @@ The **Receive** screen shows the wallet's next unused receive address.
 Addresses start with `R` on mainnet. Send RTM to this address from any Raptoreum source.
 
 From the command line, `rl-cli receive` (or the alias `rl-cli address`) prints the next unused
-address; `--label <L>` attaches an address-book label to it. Imported-key wallets need
-`--password` to unlock the keychain first.
+address; `--label <L>` attaches an address-book label to it. Imported-key wallets need a
+password (`--password-file`, or the hidden `--password`) to unlock the keychain first.
 
 ---
 
@@ -172,7 +189,7 @@ Sub-dust amounts are refused before anything is written. A wrong vault password 
 
 From the command line:
 ```
-rl-cli send <ADDRESS> <AMOUNT_SATS> --password '...' --yes
+rl-cli send <ADDRESS> <AMOUNT_SATS> --password-file pw.txt --yes
 ```
 `<AMOUNT_SATS>` is in satoshi (0.5 RTM = `50000000`). `--fee-rate <SATS_PER_VB>` overrides the
 fee; without `--yes` the CLI prompts you to confirm.
@@ -194,7 +211,7 @@ mainnet), shown on top of the miner fee *before* you confirm. Set the unlock wit
 
 From the command line:
 ```
-rl-cli future send --to <ADDR> --amount <SAT> --after-blocks 1000 --password '...' --yes
+rl-cli future send --to <ADDR> --amount <SAT> --after-blocks 1000 --password-file pw.txt --yes
 rl-cli future list
 ```
 
@@ -377,21 +394,21 @@ Commands:
 
 | Command | What it does |
 |---|---|
-| `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password`, `--passphrase`. |
-| `restore` | Restore from `--words`, `--file` (dumpwallet), `--wif`, or `--xpub` (watch-only). |
-| `import <WIF_FILE>` | Import a WIF key file into the wallet. |
-| `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password`. |
+| `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
+| `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
+| `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
+| `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
 | `sync` | Run until the wallet is synced, printing progress. `--timeout`, `--follow`, `--follow-secs`, `--electrum`, `--electrum-server`. |
 | `balance` | Print RTM balances (confirmed / unconfirmed / future-locked). |
 | `assets` | List per-asset holdings (id, name, decimals, amount, unique ranges). |
-| `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`. |
+| `asset send` | Draft and broadcast an asset transfer. `--asset`, `--to`, `--amount`, `--unique-id`, `--password-file`. |
 | `asset resolve` | Resolve one asset's metadata now (turns Electrum on for its own run). `<ID>` positional. |
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
-| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--yes`. |
-| `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--yes`. Offered, never automatic. |
-| `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--yes`. |
+| `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`. |
+| `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
+| `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
 | `peers` | Print connected peers, slot limit and /16-subnet diversity. |

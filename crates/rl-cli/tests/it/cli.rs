@@ -88,6 +88,16 @@ impl Drop for TmpDir {
     }
 }
 
+/// A password file written into `dir` holding `content` (the file form
+/// trims one trailing newline, P6-W2); the path is returned.
+fn pw_file(dir: &Path, tag: &str, content: &str) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let p = dir.join(format!("pw-{tag}-{n}.txt"));
+    std::fs::write(&p, content).unwrap();
+    p
+}
+
 /// Run the binary with `args`, unwrapping the spawn.
 fn run(args: &[&str]) -> std::process::Output {
     bin().args(args).output().unwrap()
@@ -293,8 +303,13 @@ fn create_human_shows_mnemonic_exactly_once() {
         dir.path().to_str().unwrap(),
         "--network",
         "regtest",
-        "--password",
-        "pw",
+        // P6-W2: the file form (one trailing newline trimmed) — this test
+        // asserts human mode writes nothing to stderr, and the inline
+        // --password now warns there.
+        "--password-file",
+        pw_file(dir.path(), "create-human", "pw\n")
+            .to_str()
+            .unwrap(),
     ]);
     assert!(
         out.status.success(),
@@ -1448,20 +1463,21 @@ fn v1_receive_wrong_password_exit_2() {
         ds,
         "--network",
         "mainnet",
-        "--password",
-        "pw",
+        "--password-file",
+        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
 
+    let wrong = pw_file(dir.path(), "wrong", "wrong\n");
     let out = run(&[
         "receive",
         "--data-dir",
         ds,
         "--network",
         "mainnet",
-        "--password",
-        "wrong",
+        "--password-file",
+        wrong.to_str().unwrap(),
     ]);
     assert_eq!(
         out.status.code(),
@@ -1641,8 +1657,8 @@ fn v1_send_insufficient_funds_exit_3() {
         ds,
         "--network",
         "mainnet",
-        "--password",
-        "pw",
+        "--password-file",
+        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1657,8 +1673,8 @@ fn v1_send_insufficient_funds_exit_3() {
         ds,
         "--network",
         "mainnet",
-        "--password",
-        "pw",
+        "--password-file",
+        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
         "--yes",
     ]);
     assert_eq!(

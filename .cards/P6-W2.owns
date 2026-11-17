@@ -1,0 +1,17 @@
+# P6-W2 — rl-cli: secrets from a file or stdin, not from the command line
+# (P3 Fable F4). Every secret-taking flag gains a --<name>-file sibling
+# (path or `-` for stdin); inline forms warn + hide from --help; suites
+# stay on $RL_VAULT_PASSWORD (they never passed a secret inline).
+# Zeroizing buffers: wire the already-allowlisted workspace dep into the
+# crate manifest (P6-W1 precedent — no new dep, deps-allowlist untouched).
+Cargo.lock
+crates/rl-cli/Cargo.toml
+crates/rl-cli/src/**
+crates/rl-cli/tests/**
+# The card allows switching suites to the file/env form; they already use
+# $RL_VAULT_PASSWORD (mainnet-spend.sh:1090 comment), so no suite changed.
+tools/suites/*.sh
+# The CLI section documents the new file/stdin forms and the inline warning.
+docs/USER-GUIDE.md
+.cards/P6-W2.*
+RETRY-NOTES-p6-cli-secrets.md
