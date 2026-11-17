@@ -455,3 +455,18 @@ Action: step 2 of `rl_spv::sml::apply_diff_with_root` now replaces the stored en
         the result). New tests: `crates/rl-spv/tests/sml_update.rs` (re-add replaces the
         entry; duplicate inside one diff; a wrong root after a re-add still gives
         `SmlRootMismatch`).
+
+### 2026-11-16 — an SML entry's `isValid` byte must be 0 or 1 (card: P6-A1a-F1)
+Spec:  08-smartnode-list.md §wire layout lists `isValid u8` per entry but does not say
+        how a byte outside 0/1 is read. `SmlEntry::decode` read it as `byte == 1`.
+Core:  `Unserialize(Stream&, bool&)` (src/serialize.h:368-371, develop@458a069) takes
+        ANY nonzero byte as true (`CSimplifiedMNListEntry::isValid` is a `bool`,
+        simplifiedmns.h:33) — so for `isValid` 2-255 Core says valid and we said
+        invalid, and our re-encode writes 0x00, breaking the byte-exact `mnlistdiff`
+        round-trip (the two P6-A1a fuzz crashers, `p2p_frame` and `mnlistdiff`).
+Action: `SmlEntry::decode` now reads `isValid` with the strict `bool::decode`
+        (rl-primitives encoding.rs): anything but 0 or 1 is `DecodeError::Invalid`, so
+        a non-canonical entry fails the whole message like any other malformed input.
+        Core only ever writes 0 or 1, so honest peers are unaffected. The on-chain
+        bool fields (special.rs, script.rs, tx decoders) keep the lenient `!= 0`
+        reading: a block can carry anything Core accepts, so they must stay lenient.
