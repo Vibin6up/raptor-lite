@@ -96,6 +96,14 @@ pub use crate::spv::spv_tick;
 /// (spec 13). Returns the added elements.
 pub use crate::spv::spv_mark_address_used;
 
+/// Fable 013 (P6-W4): how many `SpvRuntime`s this process built — test support
+/// for "one runtime identity while the driver has it checked out".
+pub use crate::spv::spv_build_count;
+
+/// Fable 013 (P6-W4): whether the stored runtime's own registry tracks `txid`
+/// — test support for a confirm during a checked-out runtime.
+pub use crate::spv::spv_own_tracked;
+
 /// The `rl-primitives` types the [`api`] surface names (plus `Params`,
 /// needed for `Address::display`), re-exported so consumers depend only
 /// on `rl-core` (PLAN §4.3) — contract decision 2026-10-29 (card P2-B4-2).

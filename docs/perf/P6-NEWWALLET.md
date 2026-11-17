@@ -142,3 +142,51 @@ No product code changed in this card; all of the above becomes new cards from th
   (`fresh.trace`/`fresh.json`, `relaunch.trace`/`relaunch.json`, `*.phases` = TRACE lines stripped).
 - Prior-card evidence read (not reproduced): `/home/superinodez/.hermes/profiles/worker-gpu0/cache/scratch/a2n-mainnet/`
   (`runs2.log`, `sync1.trace` = the 358 s case, `sync2_{1,2,3}.trace`).
+
+## P6-A2s — startup overlap: finality fetches run alongside the tip-window gate (DROPPED)
+
+DROPPED — measured, and the gain isn't real (the two sets below overlap; the ceiling is under
+1.7 s against a 2 s bar). The code is back to origin/main and stays in history at `65ed0673`
+for a try after v1. The relay-rig fixes that landed with it (concurrent accept, NODE_BLOOM,
+smartnode target, GETMNLISTD forwarding) leave with the code — possible rig work for later.
+
+New-wallet startup ran the finality round trips one after another after the tip-window gate
+(~4.7 s of GhostRider PoW). **P6-A2s** arms the **spork burst** and the **best clsig** fetch during
+the headers pass (only when the pass has work: `best_announced > stored_tip`, post fork
+truncation) so they complete while the gate verifies; `sporks()` and `chainlock()` consume the
+slots (fresh-fetch fallback if empty) and every gate-failure exit invalidates them, so nothing
+fetched against an unverified tip is ever applied. "Synced" still waits for everything it waited
+for before — the tip window verified AND SML/sporks/clsig/slice-1 finished; only the wall time
+overlaps.
+
+**Deliberately excluded:** the **SML fetch** (it runs inside the chainlock guard's own verification
+sequence — the guard dials, fetches via GETMNLISTD and applies under its own failure handling;
+overlapping it would change the guard's ordering) and **audit slice 1** (4 s of PoW — it would
+compete with the gate for the same GhostRider pool threads). The overlapped steps touch neither the
+store's audit state nor the PoW pool: they read the announced tip and the peer endpoint list, dial
+their own connections, and buffer results in per-slot mutexes until the gate passes.
+
+**Measurement — `sh tools/suites/mainnet-ro.sh --only new_wallet`, 5× branch / 5× main,
+interleaved (b, m, b, m, …), same hour; tips 1474604 → 1474607 (3 blocks across all 10 runs).**
+
+| # | branch (ms) | main (ms) |
+|---|---|---|
+| 1 | 25 835 | 26 166 |
+| 2 | 48 987 | 25 926 |
+| 3 | 23 055 | 34 265 |
+| 4 | 26 200 | 35 688 |
+| 5 | 38 707 | 44 310 |
+
+Branch **median 26.20 s** (range 23.06–48.99 s); main **median 34.27 s** (range 25.93–44.31 s) —
+but the two sets overlap: main's two fastest runs (25.93 s, 26.17 s) sit at the branch median,
+so the 8.07 s gap between medians is dead-peer dial noise, which dominates both sets, not a
+consistent difference between the arms. The overlap also has a hard ceiling: it moves only the
+sporks and best-clsig fetches, and the whole SML + sporks + clsig step takes 1.5–1.7 s (row 6
+of the §2 phase table), so the most it can save is under 1.7 s — below the card's 2 s keep bar
+and the ~5 s Michael asked for (11-16). No gain is claimed; the extra code on the finality path
+isn't worth it.
+
+Both distributions are heavy-tailed (dead-peer dial timeouts dominate the outliers, as in P6-A2p's
+run shapes B); the interleaved design keeps that noise symmetric between the two arms. Logs:
+`/tmp/p6a2s-measure.tsv` + `/tmp/p6a2s-mr-{b,m}{1..5}.log` (scratch host `/tmp`, not durable); the
+suite run logs carry per-run data dirs under `$TMPDIR` of the measuring host.
