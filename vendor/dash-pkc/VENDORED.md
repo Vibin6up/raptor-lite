@@ -43,6 +43,11 @@ so `Cargo.lock` shows the same version with no registry `source`/`checksum`.
 The `version` requirement is retained so `cargo xtask deps-check` (which requires
 a `version` on every inline-table dep and compares it against
 `deps-allowlist.toml`) still passes unchanged.
+The crate is **excluded from the workspace** (`exclude = ["vendor/dash-pkc"]` in the
+root `Cargo.toml`): cargo makes every path dependency under the workspace root an
+implicit member, and as a member its own test modules would be built by
+`cargo check --workspace --all-targets` — they import upstream's unpublished
+`dash-dev` dev-dependency, which `cargo publish` stripped from the manifest.
 
 `deny.toml` documents that this crate's source is a local path; cargo-deny 0.20.2's
 `sources` check does not flag local path sources (verified: `cargo deny check`

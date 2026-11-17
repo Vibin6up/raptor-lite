@@ -16,6 +16,14 @@ members = [
     "crates/rl-gui",
     "xtask",
 ]
+# P6-W3a-F2 (P6-W3a-R): cargo makes every path dependency under the workspace
+# root an implicit member, so `cargo metadata` listed vendor/dash-pkc as a
+# member and `cargo check --workspace --all-targets` built its own test
+# modules, which import upstream's unpublished `dash-dev` dev-dependency
+# (stripped from the manifest by `cargo publish`) -> 15x E0432. Excluding it
+# keeps the path dependency below resolvable for members while dropping it
+# from the workspace (and from `--workspace` builds).
+exclude = ["vendor/dash-pkc"]
 
 [workspace.package]
 edition = "2024"
