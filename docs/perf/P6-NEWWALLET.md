@@ -143,7 +143,12 @@ No product code changed in this card; all of the above becomes new cards from th
 - Prior-card evidence read (not reproduced): `/home/superinodez/.hermes/profiles/worker-gpu0/cache/scratch/a2n-mainnet/`
   (`runs2.log`, `sync1.trace` = the 358 s case, `sync2_{1,2,3}.trace`).
 
-## P6-A2s — startup overlap: finality fetches run alongside the tip-window gate (KEPT)
+## P6-A2s — startup overlap: finality fetches run alongside the tip-window gate (DROPPED)
+
+DROPPED — measured, and the gain isn't real (the two sets below overlap; the ceiling is under
+1.7 s against a 2 s bar). The code is back to origin/main and stays in history at `65ed0673`
+for a try after v1. The relay-rig fixes that landed with it (concurrent accept, NODE_BLOOM,
+smartnode target, GETMNLISTD forwarding) leave with the code — possible rig work for later.
 
 New-wallet startup ran the finality round trips one after another after the tip-window gate
 (~4.7 s of GhostRider PoW). **P6-A2s** arms the **spork burst** and the **best clsig** fetch during
@@ -172,10 +177,14 @@ interleaved (b, m, b, m, …), same hour; tips 1474604 → 1474607 (3 blocks acr
 | 4 | 26 200 | 35 688 |
 | 5 | 38 707 | 44 310 |
 
-Branch **median 26.20 s** (range 23.06–48.99 s); main **median 34.27 s** (range 25.93–44.31 s).
-**Median gain 8.07 s** — well past the ≥ 2 s keep threshold; every other card check green (G0
-rl-spv PASS; `--test it` 266/266; live_regtest 13/13 pre- and post origin/main merge; scan_regtest
-1/1; rl-core `driver::` 18/18). **Kept.**
+Branch **median 26.20 s** (range 23.06–48.99 s); main **median 34.27 s** (range 25.93–44.31 s) —
+but the two sets overlap: main's two fastest runs (25.93 s, 26.17 s) sit at the branch median,
+so the 8.07 s gap between medians is dead-peer dial noise, which dominates both sets, not a
+consistent difference between the arms. The overlap also has a hard ceiling: it moves only the
+sporks and best-clsig fetches, and the whole SML + sporks + clsig step takes 1.5–1.7 s (row 6
+of the §2 phase table), so the most it can save is under 1.7 s — below the card's 2 s keep bar
+and the ~5 s Michael asked for (11-16). No gain is claimed; the extra code on the finality path
+isn't worth it.
 
 Both distributions are heavy-tailed (dead-peer dial timeouts dominate the outliers, as in P6-A2p's
 run shapes B); the interleaved design keeps that noise symmetric between the two arms. Logs:
