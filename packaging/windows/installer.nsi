@@ -8,7 +8,7 @@
 ; Lite, the Start-menu shortcut and the uninstaller register under HKCU, and
 ; `RequestExecutionLevel user` keeps the whole thing free of admin rights.
 ; The stage dir carries rl-gui.exe, rl-cli.exe, the mingw runtime DLLs,
-; LICENSE and (when it exists) THIRD_PARTY_LICENSES.
+; LICENSE and the LICENSES/ folder with THIRD_PARTY_LICENSES.html (P6-B2c).
 
 Unicode true
 Name "Raptor Lite"
@@ -71,8 +71,12 @@ Section "Install"
   ; /nonfatal: the glob may match nothing when the CRT is linked statically.
   File /nonfatal "${STAGE}\*.dll"
   File "${STAGE}\LICENSE"
-  ; not always present in the tree
-  File /nonfatal "${STAGE}\THIRD_PARTY_LICENSES"
+  ; Third-party notices for every dependency we bundle — required in each
+  ; binary we hand out, the installer included (P6-B2c-F1). No /nonfatal:
+  ; a missing file must fail the build, not warn (makensis 7010) and hide.
+  SetOutPath "$INSTDIR\LICENSES"
+  File "${STAGE}\LICENSES\THIRD_PARTY_LICENSES.html"
+  SetOutPath "$INSTDIR"
 
   WriteUninstaller "$INSTDIR\Uninstall Raptor Lite.exe"
   WriteRegStr HKCU "${PRODUCT_DIR_REGKEY}" "${PRODUCT_DIR_REGVAL}" "$INSTDIR"
@@ -89,7 +93,8 @@ Section "Uninstall"
   Delete "$INSTDIR\rl-cli.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\THIRD_PARTY_LICENSES"
+  Delete "$INSTDIR\LICENSES\THIRD_PARTY_LICENSES.html"
+  RMDir "$INSTDIR\LICENSES"
   Delete "$INSTDIR\Uninstall Raptor Lite.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Raptor Lite\Raptor Lite.lnk"
