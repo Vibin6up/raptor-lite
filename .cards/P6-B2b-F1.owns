@@ -1,0 +1,8 @@
+# P6-B2b-F1 — security docs: the vendored BLS crate described as it is now (docs-only; G0 tools-only)
+SECURITY.md
+docs/THREAT-MODEL.md
+.cards/P6-B2b-F1.*
+# Predecessor card P6-B2b (610d3576, same branch): its files appear in the
+# owned-check's diff against merge-base(main, HEAD) (P3-H5-F1 precedent).
+README.md
+.cards/P6-B2b.owns
