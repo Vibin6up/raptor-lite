@@ -1,0 +1,13 @@
+# P6-W3b-F1 — rl-ghostrider: keep FORTIFY at level 3 where the toolchain already sets it.
+#
+# P6-W3b's `-D_FORTIFY_SOURCE=2` was a card error: on the build box (Ubuntu 24.04,
+# gcc 13.3) gcc already predefines `_FORTIFY_SOURCE 3` at `-O2`, so the explicit
+# `=2` lowered it. Replace it with `-U_FORTIFY_SOURCE` then `-D_FORTIFY_SOURCE=3`
+# (the `-U` clears any predefined value, so no "redefined" warning on toolchains
+# that predefine one). Level 3 matches the gcc default and is never weaker than 2
+# (glibc < 2.34 clamps 3 to 2); MinGW predefines none, where the flag is a real
+# gain. Update the two build.rs comments that said `=2` and the `.cards/P6-W3b.owns`
+# comment line. Nothing else changes.
+crates/rl-ghostrider/build.rs
+.cards/P6-W3b.owns
+.cards/P6-W3b-F1.*
