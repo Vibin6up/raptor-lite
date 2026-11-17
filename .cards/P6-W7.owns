@@ -1,0 +1,12 @@
+# P6-W7 — rl-core: own Pending rows reload after a restart (a persistent own marker —
+# ledger schema v7, so the reload reads exactly the own-unmined set, P5-FX-RB-R N1);
+# stale-driver guard on spv_publish_peers (P5-FX-RB-R N2).
+crates/rl-core/src/spv.rs
+crates/rl-core/src/core.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v7_tx_is_own.rs
+crates/rl-store/tests/it/migrations.rs
+crates/rl-core/tests/it/asset_meta.rs
+.cards/P6-W7.*
+RETRY-NOTES-p6-runtime-slot.md
