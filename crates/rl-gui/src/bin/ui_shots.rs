@@ -9,6 +9,12 @@
 //!
 //! `cargo xtask ui-shots [--screen <name>]` — no flag renders every screen.
 //!
+//! P6-W6a (Fable 030): every app scene renders THROUGH the real bootstrap. One shared
+//! `shots::ShotCtx` world (a temp data dir + a scripted fake Core — one dead `connect`
+//! entry: the Core dials it, reaches nothing, and reports what it observed) walks the
+//! product's lifecycle across the run (kits → onboarding → services → the unlocked app
+//! → the relaunch on the lock screen), so a scene shows only what the product can show.
+//!
 //! The platform is installed here, and only here, once per process. The render functions in
 //! `shots` stay platform-free, so this tool and any `i-slint-backend-testing` test binary
 //! (a different process) never install two platforms in one process (Fable 047). Fonts come
@@ -91,6 +97,12 @@ fn main() -> Result<(), String> {
     slint::platform::set_platform(Box::new(SoftwarePlatform(window.clone())))
         .map_err(|e| format!("set platform: {e}"))?;
 
+    // P6-W6a: the shared shot world for the whole run — a temp data dir and a scripted
+    // fake Core (one dead connect entry). Each app scene's render() drives the
+    // product's lifecycle through it (see `shots::ShotCtx`); the kit scenes stop the
+    // app and render standalone galleries.
+    let mut ctx = shots::ShotCtx::new().map_err(|e| format!("shot world: {e}"))?;
+
     // Window minimum size from the theme tokens (theme.slint), read off a throwaway shell.
     let (min_w, min_h) = min_window_size()?;
     let sizes = [(LARGE.0, LARGE.1), (min_w, min_h)];
@@ -116,7 +128,7 @@ fn main() -> Result<(), String> {
         }
         _ => None,
     };
-    let mut manifest: Vec<(String, Vec<File>)> = Vec::new();
+    let mut manifest: Vec<(String, &'static str, Vec<File>)> = Vec::new();
     for shot in shots::SCREENS {
         if want.as_deref().is_some_and(|w| w != shot.name) {
             continue;
@@ -124,7 +136,7 @@ fn main() -> Result<(), String> {
         let mut files = Vec::new();
         for (theme, dark) in THEMES {
             for (w, h) in sizes {
-                let buf = (shot.render)(&window, dark, w, h)
+                let buf = (shot.render)(&mut ctx, &window, dark, w, h)
                     .map_err(|e| format!("{} @ {}x{} {}: {e}", shot.name, theme, w, h))?;
                 let fname = format!("{}-{}-{}x{}.png", shot.name, theme, w, h);
                 let fpath = dir.join(&fname);
@@ -138,7 +150,7 @@ fn main() -> Result<(), String> {
                 });
             }
         }
-        manifest.push((shot.name.to_string(), files));
+        manifest.push((shot.name.to_string(), phase_label(shot.phase), files));
     }
 
     write_manifest(&dir.join("manifest.json"), &manifest)
@@ -215,13 +227,31 @@ struct File {
     height: u32,
 }
 
-/// Write the run's manifest: every rendered screen, its files and their sizes. All names are
-/// `[a-z0-9-]` (or `light`/`dark`) and paths are `<name>-<theme>-<w>x<h>.png`, so no JSON
-/// escaping is needed — the values are quoted directly.
-fn write_manifest(path: &std::path::Path, screens: &[(String, Vec<File>)]) -> std::io::Result<()> {
+/// The phase's manifest label (all lowercase, no escaping needed).
+fn phase_label(p: shots::Phase) -> &'static str {
+    match p {
+        shots::Phase::Kit => "kit",
+        shots::Phase::Onboarding => "onboarding",
+        shots::Phase::Services => "services",
+        shots::Phase::Unlocked => "unlocked",
+        shots::Phase::Locked => "locked",
+    }
+}
+
+/// Write the run's manifest: every rendered screen, its lifecycle phase, its files and
+/// their sizes. All names are `[a-z0-9-]` (or `light`/`dark`) and paths are
+/// `<name>-<theme>-<w>x<h>.png`, so no JSON escaping is needed — the values are quoted
+/// directly.
+fn write_manifest(
+    path: &std::path::Path,
+    screens: &[(String, &'static str, Vec<File>)],
+) -> std::io::Result<()> {
     let mut s = String::from("{\n  \"screens\": [\n");
-    for (si, (name, files)) in screens.iter().enumerate() {
-        s.push_str(&format!("    {{ \"name\": \"{}\", \"files\": [\n", name));
+    for (si, (name, phase, files)) in screens.iter().enumerate() {
+        s.push_str(&format!(
+            "    {{ \"name\": \"{}\", \"phase\": \"{}\", \"files\": [\n",
+            name, phase
+        ));
         for (fi, f) in files.iter().enumerate() {
             let comma = if fi + 1 < files.len() { "," } else { "" };
             s.push_str(&format!(
