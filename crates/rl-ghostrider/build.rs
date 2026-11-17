@@ -1,10 +1,14 @@
 //! Builds the vendored GhostRider C/C++ sources (PLAN §4.2).
 //!
-//! Mirrors Raptoreum Core `contrib/ghostrider-py/setup.py` exactly:
+//! Mirrors Raptoreum Core `contrib/ghostrider-py/setup.py`:
 //! the same file list (the Python module replaced by `vendor/rl_gr_shim.cpp`),
 //! the same include dirs (`src/`, `src/config/`, a boost root — here the
 //! vendored boost 1.84.0 header set under `vendor/third_party/`, matching the
-//! version Core's `depends` builds) and the same compile flag (`-O2`).
+//! version Core's `depends` builds) and the same base compile flag (`-O2`).
+//! F31 adds hardening flags on top, for both targets: `-fstack-protector-strong`
+//! and `-D_FORTIFY_SOURCE=2` (the always-present `-O2` is what `_FORTIFY_SOURCE`
+//! requires). A `cargo:warning=` names `BOOST_INCLUDEDIR` when it overrides the
+//! vendored include path.
 //!
 //! Fail-closed: before compiling, every file in `vendor/HASHMANIFEST.sha256`
 //! is re-hashed; any drift or missing file aborts the build.
@@ -154,11 +158,17 @@ fn verify_manifest(base: &Path, manifest_name: &str) {
 
 /// Boost header root: $BOOST_INCLUDEDIR (setup.py's first choice), else the
 /// vendored boost 1.84.0 tree (same version Core's depends build uses), else
-/// the system include dir if it carries boost.
+/// the system include dir if it carries boost. An override prints a
+/// `cargo:warning=` naming the directory (F31).
 fn boost_include_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("BOOST_INCLUDEDIR") {
         let p = PathBuf::from(dir);
         if p.join("boost/version.hpp").is_file() {
+            println!(
+                "cargo:warning=rl-ghostrider: BOOST_INCLUDEDIR={} overrides \
+                 the vendored boost include path (vendor/third_party)",
+                p.display()
+            );
             return p;
         }
     }
@@ -224,6 +234,12 @@ fn main() {
     let mut build = cc::Build::new();
     // setup.py: extra_compile_args=["-O2"]. cc picks g++ for .cpp, cc for .c.
     build.flag("-O2");
+    // F31: harden the vendored C/C++, both targets. -fstack-protector-strong
+    // is supported by the MinGW toolchain too; _FORTIFY_SOURCE is a glibc
+    // feature that needs optimization (-O2, always present above) and is a
+    // harmless no-op where a toolchain lacks the feature.
+    build.flag("-fstack-protector-strong");
+    build.flag("-D_FORTIFY_SOURCE=2");
     // setup.py: include_dirs=[SRC, SRC/config] + boost_include_dir()
     build.include(vendor.join("src"));
     if vendor.join("src/config").is_dir() {
