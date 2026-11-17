@@ -526,3 +526,110 @@ fn restart_with_unparseable_proxy_keeps_the_old_core() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-A2j (Fable 022 item 6): the fast lane for local work — while a slow
+/// network call (a fake preview fetch that sleeps 5 s, the shape of
+/// `Core::asset_preview` through a slow gateway) occupies a lane worker,
+/// `Core::lock` (the auto-lock call) dispatched through the same door runs
+/// on another worker and completes within 100 ms. Before P6-A2j every call
+/// ran serially on the one command thread holding the core slot for its
+/// whole duration, so the lock queued behind the fetch for 5 s.
+/// Also proves `subscribe`/`stop_flag` read the swap slots (not the call
+/// mutex): both return promptly while the fetch is in flight.
+#[test]
+fn lock_not_delayed_by_a_slow_call() {
+    let _guard = core_lock();
+    let dir = temp_dir("lanes");
+    // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
+    // needs a non-empty connect list. Nothing dials it — this test never
+    // spawns the driver's startup/pump threads.
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // Warm-up: the lane pool and the shared runtime's workers are up before
+    // the measurements below (they sit in the baseline either way — and the
+    // warm-up leaves the FIRST lane worker free for the lock below).
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(_snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the warm-up snapshot did not arrive");
+    };
+
+    // 1. The fake preview fetch: a call that sleeps 5 s. It must really be
+    //    IN FLIGHT (its worker running) before the lock below — poll its
+    //    start flag, never a fixed sleep.
+    let fetch_running = Arc::new(AtomicBool::new(false));
+    let (fetch_tx, fetch_rx) = mpsc::channel();
+    let started = Arc::clone(&fetch_running);
+    handle.call(
+        move |_core, _rt| {
+            started.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(5));
+            "preview"
+        },
+        move |res| {
+            let _ = fetch_tx.send(res);
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fetch_running.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "the fake fetch never reached its worker"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 2. While the fetch sleeps: `Core::lock` (the auto-lock call — node-
+    //    less here a no-op on key material, but the full door path) through
+    //    the same door. The fast lane: well within 100 ms.
+    let t0 = Instant::now();
+    let (lock_tx, lock_rx) = mpsc::channel();
+    handle.call(
+        move |core, rt| {
+            rt.block_on(core.lock());
+        },
+        move |res| {
+            let _ = lock_tx.send(res);
+        },
+    );
+    let res: Result<(), CoreError> = lock_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the lock result arrives");
+    let lock_elapsed = t0.elapsed();
+    assert!(res.is_ok(), "the lock must complete: {res:?}");
+    assert!(
+        lock_elapsed < Duration::from_millis(100),
+        "lock took {lock_elapsed:?} while a 5 s fetch was in flight: \
+         local work queued behind the slow call"
+    );
+
+    // 3. The swap-slot reads: `subscribe` and `stop_flag` from this thread
+    //    while the fetch still runs — they must not be held up by the
+    //    in-flight call's slot guard.
+    let t0 = Instant::now();
+    let _rx = handle.subscribe();
+    let stop_flag = handle.stop_flag();
+    let slot_elapsed = t0.elapsed();
+    assert!(stop_flag.is_some(), "the driver is still running");
+    assert!(
+        slot_elapsed < Duration::from_millis(100),
+        "subscribe/stop_flag took {slot_elapsed:?} behind an in-flight call"
+    );
+
+    // 4. The slow call is not KILLED by the lane — it runs to completion
+    //    (~5 s, its own budget) and reports its result.
+    let fetch_res: Result<&str, CoreError> = fetch_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the fetch result arrives");
+    assert_eq!(fetch_res, Ok("preview"));
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
