@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -5024,17 +5024,57 @@ pub fn set_spv_side(side: Arc<dyn SpvSide>) -> Result<(), CoreError> {
     })
 }
 
+/// Fable 013 (P6-W4): how many `SpvRuntime`s this process has built — test
+/// support for "one runtime identity while checked out": a confirm during a
+/// checked-out runtime must not bump this (a second build would also add a
+/// `RecordingBroadcaster` layer to the slot's broadcaster per occurrence).
+static SPV_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// The `SPV_BUILDS` build count (test support, Fable 013).
+pub fn spv_build_count() -> u64 {
+    SPV_BUILDS.load(Ordering::SeqCst)
+}
+
+/// Fable 013 (P6-W4): whether the stored runtime's own registry tracks
+/// `txid` — `false` before any runtime exists or after a Core restart. Test
+/// support for "a confirm during a checked-out runtime ends with the tx in
+/// the stored runtime's own set". No network I/O; reads the in-memory set.
+pub fn spv_own_tracked(txid: Txid) -> bool {
+    crate::core::with_runtime(|rt| {
+        Ok(rt
+            .spv
+            .as_ref()
+            .map(|s| s.own().is_tracked(txid))
+            .unwrap_or(false))
+    })
+    .unwrap_or(false)
+}
+
 /// Build the runtime inside the slot if `set_spv_side` was called and
 /// none exists yet (opens the wallet's ledger when a wallet is open).
 ///
 /// The wired broadcaster is wrapped in [`RecordingBroadcaster`] so an own
 /// broadcast made through `Core::confirm` (frozen api.rs) flows into the
 /// registry + ledger `OwnBroadcast` fact without a surface change. The
-/// wrap happens once (this function runs only while `rt.spv` is `None`),
-/// and only when an SPV side is actually wired — a B3-2-only core never
-/// sees the wrapper and behaves exactly as before.
+/// wrap happens **exactly once** per Core: the build below (and its wrap)
+/// runs only while `rt.spv` is `None` AND the runtime is not checked out
+/// (`rt.spv_out` false) — `rt.spv` is `None` *only* while a driver has it
+/// out of the slot (which sets `spv_out`), so after the first build the
+/// runtime is always present and never rebuilt. Fable 013 (P6-W4): a
+/// second build while the driver held the real runtime out would add a
+/// `RecordingBroadcaster` layer per confirm and register facts into a
+/// throwaway runtime that the next put-back drops — so a checked-out
+/// runtime is a reason to skip the build, not to start one. Only when an
+/// SPV side is actually wired does a core ever build — a B3-2-only core
+/// never sees the wrapper and behaves exactly as before.
 fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
     if rt.spv.is_some() {
+        return Ok(());
+    }
+    // Fable 013: the runtime is checked out (a driver holds it out of the
+    // slot for a network sequence). Do NOT build a second one here — the
+    // caller queues its fact instead; the driver drains it on put-back.
+    if rt.spv_out {
         return Ok(());
     }
     let side = rt
@@ -5093,6 +5133,9 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         // built the runtime directly).
         .with_hidden_fetcher(hidden_fetcher_slot()),
     );
+    // Fable 013 (P6-W4): count the build — a checked-out runtime must never
+    // trigger a second one (see [`spv_build_count`]).
+    SPV_BUILDS.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
@@ -5305,6 +5348,10 @@ pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
     let _guard = StopFlagGuard;
     let mut spv = match crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
+        // Fable 013 (P6-W4): mark the runtime checked out for the duration of
+        // the sequence — `ensure_spv` must not build a second one while we
+        // hold this out, and `store_spv` clears it on the put-back below.
+        rt.spv_out = true;
         let spv = rt
             .spv
             .take()
@@ -5335,11 +5382,16 @@ pub fn spv_startup_with_stop(stop: &Arc<AtomicBool>) -> SpvStartupResult {
             );
             SpvStartupResult::Cancelled
         }
-        Ok(crate::core::SpvStoreOutcome::Stored) => match res {
-            Ok(()) => SpvStartupResult::Steady,
-            Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
-            Err(e) => SpvStartupResult::Failed(e),
-        },
+        Ok(crate::core::SpvStoreOutcome::Stored) => {
+            // Fable 013 (P6-W4): the runtime is back in the slot — replay the
+            // facts that queued while it was checked out.
+            drain_pending_facts();
+            match res {
+                Ok(()) => SpvStartupResult::Steady,
+                Err(_) if stop.load(Ordering::SeqCst) => SpvStartupResult::Cancelled,
+                Err(e) => SpvStartupResult::Failed(e),
+            }
+        }
         Err(e) => SpvStartupResult::Failed(e),
     }
 }
@@ -5496,6 +5548,10 @@ pub fn spv_pump() -> Result<(), CoreError> {
     // back.
     let mut spv = crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
+        // Fable 013 (P6-W4): mark the runtime checked out for this round —
+        // `ensure_spv` must not build a second one while we hold it out, and
+        // `store_spv` clears it on the put-back below.
+        rt.spv_out = true;
         let spv = rt
             .spv
             .take()
@@ -5503,11 +5559,88 @@ pub fn spv_pump() -> Result<(), CoreError> {
         Ok(spv)
     })?;
     let res = spv.pump(&RuntimeWatch);
-    crate::core::with_runtime(|rt| {
-        rt.spv = Some(spv);
-        Ok(())
-    })?;
+    // Fable 013 (P6-W4): put it back through the SAME staleness-checked store
+    // as startup (P5-X1): a mid-round restart swaps the slot to the NEXT
+    // Core, and a stale pump must not store its runtime into that slot (the
+    // entry check above covers the backoff case, this covers mid-round). On a
+    // normal round `stale_driver_thread` is false → `Stored`; then drain the
+    // facts that queued while the runtime was out.
+    match crate::core::store_spv(spv) {
+        Ok(crate::core::SpvStoreOutcome::Stale) => {
+            eprintln!(
+                "spv: pump finished on a stale thread — discarding the round (the Core restarted mid-round)"
+            );
+        }
+        Ok(crate::core::SpvStoreOutcome::Stored) => {
+            drain_pending_facts();
+        }
+        Err(e) => return Err(e),
+    }
     res
+}
+
+/// Fable 013 (P6-W4): replay the facts that queued while the SPV runtime was
+/// checked out (a driver held it out of the slot). Runs on the driver thread
+/// immediately after the runtime is stored back — the slot lock is never held
+/// across network I/O:
+///
+/// - `pending_own`: re-applied through [`spv_register_own`] (each re-acquires
+///   the slot itself; no network I/O, so running them back-to-back is safe).
+///   The durable `OwnBroadcast` row was already written at queue time; the
+///   re-apply is idempotent and joins the in-memory `OwnTxs` registry.
+/// - `pending_used`: the gap growth + watch refresh are applied DIRECTLY on
+///   the stored runtime under the slot (no re-entry through `RuntimeWatch`,
+///   which would deadlock the non-reentrant slot), then `extend_watch` runs
+///   OUTSIDE the slot lock (network). FIFO: each queue drains in order.
+fn drain_pending_facts() {
+    // Pop both queues under one lock (no I/O).
+    let (owns, useds) = match crate::core::with_runtime(|rt| {
+        Ok((
+            rt.pending_own.drain(..).collect::<Vec<_>>(),
+            rt.pending_used.drain(..).collect::<Vec<_>>(),
+        ))
+    }) {
+        Ok(v) => v,
+        // No core in the slot (shut down) — nothing to drain.
+        Err(_) => return,
+    };
+    // Own broadcasts: no network I/O — replay through the public seam.
+    for tx in &owns {
+        spv_register_own(tx);
+    }
+    if useds.is_empty() {
+        return;
+    }
+    // Used addresses: gap mark + watch refresh under the slot; capture the
+    // side Arc and the grown set so the network call happens without the lock.
+    let (side, grown, need_extend) = match crate::core::with_runtime(|rt| {
+        // Gap growth first (its mutable borrow ends before the next step).
+        for (internal, index) in &useds {
+            rt.gap.mark_used(*internal, *index);
+        }
+        // The grown watch set (immutable borrow of `rt`).
+        let after = watch_set(rt).map_err(|e| CoreError::Other(e.to_string()))?;
+        // Now touch the stored runtime: record the delta, update its watch,
+        // and capture the side Arc + set for the network call outside the lock.
+        let spv = rt
+            .spv
+            .as_mut()
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
+        let before = spv.watch.clone();
+        let added = diff_watch(&before, &after);
+        spv.watch = after.clone();
+        let side = spv.side.clone();
+        Ok((side, after, !added.is_empty()))
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("spv: drain of queued used-address marks failed: {e}");
+            return;
+        }
+    };
+    if need_extend && let Err(e) = side.extend_watch(&grown) {
+        eprintln!("spv: drain extend_watch failed: {e}");
+    }
 }
 
 /// P5-FX-011 (Fable 011): the steady round's peer-facts step — publish
@@ -5843,8 +5976,17 @@ pub async fn run_hidden_catchup(
 
 /// Mark an address used: extend the gap window and hand the grown watch
 /// set to the SPV side (spec 13 + A4 `filteradd`). Returns what was added.
+///
+/// Fable 013 (P6-W4): while the runtime is checked out (a driver holds it
+/// out of the slot), the mark is QUEUED (`pending_used`) and returned as an
+/// empty vec — the gap growth, watch refresh and `extend_watch` are applied
+/// by the driver's drain when the runtime is stored back (in queue order).
 pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElement>, CoreError> {
     crate::core::with_runtime(|rt| {
+        if rt.spv_out {
+            rt.pending_used.push((internal, index));
+            return Ok(Vec::new());
+        }
         ensure_spv(rt)?;
         let wallet = RuntimeWatch;
         let spv = rt
@@ -5868,6 +6010,24 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 pub fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
         if rt.spv_side.is_some() {
+            // Fable 013 (P6-W4): the runtime is checked out (a driver holds it
+            // out of the slot for a network sequence). Do NOT build a second
+            // one here — queue the in-memory registration for the driver's
+            // drain on put-back. The durable `OwnBroadcast` ledger fact is
+            // written NOW (it needs only the db + params, not the runtime) so
+            // a Core that stops before the drain still repairs on restart;
+            // re-applying it at drain is idempotent (`on_own_broadcast` upserts).
+            if rt.spv_out {
+                rt.pending_own.push(tx.clone());
+                if let Some(db) = rt.db.as_ref() {
+                    let mut ledger = Ledger::open(db.path(), rt.params)
+                        .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
+                    ledger
+                        .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
+                        .map_err(map_ledger)?;
+                }
+                return Ok(());
+            }
             ensure_spv(rt)?;
             let spv = rt
                 .spv
