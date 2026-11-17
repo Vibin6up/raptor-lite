@@ -1,0 +1,9 @@
+# P6-A1b — proptest expansion: round trips and selection invariants.
+crates/rl-primitives/Cargo.toml
+crates/rl-gui/Cargo.toml
+crates/rl-primitives/tests/**
+crates/rl-gui/tests/**
+crates/rl-wallet/tests/**
+Cargo.lock
+.cards/P6-A1b.*
+RETRY-NOTES-p6-proptest.md

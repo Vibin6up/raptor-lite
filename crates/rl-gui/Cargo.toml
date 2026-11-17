@@ -42,6 +42,9 @@ i-slint-backend-testing = { workspace = true }
 # P5-A2-1 (decision 4): the UI test checks the created words against the BIP39 word
 # list + checksum (the official vectors are the closed-lane fixtures). Allowlisted.
 bip39 = { workspace = true }
+# P6-A1b: amount format→parse round-trip property test. proptest is an existing
+# workspace dep (also allowlisted; used by rl-wallet / rl-primitives tests).
+proptest = { workspace = true }
 
 [lints]
 workspace = true

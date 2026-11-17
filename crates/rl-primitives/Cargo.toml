@@ -14,5 +14,10 @@ description = "Consensus primitives: encoding, hashes, header, tx, script, addre
 # deps-allowlist.toml in the same commit.
 secp256k1 = { workspace = true, features = ["recovery"] }
 
+# P6-A1b: address/WIF/PaymentUri round-trip property tests. proptest is an
+# existing workspace dep (also allowlisted; used by rl-wallet / rl-gui tests).
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true

@@ -5651,6 +5651,7 @@ dependencies = [
  "i-slint-backend-testing",
  "image",
  "png",
+ "proptest",
  "qrcode",
  "rl-core",
  "slint",
@@ -5677,6 +5678,7 @@ dependencies = [
 name = "rl-primitives"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "secp256k1",
 ]
 
