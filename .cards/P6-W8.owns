@@ -1,0 +1,10 @@
+# P6-W8 — journey 4 drives the bootstrapped send door (P5 JRN-R note):
+# the bootstrap takes the fake send door at construction (test seam in
+# src/bootstrap.rs), so the production form's Next reaches a door the test
+# observes (no second wire_send — Slint callbacks are single-handler);
+# J4 asserts the recorded request (fee, label) and the failed draft's
+# error toast; the stale teed-door comment is fixed.
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/tests/it/journeys.rs
+.cards/P6-W8.*
+RETRY-NOTES-p6-journey4.md
