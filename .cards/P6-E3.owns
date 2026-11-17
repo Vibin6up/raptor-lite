@@ -1,0 +1,10 @@
+# P6-E3 — G1 runs non-live tests in parallel; live suites stay serial
+# Worker: worker-gpu1 · tree: .worktrees/p6-g1-parallel · branch: swarm/p6-g1-parallel
+#
+# Only the G1 `tests` step of xtask's gate changes (xtask/src/gate.rs:
+# live_workspace_tests + the new g1_test_phases plan + its unit tests).
+# G0 is untouched.
+
+xtask/src/gate.rs
+.cards/P6-E3.owns
+RETRY-NOTES-p6-g1-parallel.md
