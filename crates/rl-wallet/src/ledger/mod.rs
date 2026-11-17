@@ -1324,6 +1324,18 @@ impl Ledger {
             }
             Some(_) => {}
         }
+        // P6-W7 (P5-FX-RB-R N1): the persistent own marker. `on_seen`
+        // grows `relay_peer_count` on ANY existing row, so a re-relayed
+        // own row can reach relay ≥ 2 while still Pending and would miss
+        // the startup reload's legacy `relay < 2` filter — the marker is
+        // what makes the reload read exactly the own-unmined set. One
+        // targeted update covers both arms above (a fresh row and an
+        // existing one, e.g. the Unverified → Pending promotion); it is
+        // idempotent for a re-broadcast.
+        conn.execute(
+            "UPDATE transactions SET is_own = 1 WHERE txid = ?1",
+            params![txid.as_bytes().to_vec()],
+        )?;
         upsert_incoming_utxos(conn, &self.params, tx, status)?;
         if status == TxStatus::Pending {
             // Hold our inputs the moment we broadcast (Fable F7): we

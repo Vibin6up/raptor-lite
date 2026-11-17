@@ -3672,16 +3672,20 @@ impl SpvRuntime {
         }
     }
 
-    /// P5-FX-011 (Michael's D8): reload the unmined own-tx set from the
-    /// ledger at startup — a new process starts with an empty registry,
-    /// and the `OwnBroadcast` rows are the persistent record. A row our
-    /// own broadcast created is `Pending` with a relay count under two
-    /// (`relay_peer_count` is only GROWN by `Seen`, and an own row starts
-    /// at 0 while a foreign row reaches `Pending` only with ≥ 2 relayers),
-    /// so that is exactly the own-unmined set; mined or 48 h-dropped rows
-    /// are not `Pending` and stay out. Idempotent: `register` ignores
-    /// txids already tracked (a retry of a failed startup re-reads the
-    /// same rows). Returns the number of txs newly registered.
+    /// P5-FX-011 (Michael's D8) + P6-W7: reload the unmined own-tx set
+    /// from the ledger at startup — a new process starts with an empty
+    /// registry, and the ledger's `OwnBroadcast` rows are the persistent
+    /// record. `on_own_broadcast` marks those rows
+    /// (`transactions.is_own`, schema v7), so the filter reads EXACTLY
+    /// the own-unmined set, whatever the relay count has grown to: a row
+    /// our own broadcast created that peers later re-relayed back (≥ 2
+    /// relayers while still Pending — P5-FX-RB-R N1) is included too,
+    /// while foreign rows (never marked) stay out; the legacy
+    /// `relay_peer_count < 2` heuristic it replaced could not tell those
+    /// two apart once the count grew. Mined or 48 h-dropped rows are not
+    /// `Pending` and stay out. Idempotent: `register` ignores txids
+    /// already tracked (a retry of a failed startup re-reads the same
+    /// rows). Returns the number of txs newly registered.
     pub fn reload_own_unmined(&mut self) -> Result<usize, CoreError> {
         let Some(ledger) = self.ledger.as_ref() else {
             return Ok(0);
@@ -3690,7 +3694,7 @@ impl SpvRuntime {
         let mut stmt = conn
             .prepare(
                 "SELECT txid, raw, time FROM transactions \
-                 WHERE status = 'Pending' AND relay_peer_count < 2 AND raw NOT NULL",
+                 WHERE status = 'Pending' AND is_own = 1 AND raw NOT NULL",
             )
             .map_err(|e| CoreError::Io(e.to_string()))?;
         let rows = stmt
@@ -5648,7 +5652,19 @@ fn drain_pending_facts() {
 /// `PeersChanged` when they change (the `LowPeers` dip latch lives in
 /// the same call). Best-effort at the call site: a warning, never
 /// fatal — the next round retries.
+///
+/// P6-W7 (P5-FX-RB-R N2): the stale-driver guard the other steady-round
+/// publishers have (`spv_pump`, `spv_rebroadcast_if_due`): a pre-restart
+/// driver thread must not publish its round's peer facts into the NEXT
+/// core (it would build a runtime for that core from its side and emit
+/// a stale `PeersChanged` — plus the `LowPeers` dip — onto the new
+/// core's bus, where the next real round would inherit both). A stale
+/// thread skips quietly; the next FRESH round publishes for its own
+/// core.
 pub fn spv_publish_peers() -> Result<(), CoreError> {
+    if stale_driver_thread() {
+        return Ok(());
+    }
     crate::core::with_runtime(|rt| {
         ensure_spv(rt)?;
         let spv = rt
@@ -6222,6 +6238,105 @@ pub(crate) mod tests {
         own.mined(t.txid());
         assert!(!own.is_tracked(t.txid()));
         assert!(own.unmined().is_empty());
+    }
+
+    /// P6-W7 (P5-FX-RB-R N1): the restart reload — an own row can reach
+    /// relay ≥ 2 while still `Pending` (peers relayed our tx back: the
+    /// ledger's `on_seen` grows `relay_peer_count` on ANY existing row),
+    /// and the pre-marker filter (`relay_peer_count < 2`) missed exactly
+    /// those rows: after a restart they were never re-registered, so they
+    /// got no rebroadcast and the 48 h drop (registry-driven) never fired
+    /// for them either. `on_own_broadcast` now marks the row
+    /// (`transactions.is_own`, schema v7), so the reload reads exactly the
+    /// own-unmined set — including a re-relayed row at two peers.
+    #[test]
+    fn restart_reload_picks_up_an_own_row_relayed_back_at_two() {
+        use rl_primitives::address::Address;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-reload-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let mut ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+
+        // One watched address so `on_seen` treats our tx as relevant
+        // (a re-relay then grows its relay count).
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+
+        let mut script = vec![0x76, 0xa9, 0x14];
+        script.extend_from_slice(&h);
+        script.extend_from_slice(&[0x88, 0xac]);
+        let tx = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![TxOut {
+                script,
+                value: 5000,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+
+        // The previous session: we broadcast it (Pending, relay 0) and
+        // two peers relayed it back — the row grows to relay 2 while
+        // staying Pending (the corner row).
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
+            .expect("own broadcast books");
+        ledger
+            .apply(&LedgerEvent::SeenUnconfirmed {
+                tx: tx.clone(),
+                peers: 2,
+            })
+            .expect("re-relay applies");
+        let (status, relay): (String, i64) = ledger
+            .db()
+            .conn()
+            .query_row(
+                "SELECT status, relay_peer_count FROM transactions WHERE txid = ?1",
+                rusqlite::params![tx.txid().as_bytes().to_vec()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("row exists");
+        assert_eq!(status, "Pending");
+        assert_eq!(relay, 2, "the corner row: Pending with relay >= 2");
+
+        // The restart: a fresh runtime (an empty registry) over the same
+        // ledger. The startup reload must re-register the row.
+        let (sender, _rx) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+        let n = rt.reload_own_unmined().expect("the reload runs");
+        assert_eq!(n, 1, "the re-relayed own row is re-registered");
+        assert!(
+            rt.own().is_tracked(tx.txid()),
+            "it rejoins the rebroadcast registry (and the 48 h drop sweep)"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
