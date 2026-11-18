@@ -91,7 +91,8 @@ use rl_gui::vm::onboarding_restore::Step as RestoreStep;
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::{ComponentHandle, Model, PhysicalSize};
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -196,6 +197,16 @@ pub enum ShotWorld {
     /// BIP39 vector wallet for the "Restoring…" and revealed-words scenes —
     /// regtest kind, harness-gated; the registry marks its scenes `Regtest`).
     Restore,
+}
+
+/// Frame equality for the scroll stability check: the software renderer's color
+/// carries no `PartialEq`, so compare the four u8 channels (a deterministic renderer
+/// emits identical frames for identical scene state).
+fn frames_equal(a: &[PremultipliedRgbaColor], b: &[PremultipliedRgbaColor]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.red == y.red && x.green == y.green && x.blue == y.blue && x.alpha == y.alpha
+        })
 }
 
 /// One screen: its registry name, its lifecycle phase, its world and its render function.
@@ -523,6 +534,22 @@ const WRONG_PASSWORD: &str = "shot-wrong-password-2026";
 /// scenes restore THIS wallet — a restore of a vector the card allows).
 const VECTOR_12: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// The long 64-char contact name the address book adds (the product's name limit — it
+/// exercises the row's clipping). Shared by [`World::rt_contacts`] and the address-book
+/// scene's label wait (P6-W6b-F1).
+pub fn long_contact_name() -> String {
+    "Clipping-Check-Contact-".to_string() + &"x".repeat(64 - "Clipping-Check-Contact-".len())
+}
+
+/// Whether the address book already has a row with `label`. The label-based waits
+/// (P6-W6b-F1): the activity scene's send auto-saves its "shots" recipient to the book
+/// mid-run, so a COUNT can include a foreign row while one of the scene's own contacts
+/// is still in flight — the waits key off labels, never counts.
+pub fn book_has_label(b: &rl_gui::AddressBook, label: &str) -> bool {
+    let rows = b.get_rows();
+    (0..rows.row_count()).any(|i| rows.row_data(i).is_some_and(|r| r.label.as_str() == label))
+}
 
 /// The scripted dead endpoint: the mainnet P2P port on loopback, where nothing on
 /// this machine listens. Mainnet requires EVERY supplied endpoint to sit on port
@@ -1051,6 +1078,147 @@ impl ShotCtx {
         height: u32,
     ) -> Result<Vec<PremultipliedRgbaColor>, ShotError> {
         self.active_world().draw(window, dark, width, height)
+    }
+
+    /// Scroll the screen's Flickable to the end of its content with REAL window input
+    /// (P6-W6b-F1). Two press+drag gestures over `pos` (`drag_pass`):
+    ///
+    /// 1. A normalizing drag of the content toward the TOP. The ui_shots main loop
+    ///    reuses one world and one software window for every theme and size variant, so
+    ///    the flickable's `content_y` persists between variants: by the third variant it
+    ///    can already be clamped at the BOTTOM for the current size (a smaller variant
+    ///    scrolls further than the larger one allows, and the resize back clamps it to
+    ///    exactly that max) — an upward drag from there would change no frame at all.
+    ///    Dragging to the top first puts every variant in the same known state (a no-op
+    ///    when already there; zero changed steps is fine in this pass).
+    /// 2. The scroll itself: drag the pointer UP in 40 px steps (the pointer may leave
+    ///    the window — once the flickable grabs it, positions are never re-hit-tested),
+    ///    release, then pump until two consecutive frames are identical.
+    ///
+    /// A slint Flickable (`mouse-drag-pan-enabled` by default) intercepts a press
+    /// followed, within 500 ms (`DURATION_THRESHOLD`, flickable.rs), by a move of more
+    /// than 8 px (`DISTANCE_THRESHOLD`) in a scrollable direction, GRABS the pointer and
+    /// applies every mouse delta directly to `content_y` (clamped by `ensure_in_bound`);
+    /// once captured, later moves are intercepted whatever the time. Unlike a wheel
+    /// event — probed: accepted only in the left ~20 % label column, dropped everywhere
+    /// else — a captured drag is never stolen by a child, so the last child lands flush
+    /// with the flickable's bottom edge at every size, even when the drag path crosses
+    /// the word card's bounded inner list (which therefore stays at rest). The last
+    /// three steps are 2 px to keep the release velocity (and the momentum fling) near
+    /// zero.
+    ///
+    /// Timing hazard: `current_tick()` is REAL time, refreshed only by
+    /// `update_timers_and_animations()` — which `draw` and `tick_once` call around every
+    /// render — and in this debug build one render plus one app tick can elapse more
+    /// than 500 ms. A first `PointerMoved` after such a gap is NOT intercepted and the
+    /// whole drag silently does nothing (the darkx1024 failure). Each gesture therefore
+    /// refreshes the tick immediately before the press and sends its FIRST move (40 px,
+    /// over the distance threshold) straight after the press, with no pump or draw in
+    /// between.
+    ///
+    /// `pos` must be a point whose press falls through to the flickable: the left ~20 %
+    /// column (non-interactive label texts) is probed live at both sizes. Returns an
+    /// error unless the scrolling gesture changed the frame on at least three drag
+    /// steps — the shot fails loudly instead of silently rendering the unscrolled fold.
+    pub fn scroll_to_bottom(
+        &self,
+        window: &Rc<MinimalSoftwareWindow>,
+        dark: bool,
+        width: u32,
+        height: u32,
+        pos: LogicalPosition,
+    ) -> Result<(), ShotError> {
+        // Normalizing pass: the content to the top (a no-op when already there).
+        let _at_top = self.drag_pass(window, dark, width, height, pos, true)?;
+        // The scroll: the content to the bottom, with the loud check.
+        let changed_steps = self.drag_pass(window, dark, width, height, pos, false)?;
+        if changed_steps < 3 {
+            return Err(format!(
+                "the flickable never scrolled from a press+drag over {pos:?} (changed {changed_steps} steps)"
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    /// One press+drag gesture: press over `pos`, then move the pointer in 40 px steps in
+    /// the `dir` direction (UP when `toward_top` is false — content toward the bottom —
+    /// DOWN when true; the last three steps are 2 px), release, and pump until two
+    /// consecutive frames are identical (so any momentum fling settles at its clamped
+    /// edge). Returns the number of steps whose frame changed.
+    fn drag_pass(
+        &self,
+        window: &Rc<MinimalSoftwareWindow>,
+        dark: bool,
+        width: u32,
+        height: u32,
+        pos: LogicalPosition,
+        toward_top: bool,
+    ) -> Result<u32, ShotError> {
+        let app = self.app()?;
+        let win = app.window();
+        let button = PointerEventButton::Left;
+        let dir: f32 = if toward_top { 1.0 } else { -1.0 };
+        // Fresh real-time tick right before the press, and the first move straight
+        // after it (no pump, no draw): the flickable's 500 ms intercept window is
+        // measured against `current_tick()`, which only moves on
+        // `update_timers_and_animations` — see `scroll_to_bottom`.
+        slint::platform::update_timers_and_animations();
+        win.dispatch_event_with_result(WindowEvent::PointerPressed {
+            position: pos,
+            button,
+        })
+        .map_err(|e| format!("press not dispatched: {e}"))?;
+        let mut prev: Option<Vec<PremultipliedRgbaColor>> = None;
+        let mut stable = 0u32;
+        let mut changed_steps = 0u32;
+        let mut y = pos.y;
+        for i in 0..60 {
+            let step = if i >= 57 { 2.0 } else { 40.0 };
+            y += dir * step;
+            win.dispatch_event_with_result(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(pos.x, y),
+            })
+            .map_err(|e| format!("drag move not dispatched: {e}"))?;
+            if i == 0 {
+                // The first move lands inside the intercept window: no tick ran
+                // between the press and this move.
+                continue;
+            }
+            self.pump_ticks(1);
+            let frame = self.draw(window, dark, width, height)?;
+            if prev.as_ref().is_some_and(|p| !frames_equal(p, &frame)) {
+                changed_steps += 1;
+                stable = 0;
+            } else if prev.is_some() {
+                stable += 1;
+            }
+            prev = Some(frame);
+            if stable >= 2 && i >= 3 {
+                break;
+            }
+        }
+        win.dispatch_event_with_result(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(pos.x, y),
+            button,
+        })
+        .map_err(|e| format!("release not dispatched: {e}"))?;
+        // Let any momentum fling settle — it clamps at the same edge.
+        let mut stable = 0u32;
+        for _ in 0..150 {
+            self.pump_ticks(1);
+            let frame = self.draw(window, dark, width, height)?;
+            stable = if prev.as_ref().is_some_and(|p| frames_equal(p, &frame)) {
+                stable + 1
+            } else {
+                0
+            };
+            prev = Some(frame);
+            if stable >= 2 {
+                break;
+            }
+        }
+        Ok(changed_steps)
     }
 
     // -- scene stage helpers (delegate to the active world) -------------------
@@ -2053,28 +2221,32 @@ impl World {
         Ok(Some(uid))
     }
 
-    /// Adds `n` address-book entries through the product's own add-contact flow (one
+    /// Adds up to `n` address-book entries through the product's own add-contact flow (one
     /// is a long 64-char contact name — the product's name limit — to exercise
-    /// clipping).
+    /// clipping). P6-W6b-F1: adds ONLY the contacts whose label is missing. The
+    /// activity scene's send auto-saves its "shots" recipient to the book mid-run, so
+    /// the old count guards (the early `row_count >= n` return, the per-entry
+    /// `row_count >= i+1` pump) let that foreign row stand in for a contact still in
+    /// flight — one variant drew 3 rows while the others drew 4. Label waits are immune:
+    /// a foreign row can never satisfy "watcher-a saved".
     fn rt_contacts(&mut self, n: usize, faucet: &str) -> Result<(), ShotError> {
         let app = self.app()?;
         let b = app.global::<rl_gui::AddressBook>();
-        if b.get_rows().row_count() >= n {
-            return Ok(());
-        }
-        let long_name = "Clipping-Check-Contact-".to_string()
-            + &"x".repeat(64 - "Clipping-Check-Contact-".len());
+        let long_name = long_contact_name();
         assert_eq!(
             long_name.len(),
             64,
             "the long contact name is exactly 64 chars — the product's name limit"
         );
-        let entries: [(usize, &str, &str); 3] = [
-            (0, "shots-faucet", faucet),
-            (1, "watcher-a", "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe"),
-            (2, &long_name, "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns"),
+        let entries: [(&str, &str); 3] = [
+            ("shots-faucet", faucet),
+            ("watcher-a", "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe"),
+            (&long_name, "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns"),
         ];
-        for &(i, name, addr) in entries.iter().take(n) {
+        for &(name, addr) in entries.iter().take(n) {
+            if book_has_label(&b, name) {
+                continue; // already in the book (an earlier render of this scene)
+            }
             b.invoke_add_requested();
             self.pump("entry form open", 30, |_| b.get_form_open())?;
             b.set_form_name(name.to_string().into());
@@ -2082,9 +2254,8 @@ impl World {
             b.invoke_name_edited(name.to_string().into());
             b.invoke_address_edited(addr.to_string().into());
             b.invoke_save_clicked();
-            let want = i + 1;
             self.pump(&format!("entry {name} saved"), 60, |_| {
-                b.get_rows().row_count() >= want
+                book_has_label(&b, name)
             })?;
         }
         Ok(())

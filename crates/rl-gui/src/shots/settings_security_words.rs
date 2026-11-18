@@ -9,7 +9,11 @@
 //! page's words area. For THIS wallet the revealed words are the vector twelve
 //! (`VECTOR_12` — public spec data restored into the temp-dir wallet; the same
 //! BIP39 test-vector words main's PNG seeded, per the `settings-security`
-//! scene's history).
+//! scene's history). The word card is the column's LAST child, below the fold
+//! of `form-flick`, so before the draw the scene scrolls the flickable through
+//! real window input (`PointerScrolled` until the frame stops moving — the
+//! Flickable clamps at the content's end) and the card sits fully in view
+//! (P6-W6b-F1).
 //!
 //! Idempotent per scene re-render: a world already at Home is left as-is; the
 //! reveal is re-performed each render (revealing again just re-renders the same
@@ -17,6 +21,7 @@
 
 use rl_gui::vm::router::Screen;
 use slint::ComponentHandle;
+use slint::LogicalPosition;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
@@ -58,6 +63,21 @@ pub fn render(
     if !revealed {
         return Err("restored words were not revealed within the budget".into());
     }
+    // P6-W6b-F1: the revealed word card is the column's LAST child and sits below
+    // the fold of `form-flick` (~920 px of content in a 700 px window; worse at
+    // 480x360, where the old shots showed the password field at the bottom edge
+    // and no card at all). Render once at THIS variant's size first: the press
+    // hit-test needs the screen laid out at that size (the window still holds
+    // the previous scene's size, and a point outside it reaches no item), then
+    // scroll the flickable through real window input (`ShotCtx::scroll_to_bottom`
+    // — a press + upward drag: the flickable grabs the pointer and applies the
+    // delta to content_y, so no child can steal it and the card lands flush with
+    // the viewport's bottom edge in every variant; its inner list never moves).
+    // `pos` is in the left ~20 % label column, probed live at both sizes (the
+    // press falls through the non-interactive texts to the flickable). (ui/ untouched.)
+    let pos = LogicalPosition::new(width as f32 * 0.20, (height as f32 * 0.50).min(180.0));
+    ctx.draw(window, dark, width, height)?;
+    ctx.scroll_to_bottom(window, dark, width, height, pos)?;
     ctx.pump_ticks(5);
     ctx.draw(window, dark, width, height)
 }
