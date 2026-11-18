@@ -1,0 +1,7 @@
+# P6-W9 — Activity: remove the dead note path; Final legend wording (Fable P5 025 item 1).
+# The dead note path (FINAL_NOTE/INSTANT_NOTE/take_note/explained/Activity.note) was already
+# deleted by P5-FX-025 (verified absent on main); this card lands style call B14's Final
+# wording in the LEGEND constant (the screen renders it via `legend-text`; no .slint change).
+crates/rl-gui/src/vm/activity.rs
+RETRY-NOTES-p6-activity-legend.md
+.cards/P6-W9.*
