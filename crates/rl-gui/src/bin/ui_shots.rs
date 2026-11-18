@@ -9,11 +9,18 @@
 //!
 //! `cargo xtask ui-shots [--screen <name>]` — no flag renders every screen.
 //!
-//! P6-W6a (Fable 030): every app scene renders THROUGH the real bootstrap. One shared
-//! `shots::ShotCtx` world (a temp data dir + a scripted fake Core — one dead `connect`
-//! entry: the Core dials it, reaches nothing, and reports what it observed) walks the
-//! product's lifecycle across the run (kits → onboarding → services → the unlocked app
-//! → the relaunch on the lock screen), so a scene shows only what the product can show.
+//! P6-W6a (Fable 030): every app scene renders THROUGH the real bootstrap, in one of
+//! two worlds (P6-W6a-F1). The offline world is W6a's scripted Core — one dead
+//! `connect` entry: the Core dials it, reaches nothing, and reports what it observed —
+//! serving the scenes that need no chain data (welcome, onboarding, lock, settings,
+//! about, kits, receive), with the fiat price toggle switched OFF through the
+//! product's own setting so no shot makes a price-service call. The data scenes run
+//! the live regtest world (`Chain::Regtest` against the regtest harness; its P2P
+//! ports arrive through `RL_SHOTS_REGTEST_PORTS`) with the wallet created through
+//! onboarding, funded by the harness, and real sends feeding the lists and sheets.
+//! Each scene's render() drives the product's lifecycle through the shared `shots::ShotCtx`;
+//! the kit scenes stop the app and render standalone galleries. A data scene with no
+//! harness prints `E2E-SKIP:` and renders nothing (the live-suite convention).
 //!
 //! The platform is installed here, and only here, once per process. The render functions in
 //! `shots` stay platform-free, so this tool and any `i-slint-backend-testing` test binary
@@ -28,9 +35,21 @@ use slint::ComponentHandle;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
-use slint::platform::{Platform, WindowAdapter};
+use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// The scene the main thread is rendering right now (index into `shots::SCREENS`); the
+/// watchdog prints it when it fires so the handoff names the wedging scene.
+static CURRENT_SHOT: AtomicUsize = AtomicUsize::new(0);
+
+/// A scene that wedges the main thread on a lock (a hard block) never returns — no
+/// `Result` can catch it, and the run would hang forever with the harness left up. The
+/// watchdog below kills the run once the tick counter (`shots::LIVENESS`) freezes long
+/// enough that no legitimate phase (world bootstrap, a 180 s pump) could still be running.
+const WEDGE_LIMIT_SECS: u64 = 600;
 
 /// The cargo build dir (P6-E0): `$CARGO_TARGET_DIR` if set (a relative value
 /// resolves against the current dir), else the folder above the running exe's
@@ -63,9 +82,36 @@ fn build_dir() -> Result<PathBuf, String> {
 /// The software platform: hands out the single window the tool renders into.
 struct SoftwarePlatform(Rc<MinimalSoftwareWindow>);
 
+/// The platform's event-loop proxy. The tool runs no event loop (it drives ticks by hand),
+/// so `slint::invoke_from_event_loop` — which the product's Core door-result closures use
+/// to apply a draft / confirm / sheet close — would fail with `NoEventLoopProvider`. The
+/// proxy enqueues the closures in the shots' manual queue instead; the world's tick drains
+/// them each tick, on the main thread, exactly where the real event loop would have run
+/// them.
+struct ShotEventLoopProxy;
+
+impl EventLoopProxy for ShotEventLoopProxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        // Nothing to quit: the tool exits by finishing its renders.
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(
+        &self,
+        event: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), slint::EventLoopError> {
+        shots::queue_event(event);
+        Ok(())
+    }
+}
+
 impl Platform for SoftwarePlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(ShotEventLoopProxy))
     }
 }
 
@@ -129,15 +175,84 @@ fn main() -> Result<(), String> {
         _ => None,
     };
     let mut manifest: Vec<(String, &'static str, Vec<File>)> = Vec::new();
-    for shot in shots::SCREENS {
+    // The wedge watchdog (see `WEDGE_LIMIT_SECS`): a frozen tick counter means the main
+    // thread is blocked inside a scene; the watchdog ends the run with the PNGs written
+    // so far instead of hanging the harness up forever. It SIGKILLs its own pid: a panic
+    // on this thread does NOT end the process on this toolchain (verified: a background
+    // panic is reported and the run continues), and `process::exit` is disallowed by the
+    // workspace lints.
+    match std::thread::Builder::new().name("shots-watchdog".into()).spawn(|| {
+        let mut last = shots::LIVENESS.load(Ordering::Relaxed);
+        let mut stale_since = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let now = shots::LIVENESS.load(Ordering::Relaxed);
+            if now != last {
+                last = now;
+                stale_since = Instant::now();
+                continue;
+            }
+            if stale_since.elapsed() >= Duration::from_secs(WEDGE_LIMIT_SECS) {
+                let name = shots::SCREENS
+                    .get(CURRENT_SHOT.load(Ordering::Relaxed))
+                    .map(|s| s.name)
+                    .unwrap_or("<unknown>");
+                eprintln!(
+                    "ui-shots: RUN-WEDGE on `{name}` — the main thread has made no ticks for {WEDGE_LIMIT_SECS}s (liveness frozen at {last}); the scene wedged on a lock and cannot return; ending the run with the PNGs written so far (tear the regtest harness down separately)"
+                );
+                // A panic on this thread does NOT end the process (verified on this
+                // toolchain: a background panic is reported and the run continues), and
+                // `process::exit` is disallowed by the workspace lints — SIGKILL our own
+                // pid; it cannot be caught, so the run always ends.
+                let pid = std::process::id();
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status();
+            }
+        }
+    }) {
+        Ok(_) => {}
+        Err(e) => eprintln!(
+            "ui-shots: cannot spawn the wedge watchdog ({e}); a wedging scene will hang the run"
+        ),
+    }
+    'outer: for (idx, shot) in shots::SCREENS.iter().enumerate() {
+        CURRENT_SHOT.store(idx, Ordering::Relaxed);
         if want.as_deref().is_some_and(|w| w != shot.name) {
+            continue;
+        }
+        // P6-W6a-F1: the data scenes run on the regtest world (harness ports passed
+        // through RL_SHOTS_REGTEST_PORTS). Without one they print E2E-SKIP (the
+        // live-suite convention) and contribute no PNGs; the offline scenes still
+        // render.
+        if shot.world == shots::ShotWorld::Regtest && !ctx.has_regtest() {
+            println!(
+                "E2E-SKIP: {} (no regtest harness — RL_SHOTS_REGTEST_PORTS unset)",
+                shot.name
+            );
             continue;
         }
         let mut files = Vec::new();
         for (theme, dark) in THEMES {
             for (w, h) in sizes {
-                let buf = (shot.render)(&mut ctx, &window, dark, w, h)
-                    .map_err(|e| format!("{} @ {}x{} {}: {e}", shot.name, theme, w, h))?;
+                let buf = match (shot.render)(&mut ctx, &window, dark, w, h) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let msg = format!("{} @ {}x{} {}: {e}", shot.name, theme, w, h);
+                        if shot.world == shots::ShotWorld::Regtest {
+                            // A data scene that cannot reach its state (a harness
+                            // under load, a step that timed out) renders nothing but
+                            // does not abort the run: the remaining scenes still
+                            // produce their evidence, and the failure is listed in
+                            // the handoff with its reason. Offline scenes are
+                            // deterministic — an error there is a real regression
+                            // and still aborts.
+                            println!("SCENE-FAIL: {msg}");
+                            continue 'outer;
+                        }
+                        return Err(msg);
+                    }
+                };
                 let fname = format!("{}-{}-{}x{}.png", shot.name, theme, w, h);
                 let fpath = dir.join(&fname);
                 encode_png(&fpath, w, h, &buf).map_err(|e| format!("{fname}: {e}"))?;

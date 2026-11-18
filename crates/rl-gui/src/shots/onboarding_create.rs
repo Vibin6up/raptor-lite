@@ -21,6 +21,7 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    ctx.use_mainnet()?;
     ctx.stage_create()?;
     ctx.draw(window, dark, width, height)
 }

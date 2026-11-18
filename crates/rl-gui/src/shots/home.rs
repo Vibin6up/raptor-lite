@@ -1,27 +1,23 @@
-//! Home screen (`home` in the P5-T2 registry) — through the bootstrap (P6-W6a, Fable
-//! 030).
+//! Home screen (`home` in the P5-T2 registry) — the live regtest world (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home` finishes the services screen (Done → the local settings save →
-//! Home, unlocked) and the shot is the freshly unlocked wallet.
+//! This scene runs the real product on `Chain::Regtest` against the regtest harness:
+//! the world's full lifecycle (the Core reaches its steady state before the wallet is
+//! created, onboarding create through services with the fiat price toggle OFF — so no
+//! shot settles a live price — Done, a second bootstrap, unlock), then the harness
+//! funds the wallet's receive address through the product's own receive screen and the
+//! balance settles to the funded amount. The shot shows the funded home: the
+//! confirmed RTM balance, the sync pill at steady state, and no fiat line (the price
+//! source is off through the product's own setting, persisted by onboarding Done).
 //!
-//! What the scripted world shows: a zero balance, no recent rows (no history without a
-//! peer) and the peer count the flush reports — 0 of 8 slots (the one dead `connect`
-//! entry never connects). One network's (mainnet) state, one wallet's addresses.
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 //!
-//! The fiat line is environment-dependent and the scene settles it first: the
-//! `fiat_price` toggle defaults ON and Core fetches a LIVE price over HTTPS, so on a
-//! machine with internet the line renders "≈ $0.00" (price × zero balance) while offline
-//! machines keep it hidden. Both are what the product shows; the wait makes all four
-//! variants render the same line.
-//!
-//! Visible differences vs main's PNG: main seeded 12.5 RTM in three balances, a fiat
-//! line and three activity rows; the offline product shows the honest empty home it
-//! opens to.
+//! No view-model seeding anywhere: every value on screen is what the product reaches
+//! through its own callbacks and routes.
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the home screen (freshly unlocked, empty) at `(width, height)` in `dark` mode.
+/// Render the funded home (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -29,9 +25,13 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
-    // Let the price fetch settle (offline this times out and the line stays hidden).
-    let _ = ctx.pump("fiat settle", 15, |v| v.home().fiat().is_some());
+    ctx.use_regtest()?;
+    // Fund through the product's own receive screen (rt_fund is idempotent: a
+    // re-render of this scene (theme/size) does not fund again — it checks the
+    // settled balance first).
+    let addr = ctx.rt_receive_address()?;
+    println!("home: regtest receive address {addr}");
+    ctx.rt_fund(5.0)?;
     ctx.pump_ticks(20);
     ctx.draw(window, dark, width, height)
 }

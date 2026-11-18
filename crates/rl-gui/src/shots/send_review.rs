@@ -1,23 +1,21 @@
-//! Send review sheet (`send-review` in the P5-T2 registry) — through the bootstrap
-//! (P6-W6a, Fable 030).
+//! Send review sheet (`send-review` in the P5-T2 registry) — the live regtest
+//! world (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home`, the send flow (home's Send button), then the review route the
-//! form's Next reaches. A draft CANNOT be created offline (no coins to spend), so the
-//! sheet sits in its closed/empty state — the honest state of route 10 for a zero-balance
-//! wallet.
+//! The sheet opens from a real `Core::draft_send`: the filled send form (the
+//! previous scene) → Next → the draft is built against the funded wallet, so the
+//! sheet shows its real rows: the output rows, the miner fee, the special fee,
+//! the total, and the confirm row with its vault-password field.
 //!
-//! Visible difference vs main's PNG: main seeded a completed plain draft (payment +
-//! labelled change, the miner fee, the total leaving the wallet) and pushed the sheet
-//! open; the offline product reaches route 10 with the sheet fully hidden (`SendReview
-//! .sheet-open` false — no `Core::draft_send` result), so the route renders only the
-//! flat background.
+//! Idempotent per scene re-render: when the sheet is already open (this scene's
+//! own first render opened it) nothing is re-built.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use rl_gui::vm::router::Screen;
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the send review sheet (closed/empty) at `(width, height)` in `dark` mode.
+/// Render the plain send review sheet (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -25,17 +23,15 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
-    let app = ctx.app()?;
-    app.global::<rl_gui::Home>().invoke_send_requested();
-    ctx.pump("send route", 10, |v| v.route() == Screen::Send)?;
-    {
-        let vm = ctx.vm()?;
-        vm.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .navigate(Screen::SendReview);
+    ctx.use_regtest()?;
+    let open = {
+        let app = ctx.app()?;
+        app.global::<rl_gui::SendReview>().get_sheet_open()
+    };
+    if !open {
+        let faucet = ctx.rt_faucet_address()?;
+        ctx.rt_plain_send(&faucet, 0.5)?;
     }
-    ctx.pump("review route", 10, |v| v.route() == Screen::SendReview)?;
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

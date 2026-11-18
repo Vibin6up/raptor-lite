@@ -1,20 +1,24 @@
-//! Activity screen (`activity` in the P5-T2 registry) — through the bootstrap (P6-W6a,
-//! Fable 030).
+//! Activity screen (`activity` in the P5-T2 registry) — the live regtest world
+//! (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home`, then the nav rail's Activity pick (the product path a user
-//! takes from Home). Offline, the history call fails fast and the screen settles on its
-//! empty state — the legend under the title stays the first-sight explanation
-//! (P5-V-F6).
+//! History rows come from real chain activity: the harness-funded incoming payment
+//! (see `home`) plus one real outgoing send through the product's own send form →
+//! draft sheet → vault confirm → the harness mines and settles the tx. The list
+//! shows both rows (received + sent, badge states, relative times, amounts) with
+//! the search chip row on top.
 //!
-//! Visible difference vs main's PNG: main seeded mixed-status rows (the "Confirmed 3"
-//! badge, a future row with its countdown, an asset row, enough rows to overflow a
-//! 480x360 list); the offline product shows no rows.
+//! Idempotent per scene re-render: the guard counts the rows on the Activity
+//! screen itself and only issues the outgoing send when it has not happened yet.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
 use rl_gui::vm::router::Screen;
+use slint::ComponentHandle;
+use slint::Model;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the activity screen (offline empty state) at `(width, height)` in `dark` mode.
+/// Render the activity list (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -22,8 +26,25 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
+    ctx.use_regtest()?;
     ctx.rail(Screen::Activity)?;
+    let rows_now = {
+        let app = ctx.app()?;
+        app.global::<rl_gui::Activity>().get_rows().row_count()
+    };
+    if rows_now < 2 {
+        // One real outgoing send gives the "Sent" row (the incoming funded payment
+        // already provides a "Received" row).
+        let faucet = ctx.rt_faucet_address()?;
+        ctx.rt_plain_send(&faucet, 1.0)?;
+        let txid = ctx.rt_sheet_confirm()?;
+        ctx.rt_mine_settle(&txid)?;
+        ctx.rail(Screen::Activity)?;
+        ctx.pump("two activity rows", 120, |_| {
+            ctx.app()
+                .is_ok_and(|app| app.global::<rl_gui::Activity>().get_rows().row_count() >= 2)
+        })?;
+    }
     ctx.pump_ticks(20);
     ctx.draw(window, dark, width, height)
 }

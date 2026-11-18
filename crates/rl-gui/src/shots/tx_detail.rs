@@ -1,20 +1,17 @@
-//! Tx detail screen (`tx-detail` in the P5-T2 registry) — through the bootstrap
-//! (P6-W6a, Fable 030).
+//! Tx detail screen (`tx-detail` in the P5-T2 registry) — the live regtest world
+//! (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home`, then the detail is opened for an unknown txid (a 64-char zero
-//! display-order id) — a fresh offline wallet has no history rows to tap, so the shot
-//! drives the same route a row tap would push (`open_tx_detail`), in the product's
-//! not-found state (the Core's local lookup finds no such tx).
+//! The detail opens through the product's own row click: Activity → first row →
+//! its txid → the detail screen. The screen shows the fetched detail for a real
+//! confirmed regtest tx (badge, amount, time, confirmations) — not the offline
+//! "Not found" empty state W6a showed.
 //!
-//! Visible difference vs main's PNG: main seeded a full confirmed tx (the "3 of 6"
-//! line, fees, a label, mixed inputs/outputs and the explorer link); the offline
-//! product shows the not-found state.
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use rl_gui::vm::router::Screen;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the tx detail screen (not-found state) at `(width, height)` in `dark` mode.
+/// Render the tx detail (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -22,14 +19,8 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
-    {
-        let vm = ctx.vm()?;
-        vm.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .open_tx_detail("0".repeat(64));
-    }
-    ctx.pump("tx detail route", 15, |v| v.route() == Screen::TxDetail)?;
+    ctx.use_regtest()?;
+    ctx.rt_open_tx_detail()?;
     ctx.pump_ticks(20);
     ctx.draw(window, dark, width, height)
 }

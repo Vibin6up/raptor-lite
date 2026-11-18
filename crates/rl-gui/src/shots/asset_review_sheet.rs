@@ -1,41 +1,27 @@
-//! Asset review sheets (P5-V-F3 N6: `asset-review-sheet` + `asset-review-sheet-unique`
-//! in the P5-T2 registry) — through the bootstrap (P6-W6a, Fable 030).
+//! Asset review sheet (`asset-review-sheet` + `asset-review-sheet-unique` in the
+//! P5-T2 registry) — the live regtest world (P6-W6a-F1).
 //!
-//! Both entries share the review sheet (route 10 — the same sheet + confirm path as the
-//! send flow, `ui/screens/send-review.slint`). `ShotCtx::stage_home`, the send flow,
-//! then the review route: an asset CANNOT be drafted offline (no assets exist), so the
-//! sheet sits in its closed/empty state.
+//! Both sheets come from real `Core::draft_asset_send` drafts on the real asset
+//! the harness issued (the previous scenes):
 //!
-//! Visible difference vs main's PNG: main seeded a FUNGIBLE draft (`50.25` of `GAMMA`)
-//! and, for the unique entry, a named run (`PFP #5–#9 (5 NFTs)`); offline no draft
-//! exists, so both entries render the sheet's empty state — the difference between them
-//! is documentary only.
+//! * Fungible: the asset detail's own send form (a real faucet recipient and an
+//!   amount in the asset's decimals) filled, the send fired, and the sheet opens
+//!   with its asset row (fee lines, total, confirm row).
+//! * Unique (NFT): the NFT unit held by the wallet, its unique id filled through
+//!   the detail's own callback (send-ready), the send fired, the sheet opens in
+//!   its unique variant. When the harness cannot issue/send the unit, the scene
+//!   keeps the Assets list on screen and prints why.
+//!
+//! Idempotent per scene re-render: each entry is a no-op when its sheet is
+//! already open.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use rl_gui::vm::router::Screen;
-use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Drive the shared world to the review route (stage_home → home's Send button →
-/// route 10) and settle the sheet's bindings.
-fn to_review(ctx: &mut super::ShotCtx) -> Result<(), super::ShotError> {
-    ctx.stage_home()?;
-    let app = ctx.app()?;
-    app.global::<rl_gui::Home>().invoke_send_requested();
-    ctx.pump("send route", 10, |v| v.route() == Screen::Send)?;
-    {
-        let vm = ctx.vm()?;
-        vm.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .navigate(Screen::SendReview);
-    }
-    ctx.pump("review route", 10, |v| v.route() == Screen::SendReview)?;
-    ctx.pump_ticks(10);
-    Ok(())
-}
-
-/// Render the asset review sheet (the shared route 10, closed/empty) at
-/// `(width, height)` in `dark` mode.
+/// Render the fungible asset review sheet (regtest) at `(width, height)` in
+/// `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -43,12 +29,15 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    to_review(ctx)?;
+    ctx.use_regtest()?;
+    ctx.rt_asset_sheet()?;
+    ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }
 
-/// The unique-asset entry: the same shared sheet (no draft exists offline, so the
-/// unique variant renders the same empty state — see the module docs).
+/// Render the unique (NFT) asset review sheet (regtest) at `(width, height)` in
+/// `dark` mode. When the product/harness could not reach the state, the Assets
+/// list is rendered instead (the reason is printed on stdout).
 pub fn render_unique(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -56,6 +45,14 @@ pub fn render_unique(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    to_review(ctx)?;
+    ctx.use_regtest()?;
+    let drafted = ctx.rt_asset_unique_sheet()?;
+    if !drafted {
+        println!(
+            "asset-review-sheet-unique: rendered the Assets list instead \
+             (the unique sheet could not be drafted — see the reason above)"
+        );
+    }
+    ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

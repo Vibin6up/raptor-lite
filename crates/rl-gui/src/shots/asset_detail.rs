@@ -1,19 +1,19 @@
-//! Asset detail screen (`asset-detail` in the P5-T2 registry) — through the bootstrap
-//! (P6-W6a, Fable 030).
+//! Asset detail screen (`asset-detail` in the P5-T2 registry) — the live
+//! regtest world (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home`, the assets rail pick (the screen is reached from where a row
-//! tap would be), then the detail route (13): nothing is selected (no assets exist
-//! offline), so the screen shows its empty state.
+//! The detail opens through the product's own row click on the real asset (the
+//! previous scene): the screen shows the asset's name, amount in its decimals,
+//! the metadata status badge, and the send form (address + amount) below it.
 //!
-//! Visible difference vs main's PNG: main seeded a verified unique asset (PFP — the
-//! count, the unit line, the decimals, the ranges, Send enabled, the IPFS preview in
-//! its consent state); the offline product shows no selection.
+//! Idempotent per scene re-render: `rt_asset_select` is a no-op when a detail
+//! is already open.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use rl_gui::vm::router::Screen;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the asset detail screen (no selection) at `(width, height)` in `dark` mode.
+/// Render the asset detail (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -21,18 +21,8 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
-    ctx.rail(Screen::Assets)?;
-    ctx.pump_ticks(10);
-    {
-        let vm = ctx.vm()?;
-        vm.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .navigate(Screen::AssetDetail);
-    }
-    ctx.pump("asset detail route", 10, |v| {
-        v.route() == Screen::AssetDetail
-    })?;
+    ctx.use_regtest()?;
+    ctx.rt_asset_select()?;
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

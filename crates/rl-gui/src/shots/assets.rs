@@ -1,18 +1,20 @@
-//! Assets screen (`assets` in the P5-T2 registry) — through the bootstrap (P6-W6a,
-//! Fable 030).
+//! Assets screen (`assets` in the P5-T2 registry) — the live regtest world
+//! (P6-W6a-F1).
 //!
-//! `ShotCtx::stage_home`, then the nav rail's Assets pick. The asset registry read fails
-//! offline: the list settles empty (no rows, no verified/unverified badges).
+//! The row comes from a real asset issued through the harness: create → mint →
+//! send to the wallet's receive address → settle. The asset resolves as Verified
+//! from its on-chain NewAsset payload (the badge shows it), so the product allows
+//! sending it. The list shows the asset row (name, amount, badge, ranges line).
 //!
-//! Visible difference vs main's PNG: main seeded a verified fungible row (GAMMA), a
-//! verified unique row (PFP with its ranges) and an unverified row with its "sending
-//! disabled" badge; the offline product shows the empty list.
+//! Idempotent per scene re-render: the guard skips issuance when a row is
+//! already present.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
-use rl_gui::vm::router::Screen;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the assets screen (empty list) at `(width, height)` in `dark` mode.
+/// Render the assets list (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
@@ -20,8 +22,8 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    ctx.stage_home()?;
-    ctx.rail(Screen::Assets)?;
-    ctx.pump_ticks(20);
+    ctx.use_regtest()?;
+    ctx.rt_assets()?;
+    ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }
