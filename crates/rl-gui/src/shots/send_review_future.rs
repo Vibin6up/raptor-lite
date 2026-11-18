@@ -7,16 +7,22 @@
 //! (144 blocks) → build → the sheet shows the future state (the lock line, the
 //! special fee, the `about <date>` wording) instead of the plain confirm row.
 //! The plain `send` and `send-review` scenes run before this one (the registry
-//! order), so no earlier scene owns a future draft.
+//! order).
 //!
-//! Best-effort (P6-W6a-F2): when a step cannot complete headless, the scene
-//! prints `SCENE-EMPTY:` with the reason, closes whatever sheet the partial
-//! flow left open (the product's own cancel), and renders its empty state — so
-//! the scenes after it still render. A hard wedge (a closure stuck on a lock)
-//! cannot return a `Result`; the 600 s liveness watchdog remains the backstop.
+//! Every render rebuilds the future draft from scratch: first close whatever
+//! sheet an earlier scene left open (the product's own cancel — this clears
+//! the draft AND the future state, so no stale `has_future` survives), then
+//! plain send + future build. The unconditional per-variant rebuild is what
+//! lets this scene survive the `activity` scene's confirmed send: that
+//! `SendConfirmed` result resets the route to Home but leaves the sheet's
+//! push-based global stale-true (the product does not re-push it on
+//! confirmation — `send_confirmed()` touches only router + home), so a
+//! conditional "already open? skip" check sees the stale truth and draws Home
+//! (run 5, variants 2–4).
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
+use rl_gui::vm::router::Screen;
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
@@ -30,25 +36,21 @@ pub fn render(
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
     ctx.use_regtest()?;
-    println!(
-        "send-review-future: sheet_open={} before flow",
-        ctx.app()?.global::<rl_gui::SendReview>().get_sheet_open()
-    );
-    // P6-W6a-F2 attempt 2: flush the product's queued door-result events before
-    // this scene's sheet operations (see send.rs) — the run-9/10/11 wedge froze
-    // the main thread in a sheet mutation right after a door-heavy scene.
-    println!("send-review-future: step preroll");
+    // P6-W6a-F2: flush the product's queued door-result events before this
+    // scene's sheet operations (see send.rs — the run-9/10/11 wedge). This is
+    // also where the activity scene's confirmed send lands if it hasn't yet.
     ctx.pump_ticks(30);
-    println!("send-review-future: step preroll done");
-    println!("send-review-future: step flow start");
+    println!("send-review-future: entry route={:?}", ctx.route_now()?);
     let flow = (|| {
-        let app = ctx.app()?;
-        if !app.global::<rl_gui::SendReview>().get_sheet_open() {
-            println!("send-review-future: step plain draft");
-            let faucet = ctx.rt_faucet_address()?;
-            ctx.rt_plain_send(&faucet, 0.5)?;
-        }
-        println!("send-review-future: step future build (144 blocks)");
+        // Close whatever sheet an earlier scene left open — and, crucially,
+        // clear the draft + future state so no stale flag survives.
+        ctx.rt_sheet_cancel()?;
+        let faucet = ctx.rt_faucet_address()?;
+        println!("send-review-future: faucet address {faucet}");
+        // Fill + Next → the plain sheet opens (route 10).
+        ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+        // Future expander → 144-block lock → build (route 11 is set by the
+        // product when the future draft lands).
         ctx.rt_future_build(144)
     })();
     match flow {
@@ -58,7 +60,35 @@ pub fn render(
             let _ = ctx.rt_sheet_cancel();
         }
     }
-    println!("send-review-future: step settle+draw");
     ctx.pump_ticks(10);
+    // Recheck the route immediately before the draw: a late queued result
+    // (e.g. the confirmed send above) landing during the settle window would
+    // put us back on Home with the sheet global stale-true again.
+    {
+        let route = ctx.route_now()?;
+        let s = ctx.app()?.global::<rl_gui::SendReview>();
+        let (open, fut) = (s.get_sheet_open(), s.get_has_future());
+        if route != Screen::SendReviewFuture || !open || !fut {
+            println!(
+                "send-review-future: recheck route={route:?} sheet={open} future={fut} — rebuilding once more"
+            );
+            let re = (|| {
+                ctx.rt_sheet_cancel()?;
+                let faucet = ctx.rt_faucet_address()?;
+                ctx.rt_plain_send(&faucet, 0.5, "shots", 1)?;
+                ctx.rt_future_build(144)
+            })();
+            if let Err(e) = re {
+                println!("SCENE-EMPTY: send-review-future re-open: {e}");
+            }
+            ctx.pump_ticks(10);
+        }
+    }
+    println!(
+        "send-review-future: draw route={:?} sheet={} future={}",
+        ctx.route_now()?,
+        ctx.app()?.global::<rl_gui::SendReview>().get_sheet_open(),
+        ctx.app()?.global::<rl_gui::SendReview>().get_has_future()
+    );
     ctx.draw(window, dark, width, height)
 }

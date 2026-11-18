@@ -1,0 +1,4 @@
+crates/rl-gui/src/shots/**
+.cards/P6-W6b.*
+.cards/P6-W6b-F1.*
+RETRY-NOTES-*
