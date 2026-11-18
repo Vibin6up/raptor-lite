@@ -29,16 +29,17 @@
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{
-    AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, ScriptView, SecretString,
-    SendAmount, SendRequest,
+    AssetBalance, AssetSendRequest, CoreError, Draft, DraftId, LongLockOverride, ScriptView,
+    SecretString, SendAmount, SendRequest,
 };
-use rl_core::{Address, Chain, Params, Txid};
+use rl_core::{Address, AssetMeta, AssetTransfer, Chain, MetaSource, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
 use rl_gui::vm::{self as vm, AppVm, router::Screen};
 use rl_gui::{App, Router, SendForm, SendReview};
 use slint::ComponentHandle;
 use slint::Model;
 use slint::platform::PointerEventButton;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1294,5 +1295,272 @@ fn a_draft_failure_toasts_through_the_queue_and_never_opens() {
     assert!(
         !review.lock().unwrap().has_draft(),
         "no draft — retry from Next"
+    );
+}
+
+// ── P6-H2: Cancel with the app VM wired (the production wiring) ──────────────
+//
+// The real bootstrap wires the send flow WITH the app VM (`wire_send(...,
+// Some(&app_vm))`), and `wire_send` binds the same `Arc<Mutex<SendVm>>` onto
+// that app VM. With the wiring, the Cancel handler used to hold the SendVm
+// guard across `AppVm::send_sheet_cancelled`, which re-locks the SAME
+// `std::sync::Mutex` on the UI thread — a deadlock (the ui-shots wedge
+// behind this card: the run froze at "send: step cancel"). These tests run
+// that exact path — an app-VM-wired sheet, the door's results through the
+// pump, a real click on the Cancel chip — and a watchdog thread exits the
+// test process if a click hangs, so a regression fails the suite instead of
+// freezing it.
+
+/// The door completion closure (the `on_done` shape `ReviewDoor` uses).
+type DraftCbk = Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>;
+
+/// A door that records the asset request and captures its completion
+/// closure (the production closure posts `VmResult::AssetDraft` on the app
+/// VM's result channel from inside it — the test invokes it as the command
+/// thread would).
+#[derive(Default)]
+struct AssetDraftDoor {
+    reqs: Mutex<Vec<AssetSendRequest>>,
+    done: Mutex<Option<DraftCbk>>,
+}
+
+impl ReviewDoor for AssetDraftDoor {
+    fn draft_send(&self, _req: SendRequest, _on_done: DraftCbk) {}
+    fn draft_asset_send(&self, req: AssetSendRequest, on_done: DraftCbk) {
+        self.reqs.lock().unwrap().push(req);
+        *self.done.lock().unwrap() = Some(on_done);
+    }
+    fn confirm(
+        &self,
+        _id: DraftId,
+        _password: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+    }
+}
+
+/// A display-hex asset id (the creating NewAsset txid) padded to 64 chars.
+fn aid(prefix: &str) -> String {
+    format!("{prefix:0<64}")
+}
+
+/// A draft `Core::draft_asset_send` would hand back: one output carrying
+/// the asset transfer (the asset output pays 0 RTM; the fees are on the
+/// draft).
+fn asset_draft_fixture(asset_id: &str) -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00], // P2PKH prefix (display only)
+            address: Some(address),
+            value_sats: Some(0),
+            is_ours: false,
+            asset: Some(AssetTransfer {
+                asset_id: asset_id.to_owned(),
+                is_unique: false,
+                unique_id: None,
+                amount: 200_000_000,
+            }),
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: Some(30_000),
+        size_bytes: 150,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// P6-H2: the card's required watchdog — run `f` on this thread; a second
+/// thread exits the test process with code 77 after ~20 s if `f` has not
+/// returned (a re-locked `std::sync::Mutex` would otherwise freeze the
+/// whole suite). A panic inside `f` is re-raised after the watchdog is
+/// told off.
+#[allow(clippy::disallowed_methods)] // P6-H2: the card mandates killing the process — a hung thread has no caller to return a Result to
+fn with_deadlock_watchdog(what: &str, f: impl FnOnce()) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    let what = what.to_owned();
+    let w = std::thread::Builder::new()
+        .name("p6-h2-watchdog".to_owned())
+        .spawn(move || {
+            for _ in 0..100 {
+                if flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if !flag.load(Ordering::SeqCst) {
+                eprintln!(
+                    "P6-H2 WATCHDOG: {what} hung >20 s — the SendVm lock is held \
+                     across the app-VM call and re-locks the same Mutex on the \
+                     UI thread (deadlock)"
+                );
+                std::process::exit(77);
+            }
+        })
+        .expect("the watchdog spawns");
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    done.store(true, Ordering::SeqCst);
+    let _ = w.join();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e);
+    }
+}
+
+/// P6-H2: with the app VM wired the production way, clicking Cancel on the
+/// PLAIN review sheet returns to the form (route 9) — the old handler held
+/// the SendVm guard across `AppVm::send_sheet_cancelled` (which re-locks
+/// the same Mutex on the UI thread) and froze the wallet; the watchdog
+/// above turns that freeze into a failing test.
+#[test]
+fn cancel_with_app_vm_returns_to_the_form_without_deadlocking() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send); // [Home, Send]
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "the form");
+
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+
+    with_deadlock_watchdog("the Cancel click", || {
+        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    });
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        2,
+        "[Home, Send] — the sheet popped off the stack"
+    );
+    {
+        let v = review.lock().unwrap();
+        assert!(!v.has_draft(), "the draft dropped");
+        assert!(!v.can_confirm());
+    }
+    assert!(!app.global::<SendReview>().get_sheet_open());
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+    absent(&app, "Review send");
+
+    // Next works again: the door gets a fresh request.
+    app.global::<SendForm>().invoke_next_pressed();
+    assert_eq!(door.drafts().len(), 2, "Next fires the door again");
+}
+
+/// P6-H2: the ASSET sheet's Cancel takes the SAME handler with the app VM
+/// wired: it pops back to the asset detail (route 13) — not the send form —
+/// and the detail keeps the form as the user left it. The support opens the
+/// sheet through the full production wiring: `apply_assets` →
+/// `open_asset_detail` → the detail's Send (the door fires) → the captured
+/// completion posts `VmResult::AssetDraft` → the pump opens the sheet.
+#[test]
+fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().unwrap_or_else(|e| panic!("app: {e}")));
+    app.show().unwrap_or_else(|e| panic!("app shows: {e}"));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    let gam = aid("gam");
+    let fake = Arc::new(AssetDraftDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let app_vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None, // node-less: the door's results are driven by the test
+        Duration::ZERO,
+        Screen::Home,
+    )));
+    app_vm.lock().unwrap().start();
+    {
+        let mut v = app_vm.lock().unwrap();
+        v.set_gui_settings(Chain::Regtest, false);
+        v.apply_assets(
+            vec![AssetBalance {
+                asset_id: gam.clone(),
+                meta: Some(AssetMeta {
+                    name: "GAMMA".to_owned(),
+                    decimals: 8,
+                    unique: false,
+                }),
+                balance: 1_250_000_000,
+                unique_ids: Vec::new(),
+            }],
+            HashMap::from([(gam.clone(), MetaSource::Verified)]),
+        );
+    }
+    let (_send, review) = vm::wire_send(&app, Chain::Regtest, door.clone(), Some(&app_vm));
+    app_vm.lock().unwrap().set_asset_review(review.clone());
+    vm::assets::wire_asset_send(&app, &app_vm, &review, &door);
+    app_vm.lock().unwrap().open_asset_detail(gam.clone());
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 13, "the asset detail");
+    let depth_before_send = app_vm.lock().unwrap().route_depth();
+
+    // The detail's form is filled through the UI and its Send pressed.
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    flush();
+    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        fake.reqs.lock().unwrap().len(),
+        1,
+        "the door got the asset request"
+    );
+
+    // The command-thread result lands on the result channel (the closure
+    // the door captured) and the pump opens the sheet (route 10).
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(Ok(asset_draft_fixture(&gam)));
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the draft result was applied"
+    );
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert!(
+        app.global::<SendReview>().get_is_asset(),
+        "the sheet knows it is an asset draft"
+    );
+
+    with_deadlock_watchdog("the asset-sheet Cancel click", || {
+        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    });
+    flush();
+
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        13,
+        "back on the asset detail (not the send form)"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        depth_before_send,
+        "the sheet popped off the stack"
+    );
+    {
+        let v = review.lock().unwrap();
+        assert!(!v.has_draft(), "the sheet's draft dropped");
+        assert!(!v.is_asset(), "the asset context cleared");
+    }
+    assert!(!app.global::<SendReview>().get_sheet_open());
+    assert!(
+        find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "the detail's form kept its values — Send is enabled again"
     );
 }
