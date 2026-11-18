@@ -45,28 +45,40 @@
 
 pub mod about;
 pub mod activity;
+pub mod activity_empty; // P6-W6b
+pub mod activity_long; // P6-W6b
 pub mod address_book;
+pub mod address_book_empty; // P6-W6b
 pub mod app;
 pub mod asset_detail;
 pub mod asset_review_sheet;
 pub mod assets;
+pub mod assets_empty; // P6-W6b
+pub mod assets_long; // P6-W6b
 pub mod futures;
 pub mod home;
+pub mod home_error; // P6-W6b
 pub mod kit_1;
 pub mod kit_2;
 pub mod lock;
+pub mod lock_wrong_password; // P6-W6b
 pub mod onboarding_create;
+pub mod onboarding_create_verify; // P6-W6b
 pub mod onboarding_import;
 pub mod onboarding_restore;
+pub mod onboarding_restore_progress; // P6-W6b
 pub mod onboarding_services;
 pub mod onboarding_welcome; // P5-FX-002a
 pub mod receive;
 pub mod send;
 pub mod send_review;
+pub mod send_review_changed; // P6-W6b
 pub mod send_review_future;
 pub mod settings;
+pub mod settings_busy; // P6-W6b
 pub mod settings_network;
 pub mod settings_security;
+pub mod settings_security_words; // P6-W6b
 pub mod tx_detail;
 
 use rl_core::Chain;
@@ -75,6 +87,7 @@ use rl_gui::bootstrap::{RunningApp, bootstrap};
 use rl_gui::config::GuiConfig;
 use rl_gui::vm::AppVm;
 use rl_gui::vm::onboarding_create::Step;
+use rl_gui::vm::onboarding_restore::Step as RestoreStep;
 use rl_gui::vm::onboarding_services::LoadState;
 use rl_gui::vm::router::Screen;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
@@ -175,6 +188,14 @@ pub enum ShotWorld {
     Mainnet,
     /// The live regtest world (the harness; `E2E-SKIP` when the runner passed no ports).
     Regtest,
+    /// The throwaway onboarding-verify world (P6-W6b: the verify screen is a
+    /// one-pass state, so each render rebuilds a fresh wallet on a fresh dir —
+    /// offline kind, no harness needed; the registry marks the scene `Mainnet`).
+    Verify,
+    /// The restore-vector world (P6-W6b: the harness world that restores the
+    /// BIP39 vector wallet for the "Restoring…" and revealed-words scenes —
+    /// regtest kind, harness-gated; the registry marks its scenes `Regtest`).
+    Restore,
 }
 
 /// One screen: its registry name, its lifecycle phase, its world and its render function.
@@ -280,10 +301,62 @@ pub const SCREENS: &[Shot] = &[
         render: about::render,
     },
     Shot {
+        // P6-W6b empty states (the offline world: the list screens with a fresh
+        // wallet and no chain data — "No activity yet" / the empty rows).
+        name: "activity-empty",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: activity_empty::render,
+    },
+    Shot {
+        name: "assets-empty",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: assets_empty::render,
+    },
+    Shot {
+        name: "address-book-empty",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: address_book_empty::render,
+    },
+    Shot {
+        // P6-W6b error state: Home on the offline world — the sync pill in its
+        // backoff line ("Retrying in N s" + the user-safe dial error) over the
+        // empty recent-rows list.
+        name: "home-error",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: home_error::render,
+    },
+    Shot {
         name: "lock",
         phase: Phase::Locked,
         world: ShotWorld::Mainnet,
         render: lock::render,
+    },
+    Shot {
+        // P6-W6b security state: the lock screen with a wrong password typed —
+        // the "Wrong password" error line and the cleared field (the VM's own
+        // outcome; the vault holds VAULT_PASSWORD, so this attempt always fails).
+        // Runs on the offline world right after `lock` (same relaunched app).
+        name: "lock-wrong-password",
+        phase: Phase::Locked,
+        world: ShotWorld::Mainnet,
+        render: lock_wrong_password::render,
+    },
+    Shot {
+        // P6-W6b security state: the create flow's VERIFY step (three "Word N"
+        // slots + empty fields — no word text rendered, closed lane). Runs on the
+        // throwaway verify world (a fresh wallet per render, offline kind). LAST
+        // mainnet-side scene: its world swap stops the relaunched mainnet world
+        // (a re-boot on that dir would land on the lock screen, so it must not run
+        // before any mainnet scene), and the regtest scenes stop the verify
+        // world in turn.
+        name: "onboarding-create-verify",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Mainnet,
+        render: onboarding_create_verify::render,
     },
     // The regtest data scenes run LAST: the first one stops the offline world
     // (its relaunch at `lock` must never precede a mainnet scene) and boots the
@@ -294,11 +367,29 @@ pub const SCREENS: &[Shot] = &[
         world: ShotWorld::Regtest,
         render: home::render,
     },
+    // No `home-busy` scene: the pill's "Syncing N %" line exists only during a
+    // cold-start IBD (the phase leaves SteadyState only then), which completes
+    // during onboarding before Home is reachable; a steady-state rescan of any
+    // size keeps the phase at SteadyState (probe-verified: 100-block rescan,
+    // ~4000 samples at 1 ms, zero non-steady reads), and a finality outage
+    // cannot be induced (a missing/stale ChainLock reports Ok(not-live), never
+    // Err — spork-off probe). The product's observable multi-second home busy
+    // state is the transport-failure retry backoff ("Retrying in N s"), which
+    // `home-error` renders for the offline world.
     Shot {
         name: "activity",
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: activity::render,
+    },
+    Shot {
+        // P6-W6b long-text scene: one more real outgoing send, labelled with a
+        // 64-char label (the product's name limit) — the activity row's
+        // clipping check.
+        name: "activity-long",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: activity_long::render,
     },
     Shot {
         name: "tx-detail",
@@ -345,6 +436,15 @@ pub const SCREENS: &[Shot] = &[
         render: send_review::render,
     },
     Shot {
+        // P6-W6b security state: the review sheet WITH A CHANGE — the form's fee
+        // preset switched off its default (Normal → Priority) before Next, so the
+        // sheet's miner-fee line shows the changed rate (not "Wallet default").
+        name: "send-review-changed",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: send_review_changed::render,
+    },
+    Shot {
         name: "futures",
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
@@ -368,6 +468,42 @@ pub const SCREENS: &[Shot] = &[
         world: ShotWorld::Regtest,
         render: asset_review_sheet::render_unique,
     },
+    Shot {
+        // P6-W6b long-text scene: a second asset issued through the harness with
+        // a long (40-char) uppercase root-asset name — the Assets row's
+        // clipping check. LAST of the data scenes: it adds a row, so every
+        // row-selecting scene (asset-detail, the review sheets) renders first.
+        name: "assets-long",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: assets_long::render,
+    },
+    // P6-W6b restore-vector world (harness-gated like the data scenes): a third
+    // world whose wallet is RESTORED from the BIP39 vector mnemonic (not created),
+    // for the "Restoring…" busy state and the revealed-words security state. The
+    // lifecycle runs once across the three scenes: restore-progress rebuilds a
+    // fresh world per render (a one-pass state) and leaves the last one mid-
+    // restore; security-words completes it (services → Done → Home) and reveals
+    // the vector words; settings-busy re-enters Settings for its fresh-load
+    // "Loading…" line (each visit re-reads the wallet's values).
+    Shot {
+        name: "onboarding-restore-progress",
+        phase: Phase::Onboarding,
+        world: ShotWorld::Regtest,
+        render: onboarding_restore_progress::render,
+    },
+    Shot {
+        name: "settings-security-words",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: settings_security_words::render,
+    },
+    Shot {
+        name: "settings-busy",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: settings_busy::render,
+    },
 ];
 
 /// The wallet name the scripted onboarding creates (never printed or stored anywhere
@@ -376,6 +512,17 @@ const WALLET_NAME: &str = "shots";
 /// The vault password for the scripted onboarding (a shot constant, 16+ chars = Strong;
 /// it never leaves the process and is never written to a file by the shots).
 const VAULT_PASSWORD: &str = "raptor-lite-shots-2026";
+/// The deliberately WRONG vault password for the `lock-wrong-password` scene (a shot
+/// constant; the vault holds `VAULT_PASSWORD`, so the attempt always fails with the
+/// product's own "Wrong password" error line).
+const WRONG_PASSWORD: &str = "shot-wrong-password-2026";
+/// The official BIP39 128-bit zero-entropy vector (the published spec example — the
+/// same twelve words rl-core's tests parse, `wallet_runtime.rs` M12): eleven
+/// "abandon" + "about". Public spec data, not a secret; it only ever lives in the
+/// restore world's temp-dir wallet (P6-W6b: the "Restoring…" and revealed-words
+/// scenes restore THIS wallet — a restore of a vector the card allows).
+const VECTOR_12: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 /// The scripted dead endpoint: the mainnet P2P port on loopback, where nothing on
 /// this machine listens. Mainnet requires EVERY supplied endpoint to sit on port
@@ -430,6 +577,20 @@ pub struct ShotCtx {
     mainnet: World,
     /// The live regtest world (only when the runner passed harness ports).
     regtest: Option<World>,
+    /// The throwaway onboarding-verify world (P6-W6b): rebuilt fresh per render of
+    /// the `onboarding-create-verify` scene — the verify screen is a one-pass state
+    /// the mainnet world's flow never re-enters, so each render gets a genuine
+    /// first-time verify draw.
+    verify: Option<World>,
+    /// The restore-vector world (P6-W6b): the third (harness-kind) world whose
+    /// wallet is restored from [`VECTOR_12`]; serves the restore-progress,
+    /// security-words and settings-busy scenes.
+    restore: Option<World>,
+    /// Render counter for the verify world's per-render fresh dirs (unique names).
+    verify_seq: u32,
+    /// Dirs of superseded verify/restore worlds (Drop removes them; the live
+    /// world's own dir is removed alongside it).
+    dead_dirs: Vec<PathBuf>,
     /// Which world the next scene action targets.
     active: ShotWorld,
 }
@@ -464,6 +625,10 @@ impl ShotCtx {
         Ok(Self {
             mainnet,
             regtest,
+            verify: None,
+            restore: None,
+            verify_seq: 0,
+            dead_dirs: Vec::new(),
             active: ShotWorld::Mainnet,
         })
     }
@@ -488,16 +653,32 @@ impl ShotCtx {
     /// command thread and can stall the wallet work the scenes queue behind it. The
     /// scenes land on Home themselves (the rail lives there).
     pub fn use_mainnet(&mut self) -> Result<(), ShotError> {
-        if self.active == ShotWorld::Regtest {
-            if let Some(rt) = self.regtest.as_mut() {
-                rt.stop();
-            }
-            self.active = ShotWorld::Mainnet;
-        }
+        self.stop_others_except(ShotWorld::Mainnet);
+        self.active = ShotWorld::Mainnet;
         if self.mainnet.app.is_none() {
             self.mainnet.boot()?;
         }
         Ok(())
+    }
+
+    /// Stops every world except `keep` (drains their Cores). The Core slot is
+    /// process-wide, so only one world's app may run at a time; stopping the
+    /// others before booting the kept one keeps the slot free (a stop may take
+    /// a few seconds to drain past the product's shutdown bound — the boot's
+    /// own retry loop covers the tail).
+    fn stop_others_except(&mut self, keep: ShotWorld) {
+        if keep != ShotWorld::Mainnet {
+            self.mainnet.stop();
+        }
+        if keep != ShotWorld::Regtest {
+            self.regtest.as_mut().map(World::stop);
+        }
+        if keep != ShotWorld::Verify {
+            self.verify.as_mut().map(World::stop);
+        }
+        if keep != ShotWorld::Restore {
+            self.restore.as_mut().map(World::stop);
+        }
     }
 
     /// Targets the live regtest world. An error when the runner passed no ports.
@@ -505,13 +686,22 @@ impl ShotCtx {
     /// [`World::stage_rt_unlocked_home`]); on a later switch it reboots the stopped
     /// world and unlocks it.
     pub fn use_regtest(&mut self) -> Result<(), ShotError> {
-        let rt = self.regtest.as_mut().ok_or_else(|| {
-            Box::<dyn std::error::Error>::from("no regtest world (RL_SHOTS_REGTEST_PORTS unset)")
-        })?;
-        if self.active == ShotWorld::Mainnet {
-            self.mainnet.stop();
+        if self.regtest.is_none() {
+            return Err(Box::<dyn std::error::Error>::from(
+                "no regtest world (RL_SHOTS_REGTEST_PORTS unset)",
+            ));
+        }
+        // The Core slot is process-wide: stop the other worlds before this one
+        // runs (a no-op when they are already stopped).
+        self.stop_others_except(ShotWorld::Regtest);
+        if self.active != ShotWorld::Regtest {
             self.active = ShotWorld::Regtest;
         }
+        let Some(rt) = self.regtest.as_mut() else {
+            return Err(Box::<dyn std::error::Error>::from(
+                "no regtest world (RL_SHOTS_REGTEST_PORTS unset)",
+            ));
+        };
         if rt.unlocked && rt.app.is_some() {
             // Already up and unlocked (a data scene ran before this one).
             if self.route_now()? != Screen::Home {
@@ -524,6 +714,239 @@ impl ShotCtx {
         rt.stage_rt_unlocked_home()
     }
 
+    /// Rebuilds the throwaway onboarding-verify world from scratch (P6-W6b) and
+    /// drives it to the VERIFY step: fresh temp dir → bootstrap → welcome → create
+    /// → name + password → the words step → the verify step. The verify screen is a
+    /// one-pass state (the mainnet world's flow completes past it in
+    /// [`Self::stage_services`] and the create VM has no transition back), so every
+    /// render of `onboarding-create-verify` gets a genuine first-time verify draw —
+    /// a fresh wallet on a fresh dir each time. The superseded world's dir moves to
+    /// [`Self::dead_dirs`] (Drop removes it).
+    pub fn use_verify_fresh(&mut self) -> Result<(), ShotError> {
+        self.stop_others_except(ShotWorld::Verify);
+        if let Some(mut old) = self.verify.take() {
+            old.stop();
+            self.dead_dirs.push(old.dir);
+        }
+        self.verify_seq += 1;
+        let base = std::env::temp_dir();
+        let dir = base.join(format!(
+            "rl-ui-shots-verify-{}-{}",
+            std::process::id(),
+            self.verify_seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let mut world = World::new(WorldKind::MainnetDead, dir);
+        world.boot()?;
+        self.active = ShotWorld::Verify;
+        self.verify = Some(world);
+        let app = self.app()?;
+        app.global::<rl_gui::OnboardingWelcome>()
+            .invoke_create_selected();
+        self.pump("verify: create screen", 10, |v| {
+            v.route() == Screen::OnboardingCreate
+        })?;
+        let app = self.app()?;
+        let o = app.global::<rl_gui::Onboarding>();
+        o.set_name(WALLET_NAME.into());
+        o.set_password(VAULT_PASSWORD.into());
+        o.set_confirm_password(VAULT_PASSWORD.into());
+        o.invoke_create_requested();
+        self.pump("verify: create wallet", 30, |v| {
+            v.onboarding_create().step() == Step::Words && v.onboarding_create().created()
+        })?;
+        app.global::<rl_gui::Onboarding>().invoke_wrote_down();
+        self.pump("verify: verify step", 10, |v| {
+            v.onboarding_create().step() == Step::Verify
+        })
+    }
+
+    /// Boots a FRESH restore-vector world on a new temp dir (the harness-kind
+    /// world; the superseded one, if any, is stopped and its dir moved to
+    /// [`Self::dead_dirs`]). Shared by [`Self::use_restore_world`] and
+    /// [`Self::stage_restore_restoring`].
+    fn restore_boot_fresh(&mut self) -> Result<(), ShotError> {
+        let ports = match self.regtest.as_ref().map(|r| &r.kind) {
+            Some(WorldKind::Regtest(ports)) => ports.clone(),
+            _ => {
+                return Err(Box::<dyn std::error::Error>::from(
+                    "no regtest world (RL_SHOTS_REGTEST_PORTS unset)",
+                ));
+            }
+        };
+        self.stop_others_except(ShotWorld::Restore);
+        self.active = ShotWorld::Restore;
+        if let Some(mut old) = self.restore.take() {
+            old.stop();
+            self.dead_dirs.push(old.dir);
+        }
+        self.verify_seq += 1;
+        let base = std::env::temp_dir();
+        let dir = base.join(format!(
+            "rl-ui-shots-restore-{}-{}",
+            std::process::id(),
+            self.verify_seq
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let mut world = World::new(WorldKind::Regtest(ports), dir);
+        world.boot()?;
+        self.restore = Some(world);
+        Ok(())
+    }
+
+    /// Targets the restore-vector world (P6-W6b): the third world, regtest-harness
+    /// kind, whose wallet is RESTORED from [`VECTOR_12`] rather than created. Boots
+    /// it when it has no app yet and leaves it running for the restore-progress /
+    /// security-words / settings-busy scenes. An error when the runner passed no
+    /// harness ports (the registry marks those scenes `Regtest`, so they skip
+    /// without a harness anyway).
+    pub fn use_restore_world(&mut self) -> Result<(), ShotError> {
+        if self.restore.as_ref().is_some_and(|r| r.app.is_some()) {
+            self.stop_others_except(ShotWorld::Restore);
+            if self.active != ShotWorld::Restore {
+                self.active = ShotWorld::Restore;
+            }
+            return Ok(());
+        }
+        self.restore_boot_fresh()
+    }
+
+    /// Drives the restore-vector world to its "Restoring…" state (P6-W6b):
+    /// welcome → create → the restore screen → the vector form filled → restore
+    /// fired → the Restoring step with a live progress line. The wallet is a fresh
+    /// dir restored from [`VECTOR_12`] (the BIP39 vector the card allows); the
+    /// scene draws mid-restore and the world is left here for the security-words
+    /// scene to complete (services → Done → Home).
+    ///
+    /// A world left by a previous variant is already PAST its welcome screen (its
+    /// restore ran and finished), and the restore form can only be driven from
+    /// the welcome screen — so any non-welcome route rebuilds on a fresh dir.
+    pub fn stage_restore_restoring(&mut self) -> Result<(), ShotError> {
+        let has = self.restore.as_ref().is_some_and(|r| r.app.is_some());
+        // Reuse only when the world is still on its welcome screen (a fresh boot
+        // lands there); a world left by a previous variant is past its one-pass
+        // form, and a world with no app needs booting either way.
+        let at_welcome = has && matches!(self.route_now().ok(), Some(Screen::OnboardingWelcome));
+        if !has || !at_welcome {
+            self.restore_boot_fresh()?;
+        } else {
+            self.stop_others_except(ShotWorld::Restore);
+            if self.active != ShotWorld::Restore {
+                self.active = ShotWorld::Restore;
+            }
+        }
+        let app = self.app()?;
+        app.global::<rl_gui::OnboardingWelcome>()
+            .invoke_create_selected();
+        self.pump("restore: create screen", 10, |v| {
+            v.route() == Screen::OnboardingCreate
+        })?;
+        let app = self.app()?;
+        app.global::<rl_gui::OnboardingWelcome>()
+            .invoke_restore_selected();
+        self.pump("restore: restore screen", 10, |v| {
+            v.route() == Screen::OnboardingRestore
+        })?;
+        let app = self.app()?;
+        let r = app.global::<rl_gui::OnboardingRestore>();
+        r.set_name(WALLET_NAME.into());
+        r.set_password(VAULT_PASSWORD.into());
+        r.set_confirm_password(VAULT_PASSWORD.into());
+        r.set_words(VECTOR_12.into());
+        r.invoke_words_edited(VECTOR_12.into());
+        // begin_restore gates on words_ok, which becomes true only when the
+        // check_words round-trip lands (vm/onboarding_restore.rs
+        // begin_check/apply_check_words) — a restore request fired before that
+        // is dropped and the step stays on the form forever.
+        self.pump("restore: words valid", 20, |v| {
+            v.onboarding_restore().words_ok()
+        })?;
+        let app = self.app()?;
+        app.global::<rl_gui::OnboardingRestore>()
+            .invoke_restore_requested();
+        // Fast cadence: the Restoring step lives only as long as the restore scan
+        // is in flight — a few ms on the regtest mesh (the IBD of a few hundred
+        // empty blocks is one 500-block batch), so the 10 ms pump cadence never
+        // samples it (its catch coalesces with the step's completion into one
+        // drain).
+        self.pump_fast("restore: restoring", 60, |v| {
+            let r = v.onboarding_restore();
+            r.step() == RestoreStep::Restoring && !r.progress().is_empty()
+        })
+    }
+
+    /// Completes the restore-vector world's lifecycle from "Restoring…" to an
+    /// unlocked Home (P6-W6b): the scan settles → the VM routes the services
+    /// screen → the settings load → the fiat toggle OFF (no price fetch) → Done →
+    /// Home → steady. Idempotent when the world is already at Home or parked
+    /// on any app screen by a previous render's navigation (it then only
+    /// settles); a world left on the restore form resumes its restore.
+    pub fn stage_restore_home(&mut self) -> Result<(), ShotError> {
+        self.use_restore_world()?;
+        let route = self.route_now()?;
+        match route {
+            // The restore already completed and a previous render navigated on
+            // (settings-security-words' own reveal leaves the world on
+            // SettingsSecurity): a re-render must not re-run the lifecycle —
+            // the world is done, just settle it.
+            Screen::Home
+            | Screen::Activity
+            | Screen::TxDetail
+            | Screen::Futures
+            | Screen::Send
+            | Screen::SendReview
+            | Screen::SendReviewFuture
+            | Screen::Assets
+            | Screen::AssetDetail
+            | Screen::Receive
+            | Screen::AddressBook
+            | Screen::Settings
+            | Screen::SettingsNetwork
+            | Screen::SettingsSecurity
+            | Screen::About
+            | Screen::Lock => return self.wait_steady("restore world steady"),
+            // Left on the restore form with a dropped request (fired before
+            // words_ok landed → begin_restore never started). Wait for the
+            // check result, then re-fire: the form properties persist in the
+            // live world, and a restore already in flight makes the re-fire a
+            // no-op (begin_restore bails while restore_in_flight).
+            Screen::OnboardingRestore => {
+                self.pump("restore: words valid", 20, |v| {
+                    v.onboarding_restore().words_ok()
+                })?;
+                let app = self.app()?;
+                app.global::<rl_gui::OnboardingRestore>()
+                    .invoke_restore_requested();
+            }
+            // OnboardingServices: already there — the pump passes immediately.
+            // The wallet-less screens can't reach it — the pump times out
+            // honestly (an upstream scene failed).
+            Screen::OnboardingServices
+            | Screen::OnboardingWelcome
+            | Screen::OnboardingCreate
+            | Screen::OnboardingImport => {}
+            // A route added after this screen set: the world is past onboarding —
+            // settle it like the app screens above.
+            _ => return self.wait_steady("restore world steady"),
+        }
+        self.pump("restore: complete → services", 180, |v| {
+            v.route() == Screen::OnboardingServices
+        })?;
+        self.pump("restore: services load", 30, |v| {
+            v.onboarding_services().load_state() == LoadState::Loaded
+        })?;
+        self.set_fiat_off()?;
+        let app = self.app()?;
+        app.global::<rl_gui::OnboardingServices>()
+            .invoke_done_requested();
+        self.pump("restore: services done → home", 30, |v| {
+            v.onboarding_services().saved() && v.route() == Screen::Home
+        })?;
+        self.wait_steady("restore world steady")
+    }
+
     /// Stops whatever app the active world is running (the kit scenes render
     /// standalone components and must free the window; the Core slot frees up, so a
     /// second bootstrap can start in this process).
@@ -533,6 +956,16 @@ impl ShotCtx {
             ShotWorld::Regtest => {
                 if let Some(rt) = self.regtest.as_mut() {
                     rt.stop();
+                }
+            }
+            ShotWorld::Verify => {
+                if let Some(v) = self.verify.as_mut() {
+                    v.stop();
+                }
+            }
+            ShotWorld::Restore => {
+                if let Some(r) = self.restore.as_mut() {
+                    r.stop();
                 }
             }
         }
@@ -550,6 +983,13 @@ impl ShotCtx {
         self.active_world().route_now()
     }
 
+    /// Switches the active world's fiat-price toggle OFF through the product's own
+    /// onboarding-services setting (delegates to [`World::set_fiat_off`]) — no shot
+    /// settles a live price.
+    pub fn set_fiat_off(&mut self) -> Result<(), ShotError> {
+        self.active_world_mut().set_fiat_off()
+    }
+
     /// A fixed number of ticks — for screens whose offline result is deterministic
     /// (a local call failing fast, an empty list settling).
     pub fn pump_ticks(&self, n: usize) {
@@ -565,6 +1005,20 @@ impl ShotCtx {
         pred: impl Fn(&AppVm) -> bool,
     ) -> Result<(), ShotError> {
         self.active_world().pump(what, secs, pred)
+    }
+
+    /// Fast-cadence pump (see [`World::pump_fast`]) — transient states on the
+    /// regtest mesh. A scene that draws the state this pump caught must call
+    /// `draw` immediately after (draw does not tick first, so the frame shows
+    /// exactly the caught state; a later tick would race the transient out of
+    /// its window).
+    pub fn pump_fast(
+        &self,
+        what: &str,
+        secs: u64,
+        pred: impl Fn(&AppVm) -> bool,
+    ) -> Result<(), ShotError> {
+        self.active_world().pump_fast(what, secs, pred)
     }
 
     /// Waits for this world's Core to reach its steady state (the product's `Home`
@@ -673,21 +1127,39 @@ impl ShotCtx {
         self.require_regtest()?.rt_fund(rtm)
     }
 
-    /// A real plain send through the product's send form (address + amount +
-    /// label → Next → the draft sheet opens). Leaves the sheet open.
-    pub fn rt_plain_send(&mut self, to: &str, rtm: f64) -> Result<(), ShotError> {
-        self.require_regtest()?.rt_plain_send(to, rtm)
+    /// A real plain send through the product's send form (see [`World::rt_plain_send`]).
+    pub fn rt_plain_send(
+        &mut self,
+        to: &str,
+        rtm: f64,
+        label: &str,
+        preset: u32,
+    ) -> Result<(), ShotError> {
+        self.require_regtest()?
+            .rt_plain_send(to, rtm, label, preset)
     }
 
-    /// Fills the send form through the product's own callbacks (clearing first —
-    /// the VM keeps values across screen visits) and waits for Next to enable.
-    pub fn rt_fill_form(&mut self, to: &str, rtm: f64) -> Result<(), ShotError> {
-        self.require_regtest()?.rt_fill_form(to, rtm)
+    /// Fills the send form (address + amount + label + fee preset; see
+    /// [`World::rt_fill_form`]) and waits for Next to enable.
+    pub fn rt_fill_form(
+        &mut self,
+        to: &str,
+        rtm: f64,
+        label: &str,
+        preset: u32,
+    ) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_fill_form(to, rtm, label, preset)
     }
 
     /// Closes an open send sheet through the product's cancel button.
     pub fn rt_sheet_cancel(&mut self) -> Result<(), ShotError> {
         self.require_regtest()?.rt_sheet_cancel()
+    }
+
+    /// Issues a plain asset through the harness with `name` (see
+    /// [`World::rt_asset_issue`]) — P6-W6b `assets-long`.
+    pub fn rt_asset_issue(&mut self, name: &str, amount: &str) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_asset_issue(name, amount)
     }
 
     /// Confirms an open plain-send sheet (vault password → confirm) and waits for the
@@ -758,6 +1230,14 @@ impl ShotCtx {
         match self.active {
             ShotWorld::Mainnet => &self.mainnet,
             ShotWorld::Regtest => self.regtest.as_ref().unwrap_or(&self.mainnet),
+            // The Verify/Restore worlds are built on demand by their use_*
+            // helpers; when one is active its slot is populated (the helpers set
+            // `active` only after building). A stopped sibling world still sits
+            // in its slot (app=None), so each arm reads ONLY its own slot —
+            // falling back to the mainnet world when its own slot is empty (a
+            // defensive read, never a panic on external data).
+            ShotWorld::Verify => self.verify.as_ref().unwrap_or(&self.mainnet),
+            ShotWorld::Restore => self.restore.as_ref().unwrap_or(&self.mainnet),
         }
     }
 
@@ -766,6 +1246,14 @@ impl ShotCtx {
         match self.active {
             ShotWorld::Mainnet => &mut self.mainnet,
             ShotWorld::Regtest => self.regtest.as_mut().unwrap_or(&mut self.mainnet),
+            ShotWorld::Verify => match self.verify.as_mut() {
+                Some(w) => w,
+                None => &mut self.mainnet,
+            },
+            ShotWorld::Restore => match self.restore.as_mut() {
+                Some(w) => w,
+                None => &mut self.mainnet,
+            },
         }
     }
 }
@@ -776,9 +1264,24 @@ impl Drop for ShotCtx {
         if let Some(rt) = self.regtest.as_mut() {
             rt.stop();
         }
+        if let Some(v) = self.verify.as_mut() {
+            v.stop();
+        }
+        if let Some(r) = self.restore.as_mut() {
+            r.stop();
+        }
         let _ = std::fs::remove_dir_all(&self.mainnet.dir);
         if let Some(rt) = &self.regtest {
             let _ = std::fs::remove_dir_all(&rt.dir);
+        }
+        if let Some(v) = &self.verify {
+            let _ = std::fs::remove_dir_all(&v.dir);
+        }
+        if let Some(r) = &self.restore {
+            let _ = std::fs::remove_dir_all(&r.dir);
+        }
+        for d in &self.dead_dirs {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
 }
@@ -932,6 +1435,38 @@ impl World {
                 return Err(format!("{what}: state not reached within {secs}s").into());
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `pump` at a 1 ms cadence — for product states that live only a few
+    /// milliseconds on the regtest mesh (P6-W6b). The 10 ms `pump` cadence
+    /// cannot sample them: a steady-state rescan of a small block delta and the
+    /// restore IBD each complete in ~5-20 ms (BATCH_SIZE=500 pipelined across
+    /// 2-4 peers), and their `Scanning`/`Restoring` emit lands back-to-back with
+    /// the following steady one, so a 10 ms drain coalesces the pair and never
+    /// sees the transient (probe: the pill reads `SteadyState(tip)` on the very
+    /// first sample after the mine — the whole rescan is gone).
+    fn pump_fast(
+        &self,
+        what: &str,
+        secs: u64,
+        pred: impl Fn(&AppVm) -> bool,
+    ) -> Result<(), ShotError> {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            self.tick_once();
+            let reached = {
+                let handle = self.vm().map_err(|e| format!("{what}: {e}"))?;
+                let g = handle.lock().unwrap_or_else(|p| p.into_inner());
+                pred(&g)
+            };
+            if reached {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{what}: state not reached within {secs}s").into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -1184,12 +1719,19 @@ impl World {
 
     /// A real plain send through the product's send form (address + amount +
     /// label → Next → the draft sheet opens). Leaves the sheet open. A no-op when
-    /// a sheet is already open (a re-render of the same scene).
-    fn rt_plain_send(&mut self, to: &str, rtm: f64) -> Result<(), ShotError> {
+    /// a sheet is already open (a re-render of the same scene). `preset` 0 economy ·
+    /// 1 normal (default) · 2 priority · 3 custom.
+    fn rt_plain_send(
+        &mut self,
+        to: &str,
+        rtm: f64,
+        label: &str,
+        preset: u32,
+    ) -> Result<(), ShotError> {
         if self.app()?.global::<rl_gui::SendReview>().get_sheet_open() {
             return Ok(());
         }
-        self.rt_fill_form(to, rtm)?;
+        self.rt_fill_form(to, rtm, label, preset)?;
         let app = self.app()?;
         app.global::<rl_gui::SendForm>().invoke_next_pressed();
         let s = app.global::<rl_gui::SendReview>();
@@ -1216,21 +1758,44 @@ impl World {
         }
     }
 
-    /// Fills the send form through the product's own callbacks (clearing first —
-    /// the VM keeps values across screen visits) and waits for Next to enable.
-    fn rt_fill_form(&mut self, to: &str, rtm: f64) -> Result<(), ShotError> {
+    /// Fills the send form (clearing first — the VM keeps values across screen
+    /// visits) and waits for Next to enable. Each field is filled BOTH ways
+    /// (P6-W6b, P6-W6a-R2 note 2): the global's value property (the field's
+    /// `value <=> SendForm.*-value` binding — the same path the field's
+    /// `accessible-action-set-value` action takes, so the field SHOWS the text;
+    /// callbacks alone left the VM filled while the fields drew their
+    /// placeholders) and the product's edit callback (the VM's own validation).
+    /// `preset` picks the fee-preset chip (0 economy · 1 normal · 2 priority ·
+    /// 3 custom); a non-default choice reaches the draft's miner-fee line.
+    fn rt_fill_form(
+        &mut self,
+        to: &str,
+        rtm: f64,
+        label: &str,
+        preset: u32,
+    ) -> Result<(), ShotError> {
         let app = self.app()?;
         if self.route_now()? != Screen::Send {
             app.global::<rl_gui::Home>().invoke_send_requested();
             self.pump("send route", 10, |v| v.route() == Screen::Send)?;
         }
         let f = app.global::<rl_gui::SendForm>();
+        f.set_address_value(String::new().into());
+        f.set_amount_value(String::new().into());
+        f.set_label_value(String::new().into());
         f.invoke_address_edited("".into());
         f.invoke_amount_edited("".into());
         f.invoke_label_edited("".into());
+        let amt = format!("{rtm}");
+        f.set_address_value(to.into());
+        f.set_amount_value(amt.clone().into());
+        f.set_label_value(label.into());
         f.invoke_address_edited(to.into());
-        f.invoke_amount_edited(format!("{rtm}").into());
-        f.invoke_label_edited("shots".into());
+        f.invoke_amount_edited(amt.into());
+        f.invoke_label_edited(label.into());
+        if preset != 1 {
+            f.invoke_preset_changed(preset as i32);
+        }
         self.pump("send form ready", 60, |_| f.get_next_enabled())
     }
 
@@ -1289,19 +1854,32 @@ impl World {
         {
             return self.rail(Screen::Assets);
         }
+        self.rt_asset_issue("SHOTS", "10")
+    }
+
+    /// The harness asset sequence behind [`Self::rt_assets`]: create a plain asset
+    /// with `name`, mint `amount` of it, send that amount to the world's receive
+    /// address, then wait for the Assets screen to show a row. Reusable by
+    /// `assets-long` (a SECOND issuance with a long uppercase root-asset name — the
+    /// row's clipping check; the row's symbol is the name verbatim, the display
+    /// shows `name/NAME`).
+    fn rt_asset_issue(&mut self, name: &str, amount: &str) -> Result<(), ShotError> {
         let addr = self.self_address.clone();
         if addr.is_empty() {
             return Err("no receive address yet (rt_receive_address first)"
                 .to_string()
                 .into());
         }
-        let out = self.harness(&["create-asset", "SHOTS"])?;
+        let out = self.harness(&["create-asset", name])?;
         let id = parse_hex_after(&out, "txid=")?;
         self.harness(&["mint-asset", &id])?;
-        self.harness(&["send-asset", &id, "10", &addr])?;
+        self.harness(&["send-asset", &id, amount, &addr])?;
         self.rail(Screen::Assets)?;
         let a = self.app()?.global::<rl_gui::Assets>();
-        self.pump("asset row", 180, |_| a.get_rows().row_count() >= 1)
+        let target = a.get_rows().row_count() + 1;
+        self.pump("asset row", 180, move |_| {
+            a.get_rows().row_count() >= target
+        })
     }
 
     /// Selects the plain asset row (the detail form opens) and waits for it. A

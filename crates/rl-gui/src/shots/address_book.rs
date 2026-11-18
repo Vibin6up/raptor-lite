@@ -40,6 +40,47 @@ pub fn render(
     let app = ctx.app()?;
     let b = app.global::<rl_gui::AddressBook>();
     ctx.pump("three contacts", 60, |_| b.get_rows().row_count() >= 3)?;
+    // P6-W6a-R2 note 1: the activity scene's send auto-saves its recipient
+    // ("shots") to the book shortly after the scene's own first draw lands
+    // (run 5: the write arrived between variant 1's draw and variant 2's —
+    // the stable-count pump below it caught it in some runs, not others, so
+    // variant 1 drew 3 rows while the rest drew 4). Wait for that specific
+    // row explicitly (best effort — the write is a product-side Core event,
+    // its arrival time is mesh-dependent), THEN let the count settle, so all
+    // four variants draw the same final row set.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        let mut has_shots = false;
+        for i in 0..b.get_rows().row_count() {
+            if b.get_rows().row_data(i).map(|r| r.label.to_string()) == Some("shots".to_string()) {
+                has_shots = true;
+                break;
+            }
+        }
+        if has_shots || std::time::Instant::now() > deadline {
+            if !has_shots {
+                println!(
+                    "address-book: note — the auto-saved 'shots' row did not land within 90s; drawing the current book"
+                );
+            }
+            break;
+        }
+        ctx.pump_ticks(1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut last = b.get_rows().row_count();
+    let mut stable = 1u32;
+    while stable < 5 {
+        ctx.pump_ticks(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let n = b.get_rows().row_count();
+        if n == last {
+            stable += 1;
+        } else {
+            last = n;
+            stable = 1;
+        }
+    }
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }
