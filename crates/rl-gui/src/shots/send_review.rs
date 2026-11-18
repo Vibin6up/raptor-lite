@@ -29,9 +29,14 @@ pub fn render(
         app.global::<rl_gui::SendReview>().get_sheet_open()
     };
     if !open {
+        println!("send-review: step faucet");
         let faucet = ctx.rt_faucet_address()?;
+        println!("send-review: faucet address {faucet}");
+        println!("send-review: step plain-send (Next → draft door → sheet open)");
         ctx.rt_plain_send(&faucet, 0.5)?;
+        println!("send-review: step sheet open");
     }
+    println!("send-review: step settle+draw");
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

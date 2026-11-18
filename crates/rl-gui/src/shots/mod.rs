@@ -123,9 +123,18 @@ pub fn drain_events() {
         let mut q = SHOT_EVENT_QUEUE.lock().unwrap_or_else(|p| p.into_inner());
         q.drain(..).collect()
     };
-    for event in events {
+    if events.is_empty() {
+        return;
+    }
+    // P6-W6a-F2: trace each non-empty drain batch — a closure that deadlocks
+    // freezes the main thread mid-batch, so the last "starting" line without a
+    // following "done" names the wedge site (the run-9/run-10 wedges).
+    let n = events.len();
+    for (i, event) in events.into_iter().enumerate() {
+        println!("drain: event {i}/{n} starting");
         event();
     }
+    println!("drain: {n} event(s) done");
 }
 
 /// Renders one screen at a window size. `ctx` is the shared shot world (the two
@@ -296,10 +305,14 @@ pub const SCREENS: &[Shot] = &[
         world: ShotWorld::Regtest,
         render: tx_detail::render,
     },
-    // The sheet-driven scenes (futures, send, the review sheets) come LAST among the
-    // data scenes: their draft/confirm apply closures are the ones observed to wedge the
-    // main thread on a lock under the headless runner (the watchdog then ends the run),
-    // so every non-sheet scene renders its evidence first.
+    // The plain `send` and `send-review` scenes run before ANY future flow
+    // (P6-W6a-F2): the send form and the plain review sheet first; the `futures`
+    // list (now an empty-state scene that starts no send) and the future review
+    // sheet after them. The future-flow scenes and the asset review sheets stay
+    // LAST among the data scenes: their draft/confirm apply closures are the ones
+    // observed to wedge the main thread on a lock under the headless runner (the
+    // 600 s watchdog then ends the run), so every non-flow scene renders its
+    // evidence first.
     Shot {
         name: "assets",
         phase: Phase::Unlocked,
@@ -319,12 +332,6 @@ pub const SCREENS: &[Shot] = &[
         render: address_book::render,
     },
     Shot {
-        name: "futures",
-        phase: Phase::Unlocked,
-        world: ShotWorld::Regtest,
-        render: futures::render,
-    },
-    Shot {
         name: "send",
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
@@ -335,6 +342,12 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: send_review::render,
+    },
+    Shot {
+        name: "futures",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: futures::render,
     },
     Shot {
         name: "send-review-future",
@@ -709,14 +722,6 @@ impl ShotCtx {
     /// regtest world (the product then sees it confirmed on its next sync tick).
     pub fn rt_mine_settle(&mut self, txid: &str) -> Result<(), ShotError> {
         self.require_regtest()?.rt_mine_settle(txid)
-    }
-
-    /// The regtest world's receive address as stored after `rt_receive_address`.
-    pub fn rt_self_address(&self) -> String {
-        self.regtest
-            .as_ref()
-            .map(|w| w.self_address.clone())
-            .unwrap_or_default()
     }
 
     /// The regtest world (an error when the runner passed no ports).
