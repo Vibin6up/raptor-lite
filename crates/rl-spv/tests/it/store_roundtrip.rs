@@ -241,10 +241,16 @@ fn truncated_record_is_typed_error() {
     }
 }
 
-/// A single corrupted byte inside a record's `prev_block` field is caught
-/// by `check_links` on reopen — a typed `BrokenLink`, never a panic.
+/// A single corrupted byte inside a record's `prev_block` field is
+/// repaired on reopen (P6-H1): the record at the break is dropped with
+/// everything above it, the file truncates to the last consistent prefix,
+/// and the store reopens clean — `check_links` passes on the survivors and
+/// the next append re-links from the kept tip. The pre-fix behaviour (a
+/// hard `BrokenLink` on reopen that nothing could recover) is gone by
+/// design: a tail the walk cannot validate is torn garbage, and the driver
+/// re-fetches it.
 #[test]
-fn corrupted_link_byte_rejected_on_reopen() {
+fn corrupted_link_byte_repaired_on_reopen() {
     let hs = load_file("genesis_2100").expect("load vectors");
     let dir = test_dir("corrupt-link");
     let mut store = Store::open_cold(&dir, 0).expect("cold open");
@@ -256,6 +262,7 @@ fn corrupted_link_byte_rejected_on_reopen() {
     // Control: the uncorrupted store passes.
     {
         let mut c = Store::open(&dir).expect("open control");
+        assert_eq!(c.dat.len(), 3);
         c.check_links().expect("control check_links");
         c.close().expect("close control");
     }
@@ -268,10 +275,25 @@ fn corrupted_link_byte_rejected_on_reopen() {
     fs::write(&path, buf).expect("write corrupted");
 
     let mut s2 = Store::open(&dir).expect("reopen corrupted");
-    match s2.check_links() {
-        Err(StoreError::BrokenLink { expected, got }) => assert_ne!(expected, got),
-        other => panic!("expected BrokenLink, got {other:?}"),
-    }
+    assert_eq!(s2.dat.len(), 2, "the corrupt record is dropped");
+    assert_eq!(s2.dat.tip_height(), Some(1));
+    assert_eq!(
+        fs::metadata(&path).expect("metadata").len(),
+        2 * 80,
+        "file truncates to the survivors"
+    );
+    s2.check_links().expect("surviving prefix is consistent");
+    // Resync from the kept tip: the good header re-links.
+    assert_eq!(
+        s2.append(&decode(&hs[2])).expect("re-append after repair"),
+        2
+    );
+    s2.close().expect("close 2");
+
+    let mut s3 = Store::open(&dir).expect("final reopen");
+    assert_eq!(s3.dat.len(), 3, "the re-fetched record is stored");
+    s3.check_links().expect("check_links after resync");
+    s3.close().expect("close 3");
 }
 
 /// End-to-end: build `HeaderChain` from the whole `genesis_2100` file.
