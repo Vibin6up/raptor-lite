@@ -4,7 +4,7 @@
 //! The future fields come from a real future draft: the open plain sheet (the
 //! previous scene) → the future expander → the lock value (144 blocks) → build
 //! → the sheet shows the future state (the lock line, the special fee, the
-//! "about <date>" wording) instead of the plain confirm row.
+//! `about <date>` wording) instead of the plain confirm row.
 //!
 //! Idempotent per scene re-render: `rt_future_build` is a no-op when the sheet
 //! already holds a future draft.
