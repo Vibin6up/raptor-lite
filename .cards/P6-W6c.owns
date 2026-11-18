@@ -1,0 +1,10 @@
+# P6-W6c — the card gate checks rl-gui tests click through elements
+#
+# One new G0 step for `--crate rl-gui` (xtask/src/gate.rs), the scanner it
+# runs (xtask/src/checks.rs), and the frozen allowlist that carries
+# today's violations with their removal cards.
+xtask/src/gate.rs
+xtask/src/checks.rs
+xtask/rl-gui-click-rule.allowlist
+.cards/P6-W6c.*
+RETRY-NOTES-p6-ui-test-rule.md

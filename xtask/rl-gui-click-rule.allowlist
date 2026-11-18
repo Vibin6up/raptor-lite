@@ -1,0 +1,93 @@
+# P6-W6c freeze — the click-rule violations present in crates/rl-gui/tests/** when
+# this card landed. New violations of either rule fail `cargo xtask gate card
+# --crate rl-gui` until a test clicks the element (rule 1) or the site moves into
+# an allowlisted helper (rule 2); each entry names the card that removes it.
+#
+#   invoke <file> <fn> <callback> removed-by <card>
+#       the named test calls invoke_<callback>( directly and no test reaches
+#       callback <callback> through an element (a click, key or accessible
+#       action).
+#
+#   module <file> removed-by <card>
+#       the file may use vm.navigate(...) and direct global writes
+#       (global::<X>().set_* and .get_*().set_*) outside helper modules.
+#
+# An entry whose violation is gone is stale and fails the gate — remove the
+# entry in the same change that removes the violation.
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop delete_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop edit_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop use_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save save_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity edit_label_requested removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity save_label_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity set_label_text removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs add_flow_through_the_form_saves_a_contact save_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept confirm_accepted removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept confirm_declined removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept save_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps_the_row_and_the_name confirm_declined removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps_the_row_and_the_name delete_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row confirm_accepted removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row delete_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place edit_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place save_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs picking_a_row_fills_send_and_navigates use_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_address_book.rs the_book_lists_only_the_contacts_core_returned use_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_address_input_paste_error_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_amount_input_value_typing_error_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_amount_text_render_parts_and_themes set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_button_render_click_keyboard_disabled focus_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_button_render_click_keyboard_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_card_render_themes_and_content set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_chip_selected_is_a_look_never_disabled focus_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_chip_selected_is_a_look_never_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_countdown_display_tick_and_pause set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_field_value_typing_error_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_icon_button_render_click_keyboard_disabled focus_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_icon_button_render_click_keyboard_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_list_row_render_click_keyboard_disabled focus_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_list_row_render_click_keyboard_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_qr_view_renders_vm_image_and_empty set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_sheet_open_dismiss_and_app_close close_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_sheet_open_dismiss_and_app_close set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_skeleton_loading_swap set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_sync_pill_render_and_syncing set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_toast_show_tick_and_dismiss set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_toast_show_tick_and_dismiss show_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled focus_target removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_cookbook.rs p13_popup_bottom_sheet close_sheet removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_cookbook.rs p20_weak_handles call_note removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_security.rs auto_lock_minutes_validate_persist_and_apply auto_lock_edited removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip change_requested removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip show_words_requested removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_send_form.rs picked_contact_prefills_the_send_form use_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_send_review.rs over_a_year_without_the_ack_is_refused blocks_edited removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_send_review.rs over_a_year_without_the_ack_is_refused build_future_pressed removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_send_review.rs two_days_builds_a_172800_lock_time days_edited removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_send_review.rs wrong_password_keeps_the_sheet_open_with_the_error confirm_pressed removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread edit_label_requested removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread save_label_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread set_label_text removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_cookbook_event_loop.rs event_loop_patterns from_event_loop removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_cookbook_event_loop.rs event_loop_patterns show_toast removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_send_live.rs send_phase blocks_edited removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_send_live.rs send_phase confirm_pressed removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_settings.rs a_failed_network_save_leaves_gui_toml_unchanged save_now removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_settings.rs currency_picker_round_trips_and_theme_switches_at_once select_currency removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_settings.rs electrum_list_round_trips_through_the_save save_now removed-by P6-W6d
+invoke crates/rl-gui/tests/ui_settings.rs socks5_edit_is_validated_live_and_saves_with_a_restart save_now removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_address_book.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_assets.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_components.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_cookbook.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_lock.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_onboarding_import.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_receive.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_router.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_security.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_send_form.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_send_review.rs removed-by P6-W6d
+module crates/rl-gui/tests/support/mod.rs removed-by P6-W6d
+module crates/rl-gui/tests/ui_settings.rs removed-by P6-W6d
+module crates/rl-gui/tests/ui_theme.rs removed-by P6-W6d

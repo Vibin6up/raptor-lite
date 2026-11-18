@@ -1,8 +1,9 @@
 //! Gate checks: deps-check, unsafe-check, owned-check, ignore/todo drift,
 //! vectors lock/check (PLAN §9.5–§9.6, §9.2).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+use std::str::SplitWhitespace;
 
 use crate::glob;
 use crate::paths;
@@ -731,6 +732,509 @@ pub(crate) fn rl_gui_violations(build_rs: Option<&str>, files: &[(String, String
     out
 }
 
+// ---------------------------------------------------------------------------
+// P6-W6c — the rl-gui click-rule (Fable 030 patterns 1–2)
+//
+// UI tests must drive the UI through elements. The G0 step for `--crate
+// rl-gui` scans every `crates/rl-gui/tests/**/*.rs` and fails on two
+// bypasses:
+//
+//   1. A direct callback call — `invoke_<x>(` — is allowed only if some test
+//      in the tree reaches callback `<x>` through an element: a
+//      `find_by_accessible_label` / `find_by_element_id` lookup plus a click,
+//      key or accessible action in the same file. The label correlates by
+//      name — the "Save" button fires `save-clicked`, so the trailing verb of
+//      the callback is dropped before comparing. (Name collisions across
+//      components count as coverage; the allowlist remains the escape valve.)
+//   2. `vm.navigate(` and direct writes to Slint globals — a `set_*` on a
+//      handle obtained from `global::<…>()`, bound or inline — are allowed
+//      only inside the helper modules named in the allowlist.
+//
+// Today's violations are frozen in `xtask/rl-gui-click-rule.allowlist`, each
+// entry naming the card that removes it: the gate passes now and any NEW
+// violation fails. A listed entry whose violation is already gone prints a
+// warning (so the list does not rot) but does not fail the gate.
+
+/// What the click-rule scans: the rl-gui test tree.
+const RL_GUI_TESTS_DIR: &str = "crates/rl-gui/tests";
+/// The frozen allowlist (P6-W6c).
+const RL_GUI_CLICK_ALLOWLIST: &str = "xtask/rl-gui-click-rule.allowlist";
+
+/// The element paths a test may take to reach a callback through the UI:
+/// a click, a key, an accessible action.
+const CLICK_RULE_INTERACTIONS: &[&str] = &[
+    "mock_single_click",
+    "WindowEvent::KeyPressed",
+    "set_accessible_value",
+];
+
+/// The element lookups an interaction can be aimed at (accessible label or
+/// element id).
+const CLICK_RULE_LOOKUPS: &[&str] = &["find_by_accessible_label", "find_by_element_id"];
+
+/// Trailing verb tokens that separate a callback name from the label of the
+/// element that fires it (`save-clicked` ← "Save", `next-pressed` ← "Next").
+const CLICK_RULE_VERBS: &[&str] = &[
+    "accepted",
+    "changed",
+    "clicked",
+    "closed",
+    "declined",
+    "edited",
+    "fired",
+    "opened",
+    "pressed",
+    "requested",
+    "selected",
+    "submitted",
+    "toggled",
+];
+
+/// One side of the click-rule allowlist.
+#[derive(Default, Debug)]
+pub(crate) struct ClickRuleAllow {
+    /// `(file, fn, callback)`: direct-call sites the list still allows.
+    pub invoke: HashSet<(String, String, String)>,
+    /// File: a helper module allowed to call `vm.navigate` / write globals.
+    pub modules: BTreeSet<String>,
+}
+
+/// Parse the allowlist. Blank lines and `#` comments are skipped; every
+/// other line must be one of
+///
+/// ```text
+/// invoke <file> <fn> <callback> removed-by <card>
+/// module <file> removed-by <card>
+/// ```
+pub(crate) fn parse_click_rule_allowlist(text: &str) -> Result<ClickRuleAllow, String> {
+    let mut allow = ClickRuleAllow::default();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let kind = parts.next().unwrap_or_default();
+        match kind {
+            "invoke" => {
+                let file = next_allow_field(&mut parts, i, "a file")?;
+                let fn_name = next_allow_field(&mut parts, i, "a function name")?;
+                let callback = next_allow_field(&mut parts, i, "a callback name")?;
+                removed_by(&mut parts, i)?;
+                allow.invoke.insert((file, fn_name, callback));
+            }
+            "module" => {
+                let file = next_allow_field(&mut parts, i, "a file")?;
+                removed_by(&mut parts, i)?;
+                allow.modules.insert(file);
+            }
+            other => {
+                return Err(allow_error(
+                    i,
+                    format!("unknown entry kind `{other}` (expect `invoke` or `module`)"),
+                ));
+            }
+        }
+    }
+    Ok(allow)
+}
+
+fn next_allow_field(
+    parts: &mut SplitWhitespace<'_>,
+    line: usize,
+    what: &str,
+) -> Result<String, String> {
+    parts
+        .next()
+        .map(str::to_string)
+        .ok_or_else(|| allow_error(line, format!("entry needs {what}")))
+}
+
+/// The `removed-by <card>` tail every entry carries.
+fn removed_by(parts: &mut SplitWhitespace<'_>, line: usize) -> Result<(), String> {
+    if parts.next() != Some("removed-by") {
+        return Err(allow_error(
+            line,
+            "entry must name its removal card (`removed-by <card>`)",
+        ));
+    }
+    parts
+        .next()
+        .map(|_| ())
+        .ok_or_else(|| allow_error(line, "`removed-by` needs a card id"))
+}
+
+fn allow_error(line: usize, msg: impl Into<String>) -> String {
+    format!("{RL_GUI_CLICK_ALLOWLIST}:{}: {}", line + 1, msg.into())
+}
+
+/// Scan `(rel path, text)` pairs against the allowlist. Pure over the given
+/// files so the unit tests do not need a repo. Returns (violations, stale
+/// allowlist entries): only the first side fails the gate.
+pub(crate) fn click_rule_scan(
+    tests: &[(String, String)],
+    allow: &ClickRuleAllow,
+) -> (Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+
+    // Per file: the element labels looked up and whether an element
+    // interaction is present (rule-1 coverage evidence), plus every
+    // callback name invoked anywhere.
+    let mut files: Vec<(String, Vec<String>, bool)> = Vec::new();
+    let mut callbacks: BTreeSet<String> = BTreeSet::new();
+    for (rel, text) in tests {
+        let body = strip_comments(text);
+        let mut labels = Vec::new();
+        for marker in CLICK_RULE_LOOKUPS {
+            labels.extend(lookup_strings(&body, marker));
+        }
+        let has_interaction = CLICK_RULE_INTERACTIONS
+            .iter()
+            .any(|m| body.lines().any(|l| l.contains(m)));
+        for line in body.lines() {
+            for cb in invoke_names(line) {
+                callbacks.insert(cb);
+            }
+        }
+        files.push((rel.clone(), labels, has_interaction));
+    }
+
+    // Rule 1: a callback is covered when some file that interacts with an
+    // element looks one up whose label correlates with the callback name.
+    let covered: HashSet<String> = callbacks
+        .iter()
+        .filter(|cb| {
+            files.iter().any(|(_rel, labels, has)| {
+                *has && labels.iter().any(|l| click_rule_correlates(l, cb))
+            })
+        })
+        .cloned()
+        .collect();
+
+    let mut seen_allow_entries: HashSet<(String, String, String)> = HashSet::new();
+    for (rel, text) in tests {
+        let body = strip_comments(text);
+        let mut cur_fn = "<top>".to_string();
+        for line in body.lines() {
+            if let Some(name) = fn_name_of(line) {
+                cur_fn = name;
+            }
+            for cb in invoke_names(line) {
+                if covered.contains(&cb) {
+                    continue;
+                }
+                let key = (rel.clone(), cur_fn.clone(), cb.clone());
+                seen_allow_entries.insert(key.clone());
+                if !allow.invoke.contains(&key) {
+                    out.push(format!(
+                        "{rel}: fn {cur_fn}: `invoke_{cb}(` is not reached through an element by any test (click-rule 1) — click the element, or list the site with its removal card"
+                    ));
+                }
+            }
+        }
+    }
+
+    // Rule 2: vm.navigate and direct global writes, only in allowlisted
+    // helper modules.
+    let mut suppressed_modules: BTreeSet<String> = BTreeSet::new();
+    for (rel, text) in tests {
+        let body = strip_comments(text);
+        let mut bindings: HashSet<String> = HashSet::new();
+        let mut nav_lines: Vec<usize> = Vec::new();
+        let mut write_lines: Vec<usize> = Vec::new();
+        for (i, line) in body.lines().enumerate() {
+            if fn_name_of(line).is_some() {
+                bindings.clear();
+            }
+            if let Some(ident) = global_binding(line) {
+                bindings.insert(ident);
+            }
+            if line.contains(".navigate(") {
+                nav_lines.push(i);
+            }
+            if inline_global_write(line) || bindings.iter().any(|b| receiver_set_call(line, b)) {
+                write_lines.push(i);
+            }
+        }
+        if nav_lines.is_empty() && write_lines.is_empty() {
+            continue;
+        }
+        if allow.modules.contains(rel) {
+            suppressed_modules.insert(rel.clone());
+            continue;
+        }
+        for i in nav_lines {
+            out.push(format!(
+                "{rel}:{}: `vm.navigate` outside an allowlisted helper module (click-rule 2)",
+                i + 1
+            ));
+        }
+        for i in write_lines {
+            out.push(format!(
+                "{rel}:{}: direct write to a Slint global outside an allowlisted helper module (click-rule 2)",
+                i + 1
+            ));
+        }
+    }
+
+    // Stale entries: listed, but the violation is gone.
+    let mut stale = Vec::new();
+    for (file, fn_name, cb) in &allow.invoke {
+        if !seen_allow_entries.contains(&(file.clone(), fn_name.clone(), cb.clone())) {
+            stale.push(format!(
+                "{file}: fn {fn_name}: `invoke_{cb}(` no longer a violation"
+            ));
+        }
+    }
+    for m in &allow.modules {
+        if !suppressed_modules.contains(m) {
+            stale.push(format!("{m}: no click-rule 2 violation to suppress"));
+        }
+    }
+    (out, stale)
+}
+
+/// G0 step (P6-W6c): scan the rl-gui test tree against the click-rule and
+/// fail on every violation the allowlist does not carry.
+pub fn rl_gui_click_rule(root: &Path) -> Result<(), String> {
+    let dir = root.join(RL_GUI_TESTS_DIR);
+    let mut files: Vec<(String, String)> = Vec::new();
+    collect_test_files(root, &dir, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let allow_text = match read(&root.join(RL_GUI_CLICK_ALLOWLIST)) {
+        Ok(t) => t,
+        Err(_) => {
+            println!(
+                "warning: {RL_GUI_CLICK_ALLOWLIST} not found — treating the allowlist as empty"
+            );
+            String::new()
+        }
+    };
+    let allow = parse_click_rule_allowlist(&allow_text)?;
+    let (violations, stale) = click_rule_scan(&files, &allow);
+    for s in &stale {
+        println!("warning: stale click-rule allowlist entry: {s}");
+    }
+    if violations.is_empty() {
+        println!(
+            "no click-rule violations ({} test files; allowlist {} invoke + {} module entries)",
+            files.len(),
+            allow.invoke.len(),
+            allow.modules.len()
+        );
+        return Ok(());
+    }
+    Err(violations.join("\n"))
+}
+
+fn collect_test_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut entries = rd.filter_map(Result::ok).collect::<Vec<_>>();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        if path.is_dir() {
+            collect_test_files(root, &path, out)?;
+            continue;
+        }
+        if !e.file_name().to_string_lossy().ends_with(".rs") {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.display().to_string());
+        out.push((rel, read(&path)?));
+    }
+    Ok(())
+}
+
+/// Strip `//` line comments and `/* … */` block comments; string literals
+/// are kept verbatim (raw strings in the test tree are python scripts with
+/// no comment markers inside).
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_block = false;
+    for line in text.lines() {
+        let mut chars = line.chars().peekable();
+        let mut kept = String::new();
+        let mut in_str = false;
+        while let Some(c) = chars.next() {
+            if in_block {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block = false;
+                }
+                continue;
+            }
+            if in_str {
+                kept.push(c);
+                if c == '\\' {
+                    if let Some(n) = chars.next() {
+                        kept.push(n);
+                    }
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => {
+                    in_str = true;
+                    kept.push(c);
+                }
+                '/' if chars.peek() == Some(&'/') => break,
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    in_block = true;
+                }
+                _ => kept.push(c),
+            }
+        }
+        out.push_str(&kept);
+        out.push('\n');
+    }
+    out
+}
+
+/// The `fn` name a line opens, if any (a `fn <name>` header; the test tree
+/// has no nested fns).
+fn fn_name_of(line: &str) -> Option<String> {
+    let t = line.trim_start();
+    let t = t.strip_prefix("pub ").unwrap_or(t);
+    let rest = t.strip_prefix("fn ")?;
+    let name: String = rest.chars().take_while(|c| is_ident_char(*c)).collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// The identifier a `let x = …global::<…>` line binds, if any.
+fn global_binding(line: &str) -> Option<String> {
+    if !line.contains("global::<") {
+        return None;
+    }
+    let rest = line.trim_start().strip_prefix("let ")?;
+    let name: String = rest.chars().take_while(|c| is_ident_char(*c)).collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// A `global::<…>` on the line with a `.set_` call after its generic close.
+fn inline_global_write(line: &str) -> bool {
+    let Some(start) = line.find("global::<") else {
+        return false;
+    };
+    let Some(close) = line[start..].find('>') else {
+        return false;
+    };
+    line[start + close + 1..].contains(".set_")
+}
+
+/// `ident.set_x(` or `ident().set_x(` — a write through a bound global.
+fn receiver_set_call(line: &str, ident: &str) -> bool {
+    let mut start = 0usize;
+    while let Some(pos) = line[start..].find(ident) {
+        let abs = start + pos;
+        let preceded = line[..abs].chars().next_back().is_some_and(is_ident_char);
+        let rest = line[abs + ident.len()..].trim_start();
+        if !preceded && (rest.starts_with("().set_") || rest.starts_with(".set_")) {
+            return true;
+        }
+        start = abs + ident.len();
+    }
+    false
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Every `invoke_<name>(` on the line, in order.
+fn invoke_names(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while let Some(pos) = line[start..].find("invoke_") {
+        let abs = start + pos;
+        let preceded = line[..abs].chars().next_back().is_some_and(is_ident_char);
+        let after = &line[abs + "invoke_".len()..];
+        let name: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
+        if !preceded && !name.is_empty() && after[name.len()..].starts_with('(') {
+            start = abs + "invoke_".len() + name.len();
+            out.push(name);
+        } else {
+            start = abs + "invoke_".len();
+        }
+    }
+    out
+}
+
+/// The quoted string argument of each `marker(…)` call in `body`, in order
+/// (a bounded window after the marker, so a variable argument does not drag
+/// in the next quote).
+fn lookup_strings(body: &str, marker: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while let Some(pos) = body[start..].find(marker) {
+        let abs = start + pos + marker.len();
+        let end_bound = (abs + 120).min(body.len());
+        let window = &body[abs..end_bound];
+        let q = match window.find('"') {
+            Some(q) => q,
+            None => {
+                start = abs;
+                continue;
+            }
+        };
+        if let Some(end) = window[q + 1..].find('"') {
+            out.push(window[q + 1..q + 1 + end].to_string());
+        }
+        start = abs;
+    }
+    out
+}
+
+/// Does element label `label` correlate with callback `cb`? Normalise both
+/// (lowercase, tokens), drop the trailing verbs from the callback name, and
+/// require one token list to prefix the other at a word boundary ("Save"
+/// covers `save-clicked`; "add item" covers `add-requested`).
+fn click_rule_correlates(label: &str, cb: &str) -> bool {
+    let lt = norm_tokens(label);
+    let mut ct = norm_tokens(cb);
+    while ct.len() > 1 {
+        let last = ct.last().map(String::as_str).unwrap_or("");
+        if !CLICK_RULE_VERBS.contains(&last) {
+            break;
+        }
+        ct.pop();
+    }
+    if lt.is_empty() || ct.is_empty() {
+        return false;
+    }
+    prefixes(&lt, &ct) || prefixes(&ct, &lt)
+}
+
+fn prefixes(a: &[String], b: &[String]) -> bool {
+    a.len() <= b.len() && b.iter().zip(a.iter()).all(|(x, y)| x == y)
+}
+
+fn norm_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// FFI lives only in `crates/rl-ghostrider/src/ffi.rs`: no `unsafe` token may
 /// appear anywhere else in a crate's compiled code — `src/`, `examples/`,
 /// `benches/`, `tests/` and `build.rs` (comments included — just don't write
@@ -1000,7 +1504,11 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_pattern, declared_target_paths, rl_gui_violations, vectors_files};
+    use super::{
+        ClickRuleAllow, RL_GUI_CLICK_ALLOWLIST, RL_GUI_TESTS_DIR, click_rule_scan,
+        collect_test_files, count_pattern, declared_target_paths, parse_click_rule_allowlist, read,
+        rl_gui_violations, vectors_files,
+    };
     use crate::toml;
 
     /// Marker tokens are assembled at runtime from fragments so this file
@@ -1167,6 +1675,176 @@ build = { path = "a.rs" }
         assert_eq!(
             rl_gui_violations(None, &files("std::include! (\"x.rs\");\n")).len(),
             1
+        );
+    }
+
+    // P6-W6c — the click-rule scanner (allowed / violation / allowlisted).
+
+    /// A direct `invoke_save_clicked(` is allowed when another test reaches
+    /// `save-clicked` through an element (a "Save" click).
+    #[test]
+    fn click_rule_allows_a_callback_reached_through_an_element() {
+        let click = "\
+fn save_through_the_button() {
+    let btn = ElementHandle::find_by_accessible_label(app.as_ref(), \"Save\").next().expect(\"Save\");
+    btn.mock_single_click(PointerEventButton::Left);
+}
+";
+        let direct = "\
+fn save_via_the_vm() {
+    book().invoke_save_clicked();
+}
+";
+        let files = vec![
+            (
+                "crates/rl-gui/tests/it/ui_address_book.rs".to_string(),
+                click.to_string(),
+            ),
+            (
+                "crates/rl-gui/tests/it/ui_send_form.rs".to_string(),
+                direct.to_string(),
+            ),
+        ];
+        let (v, stale) = click_rule_scan(&files, &ClickRuleAllow::default());
+        assert!(v.is_empty(), "{v:?}");
+        assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    /// A direct callback call with no element path anywhere is a violation.
+    #[test]
+    fn click_rule_flags_a_direct_callback_call() {
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            "fn t() {\n    book().invoke_save_clicked();\n}\n".to_string(),
+        )];
+        let (v, _) = click_rule_scan(&files, &ClickRuleAllow::default());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("invoke_save_clicked"), "{v:?}");
+    }
+
+    /// An allowlisted (file, fn, callback) suppresses that site only — the
+    /// same invoke in another fn still fails, and a stale entry warns.
+    #[test]
+    fn click_rule_allowlist_suppresses_listed_sites_only() {
+        let allow = parse_click_rule_allowlist(
+            "invoke crates/rl-gui/tests/it/ui_x.rs save_a save_clicked removed-by P6-W6d\n",
+        )
+        .expect("parses");
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            "fn save_a() {\n    book().invoke_save_clicked();\n}\nfn save_b() {\n    book().invoke_save_clicked();\n}\n"
+                .to_string(),
+        )];
+        let (v, stale) = click_rule_scan(&files, &allow);
+        assert_eq!(v.len(), 1, "only the unlisted fn fails: {v:?}");
+        assert!(v[0].contains("save_b"), "{v:?}");
+        assert!(stale.is_empty(), "{stale:?}");
+
+        // the entry is stale once the listed fn is gone
+        let gone = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            "fn save_b() {\n    book().invoke_save_clicked();\n}\n".to_string(),
+        )];
+        let (v, stale) = click_rule_scan(&gone, &allow);
+        assert_eq!(v.len(), 1);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+    }
+
+    /// `vm.navigate` is allowed only inside an allowlisted helper module.
+    #[test]
+    fn click_rule_limits_navigate_to_helper_modules() {
+        let nav = "fn enter_screen() {\n    vm.lock().expect(\"vm lock\").navigate(Screen::AddressBook);\n}\n";
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_y.rs".to_string(),
+            nav.to_string(),
+        )];
+
+        let (v, _) = click_rule_scan(&files, &ClickRuleAllow::default());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("vm.navigate"), "{v:?}");
+
+        let allow =
+            parse_click_rule_allowlist("module crates/rl-gui/tests/it/ui_y.rs removed-by P6-W6d\n")
+                .expect("parses");
+        let (v, stale) = click_rule_scan(&files, &allow);
+        assert!(v.is_empty(), "{v:?}");
+        assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    /// Direct writes to Slint globals (bound or inline) are flagged; reads
+    /// are not.
+    #[test]
+    fn click_rule_flags_direct_global_writes() {
+        let body = "\
+fn theme_switch() {
+    let theme = app.global::<rl_gui::Theme>();
+    theme.set_dark(true);
+    let _ = theme.get_dark();
+    app.global::<rl_gui::Router>().set_route(9);
+}
+";
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_z.rs".to_string(),
+            body.to_string(),
+        )];
+        let (v, _) = click_rule_scan(&files, &ClickRuleAllow::default());
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().all(|m| m.contains("Slint global")), "{v:?}");
+    }
+
+    /// The allowlist grammar: valid lines plus fail-closed on malformed
+    /// ones.
+    #[test]
+    fn click_rule_allowlist_parsing() {
+        let ok = "\
+# header comment
+invoke crates/rl-gui/tests/a.rs fn_a cb_a removed-by P6-W6d
+module crates/rl-gui/tests/support/mod.rs removed-by P6-W6d
+";
+        let allow = parse_click_rule_allowlist(ok).expect("parses");
+        assert_eq!(allow.invoke.len(), 1);
+        assert_eq!(allow.modules.len(), 1);
+        assert!(
+            parse_click_rule_allowlist("invoke a.rs removed-by P6-W6d\n").is_err(),
+            "missing fields must fail"
+        );
+        assert!(
+            parse_click_rule_allowlist("invoke a.rs f cb\n").is_err(),
+            "missing removed-by must fail"
+        );
+        assert!(
+            parse_click_rule_allowlist("frobnicate a.rs removed-by P6-W6d\n").is_err(),
+            "unknown kind must fail"
+        );
+    }
+
+    #[test]
+    fn click_rule_allowlist_covers_every_current_violation() {
+        // The frozen allowlist must exactly match the tree: every current
+        // violation is listed (so the gate passes) and no entry is stale
+        // (removing a violation must remove its entry in the same change).
+        let root = super::repo_root_alias().expect("repo root");
+        let mut files: Vec<(String, String)> = Vec::new();
+        collect_test_files(&root, &root.join(RL_GUI_TESTS_DIR), &mut files).expect("collect");
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(
+            !files.is_empty(),
+            "no rl-gui test files under {RL_GUI_TESTS_DIR}"
+        );
+        let allow_text =
+            read(&root.join(RL_GUI_CLICK_ALLOWLIST)).expect("read click-rule allowlist");
+        let allow = parse_click_rule_allowlist(&allow_text).expect("parse allowlist");
+        let (violations, stale) = click_rule_scan(&files, &allow);
+        assert!(
+            violations.is_empty(),
+            "unlisted click-rule violations (list them in {RL_GUI_CLICK_ALLOWLIST} with a removal \
+             card, or click the element):\n{}",
+            violations.join("\n")
+        );
+        assert!(
+            stale.is_empty(),
+            "stale click-rule allowlist entries (remove the entry with the violation):\n{}",
+            stale.join("\n")
         );
     }
 }
