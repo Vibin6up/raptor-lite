@@ -1,0 +1,4 @@
+# P6-W5b — mainnet-spend: the nightly profile waits for Final once (Fable P5 028 item 4)
+
+tools/suites/mainnet-spend.sh
+.cards/P6-W5b.owns
