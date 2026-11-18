@@ -23,6 +23,22 @@
 //!    block to `block(height)` is fetched and both coinbase roots checked
 //!    (`SmlSync::verify_against`).
 //!
+//! With `--from-snapshot PATH` the run takes the restart path a wallet
+//! takes after being closed for a while (P6-W5a, Fable P5 028 item 2):
+//! the blob at `PATH` (a serialized `SmlState` at a fixed height `H` —
+//! `test-vectors/sml/snapshot-<H>.bin`) becomes the store's latest
+//! snapshot, then
+//!
+//! * one incremental diff extends it to `W = height − 50` (verified —
+//!   both coinbase roots — against the stored header at `W`), and
+//! * `SmlSync::run` walks `W + 1 ..= height` one diff per block, each
+//!   verified against its stored header.
+//!
+//! When the fixture already covers `height` (the chain has not moved on),
+//! both roots are verified at `height` with a fresh diff instead, and
+//! nothing is walked. The JSON gains `snapshot_height`, `walk_start` and
+//! `walked` (the number of per-block diffs applied) in that mode.
+//!
 //! # Seed file format (`--seeds path`)
 //!
 //! One peer per line, `host[:port]` (IPv4/IPv6 literal or hostname); a line
@@ -54,6 +70,15 @@
 //!   verifies at `height`.
 //! * `ms`: total wall-clock milliseconds (headers + SML).
 //!
+//! Snapshot mode (`--from-snapshot`) adds three fields:
+//!
+//! * `snapshot_height`: the fixture's height `H`.
+//! * `walk_start`: the height the per-block walk extends from —
+//!   `W = height − 50` when the fixture sits below `W`, else the
+//!   fixture's own height; `height − walk_start == walked`.
+//! * `walked`: the number of per-block diffs applied (`height − W` when
+//!   the fixture is below `W`, else `height − H`).
+//!
 //! # Exit code
 //!
 //! 0 iff both roots verify (`mn_root_ok` and `quorum_root_ok` are true);
@@ -69,6 +94,10 @@
 //! * `--chain {mainnet|regtest}` (default `mainnet`) — network magic,
 //!   genesis hash, default port and the A4 policy table.
 //! * `--dir PATH` (default `./sml-probe-dir`) — store directory.
+//! * `--from-snapshot PATH` — restart mode (P6-W5a): load the serialized
+//!   `SmlState` at `PATH` as the starting state, extend it to `height`
+//!   with one incremental diff plus a per-block walk of the last 50 blocks
+//!   (see above). The blob must deserialize to a state below `height`.
 //! * `--deadline-ms N` (default 300000) — total wall-clock budget for the
 //!   header passes combined; the SML fetch runs after the deadline.
 //! * `--socks5 HOST:PORT` — route every connection through this proxy.
@@ -86,15 +115,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig, HandshakeError};
 use rl_p2p::peer::manager::{BadData, CandidateSource, PeerManager};
 use rl_p2p::peer::transport::{Endpoint, Proxy, connect};
+use rl_primitives::block::BlockHeader;
 use rl_primitives::network::{Chain, Params};
 use rl_spv::peers::SqliteAddressStore;
 use rl_spv::pow::pool::{AuditPool, pool_size};
 use rl_spv::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy};
-use rl_spv::sml::{FINALITY_DELAY, SliceHeaders, SmlSync, TcpMnListFetcher};
+use rl_spv::sml::store::SmlStore;
+use rl_spv::sml::{FINALITY_DELAY, SliceHeaders, SmlState, SmlSync, TcpMnListFetcher};
 use rl_spv::store::{CheckpointTable, Store};
 use rl_spv::sync::{GhostRiderHasher, PeerTip, SyncDriver, SyncError, SyncMode, TcpSegmentFetcher};
 
-const USAGE: &str = "usage: sml_probe --seeds PATH \\\n                 [--chain mainnet|regtest] [--dir PATH] \\\n                 [--deadline-ms N] [--socks5 HOST:PORT] [--timeout-ms N]";
+const USAGE: &str = "usage: sml_probe --seeds PATH \\\n                 [--chain mainnet|regtest] [--dir PATH] \\\n                 [--from-snapshot PATH] \\\n                 [--deadline-ms N] [--socks5 HOST:PORT] [--timeout-ms N]";
 
 /// Why the probe ended non-zero. `main` returns this so the runtime exits
 /// non-zero (see the module docs).
@@ -169,6 +200,9 @@ struct Args {
     seeds_path: String,
     chain: Chain,
     dir: PathBuf,
+    /// `--from-snapshot PATH`: the serialized `SmlState` to resume from
+    /// (P6-W5a restart mode); `None` for the plain full/jump path.
+    snapshot_path: Option<PathBuf>,
     deadline: Duration,
     socks5: Option<SocketAddr>,
     timeout: Duration,
@@ -190,6 +224,7 @@ fn parse_args() -> Result<Args, ProbeError> {
     let mut seeds_path: Option<String> = None;
     let mut chain = Chain::Mainnet;
     let mut dir = PathBuf::from("./sml-probe-dir");
+    let mut snapshot_path: Option<PathBuf> = None;
     let mut deadline_ms: u64 = 300_000;
     let mut socks5: Option<String> = None;
     let mut timeout_ms: u64 = 10_000;
@@ -211,6 +246,9 @@ fn parse_args() -> Result<Args, ProbeError> {
                 };
             }
             "--dir" => dir = PathBuf::from(value(&args, "--dir", &mut i)?),
+            "--from-snapshot" => {
+                snapshot_path = Some(PathBuf::from(value(&args, "--from-snapshot", &mut i)?))
+            }
             "--deadline-ms" => {
                 deadline_ms = value(&args, "--deadline-ms", &mut i)?
                     .parse()
@@ -244,6 +282,7 @@ fn parse_args() -> Result<Args, ProbeError> {
             .ok_or_else(|| ProbeError::Usage("--seeds is required".to_string()))?,
         chain,
         dir,
+        snapshot_path,
         deadline: Duration::from_millis(deadline_ms),
         socks5,
         timeout: Duration::from_millis(timeout_ms),
@@ -594,39 +633,128 @@ async fn main() -> Result<(), ProbeError> {
 
     // SML phase: resolve the state at `height` (snapshot-covered: served,
     // else one verified jump diff), then actively verify both coinbase
-    // roots — a fresh fetch when the run did not verify it itself.
+    // roots — a fresh fetch when the run did not verify it itself. In
+    // snapshot mode (`--from-snapshot`, P6-W5a) the committed fixture is
+    // the starting state instead: one incremental diff to `height − 50`,
+    // then a per-block walk of the last 50 blocks, every diff verified
+    // against its stored header.
     let mut sml_fetcher =
         TcpMnListFetcher::new(params.magic).with_read_timeout(Duration::from_secs(120));
     if let Some(socks5) = args.socks5 {
         sml_fetcher = sml_fetcher.with_proxy(socks5);
     }
     let sml = SmlSync::with_fetcher(sml_fetcher);
-    let header = store
-        .read_header(height)
-        .ok_or_else(|| ProbeError::Sml(format!("header at {height} missing from the store")))?;
-    let pairs = [(height, header)];
-    let headers = SliceHeaders::new(&pairs);
-    let db = store.db();
 
     let t_m = Instant::now();
-    let (state, fetched) = sml
-        .state_at(db, &headers, height, &endpoints)
-        .await
-        .map_err(|e| ProbeError::Sml(e.to_string()))?;
-    let (mn_ok, q_ok) = if fetched {
-        // The jump diff was just fetched and verified against the stored
-        // header: both roots hold by construction.
-        (true, true)
-    } else {
-        sml.verify_against(&headers, &state, height, &endpoints)
-            .await
-            .map_err(|e| ProbeError::Sml(e.to_string()))?
+    let mut snapshot_height: Option<u64> = None;
+    let mut walk_start: Option<u64> = None;
+    let mut walked: u32 = 0;
+    // `Store::db()` and `Store::read_header` both take `&mut`, so every
+    // header read happens before the db handle is taken, inside each arm.
+    let (state, mn_ok, q_ok): (SmlState, bool, bool) = match &args.snapshot_path {
+        Some(path) => {
+            let blob = fs::read(path).map_err(|e| {
+                ProbeError::Usage(format!("cannot read snapshot `{}`: {e}", path.display()))
+            })?;
+            let fixture = SmlState::deserialize(&blob)
+                .map_err(|e| ProbeError::Sml(format!("snapshot `{}`: {e}", path.display())))?;
+            snapshot_height = Some(fixture.height() as u64);
+            eprintln!(
+                "sml_probe: snapshot {} -> height {} ({} entries, {} quorum type(s))",
+                path.display(),
+                fixture.height(),
+                fixture.entries().len(),
+                fixture.llmq_types().len()
+            );
+            const WALK_BLOCKS: u64 = 50;
+            let w = height.saturating_sub(WALK_BLOCKS);
+            if fixture.height() as u64 >= height {
+                // The chain has not moved past the fixture: nothing to walk;
+                // both roots are verified at `height` with a fresh diff.
+                let header = store.read_header(height).ok_or_else(|| {
+                    ProbeError::Sml(format!("header at {height} missing from the store"))
+                })?;
+                let pairs = vec![(height, header)];
+                let headers = SliceHeaders::new(&pairs);
+                let db = store.db();
+                SmlStore::save(db, &fixture).map_err(|e| ProbeError::Sml(e.to_string()))?;
+                walk_start = Some(height);
+                let (mn, q) = sml
+                    .verify_against(&headers, &fixture, height, &endpoints)
+                    .await
+                    .map_err(|e| ProbeError::Sml(e.to_string()))?;
+                (fixture, mn, q)
+            } else {
+                // Headers for every height the walk verifies (`lo..=height`).
+                let lo = w.max(fixture.height() as u64 + 1);
+                let pairs = header_pairs(&mut store, lo, height)?;
+                let headers = SliceHeaders::new(&pairs);
+                let db = store.db();
+                // The fixture becomes the store's latest snapshot:
+                // state_at/run resume from it (the wallet's restart path).
+                SmlStore::save(db, &fixture).map_err(|e| ProbeError::Sml(e.to_string()))?;
+                if w > fixture.height() as u64 {
+                    // One incremental diff from the fixture to `w`
+                    // (apply_diff verifies both coinbase roots at `w`).
+                    sml.state_at(db, &headers, w, &endpoints)
+                        .await
+                        .map_err(|e| ProbeError::Sml(e.to_string()))?;
+                    eprintln!(
+                        "sml_probe: incremental diff {} -> {} applied (both roots verified)",
+                        fixture.height(),
+                        w
+                    );
+                }
+                // Per-block walk: one diff per height, each verified
+                // against the stored header (roots included).
+                let applied = sml
+                    .run(db, &headers, tip, &endpoints)
+                    .await
+                    .map_err(|e| ProbeError::Sml(e.to_string()))?;
+                walked = applied;
+                // The walk extends from `height - applied` (the jump-diff
+                // target `w` when the fixture sat below it, else the
+                // fixture's own height) — the invariant the suite checks.
+                walk_start = Some(height.saturating_sub(applied as u64));
+                eprintln!(
+                    "sml_probe: per-block walk {} -> {}: {} diff(s) applied (each verified)",
+                    lo, height, applied
+                );
+                let st = SmlStore::load_latest(db)
+                    .map_err(|e| ProbeError::Sml(e.to_string()))?
+                    .ok_or_else(|| ProbeError::Sml("no stored state after the walk".to_string()))?;
+                // Every applied diff verified its own roots; the final one
+                // did so at `height`.
+                (st, true, true)
+            }
+        }
+        None => {
+            let header = store.read_header(height).ok_or_else(|| {
+                ProbeError::Sml(format!("header at {height} missing from the store"))
+            })?;
+            let pairs = [(height, header)];
+            let headers = SliceHeaders::new(&pairs);
+            let db = store.db();
+            let (state, fetched) = sml
+                .state_at(db, &headers, height, &endpoints)
+                .await
+                .map_err(|e| ProbeError::Sml(e.to_string()))?;
+            let (mn_ok, q_ok) = if fetched {
+                // The jump diff was just fetched and verified against the
+                // stored header: both roots hold by construction.
+                (true, true)
+            } else {
+                sml.verify_against(&headers, &state, height, &endpoints)
+                    .await
+                    .map_err(|e| ProbeError::Sml(e.to_string()))?
+            };
+            (state, mn_ok, q_ok)
+        }
     };
     let sml_ms = t_m.elapsed().as_millis() as u64;
     eprintln!(
-        "sml_probe: sml phase {} ms (fetched={}, entries={}, quorums={:?})",
+        "sml_probe: sml phase {} ms (entries={}, quorums={:?})",
         sml_ms,
-        fetched,
         state.entries().len(),
         state.llmq_types()
     );
@@ -640,8 +768,17 @@ async fn main() -> Result<(), ProbeError> {
         qbt.push_str(&format!("\"{t}\": {}", state.quorums(t).len()));
     }
 
+    // Snapshot mode appends its fields after the frozen base fields (the
+    // plain path's output stays byte-identical).
+    let snap_fields = match snapshot_height {
+        Some(h) => format!(
+            ",\n  \"snapshot_height\": {h},\n  \"walk_start\": {},\n  \"walked\": {walked},",
+            walk_start.unwrap_or(h)
+        ),
+        None => ",\n".to_string(),
+    };
     let out = format!(
-        "{{\n  \"height\": {height},\n  \"entries\": {},\n  \"quorums_by_type\": {{{qbt}}},\n  \"mn_root_ok\": {mn_ok},\n  \"quorum_root_ok\": {q_ok},\n  \"ms\": {total_ms}\n}}\n",
+        "{{\n  \"height\": {height},\n  \"entries\": {},\n  \"quorums_by_type\": {{{qbt}}},\n  \"mn_root_ok\": {mn_ok},\n  \"quorum_root_ok\": {q_ok}{snap_fields}  \"ms\": {total_ms}\n}}\n",
         state.entries().len()
     );
     print!("{out}");
@@ -651,4 +788,22 @@ async fn main() -> Result<(), ProbeError> {
     } else {
         Err(ProbeError::RootsNotVerified)
     }
+}
+
+/// The stored headers for every height `lo..=hi` in ascending order
+/// (the walk's [`SliceHeaders`] source). Any missing height is a typed
+/// error — the header sync reached `tip`, so this should not happen.
+fn header_pairs(
+    store: &mut Store,
+    lo: u64,
+    hi: u64,
+) -> Result<Vec<(u64, BlockHeader)>, ProbeError> {
+    let mut pairs = Vec::with_capacity((hi.saturating_sub(lo) + 1) as usize);
+    for h in lo..=hi {
+        let hdr = store
+            .read_header(h)
+            .ok_or_else(|| ProbeError::Sml(format!("header at {h} missing from the store")))?;
+        pairs.push((h, hdr));
+    }
+    Ok(pairs)
 }

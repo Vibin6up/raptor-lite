@@ -159,6 +159,16 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                     cargo(&root, &["test", "-p", "rl-wallet", "--test", "secret_scan"])
                 })?;
             }
+            // P6-W6c (Fable 030 patterns 1-2): rl-gui's tests must drive the
+            // UI through elements. A direct `invoke_<x>(` needs a test that
+            // reaches callback `<x>` through an element (click / key /
+            // accessible action); `vm.navigate` and direct Slint-global
+            // writes need an allowlisted helper module. Today's violations
+            // are frozen in xtask/rl-gui-click-rule.allowlist with their
+            // removal cards, so the gate passes now and new ones fail.
+            if c == "rl-gui" {
+                step("ui click-rule", || checks::rl_gui_click_rule(&root))?;
+            }
             step("owned files", || checks::owned_check(&card))?;
             println!("G0 PASS ({c} @ {card})");
         }

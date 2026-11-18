@@ -80,8 +80,11 @@
 #        {"recv_txid":…,"send_txid":…,…,"fees_sats":…,"future_txid":…,"future_mode":"fresh"|"resume"|"done","future_spend_txid":…,"future_topup_sats":…,"future_special_fee_sats":…,"assets":[{…}]}
 #      pending_s/confirmed_s = seconds since run start when the received tx
 #      first showed that status in the CLI history; final_s is null when
-#      Final wasn't seen; recv_success_s/send_success_s = seconds since run
-#      start when each tx succeeded (CLI success level + node >= 2 confs);
+#      Final wasn't seen; send_final_s/send_final_height carry the SEND tx's
+#      Final status and its event in the nightly profile (P6-W5b: set once
+#      the CLI shows `final` for the send; null in the normal profile);
+#      recv_success_s/send_success_s = seconds since run start when each tx
+#      succeeded (CLI success level + node >= 2 confs);
 #      future_* cover step 5 (the topup sats moved, the spork-22 special fee
 #      the draft reported; a done run reports the earlier run's txids and
 #      spend amount, and null for the step's times); assets is one entry per
@@ -102,6 +105,17 @@
 # --dry-run: after the RL_ALLOW_MAINNET_SPEND check it prints the plan and
 # exits 0 WITHOUT any wallet RPC (no node call, no rl-cli call, no env file
 # read) — nothing is sent, nothing is created.
+#
+# --nightly: the nightly profile (P6-W5b, Fable P5 028 item 4). The normal
+# run stops at SUCCESS_CONFS by design (Michael 11-02, for testing purposes
+# and time management). With mainnet ChainLocks dead, depth-Final (FINAL_CONFS
+# PoW-verified confirmations) is the only Final mainnet has, and only regtest
+# covers it — so under --nightly, once the send has reached 2 confirmations
+# the run keeps polling (sync + history) until the CLI shows `final` for the
+# send tx (cap FINAL_WAIT_S = 30 minutes from the wait's start; a cap hit
+# fails the run) and records the Final status and its event in the JSON line
+# (send_final_s / send_final_height — null in the normal profile). No new
+# coins move: the send already succeeded at 2 confirmations.
 #
 # --selftest: runs the card's tests against a stub node RPC (python3 HTTP
 # server) and a stub rl-cli (python3 argv shim): refuses without the
@@ -140,6 +154,13 @@
 # sync.err, and 10 consecutive polls ending in the same phase with the same
 # error fail the run (scenarios W1/W2: every poll errors -> the run dies
 # within 10 polls; the errors stop after a few polls -> the run carries on).
+# P6-W5b adds: the --nightly profile (scenario T: the send reaches 2
+# confirmations, then the run waits for its Final once and the JSON asserts
+# the Final status and its event via send_final_s/send_final_height;
+# scenario U: the CLI is capped at confirmed so the Final never comes —
+# the run fails at the wait's cap, before the future step) and the
+# --dry-run's nightly step (scenario C). The normal profile is unchanged
+# (scenario D now pins send_final_s null).
 # It never touches the network or a real wallet.
 #
 # Prerequisites for a REAL run (operator, P3 gate): the local mainnet node
@@ -163,6 +184,10 @@
 #                          words file (<dir>/rl-test.words) and the backup
 #                          dir (<dir>/backups) sit under the same directory
 #   RL_SPEND_POLL_SECS      poll interval in the wait loops (default 5)
+#   RL_SPEND_FINAL_WAIT_S   the nightly Final wait's cap in seconds (default
+#                          1800 = 30 minutes, the constant FINAL_WAIT_S;
+#                          the selftest shortens it so scenario U's timeout
+#                          path runs in seconds)
 #   RL_SPEND_RESUME_FUTURE  opt-in (P4-S1-F2): the txid of a future lock an
 #                          earlier run already paid for (100 RTM spork-22
 #                          fee). When set, the run verifies after a sync —
@@ -226,6 +251,9 @@ FINAL_CONFS=6                  # the CLI's Final rule: 6 confirmations (PLAN §9
                                # waits for it
 SUCCESS_CONFS=2                # success at 2 confirmations (Michael 11-02: for testing purposes and time
                                # management)
+FINAL_WAIT_S="${RL_SPEND_FINAL_WAIT_S:-1800}"   # the nightly Final wait's cap: 30 minutes (P6-W5b, Fable P5
+                               # 028 item 4); the selftest shortens it via RL_SPEND_FINAL_WAIT_S so the
+                               # timeout path (scenario U) runs in seconds
 
 
 RPC_URL="${RL_RPC_URL:-http://127.0.0.1:18776}"
@@ -261,7 +289,7 @@ fail_top() {
 }
 
 usage() {
-    printf 'usage: %s [--dry-run] [--selftest]\n' "$0" >&2
+    printf 'usage: %s [--dry-run] [--selftest] [--nightly]\n' "$0" >&2
 }
 
 # One-line node JSON-RPC call (same shape as mainnet-ro's rpc_call).
@@ -483,6 +511,76 @@ selftest_w2() {
         printf '  FAIL W2: skipping detail checks (run failed)\n' >&2
     fi
     stop_node "$WORK/node-W2.pid"
+}
+
+# Scenario T (P6-W5b, Fable P5 028 item 4): the nightly profile — the send
+# reaches 2 confirmations, then the run waits for its Final once. The stub
+# CLI promotes a tx to final on its third history read, so the wait
+# resolves quickly; the JSON must carry the Final's event. Own function
+# for the same reason as Q.
+selftest_t() {
+    printf 'mainnet-spend: selftest — scenario T (P6-W5b: the nightly profile — after the send reaches 2 confirmations the run waits for its Final once; the JSON asserts the Final status and its event)\n'
+    start_node "$WORK/node-T.pid" 18815 25 0 "$WORK/T-state" "$WORK/T-rpc.log"
+    wait_port 18815 || fail_top "stub node (port 18815) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/T-state" \
+        RL_RPC_URL="http://127.0.0.1:18815" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/T-data" \
+        RL_SPEND_ENV_FILE="$WORK/T-env" STUB_CLI_LOG="$WORK/T-cli.log" \
+        sh "$SUITE_ABS" --nightly > "$WORK/T.out" 2> "$WORK/T.err"
+    RC=$?
+    if [ "$RC" -eq 0 ]; then TRC=0; else TRC=1; fi
+    check "T: the nightly run exits 0 (rc=$RC)" "$TRC"
+    if [ "$RC" -ne 0 ]; then
+        sed 's/^/  /' "$WORK/T.err" >&2
+        FAIL_N=$((FAIL_N + 1))
+        printf '  FAIL T: skipping detail checks (run failed)\n' >&2
+        stop_node "$WORK/node-T.pid"
+        return
+    fi
+    if grep -q 'nightly: the send reached 2 confirmations' "$WORK/T.out"; then TRC=0; else TRC=1; fi
+    check "T: the nightly wait started only after the send's 2 confirmations" "$TRC"
+    if [ "$(grep -c 'the nightly Final assert is met' "$WORK/T.out")" = "1" ]; then TRC=0; else TRC=1; fi
+    check "T: the Final was reached exactly once and the assert was met" "$TRC"
+    if grep '^{\"recv_txid\":' "$WORK/T.out" | tail -n1 | jq -e \
+        '(.send_final_s != null)
+         and (.send_final_s >= .send_success_s)
+         and (.send_final_height == 101)
+         and (.success_confs == 2)
+         and (.future_topup_sats == 10200000000)' >/dev/null 2>&1; then
+        TRC=0
+    else
+        TRC=1
+    fi
+    check "T: the JSON asserts the Final status and its event (send_final_s/send_final_height)" "$TRC"
+    stop_node "$WORK/node-T.pid"
+}
+
+# Scenario U (P6-W5b): the nightly profile's timeout — the CLI is capped at
+# confirmed (never final), so the send's Final never comes and the run must
+# fail at the wait's cap (3 s in the selftest), before the future step. Own
+# function for the same reason as Q.
+selftest_u() {
+    printf 'mainnet-spend: selftest — scenario U (P6-W5b: the nightly profile times out — the send never reaches final; the cap fails the run before the future step)\n'
+    start_node "$WORK/node-U.pid" 18816 25 0 "$WORK/U-state" "$WORK/U-rpc.log"
+    wait_port 18816 || fail_top "stub node (port 18816) did not come up"
+    env RL_ALLOW_MAINNET_SPEND=1 RL_SPEND_POLL_SECS=1 STUB_NODE_STATE="$WORK/U-state" \
+        RL_RPC_URL="http://127.0.0.1:18816" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/U-data" \
+        RL_SPEND_ENV_FILE="$WORK/U-env" STUB_CLI_LOG="$WORK/U-cli.log" \
+        STUB_CLI_MAX_STATUS=confirmed RL_SPEND_FINAL_WAIT_S=3 \
+        sh "$SUITE_ABS" --nightly > "$WORK/U.out" 2> "$WORK/U.err"
+    RC=$?
+    if [ "$RC" -ne 0 ]; then URC=0; else URC=1; fi
+    check "U: the timed-out nightly run exits non-zero (rc=$RC)" "$URC"
+    if grep -q 'did not reach final within 3 s' "$WORK/U.err"; then URC=0; else URC=1; fi
+    check "U: the run failed at the Final wait's cap" "$URC"
+    if grep -q '^{\"recv_txid\":' "$WORK/U.out"; then URC=1; else URC=0; fi
+    check "U: no final result line (the run never completed)" "$URC"
+    if [ "$(grep -c '^sendtoaddress$' "$WORK/U-rpc.log")" = "1" ]; then URC=0; else URC=1; fi
+    check "U: exactly one sendtoaddress (the 1 RTM receive; nothing moved after the abort)" "$URC"
+    if grep -q '^future send$' "$WORK/U-cli.log"; then URC=1; else URC=0; fi
+    check "U: no future send (the abort is before the future step)" "$URC"
+    stop_node "$WORK/node-U.pid"
 }
 
 selftest() {
@@ -1364,6 +1462,20 @@ STUB_CLI_PY
     [ ! -s "$WORK/C-rpc.log" ]; check "C: zero node RPC calls made (no wallet RPC)" $?
     [ ! -s "$WORK/C-cli.log" ]; check "C: zero rl-cli calls made" $?
     [ ! -e "$WORK/C-env" ]; check "C: no env file created" $?
+    # P6-W5b: the dry-run of the nightly profile prints the nightly step
+    # and still stops before any wallet RPC.
+    env RL_ALLOW_MAINNET_SPEND=1 \
+        RL_RPC_URL="http://127.0.0.1:18794" RL_RPC_COOKIE="$COOK" \
+        RL_SPEND_CLI="$WORK/stub_cli.py" RL_SPEND_DATA_DIR="$WORK/C-data" \
+        RL_SPEND_ENV_FILE="$WORK/C-env" STUB_CLI_LOG="$WORK/C-cli.log" \
+        sh "$SUITE_ABS" --dry-run --nightly > "$WORK/C-n.out" 2> "$WORK/C-n.err"
+    RC=$?
+    [ "$RC" -eq 0 ]; check "C(n): dry-run --nightly exits 0 (rc=$RC)" $?
+    grep -q 'would: (nightly) after the send reaches 2 confirmations' "$WORK/C-n.out"; \
+        check "C(n): the plan prints the nightly step" $?
+    grep -q 'dry-run complete' "$WORK/C-n.out"; \
+        check "C(n): the dry-run completes without wallet RPC" $?
+    [ ! -s "$WORK/C-rpc.log" ]; check "C(n): still zero node RPC calls" $?
     stop_node "$WORK/node-C.pid"
 
     printf 'mainnet-spend: selftest — scenario D (full receive+send happy path on stubs)\n'
@@ -1389,8 +1501,10 @@ STUB_CLI_PY
              and (.success_confs == 2)
              and (.recv_success_s >= .confirmed_s)
              and (.send_success_s >= .confirmed_s)
-             and (.final_s == null or .final_s >= .confirmed_s)' >/dev/null 2>&1
-        check "D: JSON line carries all fields with consistent timing (final_s null when Final unseen)" $?
+             and (.final_s == null or .final_s >= .confirmed_s)
+             and (.send_final_s == null)
+             and (.send_final_height == null)' >/dev/null 2>&1
+        check "D: JSON line carries all fields with consistent timing (final_s null when Final unseen; the normal profile never waits for the send's Final)" $?
         if [ "$(grep -c 'reached 2 confirmations at' "$WORK/D.out")" -ge 2 ]; then RC=0; else RC=1; fi
         check "D: both txs succeeded at 2 confirmations" $RC
         grep -q 'reached final in the CLI history' "$WORK/D.out"; \
@@ -1878,6 +1992,9 @@ LDB
     selftest_r
     selftest_s
 
+    selftest_t
+    selftest_u
+
     if [ "$FAIL_N" -eq 0 ]; then
         printf 'mainnet-spend: selftest: PASS — %s check(s), no network, no real spend\n' "$PASS_N"
         return 0
@@ -1891,10 +2008,12 @@ LDB
 
 DRY_RUN=0
 SELFTEST=0
+NIGHTLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
         --selftest) SELFTEST=1 ;;
+        --nightly) NIGHTLY=1 ;;
         *) usage; exit 2 ;;
     esac
     shift
@@ -1921,6 +2040,10 @@ if [ "$DRY_RUN" -eq 1 ]; then
         "$SUITE" "$RECV_SATS" "$SUCCESS_CONFS"
     printf '%s:   would: send %s sats to a fresh node address, same success rule (plus the %s-sat receipt check)\n' \
         "$SUITE" "$SEND_SATS" "$SEND_SATS"
+    if [ "$NIGHTLY" -eq 1 ]; then
+        printf '%s:   would: (nightly) after the send reaches %s confirmations, keep polling until the CLI shows final for it (cap %s s; a cap hit fails the run) — the Final status and its height are asserted in the JSON line\n' \
+            "$SUITE" "$SUCCESS_CONFS" "$FINAL_WAIT_S"
+    fi
     printf '%s:   planned move %s sats (budget %s sats per run, %s-second run budget)\n' \
         "$SUITE" "$((RECV_SATS + SEND_SATS))" "$MAX_MOVED_SATS" "$RUN_DEADLINE_S"
     if [ -n "$FUTURE_DONE" ] || [ -n "$FUTURE_DONE_LOCK" ]; then
@@ -2238,6 +2361,66 @@ wait_success() {
                 ;;
             *)
                 fail_top "unexpected history status '$STATUS' for $WS_TX"
+                ;;
+        esac
+        sleep "$POLL_SECS"
+    done
+}
+
+# --- nightly Final wait (P6-W5b, Fable P5 028 item 4) -----------------------
+#
+# The normal profile stops at SUCCESS_CONFS (Michael 11-02). With mainnet
+# ChainLocks dead, depth-Final (FINAL_CONFS PoW-verified confirmations) is
+# the only Final mainnet has, and only regtest covers it — so the nightly
+# profile waits once for $1 (the SEND tx, already succeeded at 2
+# confirmations) to show `final` in the CLI history. Poll = sync + history,
+# like every other wait. Cap FINAL_WAIT_S from the wait's start: a cap hit
+# fails the run (the assert), and conflicted/dropped are hard errors. On
+# success records SEND_FINAL_S (seconds since run start — the Final's
+# event) and SEND_FINAL_HEIGHT (the row's height); both ride the result
+# JSON line (null in the normal profile).
+wait_final() {
+    WF_TX="$1"
+    if ! is_txid "$WF_TX"; then
+        fail_top "not a txid, so not waiting for its Final (an RPC reply in an unexpected shape?): $WF_TX"
+    fi
+    WF_DEADLINE=$(( $(date +%s) + FINAL_WAIT_S ))
+    WF_LAST=""
+    while :; do
+        if [ "$(date +%s)" -ge "$WF_DEADLINE" ]; then
+            fail_top "nightly: $WF_TX did not reach final within ${FINAL_WAIT_S} s (last status: ${WF_LAST:-absent})"
+        fi
+        sync_once
+        cli history --json > "$WORK/history.json" 2> "$WORK/history.err"
+        ST=$?
+        if [ "$ST" -ne 0 ]; then
+            sed 's/^/  /' "$WORK/history.json" >&2
+            sed 's/^/  /' "$WORK/history.err" >&2
+            fail_top "rl-cli history failed (exit $ST)"
+        fi
+        STATUS=$(printf '%s' "$(cat "$WORK/history.json")" \
+            | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .status] | first // "absent"')
+        HEIGHT=$(printf '%s' "$(cat "$WORK/history.json")" \
+            | jq -r --arg t "$WF_TX" '[.transactions[]? | select(.txid == $t) | .height] | first // null')
+        NOW=$(( $(date +%s) - RUN_START ))
+        WF_LAST="$STATUS"
+        case "$STATUS" in
+            final)
+                SEND_FINAL_S=$NOW
+                SEND_FINAL_HEIGHT=$HEIGHT
+                printf '%s: %s reached final in the CLI history at %s s (height %s) — the nightly Final assert is met\n' \
+                    "$SUITE" "$WF_TX" "$NOW" "$HEIGHT"
+                return 0
+                ;;
+            absent | unverified | pending | confirmed | instant)
+                printf '%s: waiting: %s is %s — Final not reached yet (elapsed %s s, cap %s s)\n' \
+                    "$SUITE" "$WF_TX" "$STATUS" "$NOW" "$FINAL_WAIT_S"
+                ;;
+            conflicted | dropped)
+                fail_top "$WF_TX: the CLI history reports the tx as $STATUS — not retrying"
+                ;;
+            *)
+                fail_top "unexpected history status '$STATUS' for $WF_TX"
                 ;;
         esac
         sleep "$POLL_SECS"
@@ -2952,14 +3135,26 @@ resume_check
 sync_once "$SYNC_CATCHUP_S"
 receive_test
 send_test
+# P6-W5b (Fable P5 028 item 4): the nightly profile waits once for the
+# send's Final. The normal profile stops at 2 confirmations above (Michael
+# 11-02); with mainnet ChainLocks dead, depth-Final is the only Final
+# mainnet has, so the nightly run keeps polling until the CLI shows `final`
+# (cap FINAL_WAIT_S). No new coins move: the send already succeeded at 2
+# confirmations.
+if [ "$NIGHTLY" -eq 1 ]; then
+    printf '%s: nightly: the send reached %s confirmations — waiting for its Final (cap %s s)\n' \
+        "$SUITE" "$SUCCESS_CONFS" "$FINAL_WAIT_S"
+    wait_final "$SEND_TXID"
+fi
 future_step
 asset_step
 backup_wallet
 
 TOTAL_S=$(( $(date +%s) - RUN_START ))
 ASSETS_JSON=$(jq -cs '.' "$WORK/assets.jsonl")
-printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s,"future_txid":"%s","future_mode":"%s","future_spend_txid":"%s","future_spend_sats":%s,"future_topup_sats":%s,"future_special_fee_sats":%s,"future_topup_success_s":%s,"future_ready_s":%s,"future_spendable_s":%s,"futspend_success_s":%s,"assets":%s}\n' \
+printf '{"recv_txid":"%s","send_txid":"%s","pending_s":%s,"confirmed_s":%s,"final_s":%s,"send_final_s":%s,"send_final_height":%s,"success_confs":%s,"recv_success_s":%s,"send_success_s":%s,"fees_sats":%s,"future_txid":"%s","future_mode":"%s","future_spend_txid":"%s","future_spend_sats":%s,"future_topup_sats":%s,"future_special_fee_sats":%s,"future_topup_success_s":%s,"future_ready_s":%s,"future_spendable_s":%s,"futspend_success_s":%s,"assets":%s}\n' \
     "$RECV_TXID" "$SEND_TXID" "$RECV_PENDING_S" "$RECV_CONFIRMED_S" "$RECV_FINAL_S" \
+    "${SEND_FINAL_S:-null}" "${SEND_FINAL_HEIGHT:-null}" \
     "$SUCCESS_CONFS" "$RECV_SUCCESS_S" "$SEND_SUCCESS_S" "$FEES_SATS" \
     "$FUTURE_TXID" "$FUTURE_MODE" "$FUTSPEND_TXID" "$FUTSPEND_AMOUNT" "$TOPUP_SATS_ACTUAL" "$FUTURE_SPECIAL_FEE_SATS" \
     "$TOPUP_SUCCESS_S" "$FUTURE_READY_S" "$FUTURE_SPENDABLE_S" "$FUTSPEND_SUCCESS_S" \
