@@ -1,0 +1,7 @@
+crates/rl-spv/src/store/headers_dat.rs
+crates/rl-spv/tests/it/torn_tail.rs
+crates/rl-spv/tests/it/store_roundtrip.rs
+crates/rl-spv/tests/it/header_backfill.rs
+crates/rl-spv/tests/it/chain_forks.rs
+crates/rl-spv/tests/it/main.rs
+.cards/P6-H1.owns

@@ -45,4 +45,5 @@ mod sml_vectors;
 mod store_roundtrip;
 mod sync_classification;
 mod sync_segments;
+mod torn_tail;
 mod warm_window;
