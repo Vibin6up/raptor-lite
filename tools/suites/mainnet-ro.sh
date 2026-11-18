@@ -2771,9 +2771,9 @@ selftest_new_wallet() {
 # fixture, and the full-list sub-run's roots failing.
 
 selftest_sml() {
-    SML_ST="$WORK/selftest-sml"
-    mkdir -p "$SML_ST"
-    cat > "$SML_ST/stub-sml" <<'PYEOF'
+    SML_ST_DIR="$WORK/selftest-sml"
+    mkdir -p "$SML_ST_DIR"
+    cat > "$SML_ST_DIR/stub-sml" <<'PYEOF'
 #!/usr/bin/env python3
 """Selftest stub sml_probe (P6-W5a): prints the scripted JSON for this
 invocation (--from-snapshot selects the snapshot-sub-run pair) and exits
@@ -2792,7 +2792,7 @@ if body:
     print(body)
 sys.exit(code)
 PYEOF
-    chmod +x "$SML_ST/stub-sml"
+    chmod +x "$SML_ST_DIR/stub-sml"
 
     SML_FAILS=0
     st_ok() {
@@ -2818,17 +2818,17 @@ PYEOF
     SML_SNAP_STALE='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":true,"snapshot_height":1475000,"walk_start":1474950,"walked":50,"ms":2000}'
     SML_SNAP_ROOTS='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":false,"quorum_root_ok":true,"snapshot_height":1460256,"walk_start":1474950,"walked":50,"ms":2000}'
     SML_FULL_ROOTS='{"height":1475000,"entries":1020,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":false,"ms":1000}'
-    mkdir -p "$SML_ST/fixtures" "$SML_ST/fixtures-empty"
-    echo x > "$SML_ST/fixtures/snapshot-1460256.bin"
-    SML_FIXTURE_DIR="$SML_ST/fixtures"
+    mkdir -p "$SML_ST_DIR/fixtures" "$SML_ST_DIR/fixtures-empty"
+    echo x > "$SML_ST_DIR/fixtures/snapshot-1460256.bin"
+    SML_FIXTURE_DIR="$SML_ST_DIR/fixtures"
     export SML_FIXTURE_DIR
-    BIN_SML="$SML_ST/stub-sml"
+    BIN_SML="$SML_ST_DIR/stub-sml"
     STUB_SML_SNAP_EXIT=0
     STUB_SML_FULL_EXIT=0
     export STUB_SML_FULL_JSON STUB_SML_SNAP_JSON STUB_SML_FULL_EXIT STUB_SML_SNAP_EXIT
 
     # 1. Both sub-runs green: section PASSes and records the walk arithmetic.
-    SML_WORK="$SML_ST/c1"
+    SML_WORK="$SML_ST_DIR/c1"
     mkdir -p "$SML_WORK"
     STUB_SML_FULL_JSON="$SML_FULL_OK"
     STUB_SML_SNAP_JSON="$SML_SNAP_OK"
@@ -2838,7 +2838,7 @@ PYEOF
     st_ok "PASS records the fixture height" 0 0 '"snapshot_height":1460256' "$SML_WORK/out"
 
     # 2. Walk arithmetic broken: walked != height - walk_start.
-    SML_WORK="$SML_ST/c2"
+    SML_WORK="$SML_ST_DIR/c2"
     mkdir -p "$SML_WORK"
     STUB_SML_FULL_JSON="$SML_FULL_OK"
     STUB_SML_SNAP_JSON="$SML_SNAP_BADWALK"
@@ -2846,14 +2846,14 @@ PYEOF
     st_ok "walked 49 != height - walk_start -> FAIL" "$?" 1 'walk arithmetic' "$SML_WORK/out"
 
     # 3. Fixture not below the target (stale fixture).
-    SML_WORK="$SML_ST/c3"
+    SML_WORK="$SML_ST_DIR/c3"
     mkdir -p "$SML_WORK"
     STUB_SML_SNAP_JSON="$SML_SNAP_STALE"
     section_sml > "$SML_WORK/out" 2>&1
     st_ok "fixture at/above target -> FAIL" "$?" 1 'not below target' "$SML_WORK/out"
 
     # 4. Snapshot sub-run roots not verified (probe exits non-zero).
-    SML_WORK="$SML_ST/c4"
+    SML_WORK="$SML_ST_DIR/c4"
     mkdir -p "$SML_WORK"
     STUB_SML_SNAP_JSON="$SML_SNAP_ROOTS"
     STUB_SML_SNAP_EXIT=1
@@ -2863,15 +2863,15 @@ PYEOF
     STUB_SML_SNAP_JSON="$SML_SNAP_OK"
 
     # 5. Missing fixture (empty SML_FIXTURE_DIR).
-    SML_WORK="$SML_ST/c5"
+    SML_WORK="$SML_ST_DIR/c5"
     mkdir -p "$SML_WORK"
-    SML_FIXTURE_DIR="$SML_ST/fixtures-empty"
+    SML_FIXTURE_DIR="$SML_ST_DIR/fixtures-empty"
     section_sml > "$SML_WORK/out" 2>&1
     st_ok "missing fixture -> FAIL" "$?" 1 'expected exactly one fixture' "$SML_WORK/out"
-    SML_FIXTURE_DIR="$SML_ST/fixtures"
+    SML_FIXTURE_DIR="$SML_ST_DIR/fixtures"
 
     # 6. Full-list sub-run roots not verified (probe exits non-zero).
-    SML_WORK="$SML_ST/c6"
+    SML_WORK="$SML_ST_DIR/c6"
     mkdir -p "$SML_WORK"
     STUB_SML_FULL_JSON="$SML_FULL_ROOTS"
     STUB_SML_FULL_EXIT=1
