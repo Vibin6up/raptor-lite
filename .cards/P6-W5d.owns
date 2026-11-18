@@ -1,0 +1,10 @@
+# P6-W5d — mainnet-ro selftest: the SML scratch dir no longer shares a
+# name with the section's exit code. selftest_sml's scratch dir was named
+# SML_ST — the same variable section_sml uses for sml_probe's exit code
+# (SML_ST=$?). Running the section from the selftest overwrote it with "0",
+# so case dirs c2..c6 were mkdir'd as 0/cN under the CWD (repo root),
+# leaving stray folders that trip a gate's owned-files/clean-tree check.
+# The selftest variable is renamed SML_ST_DIR; section_sml is untouched.
+tools/suites/mainnet-ro.sh
+.cards/P6-W5d.*
+RETRY-NOTES-p6-sml-selftest-dir.md
