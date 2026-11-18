@@ -1,0 +1,9 @@
+# P6-W6a-F2 — ui-shots: home shows Home; the futures scene starts no send; send scenes before future flows
+crates/rl-gui/src/shots/**
+crates/rl-gui/src/bin/ui_shots.rs
+# Predecessor P6-W6a-F1 (stacked branch: owned-check diffs against merge-base(main, HEAD),
+# so the unmerged predecessor's files count here — P3-H5-F1 precedent)
+xtask/src/dispatch.rs
+.cards/P6-W6a-F1.owns
+.cards/P6-W6a-F2.owns
+RETRY-NOTES-p6-shots-product.md

@@ -7,6 +7,11 @@
 //! `ui/components/kit.slint`. Screen cards edit only this file; the registry
 //! (`mod.rs`) and the tool (`ui_shots.rs`) stay stable, so parallel lanes never collide
 //! here.
+//!
+//! P6-W6a (Fable 030): the galleries are component previews, not screens of the running
+//! app — they render with the shared world's app STOPPED (the world stays available to
+//! the scenes after them; the onboarding scenes boot a fresh app on the still-fresh
+//! dir).
 
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
@@ -14,11 +19,15 @@ use std::rc::Rc;
 
 /// Render the kit-1 gallery at `(width, height)` in `dark` mode.
 pub fn render(
+    ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
     dark: bool,
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
+    // A gallery is a standalone component preview: stop whatever app the previous
+    // scene booted (idempotent) and render the gallery alone.
+    ctx.stop();
     let gallery = rl_gui::KitGallery::new()?;
     gallery.invoke_set_dark(dark);
     gallery.show()?;

@@ -1,66 +1,59 @@
-//! Futures screen (`futures` in the P5-T2 registry).
+//! Futures screen (`futures` in the P5-T2 registry) — the live regtest world
+//! (P6-W6a-F1; P6-W6a-F2).
 //!
-//! Renders the real futures screen through the app shell: a fresh `App`, the
-//! theme applied, the router global forced to `Screen::Futures` (8 —
-//! src/vm/router.rs) with the `Futures` global populated (one INCOMING
-//! height-locked row mid-countdown and one OUTGOING row mid-countdown naming
-//! its recipient — both states the product can reach after P6-FUT-1, where
-//! an outgoing row is a future we sent for another address and is never
-//! `spendable` by us — so the shot shows THIS screen in a reachable state,
-//! not the default route), then the same draw procedure as
-//! [`super::render_shell`].
+//! This scene renders the product's genuine empty state: no incoming lock is
+//! reachable in this harness (a future self-send through the full flow does not
+//! create one here), so it shows "No incoming/outgoing locks" and says so on
+//! stdout (`SCENE-EMPTY:`). It starts NO future send — the future draft belongs
+//! to `send-review-future` only (P6-W6a-F2). A sheet left open by an earlier
+//! scene (the plain review sheet) is closed through the product's own cancel
+//! first, so the list — not a sheet overlay — is what the shot shows.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
+use rl_gui::vm::router::Screen;
+use slint::ComponentHandle;
+use slint::Model;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
-/// Populate the `Futures` global with sample data (the VM shape:
-/// src/vm/futures.rs's `sync_to_global` writes the same properties from the
-/// `Core::futures` result + the tip + the wall clock).
-fn sample_futures(app: &rl_gui::App) {
-    let g = app.global::<rl_gui::Futures>();
-    g.set_incoming(ModelRc::new(VecModel::from(vec![rl_gui::FutureRow {
-        amount: SharedString::from("1.5 RTM"),
-        recipient: SharedString::from(""),
-        recipient_full: SharedString::from(""),
-        rule: SharedString::from("Unlocks 10 blocks after confirmation"),
-        countdown: SharedString::from("in 5 blocks"),
-    }])));
-    // A future we sent FOR another address: the recipient shows in short
-    // form (full on hover), and the countdown is the recipient's claim
-    // window (an outgoing row is never "Spendable" by us — P6-FUT-1).
-    g.set_outgoing(ModelRc::new(VecModel::from(vec![rl_gui::FutureRow {
-        amount: SharedString::from("2 RTM"),
-        recipient: SharedString::from("RM8DtK…Qg5UFh"),
-        recipient_full: SharedString::from("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh"),
-        rule: SharedString::from("Unlocks 10 blocks after confirmation"),
-        countdown: SharedString::from("in 5 blocks"),
-    }])));
-}
-
-/// Render the futures screen at `(width, height)` in `dark` mode.
+/// Render the futures list (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
+    ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
     dark: bool,
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    let app = rl_gui::App::new()?;
-    app.global::<rl_gui::Theme>().set_dark(dark);
-    // The router global (ui/app.slint): route = Screen::Futures (8).
-    app.global::<rl_gui::Router>()
-        .set_route(rl_gui::vm::router::Screen::Futures.discriminant());
-    sample_futures(&app);
-    app.show()?;
-    window.set_size(slint::PhysicalSize::new(width, height));
-    app.window().request_redraw();
-    slint::platform::update_timers_and_animations();
-    let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-    let drew = window.draw_if_needed(|r| {
-        let _ = r.render(&mut buf, width as usize);
-    });
-    if !drew {
-        return Err("the software window did not repaint after a forced redraw".into());
+    ctx.use_regtest()?;
+    println!(
+        "futures: sheet_open={} before cancel",
+        ctx.app()?.global::<rl_gui::SendReview>().get_sheet_open()
+    );
+    // P6-W6a-F2 attempt 2: flush the product's queued door-result events before
+    // mutating sheet state (see send.rs) — the run-9/10/11 wedge froze the main
+    // thread inside exactly this cancel after a door-heavy scene.
+    println!("futures: step preroll");
+    ctx.pump_ticks(30);
+    println!("futures: step preroll done");
+    println!("futures: step cancel");
+    // Close whatever sheet an earlier scene left open (the product's own cancel;
+    // a no-op when none is open) so the list — not a sheet overlay — is what the
+    // shot shows.
+    ctx.rt_sheet_cancel()?;
+    println!("futures: step rail");
+    ctx.rail(Screen::Futures)?;
+    let incoming = {
+        let app = ctx.app()?;
+        app.global::<rl_gui::Futures>().get_incoming().row_count()
+    };
+    if incoming == 0 {
+        println!(
+            "SCENE-EMPTY: futures: no incoming lock reachable in this harness — \
+             rendering the empty state"
+        );
     }
-    Ok(buf)
+    println!("futures: step settle+draw");
+    ctx.pump_ticks(20);
+    ctx.draw(window, dark, width, height)
 }

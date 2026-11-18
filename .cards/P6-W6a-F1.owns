@@ -1,0 +1,7 @@
+# P6-W6a-F1 — ui-shots: the data scenes run the real product on regtest (lists, details, review sheets with content)
+crates/rl-gui/src/shots/**
+crates/rl-gui/src/bin/ui_shots.rs
+# xtask: only the ui-shots runner's harness up/down + port-passing lines
+xtask/src/dispatch.rs
+.cards/P6-W6a-F1.owns
+RETRY-NOTES-p6-shots-product.md

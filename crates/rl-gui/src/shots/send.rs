@@ -1,50 +1,55 @@
-//! Send screen (`send` in the P5-T2 registry).
+//! Send screen (`send` in the P5-T2 registry) — the live regtest world
+//! (P6-W6a-F1).
 //!
-//! Renders the real send form through the app shell: a fresh `App`, the
-//! theme applied, the router global forced to `Screen::Send` (9 —
-//! src/vm/router.rs), the `SendForm` global pre-filled so the PNG shows a
-//! filled form (the production values arrive through the VM — the balance
-//! and price from `Core`, the rest typed by the user; this shot is
-//! presentation-only, node-less), then the same draw procedure as the lock
-//! shot. The registry (`mod.rs`) and the tool (`ui_shots.rs`) stay stable.
+//! The form is filled through the product's own callbacks: a real regtest
+//! recipient (a fresh harness faucet address), an amount within the funded
+//! balance, and a label — so Next enables exactly as it does for a user, with
+//! the spendable line showing the real confirmed balance. The sheet stays
+//! CLOSED: this scene is the form state; the next scene presses Next.
+//!
+//! Idempotent per scene re-render: the form is cleared and re-filled with the
+//! same values each render (the VM keeps values across screen visits).
+//!
+//! The step probes on stdout (`send: step …`) keep the run log readable when a
+//! wedge freezes the main thread mid-scene: the last probe line is where it
+//! stopped (P6-W6a-F2).
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
 use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the send screen at `(width, height)` in `dark` mode.
+/// Render the filled send form (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
+    ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
     dark: bool,
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    let app = rl_gui::App::new()?;
-    app.global::<rl_gui::Theme>().set_dark(dark);
-    // The router global (ui/app.slint): `route` 9 = Screen::Send.
-    app.global::<rl_gui::Router>().set_route(9);
-    // A filled form: a valid mainnet address (the key-hash-0x07×20 test
-    // constant), an RTM amount, the economy preset and a label — plus the
-    // balance line and the fiat toggle enabled (a price exists).
-    let form = app.global::<rl_gui::SendForm>();
-    form.set_address_value("R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu".into());
-    form.set_amount_value("1.5".into());
-    form.set_label_value("rent".into());
-    form.set_preset_index(0);
-    form.set_rate_text("1 sat/vB".into());
-    form.set_spendable_text("12.5".into());
-    form.set_fiat_available(true);
-    form.set_next_enabled(true);
-    app.show()?;
-    window.set_size(slint::PhysicalSize::new(width, height));
-    app.window().request_redraw();
-    slint::platform::update_timers_and_animations();
-    let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-    let drew = window.draw_if_needed(|r| {
-        let _ = r.render(&mut buf, width as usize);
-    });
-    if !drew {
-        return Err("the software window did not repaint after a forced redraw".into());
-    }
-    Ok(buf)
+    ctx.use_regtest()?;
+    println!(
+        "send: sheet_open={} before cancel",
+        ctx.app()?.global::<rl_gui::SendReview>().get_sheet_open()
+    );
+    // P6-W6a-F2 attempt 2: the run-9/10/11 wedge froze the main thread inside
+    // the first sheet-state mutation after a door-heavy scene — a door-result
+    // closure queued through the product's event loop waits for a VM lock the
+    // same mutation takes (circular wait). Flush the product's queued events
+    // (pump_ticks runs them during app.tick) BEFORE touching the sheet.
+    println!("send: step preroll");
+    ctx.pump_ticks(30);
+    println!("send: step preroll done");
+    println!("send: step cancel");
+    // Close whatever sheet a previous scene left open (the product's own cancel).
+    ctx.rt_sheet_cancel()?;
+    println!("send: step faucet");
+    let faucet = ctx.rt_faucet_address()?;
+    println!("send: faucet address {faucet}");
+    println!("send: step fill");
+    ctx.rt_fill_form(&faucet, 0.5)?;
+    println!("send: step settle+draw");
+    ctx.pump_ticks(10);
+    ctx.draw(window, dark, width, height)
 }

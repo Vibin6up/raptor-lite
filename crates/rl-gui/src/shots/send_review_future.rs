@@ -1,78 +1,64 @@
-//! Send review future screen (`send-review-future` in the P5-T2 registry).
+//! Send review — future variant (`send-review-future` in the P5-T2 registry) —
+//! the live regtest world (P6-W6a-F1; P6-W6a-F2).
 //!
-//! Renders the review sheet in its FUTURE state through the app shell: a
-//! fresh `App`, the theme applied, the router global forced to
-//! `Screen::SendReviewFuture` (11 — src/vm/router.rs), the `SendReview`
-//! global populated with a drafted future send (special fee present, the
-//! lock line, the warning, the "Make this a Future" expander open with the
-//! drafted durations prefilled — presentation-only, node-less), then the
-//! same draw procedure as the send shot. The registry (`mod.rs`) and the
-//! tool (`ui_shots.rs`) stay stable.
+//! The future fields come from a real future draft built here through the
+//! product's own send form: the plain sheet (address + amount → Next → the
+//! `Core::draft_send` sheet opens) → the future expander → the lock value
+//! (144 blocks) → build → the sheet shows the future state (the lock line, the
+//! special fee, the `about <date>` wording) instead of the plain confirm row.
+//! The plain `send` and `send-review` scenes run before this one (the registry
+//! order), so no earlier scene owns a future draft.
+//!
+//! Best-effort (P6-W6a-F2): when a step cannot complete headless, the scene
+//! prints `SCENE-EMPTY:` with the reason, closes whatever sheet the partial
+//! flow left open (the product's own cancel), and renders its empty state — so
+//! the scenes after it still render. A hard wedge (a closure stuck on a lock)
+//! cannot return a `Result`; the 600 s liveness watchdog remains the backstop.
+//!
+//! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
 use slint::ComponentHandle;
-use slint::ModelRc;
-use slint::VecModel;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use std::rc::Rc;
 
-/// Render the send review future screen at `(width, height)` in `dark`
-/// mode.
+/// Render the future send review sheet (regtest) at `(width, height)` in `dark` mode.
 pub fn render(
+    ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,
     dark: bool,
     width: u32,
     height: u32,
 ) -> Result<Vec<PremultipliedRgbaColor>, super::ShotError> {
-    let app = rl_gui::App::new()?;
-    app.global::<rl_gui::Theme>().set_dark(dark);
-    // The router global (ui/app.slint): `route` 11 = Screen::SendReviewFuture.
-    app.global::<rl_gui::Router>().set_route(11);
-    // A completed FUTURE draft: one locked output, miner + special fees,
-    // the lock line, the Core warning, and the expander open with the
-    // drafted durations prefilled. Confirm stays disabled: no password
-    // (the secret never belongs in a shot).
-    let g = app.global::<rl_gui::SendReview>();
-    g.set_sheet_open(true);
-    g.set_has_future(true);
-    let rows = vec![rl_gui::OutputRow {
-        address: "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe".into(),
-        amount: "2".into(),
-        unit: "RTM".into(),
-        kind: "recipient".into(),
-        kind_label: "".into(),
-    }];
-    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
-    g.set_miner_fee("0.0002".into());
-    g.set_special_fee("0.0003".into());
-    g.set_total("2.0005".into());
-    g.set_warnings(ModelRc::new(VecModel::from(vec![
-        "Future output: locked until 100 blocks after the transaction confirms.".into(),
-    ])));
-    g.set_lock_line(
-        "Locked until 100 blocks after the transaction confirms (about Nov 15, 2023 if confirmed now). Can't be spent before."
-            .into(),
+    ctx.use_regtest()?;
+    println!(
+        "send-review-future: sheet_open={} before flow",
+        ctx.app()?.global::<rl_gui::SendReview>().get_sheet_open()
     );
-    g.set_future_open(true);
-    g.set_blocks_text("100".into());
-    g.set_days_text("".into());
-    g.set_hours_text("".into());
-    g.set_minutes_text("".into());
-    g.set_future_ready(true);
-    g.set_building(false);
-    g.set_future_error("".into());
-    g.set_confirm_enabled(false);
-    g.set_password("".into());
-    g.set_txid("".into());
-    app.show()?;
-    window.set_size(slint::PhysicalSize::new(width, height));
-    app.window().request_redraw();
-    slint::platform::update_timers_and_animations();
-    let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-    let drew = window.draw_if_needed(|r| {
-        let _ = r.render(&mut buf, width as usize);
-    });
-    if !drew {
-        return Err("the software window did not repaint after a forced redraw".into());
+    // P6-W6a-F2 attempt 2: flush the product's queued door-result events before
+    // this scene's sheet operations (see send.rs) — the run-9/10/11 wedge froze
+    // the main thread in a sheet mutation right after a door-heavy scene.
+    println!("send-review-future: step preroll");
+    ctx.pump_ticks(30);
+    println!("send-review-future: step preroll done");
+    println!("send-review-future: step flow start");
+    let flow = (|| {
+        let app = ctx.app()?;
+        if !app.global::<rl_gui::SendReview>().get_sheet_open() {
+            println!("send-review-future: step plain draft");
+            let faucet = ctx.rt_faucet_address()?;
+            ctx.rt_plain_send(&faucet, 0.5)?;
+        }
+        println!("send-review-future: step future build (144 blocks)");
+        ctx.rt_future_build(144)
+    })();
+    match flow {
+        Ok(()) => println!("send-review-future: step future ready"),
+        Err(e) => {
+            println!("SCENE-EMPTY: send-review-future: {e} — rendering the empty state");
+            let _ = ctx.rt_sheet_cancel();
+        }
     }
-    Ok(buf)
+    println!("send-review-future: step settle+draw");
+    ctx.pump_ticks(10);
+    ctx.draw(window, dark, width, height)
 }

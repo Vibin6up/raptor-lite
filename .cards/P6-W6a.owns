@@ -1,0 +1,5 @@
+# P6-W6a — ui-shots builds every scene through the bootstrap with a scripted fake Core (Fable P5 030)
+crates/rl-gui/src/shots/**
+crates/rl-gui/src/bin/ui_shots.rs
+.cards/P6-W6a.owns
+RETRY-NOTES-p6-shots-product.md
