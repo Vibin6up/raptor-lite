@@ -1,0 +1,5 @@
+# P6-W5c — a live test starts the real GUI binary and reaches Home (Fable P5 028 item 5)
+crates/rl-gui/tests/ui_home_live.rs
+crates/rl-gui/src/main.rs
+.cards/P6-W5c.owns
+RETRY-NOTES-p6-gui-live-helpers.md

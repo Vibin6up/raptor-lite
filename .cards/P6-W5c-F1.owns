@@ -1,0 +1,6 @@
+# P6-W5c-F1 — --smoke runs only on regtest
+crates/rl-gui/src/main.rs
+crates/rl-gui/tests/ui_home_live.rs
+.cards/P6-W5c.owns
+.cards/P6-W5c-F1.owns
+RETRY-NOTES-p6-gui-live-helpers.md

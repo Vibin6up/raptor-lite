@@ -11,7 +11,14 @@
 //! balance shows the funded amount, so the shot shows the funded Home — the confirmed
 //! RTM balance, the sync pill at steady state, and no fiat line (the price source is
 //! off through the product's own setting, persisted by onboarding Done) — not the
-//! Receive screen the funding flow navigated to.
+//! Receive screen the funding flow navigated to. The funded balance can surface
+//! before the rescan it triggers has settled, so after it shows the scene waits
+//! for the sync pill's steady state before drawing (P6-W6a-F3 — a fixed tick
+//! count after the balance could still catch the pill mid-rescan, `Syncing
+//! 100 %`). The live pump re-emits that steady value only on a new tip, so if
+//! the pill is not steady yet the scene mines one EMPTY block through the
+//! harness first (the tip advances; the product reports steady) — a re-render
+//! on an already-steady world pays nothing.
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 //!
@@ -43,12 +50,21 @@ pub fn render(
     println!("home: regtest receive address {addr}");
     ctx.rt_fund(FUNDED_RTM)?;
     // Back to Home through the product's own route (the rail's Home item), then
-    // wait until the funded balance shows on Home before drawing — the shot is
-    // the funded Home, not the Receive screen the funding flow ended on.
+    // wait until the funded balance shows on Home — the shot is the funded Home,
+    // not the Receive screen the funding flow ended on.
     ctx.rail(Screen::Home)?;
     ctx.pump("home funded", 60, |v| {
         v.route() == Screen::Home && v.home().balances().confirmed_sats >= FUNDED_SATS
     })?;
-    ctx.pump_ticks(20);
+    // The sync pill re-emits its steady value only on a new tip: on a quiet
+    // chain the funded rescan leaves it at "Syncing 100 %" until one comes,
+    // so if it is not steady yet, mine one empty block through the harness
+    // (the tip advances, the product reports steady) and wait for the steady
+    // state before drawing (P6-W6a-F3 — a fixed tick count after the balance
+    // could still draw into the "Syncing 100 %" window).
+    if !ctx.steady_now() {
+        ctx.rt_mine_empty()?;
+    }
+    ctx.wait_steady("home funded steady")?;
     ctx.draw(window, dark, width, height)
 }

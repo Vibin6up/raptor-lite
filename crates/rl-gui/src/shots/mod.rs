@@ -15,9 +15,10 @@
 //!   loopback endpoint (port 10226, where nothing listens). The Core dials it, reaches
 //!   nothing, and reports exactly what an offline wallet sees. It serves the scenes that
 //!   need no chain data (welcome, onboarding, lock, settings, about, kits, receive).
-//!   The fiat price toggle is switched OFF through the product's own setting
-//!   (`Settings.services-fiat-changed(false)`) in the services stage, before Done
-//!   persists it — so no shot ever makes a price-service call.
+//!   The fiat price toggle is switched OFF through the product's own setting on the
+//!   onboarding services screen (`OnboardingServices.fiat-price-changed(false)`) in the
+//!   services stage, before Done persists it — so no shot ever makes a price-service
+//!   call.
 //! * **Regtest live** (`WorldKind::Regtest`) — the real product on `Chain::Regtest`
 //!   against the regtest harness (the same entry points the live suites use:
 //!   `cargo xtask regtest fund | mine-tx | settle | create-asset | mint-asset |
@@ -566,6 +567,26 @@ impl ShotCtx {
         self.active_world().pump(what, secs, pred)
     }
 
+    /// Waits for this world's Core to reach its steady state (the product's `Home`
+    /// sync status) before drawing: a scene that shows Home draws the settled
+    /// state, never a mid-rescan pill (P6-W6a-F3 — a funded rescan still running at
+    /// draw time left `Syncing 100 %` in the shot while another showed `Synced · #N`).
+    pub fn wait_steady(&self, what: &str) -> Result<(), ShotError> {
+        self.active_world().wait_steady(what)
+    }
+
+    /// True when this world's Home sync pill is already at its steady value
+    /// (a plain read — no pumping).
+    pub fn steady_now(&self) -> bool {
+        self.active_world().steady_now()
+    }
+
+    /// Mines one empty block through the harness so the tip advances (see
+    /// [`World::rt_mine_empty`]).
+    pub fn rt_mine_empty(&self) -> Result<(), ShotError> {
+        self.active_world().rt_mine_empty()
+    }
+
     /// Draw the current app at `(width, height)` in `dark` mode (the shared draw
     /// procedure: theme, size, forced repaint, buffer).
     pub fn draw(
@@ -707,7 +728,8 @@ impl ShotCtx {
     }
 
     /// Adds `n` address-book entries through the product's own add-contact flow (one
-    /// is a long 70-char contact name to exercise clipping).
+    /// is a long 64-char contact name — the product's name limit — to exercise
+    /// clipping).
     pub fn rt_contacts(&mut self, n: usize, faucet: &str) -> Result<(), ShotError> {
         self.require_regtest()?.rt_contacts(n, faucet)
     }
@@ -957,21 +979,24 @@ impl World {
         Err("could not get back to the create screen".into())
     }
 
-    /// Switches the fiat price toggle OFF through the product's own setting
-    /// (`Settings.services-fiat-changed(false)` → the shared settings VM). Onboarding
-    /// Done then persists it (`begin_save` → `Core::set_settings`) so the relaunch
-    /// keeps it off — no shot ever settles a live price (P6-W6a-F1).
+    /// Switches the fiat price toggle OFF through the product's own setting on the
+    /// onboarding services screen (`OnboardingServices.fiat-price-changed(false)` →
+    /// the onboarding services VM). That is the instance Done persists (`begin_save`
+    /// → `Core::set_settings`) — NOT the Settings screen's own services VM (which an
+    /// earlier version fired and asserted, so the toggle never persisted off and every
+    /// run fetched a live price: P6-W6a-F3). The read-back asserts the same
+    /// onboarding instance before Done, so a wrong VM fails the shot instead of
+    /// passing silently (P6-W6a-F1).
     fn set_fiat_off(&mut self) -> Result<(), ShotError> {
         let app = self.app()?;
-        app.global::<rl_gui::Settings>()
-            .invoke_services_fiat_changed(false);
+        app.global::<rl_gui::OnboardingServices>()
+            .invoke_fiat_price_changed(false);
         self.tick_once();
         let handle = self.vm()?;
         let off = handle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .settings()
-            .services()
+            .onboarding_services()
             .fiat_price();
         if off {
             return Err("the fiat toggle did not switch off".into());
@@ -1000,6 +1025,31 @@ impl World {
                 .sync()
                 .is_some_and(|s| s.phase == SyncPhase::SteadyState)
         })
+    }
+
+    /// The Home sync pill is at its steady value right now (a plain read of the
+    /// last `SyncProgress` — no pumping).
+    fn steady_now(&self) -> bool {
+        match self.vm() {
+            Ok(handle) => handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .home()
+                .sync()
+                .is_some_and(|s| s.phase == SyncPhase::SteadyState),
+            Err(_) => false,
+        }
+    }
+
+    /// Mines ONE EMPTY block through the harness (`mine 1` — the verb waits for
+    /// whole-mesh convergence before returning). The live pump re-emits the pill's
+    /// steady state only on a new tip (its `SteadyState` emission rides the `Tip`
+    /// event; a finished rescan emits none), so on a quiet chain the pill sits at
+    /// "Syncing 100 %" after the last rescan until a block advances the tip
+    /// (P6-W6a-F3). The caller checks [`Self::steady_now`] first, so a re-render on
+    /// an already-steady world pays nothing.
+    fn rt_mine_empty(&self) -> Result<(), ShotError> {
+        self.harness(&["mine", "1"]).map(|_out| ())
     }
 
     /// The regtest world's full lifecycle: a fresh dir → steady → onboarding create
@@ -1426,7 +1476,8 @@ impl World {
     }
 
     /// Adds `n` address-book entries through the product's own add-contact flow (one
-    /// is a long 70-char contact name to exercise clipping).
+    /// is a long 64-char contact name — the product's name limit — to exercise
+    /// clipping).
     fn rt_contacts(&mut self, n: usize, faucet: &str) -> Result<(), ShotError> {
         let app = self.app()?;
         let b = app.global::<rl_gui::AddressBook>();
@@ -1434,11 +1485,11 @@ impl World {
             return Ok(());
         }
         let long_name = "Clipping-Check-Contact-".to_string()
-            + &"x".repeat(70 - "Clipping-Check-Contact-".len());
+            + &"x".repeat(64 - "Clipping-Check-Contact-".len());
         assert_eq!(
             long_name.len(),
-            70,
-            "the long contact name is exactly 70 chars"
+            64,
+            "the long contact name is exactly 64 chars — the product's name limit"
         );
         let entries: [(usize, &str, &str); 3] = [
             (0, "shots-faucet", faucet),

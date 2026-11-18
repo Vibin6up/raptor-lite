@@ -1,0 +1,11 @@
+# P6-W6a-F3 — ui-shots: fiat toggle really goes off, home waits for steady state, address book opens first
+crates/rl-gui/src/shots/**
+crates/rl-gui/src/bin/ui_shots.rs
+# Predecessors P6-W6a / P6-W6a-F1 / P6-W6a-F2 ride unmerged on this branch
+# (owned-check diffs against merge-base(main, HEAD), so their files count here — P5-A4-F2 precedent)
+xtask/src/dispatch.rs
+.cards/P6-W6a.owns
+.cards/P6-W6a-F1.owns
+.cards/P6-W6a-F2.owns
+.cards/P6-W6a-F3.owns
+RETRY-NOTES-p6-shots-product.md
