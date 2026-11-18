@@ -23,10 +23,10 @@
 #                  (B) the incremental restart path a wallet takes after
 #                  being closed for a while — the committed snapshot
 #                  fixture (test-vectors/sml/snapshot-<height>.bin, a few
-#                  hundred kB at a fixed height some weeks back) is
-#                  extended to tip − 8 with one incremental diff (both
-#                  roots checked), then the last 50 blocks are walked one
-#                  diff at a time (each verified against its header). The
+#                  hundred kB at a fixed height some weeks back) gets one
+#                  incremental diff to height − 50 (both roots checked),
+#                  then 50 per-block diffs to height = tip − 8 (each
+#                  verified against its header). The
 #                  section FAILs on a missing/duplicated fixture, a
 #                  fixture not below the target, or broken walk
 #                  arithmetic (walked == height − walk_start, ≥ 1).
@@ -639,9 +639,9 @@ EOF
 # Two sub-runs (P6-W5a, Fable P5 028 item 2): A = the full list onto an
 # empty state (the original check, kept); B = the incremental restart path
 # a wallet takes after being closed for a while — the committed snapshot
-# fixture (test-vectors/sml/snapshot-<height>.bin) extended to tip − 8 with
-# one incremental diff (both coinbase roots verified), then the last 50
-# blocks walked one diff at a time (each verified against its header).
+# fixture (test-vectors/sml/snapshot-<height>.bin) gets one incremental
+# diff to height − 50 (both coinbase roots verified), then 50 per-block
+# diffs to height = tip − 8 (each verified against its header).
 
 section_sml() {
     # --- sub-run A: full list (P3-A6, kept) --------------------------------
