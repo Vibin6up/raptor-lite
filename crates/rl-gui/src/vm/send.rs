@@ -2394,14 +2394,24 @@ pub fn wire_review(
         guard.cancel();
         sync_review(&a, &mut guard);
         drop(guard);
-        let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
-        sg.end_draft(); // a no-op for an asset sheet (its form never armed)
         if let Some(av) = &av {
+            // P6-H2: do NOT hold a SendVm guard across this call.
+            // `send_sheet_cancelled` ends the draft itself — it locks the
+            // SAME `Arc<Mutex<SendVm>>` that `wire_send` bound onto the app
+            // VM. The old code locked SendVm here and, with that guard
+            // still alive, re-locked it inside `send_sheet_cancelled` on the
+            // same UI thread: a `std::sync::Mutex` re-lock is a deadlock
+            // (the ui-shots wedge behind this card). The draft is ended on
+            // BOTH paths — here by the app VM, in the `else` arm below by
+            // the direct lock — so the form un-busies either way.
             super::with_vm(av, |vm| {
                 vm.send_sheet_cancelled();
                 vm.sync_all();
             });
         } else {
+            let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
+            sg.end_draft(); // a no-op for an asset sheet (its form never armed)
+            drop(sg);
             a.global::<crate::Router>()
                 .set_route(if back_to_assets { 13 } else { 9 }); // AssetDetail / Send
         }
