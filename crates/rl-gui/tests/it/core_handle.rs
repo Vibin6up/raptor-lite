@@ -633,3 +633,153 @@ fn lock_not_delayed_by_a_slow_call() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-W12 (P5-A0-F2-R note a): the `CoreHandle::restart` respawn at the GUI
+/// level. The driver-level respawn is covered in rl-core; here the HANDLE
+/// is what drives it: after a restart with a new config, the OLD pair must
+/// be fully stopped (its bus dies — the pre-restart subscription closes),
+/// the NEW pair must serve calls through the door, the subscription point
+/// must move to the new bus (a post-restart `subscribe()` is live), and the
+/// fresh driver's threads — which the app spawns only ONCE, at startup —
+/// must be respawned by the handle and joined by `stop`. A FAILED restart
+/// keeping the old Core is the P5-FX-005 test above.
+#[test]
+fn restart_respawn_stops_the_old_core_and_serves_the_new_one() {
+    let _guard = core_lock();
+    let dir1 = temp_dir("respawn-a");
+    let dir2 = temp_dir("respawn-b");
+    // A fake endpoint: regtest has no embedded seeds, so `LiveDriver::start`
+    // needs a non-empty connect list. Nothing dials it.
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir1.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+
+    // Warm-up: the old Core answers through the door.
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the old Core must answer the warm-up snapshot");
+    };
+    assert_eq!(
+        snap.sync.phase,
+        SyncPhase::Idle,
+        "a fresh node-less Core sits at Idle"
+    );
+
+    // The app's shape: the driver's startup/pump threads are spawned once at
+    // startup (main.rs) — never for this old pair, so while the lock holds
+    // there is no "spv-pump" in the process.
+    assert_eq!(
+        named_thread_count("spv-pump"),
+        0,
+        "no pump thread before the restart"
+    );
+
+    // A subscription on the OLD bus — what the app's pump holds.
+    let mut old_rx = handle.subscribe();
+
+    // `restart` with a NEW config (a second data dir): the handle swaps the
+    // pair, respawns the fresh driver's threads, and re-runs the pump wiring.
+    let (done_tx, done_rx) = mpsc::channel();
+    handle.restart(regtest_cfg(dir2.clone()), move |res| {
+        let _ = done_tx.send(res);
+    });
+    let res = done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the restart result arrives");
+    assert!(res.is_ok(), "restart: {res:?}");
+
+    // 1. The old Core is STOPPED: the teardown dropped the old runtime (the
+    //    slot goes empty before the new start fills it), so the old bus lost
+    //    every sender — the pre-restart subscription must close. Any buffered
+    //    event is drained first; a closed bus reports `Closed` forever.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match old_rx.try_recv() {
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
+            Err(_empty_or_lagged) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the old bus never closed (the old Core is not stopped)"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    // 2. The NEW one serves calls through the door: the slot holds exactly
+    //    one pair and the old one is proven gone (step 1), so the answer
+    //    comes from the new Core.
+    let (tx, rx) = mpsc::channel();
+    handle.snapshot(move |res| {
+        let _ = tx.send(res);
+    });
+    let Ok(Ok(snap)) = rx.recv_timeout(Duration::from_secs(30)) else {
+        panic!("the new Core must answer snapshot() after the restart");
+    };
+    assert!(
+        matches!(snap.sync.phase, SyncPhase::Idle | SyncPhase::Headers),
+        "phase {:?} on the fresh node-less Core",
+        snap.sync.phase
+    );
+    assert_eq!(snap.sync.height, 0, "no peers, nothing synced");
+
+    // 3. Subscriptions MOVE to the new bus: a post-restart `subscribe()` is
+    //    LIVE — `Empty` means an open channel (a sender exists); `Closed`
+    //    would mean the subscription never moved. (The pump's re-wired
+    //    flush against this bus is `pump_follows_a_restart`'s assertion.)
+    let mut new_rx = handle.subscribe();
+    if let Err(tokio::sync::broadcast::error::TryRecvError::Closed) = new_rx.try_recv() {
+        panic!("the post-restart subscription is on a dead bus — it never moved");
+    }
+
+    // 4. RESPAWN: the handle spawned the fresh driver's threads (a fresh
+    //    pair has none — the app only spawns them once, at startup).
+    assert!(
+        named_thread_count("spv-pump") >= 1,
+        "the restarted driver's pump thread must be respawned"
+    );
+
+    // 5. `stop` joins them within the closing window.
+    handle.stop();
+    let deadline = Instant::now() + JOIN_BOUND_FOR_TEST * 2;
+    loop {
+        if named_thread_count("spv-pump") == 0 || Instant::now() >= deadline {
+            assert_eq!(
+                named_thread_count("spv-pump"),
+                0,
+                "the respawned pump thread must be joined by stop"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir1);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+/// How many of the process's OS threads carry the name `name` (their 15-char
+/// `comm`, same `/proc/self/task` basis as [`thread_count`] — the gate runs on
+/// Linux). Named threads are the driver's ("spv-startup", "spv-pump"): a
+/// count of them proves which pair's threads are alive, independent of the
+/// tokio workers a runtime may add or drop.
+#[allow(clippy::expect_used, clippy::unwrap_used)] // test helper panics on failure (clippy.toml intent)
+fn named_thread_count(name: &str) -> usize {
+    let mut n = 0;
+    for entry in std::fs::read_dir("/proc/self/task").expect("read /proc/self/task") {
+        let entry = entry.expect("task dir entry");
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(comm) = std::fs::read_to_string(format!("/proc/self/task/{id}/comm"))
+            && comm.trim() == name
+        {
+            n += 1;
+        }
+    }
+    n
+}

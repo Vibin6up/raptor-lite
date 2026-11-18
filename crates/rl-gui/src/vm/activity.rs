@@ -284,15 +284,17 @@ impl Default for RowModel {
     }
 }
 
-/// The Instant / Final legend under the screen title (P5-FX-025, style call
-/// B8): the ONE first-sight explanation of both badges (PLAN §7.1) — the
-/// screen renders it through the `Activity` global's `legend-text`.
+/// The Instant / Final legend under the screen title (P6-W9, style call
+/// B14 — supersedes P5-FX-025's B8): the ONE first-sight explanation of
+/// both badges (PLAN §7.1) — the screen renders it through the `Activity`
+/// global's `legend-text`.
 ///
 /// "Final" covers BOTH rules that make a tx final: six blocks deep with the
 /// proof of work checked, or a ChainLock (regtest today; mainnet if
 /// ChainLocks return) — `TxStatus::Final` carries no reason, so the legend
-/// names both.
-pub const LEGEND: &str = "Instant: locked by the network (InstantSend) before it's mined. Final: six blocks deep with proof of work checked, or ChainLocked.";
+/// names both. B14 drops "settled for good" (it overstated six PoW
+/// confirmations) and states the attack cost in plain language instead.
+pub const LEGEND: &str = "Instant: locked by the network (InstantSend) before it's mined. Final: six blocks deep with proof of work checked (or ChainLocked). Reversing it would take a very large attack.";
 
 impl ActivityVm {
     /// The route this screen occupies.
@@ -918,15 +920,16 @@ mod tests {
     use super::*;
     use rl_core::api::FutureDirection;
 
-    /// P5-FX-025: the legend is the one first-sight explanation of both
-    /// badges — it names the depth rule AND ChainLock (style call B8), and
-    /// keeps the Instant half the screen always shows.
+    /// P6-W9 (Fable P5 025 item 1, style call B14): the legend is the one
+    /// first-sight explanation of both badges — it names the depth rule AND
+    /// ChainLock, and keeps the Instant half the screen always shows.
     #[test]
     fn legend_explains_instant_and_final() {
         assert_eq!(
             LEGEND,
             "Instant: locked by the network (InstantSend) before it's mined. \
-             Final: six blocks deep with proof of work checked, or ChainLocked."
+             Final: six blocks deep with proof of work checked (or ChainLocked). \
+             Reversing it would take a very large attack."
         );
         // Both halves are present…
         assert!(LEGEND.contains("Instant"));

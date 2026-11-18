@@ -1,0 +1,10 @@
+# P6-E4 — align duplicate crate versions where our own manifests choose them
+# Result: audit found no duplicate removable from our own manifests (all 17
+# version pairs in the -e normal,build graph are owned by the Slint =1.18.1
+# pin, the bitcoin 0.32 family, or the vendored dash-pkc). No manifest,
+# lock or allowlist line changed; this file is the card's only diff.
+Cargo.toml
+crates/*/Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+.cards/P6-E4.owns
