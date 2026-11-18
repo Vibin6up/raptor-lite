@@ -17,7 +17,19 @@
 #                  Core node (P2-A5-2's cross-check, codified).
 #   4. sml         sml_probe exits 0: the smartnode list resolves at
 #                  tip − 8 and both coinbase roots (smartnode Merkle root +
-#                  quorum commitment-set root) verify (PLAN §5.6).
+#                  quorum commitment-set root) verify (PLAN §5.6). Two
+#                  sub-runs (P6-W5a, Fable P5 028 item 2): (A) the full
+#                  list onto an empty state (the original check, kept);
+#                  (B) the incremental restart path a wallet takes after
+#                  being closed for a while — the committed snapshot
+#                  fixture (test-vectors/sml/snapshot-<height>.bin, a few
+#                  hundred kB at a fixed height some weeks back) gets one
+#                  incremental diff to height − 50 (both roots checked),
+#                  then 50 per-block diffs to height = tip − 8 (each
+#                  verified against its header). The
+#                  section FAILs on a missing/duplicated fixture, a
+#                  fixture not below the target, or broken walk
+#                  arithmetic (walked == height − walk_start, ≥ 1).
 #   5. chainlock   cl_probe: the network's best ChainLock verifies against
 #                  its historical quorum pool and is reported NOT live — the
 #                  steady state since the last CL. A verified AND live CL is
@@ -103,8 +115,8 @@
 # full-history and 30-second fast-restore budgets). --selftest first
 # checks that BIRTH_GAP
 # still equals rl-wallet's DEFAULT_GAP (read straight from gap.rs; P4-G-F13),
-# then runs the fast_restore, p2p_restore and asset_resolve sections
-# against a stub rl-cli (python3, no network) and exits; --dry-run prints
+# then runs the fast_restore, p2p_restore, asset_resolve and sml sections
+# against stub rl-cli/sml_probe (python3, no network) and exits; --dry-run prints
 # the plan and exits 0 (no builds, no network); --only NAME runs just the
 # named section plus its
 # prerequisites (bloom needs the section-6 scan report and fast_restore needs
@@ -309,6 +321,10 @@ TEST_ENV="${RL_TEST_ENV_FILE:-$HOME/.config/raptor-lite-tests/mainnet.env}"  # P
 
 SEEDS_JSON=crates/rl-p2p/seeds/mainnet.json
 CKPT_JSON=crates/rl-spv/checkpoints_mainnet.json
+# The committed SML snapshot fixtures for the sml section's incremental
+# sub-run (P6-W5a). The env default exists only so --selftest can
+# redirect it (like FAST_BUDGET_MS).
+SML_FIXTURE_DIR="${SML_FIXTURE_DIR:-test-vectors/sml}"
 # The cargo build dir (target/ by default): an exported CARGO_TARGET_DIR wins,
 # otherwise ask cargo itself (P6-E0: per-GPU build dirs). The BIN_* paths
 # below are built from it.
@@ -340,7 +356,8 @@ if [ "$DRYRUN" = 1 ]; then
         "$BIN_SYNC" "$SEEDS_JSON" "$SYNC_BUDGET_MS"
     printf '  3. checkpoints %s cross-checked against the local Core node at %s\n' \
         "$CKPT_JSON" "$RPC_URL"
-    printf '  4. sml         %s --seeds %s\n' "$BIN_SML" "$SEEDS_JSON"
+    printf '  4. sml         %s --seeds %s (full list onto an empty state) + --from-snapshot %s/snapshot-<height>.bin (incremental diff + 50-block walk; P6-W5a)\n' \
+        "$BIN_SML" "$SEEDS_JSON" "$SML_FIXTURE_DIR"
     printf '  5. chainlock   %s --chain mainnet --oracle %s\n' "$BIN_CL" "${RPC_URL#http://}"
     printf '  5b. is        getmempoolinfo + spork active against the local Core node at %s (read-only; live = notable change, not a FAIL)\n' "$RPC_URL"
     printf '  6. watch       %s --watch test-vectors/mainnet/watch.json --from %s (target %s ms, recorded not enforced)\n' \
@@ -619,12 +636,19 @@ EOF
 }
 
 # --- section 4: sml ----------------------------------------------------------
+# Two sub-runs (P6-W5a, Fable P5 028 item 2): A = the full list onto an
+# empty state (the original check, kept); B = the incremental restart path
+# a wallet takes after being closed for a while — the committed snapshot
+# fixture (test-vectors/sml/snapshot-<height>.bin) gets one incremental
+# diff to height − 50 (both coinbase roots verified), then 50 per-block
+# diffs to height = tip − 8 (each verified against its header).
 
 section_sml() {
-    printf '%s: sml: sml_probe --seeds <committed> --dir <fresh> (internal header deadline 300 s)\n' "$SUITE"
+    # --- sub-run A: full list (P3-A6, kept) --------------------------------
+    printf '%s: sml: sub-run A (full list): sml_probe --seeds <committed> --dir <fresh> (internal header deadline 300 s)\n' "$SUITE"
     SML_DIR=$(mktemp -d "${WORK}/sml.XXXXXX")
     SML_OUT=$(timeout "$SML_TIMEOUT_S" "$BIN_SML" \
-        --seeds "$WORK/seeds.txt" --dir "$SML_DIR" 2> "$WORK/sml.err")
+        --seeds "$WORK/seeds.txt" --dir "$SML_DIR" 2> "$WORK/sml-full.err")
     SML_ST=$?
     SML_JSON=""
     # sml_probe's stdout is exactly one (multi-line, pretty) JSON object —
@@ -633,16 +657,15 @@ section_sml() {
         SML_JSON="$SML_OUT"
     fi
 
-    if [ "$SML_ST" -ne 0 ] || [ -z "$SML_JSON" ]; then
-        if [ "$SML_ST" -eq 124 ]; then
-            printf '%s: sml: FAIL — outer timeout (%s s), no JSON\n' "$SUITE" "$SML_TIMEOUT_S" >&2
-            SML_REASON="outer timeout ${SML_TIMEOUT_S}s, no JSON"
-        else
-            printf '%s: sml: FAIL — exit %s, no valid JSON\n' "$SUITE" "$SML_ST" >&2
-            sed 's/^/  /' "$WORK/sml.err" | awk 'NR <= 20' >&2
-            SML_REASON="exit ${SML_ST}, no JSON"
-        fi
-        section_summary "sml" "FAIL" "\"reason\":\"$SML_REASON\""
+    if [ "$SML_ST" -eq 124 ]; then
+        printf '%s: sml: FAIL — full-list sub-run: outer timeout (%s s), no JSON\n' "$SUITE" "$SML_TIMEOUT_S" >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"full-list\",\"reason\":\"outer timeout ${SML_TIMEOUT_S}s, no JSON\""
+        return 1
+    fi
+    if [ -z "$SML_JSON" ]; then
+        printf '%s: sml: FAIL — full-list sub-run: exit %s, no valid JSON\n' "$SUITE" "$SML_ST" >&2
+        sed 's/^/  /' "$WORK/sml-full.err" | awk 'NR <= 20' >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"full-list\",\"reason\":\"exit ${SML_ST}, no JSON\""
         return 1
     fi
 
@@ -652,23 +675,107 @@ section_sml() {
     S_MS=$(jget '.ms // empty' "$SML_JSON")
     S_QBY=$(jget '([.quorums_by_type // {} | to_entries[].value] | add) // 0' "$SML_JSON")
     [ -n "$S_QBY" ] || S_QBY=0
-    S_FIELDS=""
-    [ -n "$S_H" ] && S_FIELDS="\"height\":$S_H"
-    [ -n "$S_QBY" ] && S_FIELDS="${S_FIELDS:+$S_FIELDS,}\"quorums_by_type_total\":$S_QBY"
-    [ -n "$S_MS" ] && S_FIELDS="${S_FIELDS:+$S_FIELDS,}\"ms\":$S_MS"
 
-    if [ "$S_MN_OK" = "true" ] && [ "$S_Q_OK" = "true" ]; then
-        printf '%s: sml: PASS — smartnode list at height %s: both coinbase roots verify (mn_root_ok, quorum_root_ok), %s quorum(s), %s ms\n' \
-            "$SUITE" "$S_H" "$S_QBY" "$S_MS"
-        section_summary "sml" "PASS" "$S_FIELDS"
-        return 0
+    if [ "$S_MN_OK" != "true" ] || [ "$S_Q_OK" != "true" ]; then
+        # A probe that fails its root check exits non-zero after printing
+        # the JSON — the JSON is authoritative here.
+        printf '%s: sml: FAIL — full-list sub-run: roots not both verified (mn_root_ok=%s quorum_root_ok=%s) at height %s\n' \
+            "$SUITE" "${S_MN_OK:-?}" "${S_Q_OK:-?}" "${S_H:-?}" >&2
+        section_summary "sml" "FAIL" \
+            "\"subrun\":\"full-list\",\"mn_root_ok\":${S_MN_OK:-false},\"quorum_root_ok\":${S_Q_OK:-false}${S_H:+,\"height\":$S_H}"
+        return 1
+    fi
+    if [ "$SML_ST" -ne 0 ]; then
+        printf '%s: sml: FAIL — full-list sub-run: exit %s though both roots verify\n' "$SUITE" "$SML_ST" >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"full-list\",\"reason\":\"exit ${SML_ST} despite roots verified\""
+        return 1
+    fi
+    printf '%s: sml: full list at height %s: both coinbase roots verify (mn_root_ok, quorum_root_ok), %s quorum(s), %s ms\n' \
+        "$SUITE" "$S_H" "$S_QBY" "$S_MS"
+
+    # --- sub-run B: incremental walk from the committed snapshot (P6-W5a) --
+    SML_SNAP=$(find "$SML_FIXTURE_DIR" -maxdepth 1 -name 'snapshot-*.bin' 2>/dev/null | sort)
+    SML_SNAP_N=$(printf '%s\n' "$SML_SNAP" | grep -c .)
+    if [ "$SML_SNAP_N" -ne 1 ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: expected exactly one fixture in %s, found %s\n' \
+            "$SUITE" "$SML_FIXTURE_DIR" "$SML_SNAP_N" >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"snapshot\",\"reason\":\"fixture count $SML_SNAP_N in $SML_FIXTURE_DIR\""
+        return 1
+    fi
+    printf '%s: sml: sub-run B (incremental): sml_probe --from-snapshot %s --dir <fresh>\n' "$SUITE" "$SML_SNAP"
+    SML2_DIR=$(mktemp -d "${WORK}/sml-snap.XXXXXX")
+    SML2_OUT=$(timeout "$SML_TIMEOUT_S" "$BIN_SML" \
+        --seeds "$WORK/seeds.txt" --dir "$SML2_DIR" --from-snapshot "$SML_SNAP" 2> "$WORK/sml-snap.err")
+    SML2_ST=$?
+    SML2_JSON=""
+    if [ -n "$SML2_OUT" ] && printf '%s\n' "$SML2_OUT" | jq -e . >/dev/null 2>&1; then
+        SML2_JSON="$SML2_OUT"
     fi
 
-    printf '%s: sml: FAIL — roots not both verified (mn_root_ok=%s quorum_root_ok=%s) at height %s\n' \
-        "$SUITE" "${S_MN_OK:-?}" "${S_Q_OK:-?}" "${S_H:-?}" >&2
-    section_summary "sml" "FAIL" \
-        "\"mn_root_ok\":${S_MN_OK:-false},\"quorum_root_ok\":${S_Q_OK:-false}${S_FIELDS:+,$S_FIELDS}"
-    return 1
+    if [ "$SML2_ST" -eq 124 ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: outer timeout (%s s), no JSON\n' "$SUITE" "$SML_TIMEOUT_S" >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"snapshot\",\"reason\":\"outer timeout ${SML_TIMEOUT_S}s, no JSON\""
+        return 1
+    fi
+    if [ -z "$SML2_JSON" ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: exit %s, no valid JSON\n' "$SUITE" "$SML2_ST" >&2
+        sed 's/^/  /' "$WORK/sml-snap.err" | awk 'NR <= 20' >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"snapshot\",\"reason\":\"exit ${SML2_ST}, no JSON\""
+        return 1
+    fi
+
+    X_H=$(jget '.height // empty' "$SML2_JSON")
+    X_SNAP_H=$(jget '.snapshot_height // empty' "$SML2_JSON")
+    X_W=$(jget '.walk_start // empty' "$SML2_JSON")
+    X_WALKED=$(jget '.walked // empty' "$SML2_JSON")
+    X_MN=$(jget '.mn_root_ok // empty' "$SML2_JSON")
+    X_Q=$(jget '.quorum_root_ok // empty' "$SML2_JSON")
+    X_MS=$(jget '.ms // empty' "$SML2_JSON")
+    # Numeric fields must be integers before any arithmetic test below.
+    for f in "X_H:$X_H" "X_SNAP_H:$X_SNAP_H" "X_W:$X_W" "X_WALKED:$X_WALKED"; do
+        case "${f#*:}" in
+            '' | *[!0-9]*)
+                printf '%s: sml: FAIL — snapshot sub-run: non-integer field %s=%s\n' "$SUITE" "${f%%:*}" "${f#*:}" >&2
+                section_summary "sml" "FAIL" "\"subrun\":\"snapshot\",\"reason\":\"non-integer field ${f%%:*}\""
+                return 1
+                ;;
+        esac
+    done
+
+    if [ "$X_MN" != "true" ] || [ "$X_Q" != "true" ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: roots not both verified (mn_root_ok=%s quorum_root_ok=%s)\n' \
+            "$SUITE" "${X_MN:-?}" "${X_Q:-?}" >&2
+        section_summary "sml" "FAIL" \
+            "\"subrun\":\"snapshot\",\"mn_root_ok\":${X_MN:-false},\"quorum_root_ok\":${X_Q:-false},${X_H:+\"height\":$X_H}"
+        return 1
+    fi
+
+    if [ "$X_SNAP_H" -ge "$X_H" ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: fixture at %s is not below target %s (chain stalled? fixture stale?)\n' \
+            "$SUITE" "$X_SNAP_H" "$X_H" >&2
+        section_summary "sml" "FAIL" \
+            "\"subrun\":\"snapshot\",\"reason\":\"fixture not below target\",\"snapshot_height\":$X_SNAP_H,\"height\":$X_H"
+        return 1
+    fi
+
+    if [ "$X_WALKED" -lt 1 ] || [ "$X_WALKED" != $((X_H - X_W)) ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: walk arithmetic (height=%s walk_start=%s walked=%s; walked must be >= 1 and == height - walk_start)\n' \
+            "$SUITE" "$X_H" "$X_W" "$X_WALKED" >&2
+        section_summary "sml" "FAIL" \
+            "\"subrun\":\"snapshot\",\"reason\":\"walk arithmetic\",\"height\":$X_H,\"walk_start\":$X_W,\"walked\":$X_WALKED"
+        return 1
+    fi
+    if [ "$SML2_ST" -ne 0 ]; then
+        printf '%s: sml: FAIL — snapshot sub-run: exit %s though the walk verified\n' "$SUITE" "$SML2_ST" >&2
+        section_summary "sml" "FAIL" "\"subrun\":\"snapshot\",\"reason\":\"exit ${SML2_ST} despite verified walk\""
+        return 1
+    fi
+
+    printf '%s: sml: snapshot walk: fixture %s -> one diff to %s -> %s per-block diffs (each verified) at height %s, %s ms\n' \
+        "$SUITE" "$X_SNAP_H" "$X_W" "$X_WALKED" "$X_H" "$X_MS"
+    section_summary "sml" "PASS" \
+        "\"height\":${S_H:-0},\"quorums_by_type_total\":$S_QBY,\"ms\":${S_MS:-0},\"snapshot_height\":$X_SNAP_H,\"walk_start\":$X_W,\"walked\":$X_WALKED"
+    return 0
 }
 
 # --- section 5: chainlock ----------------------------------------------------
@@ -2654,6 +2761,131 @@ selftest_new_wallet() {
     printf '%s: selftest: new_wallet scenarios PASS (5 cases: happy path + parsing, over target recorded-not-enforced, create hard error, sync hard error, not synced)\n' "$SUITE"
 }
 
+# --- selftest: sml ------------------------------------------------------------
+# P6-W5a: the sml section's two sub-runs against a stub sml_probe (no
+# network). The stub prints the JSON scripted via STUB_SML_FULL_JSON /
+# STUB_SML_SNAP_JSON (selected by --from-snapshot) and exits with the
+# scripted code. Covers: both sub-runs green (walk arithmetic asserted),
+# a walk count that disagrees with height - walk_start, a fixture not
+# below the target, the snapshot sub-run's roots failing, a missing
+# fixture, and the full-list sub-run's roots failing.
+
+selftest_sml() {
+    SML_ST="$WORK/selftest-sml"
+    mkdir -p "$SML_ST"
+    cat > "$SML_ST/stub-sml" <<'PYEOF'
+#!/usr/bin/env python3
+"""Selftest stub sml_probe (P6-W5a): prints the scripted JSON for this
+invocation (--from-snapshot selects the snapshot-sub-run pair) and exits
+with the scripted code. No network."""
+import os
+import sys
+
+a = sys.argv[1:]
+if "--from-snapshot" in a:
+    body = os.environ.get("STUB_SML_SNAP_JSON", "")
+    code = int(os.environ.get("STUB_SML_SNAP_EXIT", "0"))
+else:
+    body = os.environ.get("STUB_SML_FULL_JSON", "")
+    code = int(os.environ.get("STUB_SML_FULL_EXIT", "0"))
+if body:
+    print(body)
+sys.exit(code)
+PYEOF
+    chmod +x "$SML_ST/stub-sml"
+
+    SML_FAILS=0
+    st_ok() {
+        # $1 = case name, $2 = actual rc, $3 = expected rc, $4 = grep
+        # pattern (empty = none), $5 = output file
+        if [ "$2" != "$3" ]; then
+            printf '%s: selftest: FAIL — %s (rc %s, want %s)\n' "$SUITE" "$1" "$2" "$3" >&2
+            SML_FAILS=$(( SML_FAILS + 1 ))
+            return
+        fi
+        if [ -n "$4" ] && ! grep -q -- "$4" "$5"; then
+            printf '%s: selftest: FAIL — %s (pattern %s not in output)\n' "$SUITE" "$1" "$4" >&2
+            sed 's/^/  /' "$5" >&2
+            SML_FAILS=$(( SML_FAILS + 1 ))
+        fi
+    }
+
+    # Scripted outputs. The fixture file itself is opaque to the stub — its
+    # name just has to exist exactly once under SML_FIXTURE_DIR.
+    SML_FULL_OK='{"height":1475000,"entries":1020,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":true,"ms":1000}'
+    SML_SNAP_OK='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":true,"snapshot_height":1460256,"walk_start":1474950,"walked":50,"ms":2000}'
+    SML_SNAP_BADWALK='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":true,"snapshot_height":1460256,"walk_start":1474950,"walked":49,"ms":2000}'
+    SML_SNAP_STALE='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":true,"snapshot_height":1475000,"walk_start":1474950,"walked":50,"ms":2000}'
+    SML_SNAP_ROOTS='{"height":1475000,"entries":1023,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":false,"quorum_root_ok":true,"snapshot_height":1460256,"walk_start":1474950,"walked":50,"ms":2000}'
+    SML_FULL_ROOTS='{"height":1475000,"entries":1020,"quorums_by_type":{"1":14,"2":14},"mn_root_ok":true,"quorum_root_ok":false,"ms":1000}'
+    mkdir -p "$SML_ST/fixtures" "$SML_ST/fixtures-empty"
+    echo x > "$SML_ST/fixtures/snapshot-1460256.bin"
+    SML_FIXTURE_DIR="$SML_ST/fixtures"
+    export SML_FIXTURE_DIR
+    BIN_SML="$SML_ST/stub-sml"
+    STUB_SML_SNAP_EXIT=0
+    STUB_SML_FULL_EXIT=0
+    export STUB_SML_FULL_JSON STUB_SML_SNAP_JSON STUB_SML_FULL_EXIT STUB_SML_SNAP_EXIT
+
+    # 1. Both sub-runs green: section PASSes and records the walk arithmetic.
+    SML_WORK="$SML_ST/c1"
+    mkdir -p "$SML_WORK"
+    STUB_SML_FULL_JSON="$SML_FULL_OK"
+    STUB_SML_SNAP_JSON="$SML_SNAP_OK"
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "both sub-runs green -> PASS" "$?" 0 '"status":"PASS"' "$SML_WORK/out"
+    st_ok "PASS records the walked blocks" 0 0 '"walked":50' "$SML_WORK/out"
+    st_ok "PASS records the fixture height" 0 0 '"snapshot_height":1460256' "$SML_WORK/out"
+
+    # 2. Walk arithmetic broken: walked != height - walk_start.
+    SML_WORK="$SML_ST/c2"
+    mkdir -p "$SML_WORK"
+    STUB_SML_FULL_JSON="$SML_FULL_OK"
+    STUB_SML_SNAP_JSON="$SML_SNAP_BADWALK"
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "walked 49 != height - walk_start -> FAIL" "$?" 1 'walk arithmetic' "$SML_WORK/out"
+
+    # 3. Fixture not below the target (stale fixture).
+    SML_WORK="$SML_ST/c3"
+    mkdir -p "$SML_WORK"
+    STUB_SML_SNAP_JSON="$SML_SNAP_STALE"
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "fixture at/above target -> FAIL" "$?" 1 'not below target' "$SML_WORK/out"
+
+    # 4. Snapshot sub-run roots not verified (probe exits non-zero).
+    SML_WORK="$SML_ST/c4"
+    mkdir -p "$SML_WORK"
+    STUB_SML_SNAP_JSON="$SML_SNAP_ROOTS"
+    STUB_SML_SNAP_EXIT=1
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "snapshot roots false -> FAIL" "$?" 1 'roots not both verified' "$SML_WORK/out"
+    STUB_SML_SNAP_EXIT=0
+    STUB_SML_SNAP_JSON="$SML_SNAP_OK"
+
+    # 5. Missing fixture (empty SML_FIXTURE_DIR).
+    SML_WORK="$SML_ST/c5"
+    mkdir -p "$SML_WORK"
+    SML_FIXTURE_DIR="$SML_ST/fixtures-empty"
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "missing fixture -> FAIL" "$?" 1 'expected exactly one fixture' "$SML_WORK/out"
+    SML_FIXTURE_DIR="$SML_ST/fixtures"
+
+    # 6. Full-list sub-run roots not verified (probe exits non-zero).
+    SML_WORK="$SML_ST/c6"
+    mkdir -p "$SML_WORK"
+    STUB_SML_FULL_JSON="$SML_FULL_ROOTS"
+    STUB_SML_FULL_EXIT=1
+    section_sml > "$SML_WORK/out" 2>&1
+    st_ok "full-list roots false -> FAIL" "$?" 1 'full-list sub-run' "$SML_WORK/out"
+    st_ok "full-list failure names the root check" 0 0 'roots not both verified' "$SML_WORK/out"
+
+    if [ "$SML_FAILS" -ne 0 ]; then
+        printf '%s: selftest: sml scenarios FAIL (%s case(s))\n' "$SUITE" "$SML_FAILS" >&2
+        return 1
+    fi
+    printf '%s: selftest: sml scenarios PASS (6 cases: happy path + walk arithmetic, walk mismatch, stale fixture, snapshot roots fail, missing fixture, full-list roots fail)\n' "$SUITE"
+}
+
 # --- selftest: gap drift — BIRTH_GAP must track rl-wallet's DEFAULT_GAP ----
 # P4-G-F13: fast_restore compares rl-cli's restore (rl-wallet's DEFAULT_GAP)
 # against the section-6 birthday scan (BIRTH_GAP). A silent drift between the
@@ -2689,6 +2921,7 @@ if [ "$SELFTEST" = 1 ]; then
     selftest_p2p_restore || ST_RC=1
     selftest_asset_resolve || ST_RC=1
     selftest_new_wallet || ST_RC=1
+    selftest_sml || ST_RC=1
     exit "$ST_RC"
 fi
 

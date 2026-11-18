@@ -1,0 +1,11 @@
+# P6-W5a-F1 owns (card body: the branch's union — P6-W5a rides this branch,
+# so the owned-check diffs the WHOLE branch vs the merge base and the globs
+# must cover every file of the branch; P5-FX-010 / P2-A5-1-F union rule).
+# This card touches only comments in mainnet-ro.sh, the README wording and
+# its LOCK row.
+test-vectors/sml/**
+test-vectors/LOCK.sha256
+tools/suites/mainnet-ro.sh
+crates/rl-spv/src/bin/sml_probe.rs
+.cards/P6-W5a.*
+.cards/P6-W5a-F1.*

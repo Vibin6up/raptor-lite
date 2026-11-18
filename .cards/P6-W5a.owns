@@ -1,0 +1,15 @@
+# P6-W5a — mainnet-ro: the SML section also applies an incremental diff
+# (Fable P5 028 item 2). The sml section runs two sub-runs: the full list
+# onto an empty state (kept) and the restart path — sml_probe --from-snapshot
+# loads the committed fixture (a serialized SmlState at a fixed height some
+# weeks back), extends it to tip - 50 with one verified incremental diff,
+# then walks the last 50 blocks one diff at a time.
+tools/suites/mainnet-ro.sh
+crates/rl-spv/src/bin/sml_probe.rs
+test-vectors/sml/snapshot-1460256.bin
+test-vectors/sml/README.md
+# The vector LOCK must pick up the new fixture (the card body: "add it to
+# the vector LOCK as the gate expects").
+test-vectors/LOCK.sha256
+.cards/P6-W5a.*
+RETRY-NOTES-p6-sml-incremental.md
