@@ -13,6 +13,7 @@
 //! next Core-starting test in this binary panics with "core is already
 //! started".
 
+mod amount_format_props;
 mod config;
 mod core_handle;
 mod format;

@@ -1,0 +1,12 @@
+# P6-A1b-F1 — proptest: the locked-coin property's doc states the real coverage.
+# Union of this card's files and P6-A1b's (this card rides A1b's commit on the
+# same branch; the gate diffs vs the merge base, which includes A1b's files).
+crates/rl-primitives/Cargo.toml
+crates/rl-gui/Cargo.toml
+crates/rl-primitives/tests/**
+crates/rl-gui/tests/**
+crates/rl-wallet/tests/**
+Cargo.lock
+.cards/P6-A1b.*
+.cards/P6-A1b-F1.*
+RETRY-NOTES-p6-proptest.md
