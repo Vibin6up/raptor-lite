@@ -1,14 +1,13 @@
 //! P6-A1b (PLAN §11): coin selection never selects a locked, future-locked or
 //! excluded coin, and never returns change below dust.
 //!
-//! `coinselect.rs`'s `selection_invariants` property already asserts both halves
-//! (never an excluded coin via `is_spendable`, and change ≥ dust or absent) —
-//! but its flag strategy is `0..7`, which can only set the three low bits
-//! (IMMATURE=1, FUTURE_LOCKED=2, ASSET=4). The FROZEN bit (`FLAG_FROZEN` == 8)
-//! — a *locked* coin — is never generated there, so "never selects a locked
-//! coin" was never actually stress-tested. This property widens the flag space
-//! to the full four-bit range (`0..16`, every combination incl. FROZEN and
-//! FROZEN-with-others) across all seven tx statuses and re-asserts:
+//! `coinselect.rs`'s `selection_invariants` property already generates flags
+//! `0..16` over all seven tx statuses and asserts both halves (never an
+//! excluded coin via `is_spendable`, and change ≥ dust or absent) — but it
+//! checks exclusion *through* `is_spendable`, so it would still pass if that
+//! method's mask drifted (e.g. with `FLAG_FROZEN` dropped from it). This
+//! property additionally checks the flag bits directly, so it catches such a
+//! drift in `is_spendable`, and re-asserts:
 //!
 //!   * no selected coin carries any exclusion flag (`FROZEN` | `FUTURE_LOCKED`
 //!     | `ASSET` | `IMMATURE`) and has a live status — i.e. is spendable;
