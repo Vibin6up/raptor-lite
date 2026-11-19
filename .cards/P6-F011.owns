@@ -1,0 +1,12 @@
+# P6-F011 — scan: grow the watch between batches, not between passes
+crates/rl-core/src/spv.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/it/restore_coverage.rs
+# Scope addition (disclosed on the card thread): the card's cap-warning
+# decision changes the pump round's contract, so the P4F-13 test that
+# pins the old error+rollback behaviour in this file must be updated
+# to the new contract (warning + progress kept) for the gate to pass.
+crates/rl-core/tests/it/spv_startup.rs
+.cards/P6-F011.owns
+RETRY-NOTES-p6f-011-grow.md

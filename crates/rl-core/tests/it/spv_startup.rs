@@ -1565,8 +1565,8 @@ impl WalletWatch for EdgeWallet {
 
 /// A window that can never reach a fixed point: every time its watched
 /// address is paid, one new address enters the window — the shape a
-/// run-away wallet would take, so the pass cap must end the round with
-/// an error.
+/// run-away wallet would take, so the pass cap must end the round
+/// (P6-F011: with a warning and the progress kept — no longer an error).
 #[derive(Clone)]
 struct UnboundedWallet {
     inner: Arc<Mutex<Vec<Hash160>>>,
@@ -1714,9 +1714,11 @@ fn pump_round_grows_the_watch_set_and_rescans_until_stable() {
 
 /// P4F-13 (Fable F017): a wallet whose window never stops growing
 /// cannot spin the round forever — the rescan is bounded by the
-/// startup scan's pass cap, the round fails with a named error, and the
-/// resume point sits at the round's floor so the next round re-covers
-/// the range.
+/// startup scan's pass cap. P6-F011 (fable 011, Michael 11-18): the cap
+/// ends the round with a warning and the progress KEPT — the resume
+/// point stays where the last finished batch left it (here: the tip)
+/// instead of rolling back to the round's floor, and the round no
+/// longer fails.
 #[test]
 fn pump_round_growth_is_bounded_by_the_pass_cap() {
     let (db_path, ledger) = grow_fixture("p4f13-cap");
@@ -1730,7 +1732,7 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
         block_hash: Hash256::of(&[0xBB; 32]),
     };
     let side = GrowSide::new(vec![pay()], vec![pay()]);
-    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
     let mut rt = SpvRuntime::new(
         Chain::Regtest,
         Arc::new(side.clone()),
@@ -1747,12 +1749,17 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
         ..Default::default()
     });
 
-    let err = rt
-        .pump(&wallet)
-        .expect_err("a run-away window must fail the round");
+    rt.pump(&wallet)
+        .expect("the cap warns and keeps progress — it no longer errors");
+    let mut warnings = Vec::new();
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = ev {
+            warnings.push(m);
+        }
+    }
     assert!(
-        err.to_string().contains("still growing"),
-        "the error names the growth run-away: {err}"
+        warnings.iter().any(|w| w.contains("still growing")),
+        "the cap ends with a warning naming the growth run-away: {warnings:?}"
     );
     assert_eq!(
         side.scan_calls.load(Ordering::SeqCst),
@@ -1762,8 +1769,9 @@ fn pump_round_growth_is_bounded_by_the_pass_cap() {
     let db = rl_store::WalletDb::open(&db_path).unwrap();
     assert_eq!(
         db.settings_get("scanned_height").unwrap().as_deref(),
-        Some("41"),
-        "after a failed growth round the resume point sits at the round's floor"
+        Some("44"),
+        "progress kept: the resume point sits where the last finished \
+         batch left it (the tip) — not rolled back to the round's floor"
     );
 }
 
