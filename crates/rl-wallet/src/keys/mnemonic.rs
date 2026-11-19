@@ -9,8 +9,10 @@
 //! Secret-handling rule (AGENTS rule 8): neither [`Mnemonic`] nor any value in
 //! this module ever prints words, entropy or seed bytes through
 //! `Debug`/`Display`. P6-W1 (PLAN §6.2): the mnemonic itself, and the
-//! buffers [`Mnemonic::words`] and [`Mnemonic::seed`] return, zeroize on
-//! drop.
+//! buffers [`Mnemonic::words`], [`Mnemonic::to_entropy`] and
+//! [`Mnemonic::seed`] return, zeroize on drop. P6-F006 item 4: the CSPRNG
+//! entropy buffer in [`Mnemonic::generate`] is a `Zeroizing` vec, so the 32
+//! bytes that ARE the wallet wipe when `generate` returns.
 
 use std::fmt;
 use std::str::FromStr;
@@ -47,7 +49,7 @@ impl Mnemonic {
             WordCount::Words21 => 28,
             WordCount::Words24 => 32,
         };
-        let mut entropy = vec![0u8; entropy_bytes];
+        let mut entropy = Zeroizing::new(vec![0u8; entropy_bytes]);
         SysRng
             .try_fill_bytes(&mut entropy)
             .map_err(|_| KeyError::CspRng)?;
@@ -96,9 +98,12 @@ impl Mnemonic {
     }
 
     /// Recover the entropy bytes from the mnemonic words (BIP39 round-trip).
+    ///
+    /// Returns a [`Zeroizing`] wrapper (P6-F006 item 4): the entropy is the
+    /// whole wallet, so the copy wipes when the caller drops it.
     #[inline]
-    pub fn to_entropy(&self) -> Vec<u8> {
-        self.inner.to_entropy()
+    pub fn to_entropy(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.inner.to_entropy())
     }
 
     /// BIP39 seed: PBKDF2-HMAC-SHA512, 2048 iterations, over
@@ -185,7 +190,7 @@ mod tests {
         let m = Mnemonic::from_words(V12).expect("valid vector");
         assert_eq!(m.word_count(), 12);
         // zero-entropy row of the published BIP39 test set
-        assert_eq!(m.to_entropy(), vec![0u8; 16]);
+        assert_eq!(m.to_entropy().as_slice(), [0u8; 16].as_slice());
     }
 
     #[test]
@@ -282,6 +287,29 @@ mod tests {
         pin::<Bip39Mnemonic>(); // bip39's own derive, enabled by the feature
         pin::<Zeroizing<String>>();
         pin::<Zeroizing<[u8; 64]>>();
+        pin::<Zeroizing<Vec<u8>>>(); // P6-F006 item 4: to_entropy
+    }
+
+    /// P6-F006 item 4: `to_entropy` hands back a `Zeroizing` vec — the
+    /// entropy (the whole wallet) wipes on drop. Verified through the exact
+    /// call the wrapper's `Drop` runs on a clone, while the original stays
+    /// intact. A CSPRNG draw is used so the pre-wipe buffer is non-zero.
+    #[test]
+    fn to_entropy_is_zeroizing_and_wipes() {
+        let m = Mnemonic::generate(WordCount::Words12).expect("CSPRNG generate");
+        let entropy: Zeroizing<Vec<u8>> = m.to_entropy(); // type pin
+        assert_eq!(entropy.len(), 16);
+        assert!(
+            entropy.iter().any(|&b| b != 0),
+            "fresh entropy must not be all-zero"
+        );
+        let mut e2 = entropy.clone();
+        e2.zeroize(); // the exact call the wrapper's Drop runs
+        assert!(e2.as_slice().iter().all(|&b| b == 0), "clone must be wiped");
+        assert!(
+            entropy.iter().any(|&b| b != 0),
+            "original untouched until it drops"
+        );
     }
 
     /// P6-W1: the wipe the `Drop` impl runs zeroes the stored word indices

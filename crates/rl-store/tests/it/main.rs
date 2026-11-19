@@ -3,4 +3,5 @@
 //! binary because it re-runs itself as a child process.
 
 mod migrations;
+mod secrets_at_rest;
 mod vault;

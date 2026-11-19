@@ -105,6 +105,24 @@ pub fn set_broadcaster(
     Ok(())
 }
 
+/// P6-F006 item 1: on Unix, set the app data dir, the per-chain dir and the
+/// `wallets/` dir to owner-only `0700` (best-effort — a permission failure is
+/// ignored so startup never fails on a mode call). Windows needs no change
+/// (`%APPDATA%` is per-user already).
+#[cfg(unix)]
+fn tighten_data_dirs(
+    data_dir: &std::path::Path,
+    chain_dir: &std::path::Path,
+    wallets_dir: &std::path::Path,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in [data_dir, chain_dir, wallets_dir] {
+        if dir.is_dir() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 /// Start the runtime (api.rs row 482): derive the chain params and data
 /// dir (PLAN §4.6), open exactly the one existing wallet database (B1,
 /// WAL-migrated on open), and publish the first sync state. A fresh data
@@ -121,6 +139,13 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
     let wallets_dir = chain_dir.join("wallets");
     std::fs::create_dir_all(&wallets_dir)
         .map_err(|e| CoreError::Io(format!("failed to create {}: {e}", wallets_dir.display())))?;
+    // P6-F006 item 1: the data dir, per-chain dir and wallets/ must be
+    // owner-only 0700. A plain `create_dir_all` leaves them 0755 minus umask
+    // (world-readable), so on a host with world-readable home dirs every
+    // local user can read the wallet sqlite (xpub, history, vault blob).
+    // Best-effort: a permission failure does not fail startup.
+    #[cfg(unix)]
+    tighten_data_dirs(&cfg.data_dir, &chain_dir, &wallets_dir);
 
     // At most one wallet per data dir in v0 (PLAN §6.1).
     let mut found: Vec<std::path::PathBuf> = Vec::new();
