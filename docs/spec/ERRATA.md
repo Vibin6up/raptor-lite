@@ -488,3 +488,41 @@ Action: rule 11 — the synchronous gate (crates/rl-spv/src/pow/verify.rs,
         pindexPrev->GetMedianTimePast()`, validation.cpp:3992, window per
         chain.h:282-293) matches the card body exactly. P6-F018 should write
         the 15-minute value into PLAN §5.5.
+
+### 2026-11-19 — header time rules: no ban for time-too-new, room for clock skew, no short median (card: P6-F010-F1)
+Spec:  the P6-F010 card body (finding fable-findings-p6/010) had the gate ban
+        the serving peer on EVERY timestamp refusal (like BadNBits) and run
+        time-too-old against whatever ancestors happened to be held.
+Core:  `ContextualCheckBlockHeader` (src/validation.cpp:3991-4001, develop@458a069)
+        refuses time-too-new with `state.Invalid(false)` (DoS 0 — NO ban) and
+        time-too-old with `state.Invalid(true)` (DoS 100 — ban); the
+        time-too-new comparison bounds against `nAdjustedTime`, which may
+        differ from the wall clock by up to
+        `DEFAULT_MAX_TIME_ADJUSTMENT = 70 * 60` seconds (src/timedata.h:13,
+        the ±clamp in timedata.cpp:81); the median window is the full 11
+        predecessors Core always has (fewer only at the genesis, where
+        fewer exist).
+Action: the wallet has no adjusted time (it reads the wall clock), so:
+        1. the time-too-new cap became `wall + MAX_FUTURE_BLOCK_TIME +
+           DEFAULT_MAX_TIME_ADJUSTMENT` (both named constants in verify.rs;
+           the latter cites timedata.h:13) — a header a Core node with the
+           largest allowed adjustment accepts is never refused: on a machine
+           whose clock is more than 15 minutes slow (a dual-boot timezone
+           mix-up), every new header looked "from the future" and the wallet
+           banned every honest peer.
+        2. time-too-new refuses the header but NEVER bans or retires the
+           serving peer: the drivers' ban decisions (the sync driver's
+           validate_batch in src/sync/driver.rs and the header-extension
+           core extend_headers in src/live/mod.rs) skip the ban for that
+           Gate reason. The stall count still bounds the re-request loop, so
+           the round ends at the last good header and a later round asks
+           again — no tight loop. One log line per refusal records the
+           header's time and the local clock. The time-too-old ban stays: an
+           honest peer never serves such a header.
+        3. time-too-old runs only when all 11 ancestors are known, or the
+           chain truly starts there (the header sits below the 11th height —
+           Core's genesis, which runs the short window itself); below a
+           checkpoint base the wallet holds fewer than 11 ancestors because
+           of the cold start, and that short median can sit ABOVE Core's
+           full 11-median, refusing a valid header and banning its honest
+           peer — so the rule is skipped there.

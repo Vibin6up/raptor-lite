@@ -32,11 +32,13 @@ use std::time::{Duration, Instant};
 use rl_p2p::peer::transport::Endpoint;
 use rl_primitives::block::{BlockHash, BlockHeader};
 use rl_primitives::hash::Hash256;
+use rl_spv::live::extend_headers;
 use rl_spv::params::{MAINNET, NetworkParams};
 use rl_spv::pow::pool::{AuditItem, AuditPool, pool_size, tip_window_threads};
 use rl_spv::pow::verify::{
-    HeaderClass, PeerBanHook, PolicyEngine, PolicyError, PowHasher, PowPolicy, SyncBatchItem,
-    SyncContext, header_bytes, pow_within_target,
+    DEFAULT_MAX_TIME_ADJUSTMENT, HeaderClass, MAX_FUTURE_BLOCK_TIME, PeerBanHook, PolicyEngine,
+    PolicyError, PowHasher, PowPolicy, SyncBatchItem, SyncContext, header_bytes, pow_within_target,
+    wall_time,
 };
 use rl_spv::pow::{HeaderMeta, ItemResult, PowParams, next_work_required};
 use rl_spv::store::{Checkpoint, CheckpointTable, MAINNET as CORE_CPS, Store, U256};
@@ -1492,4 +1494,205 @@ fn late_audit_failure_collected_after_the_run_rolls_back() {
         FAIL_NONCE - 1,
         "the branch is dropped below the failed height"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P6-F010-F1 — the header-extension core (extend_headers) applies Core's
+// time rules exactly as the synchronous gate does, and a time-too-new
+// refusal never bans: a peer with a slow local clock (a dual-boot
+// timezone mix-up) must stay usable after its tip-window header is
+// refused as "from the future" (Core's `state.Invalid(false)`, DoS 0).
+
+/// Fixture anchor (the mainnet newest checkpoint — the extension
+/// target) and the span extended above it.
+const TNN_BASE: u64 = 1_352_257;
+/// 70 headers above the anchor: the last one sits at `TNN_BASE + 70`,
+/// ABOVE the cold-start incomplete-window zone (`a + 61`) where gate
+/// failures are never banned, so the ban assertions below are decisive
+/// (pre-F1, the same failure banned through the generic Gate height).
+const TNN_SPAN: u64 = 70;
+
+/// The fixture chain: 71 headers from `TNN_BASE` with strictly rising
+/// past times (each header beats the median of its predecessors) and
+/// bits computed exactly as the gate sees them — powLimit while the
+/// difficulty window is incomplete, the DGW value once 61 records
+/// exist. Only the last header's time is set by the caller (the
+/// time-too-new subject).
+fn tnn_chain(last_time: u32) -> Vec<BlockHeader> {
+    let mut metas: Vec<HeaderMeta> = Vec::new();
+    let mut headers = Vec::with_capacity(TNN_SPAN as usize + 1);
+    let mut prev = BlockHash::ZERO;
+    for i in 0..=TNN_SPAN {
+        let h = TNN_BASE + i;
+        let bits = next_work_required(&metas, &PowParams::MAINNET).0;
+        let time = if i == TNN_SPAN {
+            last_time
+        } else {
+            1_700_000_000 + (i * 120) as u32
+        };
+        let hdr = BlockHeader {
+            version: 0x04,
+            prev_block: prev,
+            merkle_root: BlockHash::ZERO,
+            time,
+            bits,
+            nonce: h as u32,
+        };
+        prev = hdr.hash();
+        metas.push(HeaderMeta {
+            height: h,
+            time,
+            bits,
+        });
+        headers.push(hdr);
+    }
+    headers
+}
+
+/// Serves the fixture chain to whichever peer asks (every peer serves
+/// the same data — the test is about the ban decision, not rotation).
+#[derive(Clone)]
+struct TnnFetcher {
+    chain: Arc<Vec<BlockHeader>>,
+}
+
+impl SegmentFetcher for TnnFetcher {
+    fn fetch_headers<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        _locator: BlockHash,
+        start_height: u64,
+        max: usize,
+        _stop: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BlockHeader>, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let chain = Arc::clone(&self.chain);
+        Box::pin(async move {
+            let first = (start_height - TNN_BASE) as usize;
+            if first >= chain.len() {
+                return Ok(Vec::new());
+            }
+            let last = (first + max.saturating_sub(1)).min(chain.len() - 1);
+            Ok((first..=last).map(|i| chain[i]).collect())
+        })
+    }
+
+    fn fetch_block_header<'a>(
+        &'a self,
+        _endpoint: &'a Endpoint,
+        hash: BlockHash,
+    ) -> Pin<Box<dyn Future<Output = Result<BlockHeader, SyncError>> + Send + 'a>>
+    where
+        Self: 'a,
+    {
+        let chain = Arc::clone(&self.chain);
+        Box::pin(async move {
+            chain
+                .iter()
+                .find(|h| h.hash() == hash)
+                .copied()
+                .ok_or_else(|| SyncError::FetchBlock {
+                    hash: format!("{hash}"),
+                    reason: "not in the fixture".into(),
+                })
+        })
+    }
+}
+
+/// One full extension run over the fixture: returns the result, the
+/// recorded `on_batch` sizes, and the shared ban hook.
+async fn tnn_run(
+    last_time: u32,
+    policy: &PowPolicy,
+    ban: &RecordingBan,
+) -> (Result<u64, SyncError>, Vec<usize>) {
+    let chain = tnn_chain(last_time);
+    let fetcher = TnnFetcher {
+        chain: Arc::new(chain.clone()),
+    };
+    let rows = [Checkpoint {
+        height: TNN_BASE,
+        hash: chain[0].hash(),
+        nbits: chain[0].bits,
+        time: chain[0].time,
+        chainwork: U256::from_limbs([0; 4]),
+        merkle_root: chain[0].hash(),
+    }];
+    let appended = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let res = extend_headers(
+        &fetcher,
+        &h3_endpoints(),
+        &rows,
+        TNN_BASE,
+        TNN_BASE + TNN_SPAN + 1,
+        TNN_BASE,
+        Vec::new(),
+        BlockHash::ZERO,
+        TNN_BASE + TNN_SPAN,
+        &P,
+        policy,
+        Hash256::ZERO,
+        Instant::now() + Duration::from_secs(60),
+        ban,
+        &mut |batch| {
+            appended.lock().unwrap().push(batch.len());
+            Ok(())
+        },
+    )
+    .await;
+    (res, appended.lock().unwrap().clone())
+}
+
+#[tokio::test]
+async fn time_too_new_at_cap_accepted_one_second_later_refused_no_ban() {
+    let ban = Arc::new(RecordingBan::default());
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(2, Arc::new(FakeHasher::new(Vec::<u32>::new()))).unwrap(),
+        ban.clone(),
+    )
+    .unwrap();
+
+    // One wall read for both cases: the gate's own snapshot can only be
+    // ≥ it — the accept side only widens that way, and the refuse side
+    // runs first against the freshest read.
+    let wall = wall_time();
+    let cap = wall + MAX_FUTURE_BLOCK_TIME + DEFAULT_MAX_TIME_ADJUSTMENT;
+    let end = TNN_BASE + TNN_SPAN;
+
+    // REFUSE FIRST: one second past the cap. Refused, and the serving
+    // peer is NOT banned — pre-F1 the driver banned through the generic
+    // Gate height (the header sits above the cold-start zone, so the
+    // old code's ban condition held).
+    let (res, appended) = tnn_run((cap + 1) as u32, &policy, &ban).await;
+    match res {
+        Err(SyncError::Gate { height, reason }) => {
+            assert_eq!(height, end);
+            assert!(reason.contains("time-too-new"), "{reason}");
+        }
+        other => panic!("the cap + 1 s header must be refused: {other:?}"),
+    }
+    assert!(
+        ban.calls.lock().unwrap().is_empty(),
+        "time-too-new is Core's DoS-0 refusal: the peer stays usable"
+    );
+    assert_eq!(
+        appended,
+        vec![1],
+        "only the anchor landed before the refusal"
+    );
+
+    // Accept: the cap itself (wall + 15 min + 70 min) — the header a
+    // Core node with the largest allowed adjustment accepts is accepted
+    // here too, and the round completes.
+    let (res, appended) = tnn_run(cap as u32, &policy, &ban).await;
+    assert_eq!(res.unwrap(), end, "the cap header is accepted");
+    assert_eq!(
+        appended,
+        vec![1, TNN_SPAN as usize],
+        "anchor + the full batch landed"
+    );
+    assert!(ban.calls.lock().unwrap().is_empty());
 }

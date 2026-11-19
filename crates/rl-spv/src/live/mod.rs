@@ -1711,7 +1711,9 @@ pub const DGW_WINDOW: u64 = crate::pow::PowParams::MAINNET.dgw_blocks_avg;
 /// stopped. `ban` records a bad-data ban (never for gate failures in
 /// the first 60 heights above `a`, where the difficulty window is
 /// legitimately incomplete — that failure is the cold-start contract,
-/// not a bad peer). Returns the furthest verified height (`b − 1` when
+/// not a bad peer — and never for time-too-new gate failures, Core's
+/// DoS-0 clock-mismatch refusal: the peer stays usable, P6-F010-F1).
+/// Returns the furthest verified height (`b − 1` when
 /// the range completed); `Deadline` leaves a partial temp file for the
 /// next attempt.
 #[allow(clippy::too_many_arguments)] // 15 params — mirrors the driver's segment-loop context
@@ -1998,13 +2000,22 @@ pub async fn extend_headers<F: SegmentFetcher>(
                         Err(e) => {
                             // Gate failures inside the incomplete-window
                             // zone are the cold-start contract, not bad
-                            // data: no ban there.
+                            // data: no ban there. P6-F010-F1: time-too-new
+                            // is Core's `state.Invalid(false)` (DoS 0) — a
+                            // clock mismatch, not bad data: no ban either
+                            // (the peer stays usable; the stall count
+                            // still bounds the re-request loop).
                             let fail_height = match &e {
                                 SyncError::Gate { height, .. }
                                 | SyncError::Linkage { height, .. } => *height,
                                 _ => local + 1,
                             };
-                            if fail_height >= ban_zone_top {
+                            let time_too_new = matches!(
+                                &e,
+                                SyncError::Gate { reason: r, .. }
+                                    if r.contains("time-too-new")
+                            );
+                            if fail_height >= ban_zone_top && !time_too_new {
                                 ban.ban(&ep.to_string(), fail_height);
                             }
                             eprintln!("extend: bad batch from {ep}: {e} — next peer");

@@ -16,11 +16,17 @@
 //!
 //! Core's timestamp rules run in the same synchronous gate, beside the
 //! nBits check and before any GhostRider gate (`ContextualCheckBlockHeader`,
-//! validation.cpp @ 458a069): **time-too-old** on every header (`time >
-//! median time past`, the window anchored at the parent — `GetMedianTimePast`),
-//! and **time-too-new** for tip-window headers (`time <= wall clock +
-//! [MAX_FUTURE_BLOCK_TIME]`). A failure bans the serving peer like a
-//! bad-diffbits failure.
+//! validation.cpp @ 458a069): **time-too-old** (`time > median time past`,
+//! the window anchored at the parent — `GetMedianTimePast`) only where the
+//! full 11-ancestor window is known or the chain truly starts there — an
+//! honest peer never serves such a header, so it still bans the serving
+//! peer; and **time-too-new** for tip-window headers (`time <= wall clock +
+//! [MAX_FUTURE_BLOCK_TIME] + [DEFAULT_MAX_TIME_ADJUSTMENT]` — the room for
+//! Core's adjusted time to follow the peers' clocks). time-too-new is
+//! Core's `state.Invalid(false)` (DoS 0) and **never** bans: a slow local
+//! clock would otherwise make every honest header look "from the future"
+//! and ban every honest peer. The round ends at the last good header; a
+//! later round asks again.
 //!
 //! The hasher sits behind the [`PowHasher`] seam: production wraps
 //! `rl_ghostrider::pow_hash` (ADR-0002 measured basis: 29.7 H/s
@@ -29,10 +35,12 @@
 //! runs the real `pow_hash` on three real headers to prove the seam is
 //! honest).
 //!
-//! A failed verification bans the peer that served the header (via the
-//! [`PeerBanHook`] trait — P2-A1 supplies the production implementation,
-//! so this crate does not depend on it), the branch is dropped, and the
-//! sync driver (P2-A5) resyncs from another peer.
+//! A bad-diffbits or bad-PoW verification bans the peer that served the
+//! header (via the [`PeerBanHook`] trait — P2-A1 supplies the production
+//! implementation, so this crate does not depend on it), the branch is
+//! dropped, and the sync driver (P2-A5) resyncs from another peer. A
+//! time-too-new refusal bans nothing (Core's DoS 0): the round ends at
+//! the last good header and a later round re-requests.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -87,6 +95,19 @@ pub fn pow_within_target(hash: &[u8; 32], bits: u32) -> bool {
 /// Bitcoin lineage). Rule 11: Core wins; see `docs/spec/ERRATA.md`.
 pub const MAX_FUTURE_BLOCK_TIME: i64 = 15 * 60;
 
+/// Core's `DEFAULT_MAX_TIME_ADJUSTMENT` (src/timedata.h:13 @ 458a069):
+/// the largest offset (in seconds) by which Core's `GetAdjustedTime()`
+/// may differ from the wall clock — the peer-clock median offset is
+/// clamped to ± this value (timedata.cpp:81, `-maxtimeadjustment`).
+///
+/// The wallet has no adjusted time: it reads the wall clock. So the
+/// time-too-new cap adds this room on top of [`MAX_FUTURE_BLOCK_TIME`] —
+/// a header that a Core node with the largest allowed adjustment accepts
+/// is never refused here (P6-F010-F1: without the room, a computer whose
+/// clock is more than 15 minutes slow would refuse every honest new
+/// header as "from the future").
+pub const DEFAULT_MAX_TIME_ADJUSTMENT: i64 = 70 * 60;
+
 /// The wall clock in seconds since the Unix epoch — the wallet's
 /// stand-in for Core's `GetAdjustedTime()` (the median of peer clocks):
 /// this crate has no peer-clock consensus at this layer and reads the
@@ -127,14 +148,28 @@ pub fn median_time_past(prior: &[HeaderMeta]) -> Option<u64> {
 /// (validation.cpp:3991-4001 @ 458a069), in Core's order — the rules the
 /// synchronous gate runs beside the bad-diffbits check:
 ///
-/// 1. **time-too-old** (every header with a parent): `time <= median
-///    time past` is refused; the window is anchored at the parent, so a
-///    header must strictly beat the median of the previous headers
-///    (fewer than 11 at the chain start, as Core does).
+/// 1. **time-too-old** (every header with a parent, but only where the
+///    rule is honest — see below): `time <= median time past` is refused;
+///    the window is anchored at the parent, so a header must strictly
+///    beat the median of the previous headers.
 /// 2. **time-too-new** (tip-window headers only — see
 ///    [`PolicyError::TimeTooNew`] for the scoping): `time > wall clock +
-///    [`MAX_FUTURE_BLOCK_TIME`]` is refused (Core: `> nAdjustedTime +
-///    MAX_FUTURE_BLOCK_TIME`).
+///    [`MAX_FUTURE_BLOCK_TIME`] + [`DEFAULT_MAX_TIME_ADJUSTMENT`]` is
+///    refused (Core: `> nAdjustedTime + MAX_FUTURE_BLOCK_TIME`; the
+///    wallet has no adjusted time, so the cap carries the room Core's
+///    adjusted time gets for the peers' clocks). Never bans the serving
+///    peer (Core: `state.Invalid(false)`, DoS 0) — one log line per
+///    refusal records the header's time and the local clock.
+///
+/// The time-too-old window rule (P6-F010-F1): Core compares against the
+/// median of the up-to-11 preceding headers — fewer only at the chain
+/// start, where fewer exist. Below a checkpoint base the wallet holds
+/// fewer than 11 ancestors because of the cold start, not the chain: a
+/// short median can sit above Core's full 11-median, so running the rule
+/// there could refuse a valid header and ban an honest peer. The rule
+/// therefore runs only when all 11 ancestors are known, or the chain
+/// truly starts there (the header sits below the 11th height, so fewer
+/// predecessors exist — Core runs the short window itself at genesis).
 pub fn check_header_time(
     height: u64,
     time: u32,
@@ -142,7 +177,11 @@ pub fn check_header_time(
     in_tip_window: bool,
     wall: i64,
 ) -> Result<(), PolicyError> {
-    if let Some(median) = median_time_past(prior)
+    // time-too-old: the full 11-ancestor window, or the chain start
+    // (height < 11 ⇒ fewer predecessors exist, as in Core's genesis).
+    let window_honest = prior.len() >= 11 || height < 11;
+    if window_honest
+        && let Some(median) = median_time_past(prior)
         && u64::from(time) <= median
     {
         return Err(PolicyError::TimeTooOld {
@@ -152,8 +191,15 @@ pub fn check_header_time(
         });
     }
     if in_tip_window {
-        let max_allowed = wall + MAX_FUTURE_BLOCK_TIME;
+        let max_allowed = wall + MAX_FUTURE_BLOCK_TIME + DEFAULT_MAX_TIME_ADJUSTMENT;
         if i64::from(time) > max_allowed {
+            // DoS 0: refuse the header, never ban the peer — the round
+            // ends at the last good header and a later round asks again
+            // (a slow local clock must not ban every honest peer).
+            eprintln!(
+                "time-too-new: header at height {height} has time {time}, local clock is {wall} \
+                 (cap {max_allowed}) — refused without banning the serving peer"
+            );
             return Err(PolicyError::TimeTooNew {
                 height,
                 time,
@@ -189,7 +235,11 @@ pub enum PolicyError {
     /// 3991-3995 @ 458a069): the header's `nTime` is not strictly greater
     /// than the parent's median time past (`GetMedianTimePast`,
     /// src/chain.h:282-293 @ 458a069 — up to 11 preceding headers, the
-    /// direct parent first; fewer at the chain start).
+    /// direct parent first; fewer only at the chain start, where fewer
+    /// exist). The rule runs only there — below a checkpoint base the
+    /// window is short from the cold start and is skipped (P6-F010-F1).
+    /// An honest peer never serves such a header, so the serving peer is
+    /// banned.
     #[error("height {height}: time-too-old (block's timestamp is too early {time} {median})")]
     TimeTooOld {
         /// Header height.
@@ -201,13 +251,19 @@ pub enum PolicyError {
     },
     /// time-too-new (Core's `ContextualCheckBlockHeader`, validation.cpp
     /// 3997-4001 @ 458a069): a tip-window header's `nTime` exceeds the
-    /// wall clock plus [`MAX_FUTURE_BLOCK_TIME`]. Core bounds every
-    /// contextual block by `nAdjustedTime + MAX_FUTURE_BLOCK_TIME`; the
-    /// wallet scopes the rule to tip-window headers (historical headers
-    /// below the tip are already accepted and cannot be a peer-fabrication
-    /// signal), and uses the wall clock as its stand-in for Core's
+    /// wall clock plus [`MAX_FUTURE_BLOCK_TIME`] plus
+    /// [`DEFAULT_MAX_TIME_ADJUSTMENT`]. Core bounds every contextual
+    /// block by `nAdjustedTime + MAX_FUTURE_BLOCK_TIME`; the wallet
+    /// scopes the rule to tip-window headers (historical headers below
+    /// the tip are already accepted and cannot be a peer-fabrication
+    /// signal), uses the wall clock as its stand-in for Core's
     /// median-of-peer-clocks `GetAdjustedTime` (this crate's established
-    /// pattern — the spork checks use `now_unix()` the same way).
+    /// pattern — the spork checks use `now_unix()` the same way), and
+    /// adds the adjustment room so a header a Core node with the
+    /// largest allowed adjustment accepts is never refused (P6-F010-F1).
+    /// Core refuses with `state.Invalid(false)` — DoS 0: the serving
+    /// peer is **not** banned (a slow local clock would otherwise ban
+    /// every honest peer); the round ends at the last good header.
     #[error(
         "height {height}: time-too-new (block timestamp too far in the future {time} {max_allowed})"
     )]
@@ -328,8 +384,9 @@ impl PolicyEngine {
     ///    next_work_required(parent window)` via P2-A3's engine.
     /// 2. **Core's timestamp rules** ([`check_header_time`] — the
     ///    `ContextualCheckBlockHeader` pair beside the bad-diffbits
-    ///    check): time-too-old on every header with a parent, then
-    ///    time-too-new for tip-window headers.
+    ///    check): time-too-old where the 11-ancestor window is complete
+    ///    (or the chain starts), then time-too-new for tip-window
+    ///    headers — a time-too-new refusal never bans the peer.
     /// 3. **full GhostRider PoW** only when the header classifies as
     ///    [`HeaderClass::TipWindow`] (row 2).
     ///
@@ -1125,6 +1182,76 @@ mod tests {
     }
 
     #[test]
+    fn time_too_old_skipped_when_the_window_is_cold_started() {
+        // P6-F010-F1: below a checkpoint base the wallet holds fewer
+        // than 11 ancestors because of the cold start, not the chain.
+        // The short median can sit above Core's full 11-median, so the
+        // rule is skipped: a header below the short median passes
+        // (pre-F1 it was refused — and the honest peer banned through
+        // the driver's gate-failure ban).
+        let params = crate::params::MAINNET;
+        let tip = 1_400_000u64;
+        let w = time_window(tip);
+        // Cold-start shape: only the last 5 ancestors are known, while
+        // the header's height (tip) is far past the 11th.
+        let cold = &w[w.len() - 5..];
+        let bits = next_work_required(cold, &PowParams::MAINNET).0;
+        let median = median_time_past(cold).unwrap();
+        let engine = PolicyEngine::new(false);
+
+        // At the short median and one second below it: accepted — the
+        // rule does not run on a cold-started window.
+        for time in [median, median - 1] {
+            let hdr = header_with_time(time as u32, bits);
+            let ctx = ctx_for(&params, cold, tip);
+            assert_eq!(
+                engine.verify_sync(&ZeroHasher, &hdr, &ctx).unwrap(),
+                HeaderClass::TipWindow,
+                "time {time} (short median {median}) must pass a cold-started window"
+            );
+        }
+    }
+
+    #[test]
+    fn time_too_old_runs_where_the_chain_starts() {
+        // The chain truly starts there: the header sits below the 11th
+        // height, so fewer predecessors exist — exactly Core's genesis,
+        // which runs the short window itself. At the median refused,
+        // one second above accepted.
+        let params = crate::params::MAINNET;
+        let engine = PolicyEngine::new(false);
+        // Ancestors 0..4 (times rising 120 s per height); header at 5.
+        let w: Vec<HeaderMeta> = (0..5)
+            .map(|h| HeaderMeta {
+                height: h,
+                time: (h * 120) as u32,
+                bits: 0x1d00_ffff,
+            })
+            .collect();
+        let bits = next_work_required(&w, &PowParams::MAINNET).0;
+        let median = median_time_past(&w).unwrap(); // 240
+
+        for time in [median, median - 1] {
+            let hdr = header_with_time(time as u32, bits);
+            let ctx = ctx_for(&params, &w, 5);
+            assert!(
+                matches!(
+                    engine.verify_sync(&ZeroHasher, &hdr, &ctx).unwrap_err(),
+                    PolicyError::TimeTooOld { height: h, median: m, .. }
+                        if h == 5 && m == median
+                ),
+                "time {time} (median {median}) must be time-too-old at the chain start"
+            );
+        }
+        let hdr = header_with_time((median + 1) as u32, bits);
+        let ctx = ctx_for(&params, &w, 5);
+        assert_eq!(
+            engine.verify_sync(&ZeroHasher, &hdr, &ctx).unwrap(),
+            HeaderClass::PreCheckpoint
+        );
+    }
+
+    #[test]
     fn time_too_new_beyond_core_cap_refused() {
         let params = crate::params::MAINNET;
         let tip = 1_400_000u64;
@@ -1135,10 +1262,13 @@ mod tests {
         // which only widens what passes (the boundary cases below stay
         // decisive either way).
         let wall = wall_time();
+        // The cap carries the adjustment room (P6-F010-F1): a header a
+        // Core node with the largest allowed adjustment accepts is
+        // never refused.
+        let cap = wall + MAX_FUTURE_BLOCK_TIME + DEFAULT_MAX_TIME_ADJUSTMENT;
 
-        // Exactly wall + MAX_FUTURE_BLOCK_TIME: accepted (Core compares
-        // with a strict `>`).
-        let hdr = header_with_time((wall + MAX_FUTURE_BLOCK_TIME) as u32, bits);
+        // Exactly at the cap: accepted (Core compares with a strict `>`).
+        let hdr = header_with_time(cap as u32, bits);
         let ctx = ctx_for(&params, &w, tip);
         assert_eq!(
             engine.verify_sync(&ZeroHasher, &hdr, &ctx).unwrap(),
@@ -1146,13 +1276,13 @@ mod tests {
         );
 
         // One second past the cap: refused.
-        let hdr = header_with_time((wall + MAX_FUTURE_BLOCK_TIME + 1) as u32, bits);
+        let hdr = header_with_time((cap + 1) as u32, bits);
         assert!(matches!(
             engine.verify_sync(&ZeroHasher, &hdr, &ctx).unwrap_err(),
             PolicyError::TimeTooNew { height: h, time, max_allowed }
                 if h == tip
-                    && i64::from(time) == wall + MAX_FUTURE_BLOCK_TIME + 1
-                    && max_allowed as i64 == wall + MAX_FUTURE_BLOCK_TIME
+                    && i64::from(time) == cap + 1
+                    && max_allowed as i64 == cap
         ));
 
         // The card body's figure (2 h + 1 s — the Bitcoin-lineage cap):
@@ -1224,8 +1354,12 @@ mod tests {
             PolicyError::TimeTooOld { .. }
         ));
 
-        // (3) time-too-new precedes the GhostRider gate, too.
-        let hdr = header_with_time((wall + MAX_FUTURE_BLOCK_TIME + 1) as u32, bits);
+        // (3) time-too-new precedes the GhostRider gate, too (one second
+        // past the cap — the adjustment room is part of it).
+        let hdr = header_with_time(
+            (wall + MAX_FUTURE_BLOCK_TIME + DEFAULT_MAX_TIME_ADJUSTMENT + 1) as u32,
+            bits,
+        );
         assert!(matches!(
             engine.verify_sync(&max_hasher(), &hdr, &ctx).unwrap_err(),
             PolicyError::TimeTooNew { .. }
