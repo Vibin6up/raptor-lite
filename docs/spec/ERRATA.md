@@ -494,8 +494,9 @@ Spec:  the P6-F010 card body (finding fable-findings-p6/010) had the gate ban
         the serving peer on EVERY timestamp refusal (like BadNBits) and run
         time-too-old against whatever ancestors happened to be held.
 Core:  `ContextualCheckBlockHeader` (src/validation.cpp:3991-4001, develop@458a069)
-        refuses time-too-new with `state.Invalid(false)` (DoS 0 — NO ban) and
-        time-too-old with `state.Invalid(true)` (DoS 100 — ban); the
+        refuses both time-too-old and time-too-new with `state.Invalid(false, …)`,
+        and `Invalid` is always DoS 0 (src/consensus/validation.h:52-55: the bool
+        is only the return value), so Core bans for neither; the
         time-too-new comparison bounds against `nAdjustedTime`, which may
         differ from the wall clock by up to
         `DEFAULT_MAX_TIME_ADJUSTMENT = 70 * 60` seconds (src/timedata.h:13,
@@ -517,8 +518,9 @@ Action: the wallet has no adjusted time (it reads the wall clock), so:
            Gate reason. The stall count still bounds the re-request loop, so
            the round ends at the last good header and a later round asks
            again — no tight loop. One log line per refusal records the
-           header's time and the local clock. The time-too-old ban stays: an
-           honest peer never serves such a header.
+           header's time and the local clock. The time-too-old ban stays, a
+           wallet choice beyond Core's DoS 0: with the full 11-header window
+           the rule is exact, so an honest peer never serves such a header.
         3. time-too-old runs only when all 11 ancestors are known, or the
            chain truly starts there (the header sits below the 11th height —
            Core's genesis, which runs the short window itself); below a
