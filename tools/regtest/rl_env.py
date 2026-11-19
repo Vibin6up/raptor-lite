@@ -130,6 +130,11 @@ CONVERGE_TIMEOUT_S = 60
 SETTLE_MAX_CYCLES = 40
 SETTLE_MINE_PER_CYCLE = 5
 SETTLE_CLOCK_PER_CYCLE = 30
+# The mocked-clock age at which IsTxSafeForMining (quorums_chainlocks.cpp)
+# admits a special tx into a block WITHOUT an IS lock (Core's
+# WAIT_FOR_ISLOCK_TIMEOUT is 600 s). The no-lock recovery bump overshoots it
+# so an aged tx is unambiguously mineable even when no quorum can sign.
+ISLOCK_AGE_RECOVERY_SECS = 660
 # mine-tx: how long to wait for an active IS lock per tx before mining anyway
 # (the 3 s / 601 s fallback paths below then carry the tx).
 MINETX_LOCK_WAIT_S = 20.0
@@ -325,6 +330,28 @@ def mock_bump(envj, secs):
     return target
 
 
+def _tx_mined(envj, txid):
+    """True when the faucet wallet reports `txid` in a block.
+
+    Absence from the mempool does NOT prove a tx was mined: on a long-lived
+    env a special tx can leave the mempool without landing (a reorg rolls its
+    block back, or the node drops it), and a confirm built on that absence
+    reports success while the node's asset-metadata index never saw the
+    NewAsset payload — the next `mintasset` then dies with "Asset metadata
+    not found" (P6-F002-F1 / P6-FSHOTS). `gettransaction` carries a
+    blockhash only when the wallet actually saw the tx in a block.
+    """
+    try:
+        info = faucet_rpc(envj, "gettransaction", txid)
+    except RuntimeError as e:
+        # Unknown to the faucet wallet (a relayed non-wallet tx, as in
+        # `mine-tx`): the legacy mempool-absence signal is all that class has.
+        log("confirm: %s unknown to the faucet wallet (%s)"
+            % (txid, str(e).strip()[:160]))
+        return txid not in faucet_rpc(envj, "getrawmempool")
+    return bool(info.get("blockhash"))
+
+
 def mine_until_confirmed(envj, txid, tries=12, pause=2.0):
     """Confirm a special tx by waiting for its InstantSend lock, then mining.
 
@@ -332,16 +359,33 @@ def mine_until_confirmed(envj, txid, tries=12, pause=2.0):
     IS-locked it (BlockAssembler::TestPackageTransactions -> IsTxSafeForMining
     rejects anything not locked and younger than WAIT_FOR_ISLOCK_TIMEOUT=600s).
     The lock arrives on the mocked clock, so advance it before each block and
-    mine until the tx leaves the mempool. Returns True when confirmed.
+    mine until the wallet reports the tx in a block (see _tx_mined: mempool
+    absence is NOT a confirmation). Returns True when confirmed.
+
+    When no lock arrives within `tries` — a long-lived env may hold no signing
+    quorum covering the tip, so the lock can never come — age the tx past
+    WAIT_FOR_ISLOCK_TIMEOUT on the mocked clock so IsTxSafeForMining admits it
+    unlocked, then mine again before giving up.
     """
     addr = faucet_rpc(envj, "getnewaddress")
     for _ in range(tries):
         mock_bump(envj, 3)
         time.sleep(pause)
         faucet_rpc(envj, "generatetoaddress", 1, addr)
-        if txid not in faucet_rpc(envj, "getrawmempool"):
+        if _tx_mined(envj, txid):
             return True
-    return txid not in faucet_rpc(envj, "getrawmempool")
+    log("confirm: %s unmined after %d IS-locked tries — aging %ds past the "
+        "IS-lock timeout (no signing quorum?) and mining it unlocked"
+        % (txid, tries, ISLOCK_AGE_RECOVERY_SECS))
+    mock_bump(envj, ISLOCK_AGE_RECOVERY_SECS)
+    time.sleep(pause)
+    for _ in range(4):
+        faucet_rpc(envj, "generatetoaddress", 1, addr)
+        if _tx_mined(envj, txid):
+            return True
+        mock_bump(envj, 10)
+        time.sleep(pause)
+    return False
 
 
 # ------------------------------------------------------------------ python 3.12+ shim
@@ -1292,6 +1336,116 @@ def ensure_assets_ready(envj):
         time.sleep(3)  # let the spork propagate to the mesh
 
 
+def _asset_in_index(envj, asset_id):
+    """True when the faucet's asset-metadata index holds `asset_id`.
+
+    The index is populated from the NewAsset payload when the create tx's
+    block connects; it can lag that connect on a long-lived env (a reorg
+    rolls the block back first), and `mintasset`/`sendasset` refuse an id the
+    index does not know ("Asset metadata not found").
+    """
+    la = faucet_rpc(envj, "listassets")
+    # The node's listassets maps the asset NAME (key) to {"Asset_Id": <id>} —
+    # note the capital I: a field named Asset_id never matches.
+    for meta in la.values():
+        if isinstance(meta, dict) and meta.get("Asset_Id") == asset_id:
+            return True
+    return False
+
+
+def _resend_wallet_tx(envj, txid):
+    """Re-broadcast a tx the faucet wallet still holds, if it is not mined.
+
+    After a reorg (or a mempool drop) the create tx is unmined again but the
+    wallet keeps it; re-broadcasting puts it back in front of the miner.
+    Returns True when a re-broadcast happened.
+    """
+    try:
+        info = faucet_rpc(envj, "gettransaction", txid)
+    except RuntimeError as e:
+        log("recovery: %s unknown to the faucet wallet (%s)"
+            % (txid, str(e).strip()[:160]))
+        return False
+    if info.get("blockhash"):
+        return False
+    raw = faucet_rpc(envj, "getrawtransaction", txid)
+    faucet_rpc(envj, "sendrawtransaction", raw)
+    log("recovery: re-broadcast %s (wallet copy)" % txid)
+    return True
+
+
+def _confirm_and_index(envj, asset_id, what, deadline_secs=180):
+    """Wait until `asset_id` is mined AND in the metadata index.
+
+    Maturity, per the P6-FSHOTS scene contract: the create tx must be in a
+    block (verified via the wallet, _tx_mined) and the node must have indexed
+    its NewAsset payload (listassets) before mint/send run against it. If
+    either side lags, re-broadcast the wallet's copy (it may have been
+    reorged out) and mine again before giving up.
+    """
+    t0 = time.monotonic()
+    addr = faucet_rpc(envj, "getnewaddress")
+    while True:
+        mined = _tx_mined(envj, asset_id)
+        indexed = mined and _asset_in_index(envj, asset_id)
+        if indexed:
+            break
+        if time.monotonic() - t0 > deadline_secs:
+            break
+        if not mined and _resend_wallet_tx(envj, asset_id):
+            log("%s: re-broadcast %s (wallet copy) and mining toward it"
+                % (what, asset_id))
+        mock_bump(envj, 3)
+        faucet_rpc(envj, "generatetoaddress", 1, addr)
+        time.sleep(5)
+    if not _asset_in_index(envj, asset_id):
+        die("%s: %s not usable after %ds — mined=%s, indexed=%s "
+            "(asset metadata index stale on this env?)"
+            % (what, asset_id, int(time.monotonic() - t0),
+               _tx_mined(envj, asset_id), _asset_in_index(envj, asset_id)))
+    _mesh_converged(envj)
+
+
+def _mesh_converged(envj, deadline_secs=180):
+    """Wait until EVERY node in the env reports the same tip.
+
+    The wallet learns about blocks only through the mesh peers it dials (any
+    subset of the five nodes). On a long-lived env a smartnode's relay can go
+    cold and lag the miner by several blocks for minutes — the P6-W6b
+    "cold-mesh" stall: the scene issued create+mint+send (tip 836) while the
+    wallet's two live peers (both smartnodes) kept announcing 833 through the
+    whole 240 s row-wait, so the wallet sat "caught up" at 833 and the asset
+    rows never appeared. Mining one block on the controller re-announces the
+    tip and pulls a lagging peer back (getblocks from its last height), so we
+    nudge until the mesh agrees before the scene's wait window starts.
+    """
+    t0 = time.monotonic()
+    addr = faucet_rpc(envj, "getnewaddress")
+    while True:
+        tips = []
+        for n in envj["nodes"]:
+            try:
+                info = rpc(
+                    n["rpc_port"], n["rpc_user"], n["rpc_password"],
+                    "getblockchaininfo", timeout=20,
+                )
+                tips.append(info.get("blocks", -1))
+            except Exception as e:  # noqa: BLE001 — one dead RPC is one lagging vote
+                tips.append(-1)
+                log("mesh: node %d RPC failed (%s)" % (n["idx"], str(e).strip()[:80]))
+        if tips and min(tips) == max(tips) and max(tips) > 0:
+            if int(time.monotonic() - t0) > 5:
+                log("mesh: converged at tip %d after %ds"
+                    % (max(tips), int(time.monotonic() - t0)))
+            return
+        if time.monotonic() - t0 > deadline_secs:
+            die("mesh: nodes out of sync after %ds (tips=%s) — the wallet "
+                "would sit on a stale tip" % (int(time.monotonic() - t0), tips))
+        mock_bump(envj, 3)
+        faucet_rpc(envj, "generatetoaddress", 1, addr)
+        time.sleep(5)
+
+
 def cmd_create_asset(args):
     if not args:
         die("usage: create-asset NAME [--maxmint N] [--decimals D] [--nft]")
@@ -1328,7 +1482,14 @@ def cmd_create_asset(args):
     res = faucet_rpc(envj, "createasset", payload)
     txid = res.get("txid") if isinstance(res, dict) else res
     if not mine_until_confirmed(envj, txid):
-        die("create-asset: tx %s still unconfirmed (not IS-locked?)" % txid)
+        # The locked tries exhausted without a quorum signing: the wallet's
+        # copy may still be live (or reorged back out) — re-arm and confirm once more.
+        _resend_wallet_tx(envj, txid)
+        if not mine_until_confirmed(envj, txid):
+            die("create-asset: tx %s still unconfirmed (not IS-locked?)" % txid)
+    # Maturity: the node's asset-metadata index must hold the NewAsset payload
+    # before mint/send can use the id (lagging on a long-lived env; P6-F002-F1).
+    _confirm_and_index(envj, txid, "create-asset")
     la = faucet_rpc(envj, "listassets")
     log("created asset %r (txid=%s) — listassets=%d entry(ies)" % (name, txid, len(la)))
     print("create-asset ok name=%s txid=%s" % (name, txid), flush=True)
@@ -1348,6 +1509,9 @@ def cmd_mint_asset(args):
     envj = require_env_json()
     ensure_assets_ready(envj)
     asset_id = args[0]
+    # Maturity: the create tx must be mined and the metadata index updated
+    # before mintasset can use the id (re-broadcast + re-mine if a reorg lagged).
+    _confirm_and_index(envj, asset_id, "mint-asset")
     res = faucet_rpc(envj, "mintasset", asset_id)
     txid = res.get("txid") if isinstance(res, dict) else res
     if not mine_until_confirmed(envj, txid):
@@ -1362,6 +1526,9 @@ def cmd_send_asset(args):
         die("usage: send-asset ASSETID AMOUNT ADDRESS [change_address [asset_change_address]]")
     envj = require_env_json()
     ensure_assets_ready(envj)
+    # Maturity: the metadata index must know the asset (and the mint must be
+    # mined, so the faucet actually holds it) before sendasset can use the id.
+    _confirm_and_index(envj, args[0], "send-asset")
     params = [args[0], float(args[1]), args[2]] + args[3:]
     txid = faucet_rpc(envj, "sendasset", *params)
     if not mine_until_confirmed(envj, txid):
