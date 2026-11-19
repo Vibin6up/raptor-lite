@@ -1142,8 +1142,10 @@ fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), Stri
     // shells out to git (PLAN Appendix D) and needs none either.
     let existing = std::env::var_os("RL_SPEND_CLI").map(|v| v.to_string_lossy().into_owned());
     if existing.is_none() {
+        // `--locked` (P6-F008): the release binary the suites run builds from
+        // the committed Cargo.lock exactly.
         step("build rl-cli (release)", || {
-            cargo(&root, &["build", "--release", "-p", "rl-cli"])
+            cargo(&root, &["build", "--release", "--locked", "-p", "rl-cli"])
         })?;
     }
     let spend_cli = spend_cli_env(&crate::target_dir(&root)?, existing.as_deref());
