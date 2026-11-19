@@ -35,6 +35,24 @@
 //! - a withheld tx whose block no endpoint serves keeps the cap (the
 //!   safe default — the cap assertion holds on main too).
 //!
+//! P6-F015 (Fable 015): the cap above is computed PER BATCH, so one
+//! unservable false positive (~1 per 860 blocks on mainnet) pins the
+//! persisted resume point until the pass ends — an interrupted restore
+//! (a killed process) starts over from the pin (11-18: 232,000 →
+//! 180,003). The scan now resolves the list MID-PASS, once the frontier
+//! outruns the lowest unresolved withheld height by a few thousand
+//! blocks, and the cap keeps applying to what is still unresolved. The
+//! scripted kill tests (a 100,000-block chain, killed at 90,000):
+//! - a served false positive withheld at an old height is resolved and
+//!   dropped mid-pass — after the kill the persisted resume point is at
+//!   the kill, not the pin (`scanned_height >= start + 89,500`; fails on
+//!   main — main pins at the withheld height − 1 until the pass ends);
+//! - an UNSERVED withheld block keeps the cap through the kill (the
+//!   safe default stands mid-pass, as at the pass end);
+//! - a genuine withheld payment is booked AND keeps the cap through the
+//!   kill (F20 stands; the mid-pass booking is new — on main the
+//!   booking is pass-end only and a kill loses it).
+//!
 //! The fork cap (P3-B4-10) still wins: its tests live in
 //! `spv_startup` and stay green.
 
@@ -48,7 +66,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rl_core::api::{CoreWarning, Event};
+use rl_core::api::{CoreError, CoreWarning, Event};
 use rl_core::spv::{
     ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
     ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
@@ -198,17 +216,24 @@ impl WalletWatch for SpyWallet {
     }
 }
 
-/// A scripted side: headers to `tip` (the stored tip hash), one scan
-/// batch covering `start..=tip`, the reported `withheld` list — the
-/// shape the scanner's post-pass-2/defence list takes. Every
-/// `scan_batch` start is recorded (the "count the heights requested"
-/// assertion).
+/// A scripted side: headers to `tip` (the stored tip hash), scan batches
+/// of `batch` blocks (`0` = one batch covering `start..=tip`, the
+/// pre-batching shape) delivering the reported `withheld` list — the
+/// shape the scanner's post-pass-2/defence list takes, filtered to each
+/// batch's range (a withheld tx is reported in the batch that scans its
+/// height, not in every later batch). Every `scan_batch` start is
+/// recorded (the "count the heights requested" assertion). With
+/// `dies_at` set, the next `scan_batch` asked for a start above that
+/// height fails — a process death mid-scan (the completed batches'
+/// persisted resume points stand).
 #[derive(Clone)]
 struct Side {
     tip: u64,
     tip_hash: Hash256,
     withheld: Vec<(Hash256, u64)>,
     starts: Arc<Mutex<Vec<u64>>>,
+    batch: u64,
+    dies_at: Option<u64>,
 }
 
 impl SpvSide for Side {
@@ -241,14 +266,33 @@ impl SpvSide for Side {
             withheld: self.withheld.clone(),
         })
     }
-    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+    fn scan_batch(&self, _watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
         self.starts.lock().unwrap().push(start);
-        let ph = self.scan(watch, start)?;
+        if let Some(d) = self.dies_at
+            && start > d
+        {
+            // The kill: the process dies as the next batch is asked for —
+            // the batches before it kept their persisted resume points.
+            return Err(SpvError::Phase {
+                phase: "scan",
+                message: "the process was killed mid-scan".into(),
+            });
+        }
+        let end = if self.batch == 0 {
+            self.tip
+        } else {
+            (start + self.batch - 1).min(self.tip)
+        };
         Ok(ScanBatch {
-            scanned: ph.scanned,
-            events: ph.events,
-            withheld: ph.withheld,
-            done: true,
+            scanned: end,
+            events: Vec::new(),
+            withheld: self
+                .withheld
+                .iter()
+                .filter(|(_, h)| *h >= start && *h <= end)
+                .cloned()
+                .collect(),
+            done: end >= self.tip,
         })
     }
     fn mempool(&self) -> Result<MempoolPhase, SpvError> {
@@ -343,6 +387,10 @@ struct Launch {
     paid: Arc<Mutex<Vec<Hash160>>>,
     /// The fetcher (for the full-block call counts).
     fetcher: Arc<FakeFetcher>,
+    /// The startup's outcome — `Ok` on a clean launch; a killed launch
+    /// (`dies_at`) fails on its dying ask, and the tests assert the
+    /// persisted state, not the error.
+    outcome: Result<(), CoreError>,
 }
 
 /// One `SpvRuntime::startup`: the header store holds
@@ -351,6 +399,10 @@ struct Launch {
 /// `data_dir == None` opens a fresh data dir (created here, with the
 /// address row); `Some(dir)` is a RELAUNCH on an existing dir — the same
 /// wallet db and ledger are reused.
+// Nine parameters: the scripted launch's full surface (side script +
+// relaunch + batching + kill) — a struct would only rename the same
+// fields at every call site.
+#[allow(clippy::too_many_arguments)]
 fn launch(
     tag: &str,
     chain: &ChainStore,
@@ -359,6 +411,8 @@ fn launch(
     served: &[(&Block, &Hash256)],
     payee: &Hash160,
     data_dir: Option<&Path>,
+    batch: u64,
+    dies_at: Option<u64>,
 ) -> Launch {
     let dir = data_dir.map(PathBuf::from).unwrap_or_else(|| temp_dir(tag));
     let db_path = dir.join("wallet.sqlite");
@@ -393,6 +447,8 @@ fn launch(
             tip_hash: chain.hashes[(side_tip - 1) as usize],
             withheld,
             starts: Arc::clone(&starts),
+            batch,
+            dies_at,
         }),
         None,
         ev_tx,
@@ -402,11 +458,18 @@ fn launch(
     .with_wallet_db(Some(db_path.clone()))
     .with_chain_dir(chain.dir.clone())
     .with_hidden_fetcher(Some(fetcher_dyn));
-    rt.startup(&SpyWallet {
+    let outcome = rt.startup(&SpyWallet {
         payee: *payee,
         paid: Arc::clone(&paid),
-    })
-    .unwrap();
+    });
+    if dies_at.is_none() {
+        // A clean launch must complete; a killed launch fails on its
+        // dying ask (the tests assert the persisted state).
+        match &outcome {
+            Ok(()) => {}
+            Err(e) => panic!("a clean launch must complete: {e:?}"),
+        }
+    }
     let ledger = Ledger::open(&ledger_path, Params::REGTEST).unwrap();
     Launch {
         dir,
@@ -415,6 +478,7 @@ fn launch(
         starts,
         paid,
         fetcher,
+        outcome,
     }
 }
 
@@ -449,6 +513,8 @@ fn false_positive_withheld_drops_and_the_resume_reaches_tip() {
         vec![(fp.txid(), 12)],
         &served,
         &PAYEE,
+        None,
+        2_000,
         None,
     );
 
@@ -485,6 +551,8 @@ fn second_launch_scans_only_the_new_blocks() {
         &served1,
         &PAYEE,
         None,
+        2_000,
+        None,
     );
     assert_eq!(scanned_height(first.db_path.as_path()), 40);
 
@@ -497,6 +565,8 @@ fn second_launch_scans_only_the_new_blocks() {
         &[],
         &PAYEE,
         Some(first.dir.as_path()),
+        2_000,
+        None,
     );
     let starts = second.starts.lock().unwrap().clone();
     assert_eq!(
@@ -531,6 +601,8 @@ fn genuine_withheld_payment_is_booked_and_keeps_the_cap() {
         vec![(pay.txid(), 20)],
         &served,
         &PAYEE,
+        None,
+        2_000,
         None,
     );
 
@@ -573,6 +645,8 @@ fn unserved_withheld_block_keeps_the_cap() {
         &[],
         &PAYEE,
         None,
+        2_000,
+        None,
     );
 
     // The fetch was attempted (one silent endpoint)…
@@ -584,6 +658,161 @@ fn unserved_withheld_block_keeps_the_cap() {
         "an unserved block keeps the cap (the safe default)"
     );
     assert_eq!(launch.ledger.status_of(&ghost.txid()).unwrap(), None);
+}
+
+// ---------------------------------------------------------------------------
+// P6-F015: the cap is per-batch — one unservable false positive pinned the
+// resume point until the pass ended, so a killed restore started over from
+// the pin. The list now resolves mid-pass (frontier ≥ a few thousand blocks
+// past the lowest unresolved withheld height), and the cap keeps applying
+// to what is still unresolved. The finding's scripted kill test: a
+// 100,000-block chain, killed at 90,000 — after the kill,
+// `scanned_height >= start + 89,500` (fails on main).
+// ---------------------------------------------------------------------------
+
+const KILL_TIP: u64 = 100_000;
+/// The process dies as the batch starting at 90,001 is asked for.
+const KILL_AT: u64 = 90_000;
+
+/// A served false positive withheld at an OLD height is resolved and
+/// DROPPED mid-pass, so the persisted resume point tracks the frontier —
+/// a kill at 90,000 leaves `scanned_height` at the kill, not pinned at
+/// the false positive's height − 1 (on main the pin stands until the
+/// pass ends; the kill leaves it, and the next launch re-scans from the
+/// pin — 11-18: 232,000 → 180,003).
+#[test]
+fn a_kill_mid_scan_keeps_the_progress_beyond_the_false_positive() {
+    let fp = third_party_tx();
+    let (dir, hashes, blocks) = make_chain(
+        "kill-fp",
+        KILL_TIP,
+        &HashMap::from([(1_000u64, fp.clone())]),
+    );
+    let chain = ChainStore { dir, hashes };
+    let served = vec![(&blocks[999], &chain.hashes[999])];
+    let launch = launch(
+        "kill-fp-run",
+        &chain,
+        KILL_TIP,
+        vec![(fp.txid(), 1_000)],
+        &served,
+        &PAYEE,
+        None,
+        2_000,
+        Some(KILL_AT),
+    );
+
+    // The kill: startup died asking for the batch past 90,000…
+    assert!(launch.outcome.is_err(), "the side kills the launch");
+    let starts = launch.starts.lock().unwrap().clone();
+    assert_eq!(starts[0], 1, "a fresh wallet scans from height 1");
+    assert_eq!(
+        *starts.last().unwrap(),
+        KILL_AT + 1,
+        "the last ask is the one the kill answers"
+    );
+    // …and the persisted resume point is at the kill — the finding's
+    // assertion, `scanned_height >= start + 89,500`. On main it is
+    // pinned at the false positive's height − 1 (999) until the pass
+    // ends, and the kill never lets it end.
+    let scanned = scanned_height(launch.db_path.as_path());
+    assert!(
+        scanned >= starts[0] + 89_500,
+        "the kill at {KILL_AT} must leave the resume point at least at \
+         {} (start + 89,500), not the pin (999): it is {scanned}",
+        starts[0] + 89_500
+    );
+    // The block was resolved exactly ONCE (mid-pass) — the drop ends
+    // the pin, so nothing re-fetches it.
+    assert_eq!(launch.fetcher.calls(chain.hashes[999]), 1);
+    // Unrelated to the wallet: booked nothing.
+    assert_eq!(launch.ledger.status_of(&fp.txid()).unwrap(), None);
+}
+
+/// An UNSERVED withheld block (no endpoint has its full bytes) keeps the
+/// cap through the kill — the safe default stands mid-pass exactly as at
+/// the pass end: without the bytes we cannot tell a payment from a false
+/// positive, so the range stays re-asked. (The cap assertion holds on
+/// main too — mid-pass resolution must not drop what it could not serve.)
+#[test]
+fn an_unserved_withheld_block_keeps_the_cap_when_the_scan_is_killed() {
+    let ghost = third_party_tx();
+    let (dir, hashes, _blocks) = make_chain(
+        "kill-unserved",
+        KILL_TIP,
+        &HashMap::from([(1_000u64, ghost.clone())]),
+    );
+    let chain = ChainStore { dir, hashes };
+    let launch = launch(
+        "kill-unserved-run",
+        &chain,
+        KILL_TIP,
+        vec![(ghost.txid(), 1_000)],
+        &[],
+        &PAYEE,
+        None,
+        2_000,
+        Some(KILL_AT),
+    );
+
+    assert!(launch.outcome.is_err(), "the side kills the launch");
+    // The mid-pass resolve WAS attempted (the fetch hit the silent
+    // endpoint)…
+    assert!(
+        launch.fetcher.calls(chain.hashes[999]) >= 1,
+        "mid-pass resolution must try the withheld height"
+    );
+    // …and served nothing: the cap stands through the kill.
+    assert_eq!(
+        scanned_height(launch.db_path.as_path()),
+        999,
+        "an unserved withheld block keeps the cap below its height"
+    );
+    assert_eq!(launch.ledger.status_of(&ghost.txid()).unwrap(), None);
+}
+
+/// A GENUINE withheld payment (the block serves a tx that pays the
+/// watched address) is BOOKED from the full block mid-pass AND keeps the
+/// cap (F20: the next sync re-asks it) — a kill in between loses neither
+/// the coin (booked) nor the margin (capped). On main the booking is
+/// pass-end only, so the same kill loses the coin to the booking.
+#[test]
+fn a_genuine_withheld_payment_is_booked_and_keeps_the_cap_when_the_scan_is_killed() {
+    let pay = pay_tx(&PAYEE, 0x72);
+    let (dir, hashes, blocks) = make_chain(
+        "kill-genuine",
+        KILL_TIP,
+        &HashMap::from([(1_000u64, pay.clone())]),
+    );
+    let chain = ChainStore { dir, hashes };
+    let served = vec![(&blocks[999], &chain.hashes[999])];
+    let launch = launch(
+        "kill-genuine-run",
+        &chain,
+        KILL_TIP,
+        vec![(pay.txid(), 1_000)],
+        &served,
+        &PAYEE,
+        None,
+        2_000,
+        Some(KILL_AT),
+    );
+
+    assert!(launch.outcome.is_err(), "the side kills the launch");
+    // Booked from the full block mid-pass (before the kill)…
+    let status = launch.ledger.status_of(&pay.txid()).unwrap();
+    assert!(
+        matches!(status, Some(TxStatus::Confirmed | TxStatus::Final)),
+        "the genuine withheld payment must be booked mid-pass: {status:?}"
+    );
+    assert_eq!(*launch.paid.lock().unwrap(), vec![PAYEE]);
+    // …and the cap STANDS through the kill: the resume point stays
+    // below the payment's height, so the next sync re-asks it.
+    assert_eq!(
+        scanned_height(launch.db_path.as_path()),
+        999,
+        "a genuine withheld payment keeps the cap through the kill"
+    );
 }
 
 // ---------------------------------------------------------------------------

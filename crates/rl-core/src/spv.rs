@@ -123,6 +123,18 @@ const HIDDEN_FETCH_BATCH: usize = 16;
 /// every pass is a bug, not a wallet.
 const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 
+/// P6-F015 (Fable 015): how far past the lowest unresolved withheld
+/// height the scan's frontier must be before the list resolves against
+/// its full blocks MID-PASS. The resume cap is computed per batch, so
+/// one bloom false positive (~1 per 860 blocks on mainnet) otherwise
+/// pins the persisted resume point at its height − 1 until the pass
+/// ends — an interrupted restore then starts over from the pin (11-18:
+/// 232,000 → 180,003). A few thousand blocks is the re-ask cost a
+/// restart pays when an entry keeps its cap (a genuine payment or an
+/// unserved height); each resolve fetches at most one block per
+/// withheld height, the same total the pass-end resolve paid.
+const RESOLVE_GAP_BLOCKS: u64 = 4_000;
+
 /// P4F-6 (finding 012): the fast-restore per-reply read timeout. The
 /// ElectrumX server is one hop away and every fast-restore request is
 /// small, so a reply that does not arrive within 20 s is treated as
@@ -1666,6 +1678,15 @@ impl SpvRuntime {
                             // duplicates a row).
                             let mut cursor = start;
                             let mut batch: Vec<(Hash256, u64)> = Vec::new();
+                            // P6-F015 (Fable 015): the lowest unresolved
+                            // withheld height last resolved mid-pass.
+                            // Re-resolving the same min would re-fetch
+                            // the same full blocks every batch; a new
+                            // min re-arms the trigger (an old low
+                            // dropped, or a lower one appearing). The
+                            // pass-end resolve retries whatever stayed
+                            // unserved.
+                            let mut last_resolved_min: Option<u64> = None;
                             // P5-FX-020c (Fable 020 item 5): per-batch sync
                             // progress — the pill sees scanned/target rise
                             // through the range instead of 0→100. The ETA
@@ -1755,11 +1776,35 @@ impl SpvRuntime {
                                 // (fable 022 item 2) — the per-tx emissions
                                 // ride the batch's close.
                                 self.apply_scan_batch(&sc.events)?;
+                                // P6-F015 (Fable 015, Michael 11-18): resolve
+                                // the withheld entries the frontier has
+                                // outrun — a false positive otherwise caps
+                                // the resume point (below) for the whole
+                                // pass, and a kill in between restarts the
+                                // restore from the pin. A served false
+                                // positive drops off; a genuine payment is
+                                // booked and stays capped (F20); an unserved
+                                // height keeps its cap (the safe default,
+                                // retried by the pass-end resolve). Trigger
+                                // only while the min is NEW: re-resolving an
+                                // unchanged min would re-fetch the same
+                                // blocks every batch.
+                                if let Some(low) = batch.iter().map(|(_, h)| *h).min()
+                                    && sc.scanned.saturating_sub(low) >= RESOLVE_GAP_BLOCKS
+                                    && last_resolved_min != Some(low)
+                                {
+                                    last_resolved_min = Some(low);
+                                    self.resolve_withheld(wallet, &mut batch)?;
+                                }
                                 // Persist the batch's resume point: the
                                 // batch's highest fully-scanned height,
-                                // capped below the lowest withheld height
-                                // this pass has seen (P3-H7's cap — a
-                                // withheld payment stays re-asked).
+                                // capped below the lowest UNRESOLVED
+                                // withheld height this pass has seen
+                                // (P3-H7's cap — a withheld payment stays
+                                // re-asked; P6-F015: the mid-pass
+                                // resolution above has already dropped the
+                                // served false positives, so they stop
+                                // capping).
                                 let resume = match batch.iter().map(|(_, h)| *h).min() {
                                     Some(h) => sc.scanned.min(h.saturating_sub(1)),
                                     None => sc.scanned,
