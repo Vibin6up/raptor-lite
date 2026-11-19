@@ -44,9 +44,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rl_core::api::{CoreWarning, Event};
 use rl_core::spv::{
     ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
     ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime, SpvSide, WalletWatch,
@@ -60,6 +62,7 @@ use rl_spv::bloom::policy::WatchSet;
 use rl_spv::store::Store;
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, TxStatus};
+use tokio::sync::broadcast;
 
 // ── fixtures (the same shapes as `hidden_catchup`, self-contained) ────────
 
@@ -581,4 +584,517 @@ fn unserved_withheld_block_keeps_the_cap() {
         "an unserved block keeps the cap (the safe default)"
     );
     assert_eq!(launch.ledger.status_of(&ghost.txid()).unwrap(), None);
+}
+
+// ---------------------------------------------------------------------------
+// P6-F011: scan growth between batches, not between passes (fable 011;
+// Michael's 11-18 decision — step 1 always, plus option B; reaching
+// SCAN_GROWTH_MAX_PASSES ends with a warning and the progress kept, not
+// an error with the resume point back at the start)
+// ---------------------------------------------------------------------------
+
+/// The side's batch size in blocks (the live scanner's 500).
+const GROW_BATCH: u64 = 500;
+
+/// A fake wallet with real gap-policy arithmetic over a WIDE index
+/// space: a `mark_paid` for index `i` extends the window so it keeps the
+/// full gap of unused addresses past `i` (`0..i + gap + 1` — 450 used
+/// addresses with gap 50 end at `0..500`, covering index 499). The index
+/// is encoded in the FIRST TWO bytes of the h160 (the live_scan
+/// `GapWallet`'s single-byte encoding collides past index 255).
+#[derive(Clone)]
+struct GrowWallet {
+    inner: Arc<Mutex<GrowWalletState>>,
+}
+
+struct GrowWalletState {
+    gap: u32,
+    used_external: Vec<u32>,
+}
+
+impl GrowWallet {
+    fn new(gap: u32) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(GrowWalletState {
+                gap,
+                used_external: Vec::new(),
+            })),
+        }
+    }
+
+    /// The h160 of external index `i` (distinct up to 65535). `from_stored`
+    /// (not `of`): the index lives in the hash's stored bytes, which is what
+    /// `index_of` and the scanner's `p2pkh_hash160` read back.
+    fn address_at(i: u32) -> Hash160 {
+        let mut b = [0u8; 20];
+        b[0] = (i & 0xFF) as u8;
+        b[1] = ((i >> 8) & 0xFF) as u8;
+        Hash160::from_stored(b)
+    }
+
+    /// The index an h160 encodes (our encoding only — a foreign h160
+    /// resolves to nothing).
+    fn index_of(h: &Hash160) -> Option<u32> {
+        let b = h.as_bytes();
+        if b[2..].iter().all(|&x| x == 0) {
+            Some(b[0] as u32 | ((b[1] as u32) << 8))
+        } else {
+            None
+        }
+    }
+}
+
+impl WalletWatch for GrowWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        let s = self.inner.lock().unwrap();
+        let end = s.frontier();
+        let hash160s = (0..end).map(Self::address_at).collect();
+        Ok(WatchSet {
+            hash160s,
+            outpoints: Vec::new(),
+        })
+    }
+
+    fn mark_used(&self, _internal: bool, index: u32) -> Result<(), SpvError> {
+        let mut s = self.inner.lock().unwrap();
+        if !s.used_external.contains(&index) {
+            s.used_external.push(index);
+            s.used_external.sort_unstable();
+        }
+        Ok(())
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        if let Some(idx) = Self::index_of(hash) {
+            self.mark_used(false, idx)?;
+        }
+        Ok(())
+    }
+}
+
+impl GrowWalletState {
+    fn frontier(&self) -> u32 {
+        match self.used_external.last().copied() {
+            // Used addresses + the full gap of unused ones past the last
+            // used index (the wallet's real policy).
+            Some(m) => m.saturating_add(self.gap).saturating_add(1),
+            None => self.gap,
+        }
+    }
+}
+
+/// A streaming scan side: each `scan_batch` covers `[start, min(start +
+/// GROW_BATCH - 1, tip)]` and delivers every queued payment whose height
+/// sits in that range AND whose payee is in the watch handed to THAT call
+/// — the shape the live scanner's 500-block batches take (P3-A4-5). A
+/// payment delivered once is not redelivered (the scanner's delivered-set
+/// semantics). Every call records `(watch_len, start)`; every
+/// `extend_watch` counts (step 1's hand-off to the running session).
+#[derive(Clone)]
+struct BatchSide {
+    tip: u64,
+    queued: Arc<Mutex<Vec<(u64, Hash160, RawTx)>>>,
+    calls: Arc<Mutex<Vec<(usize, u64)>>>,
+    extends: Arc<AtomicUsize>,
+}
+
+impl BatchSide {
+    fn new(tip: u64) -> Self {
+        Self {
+            tip,
+            queued: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            extends: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Queue a payment mined at `height` paying `payee`; returns the txid.
+    fn queue(&self, height: u64, payee: &Hash160, tag: u16) -> Txid {
+        let tx = grow_pay_tx(payee, tag);
+        self.queued
+            .lock()
+            .unwrap()
+            .push((height, *payee, tx.clone()));
+        tx.txid()
+    }
+}
+
+impl SpvSide for BatchSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        Ok(HeaderPhase {
+            tip: self.tip,
+            hash: Hash256::of(&[0xEE; 32]),
+            pow_verified_through: self.tip,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip)
+    }
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+    fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(2),
+            live: true,
+        })
+    }
+    fn scan(&self, watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+        let sc = self.scan_batch(watch, start)?;
+        Ok(ScanPhase {
+            scanned: sc.scanned,
+            events: sc.events,
+            withheld: sc.withheld,
+        })
+    }
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((watch.hash160s.len(), start));
+        if start > self.tip {
+            return Ok(ScanBatch {
+                scanned: self.tip,
+                events: Vec::new(),
+                withheld: Vec::new(),
+                done: true,
+            });
+        }
+        let end = (start + GROW_BATCH - 1).min(self.tip);
+        let mut events = Vec::new();
+        let mut kept = Vec::new();
+        for (h, payee, tx) in self.queued.lock().unwrap().drain(..) {
+            if h >= start && h <= end && watch.hash160s.contains(&payee) {
+                events.push(SpvEvent::ScanTx {
+                    tx,
+                    height: h,
+                    block_hash: Hash256::of(&[0x5A; 32]),
+                });
+            } else {
+                kept.push((h, payee, tx));
+            }
+        }
+        // Not delivered this batch (out of range, or outside the current
+        // watch filter) — the real scanner keeps those in its pending set
+        // and re-tests them when the window grows: put them back.
+        self.queued.lock().unwrap().extend(kept);
+        Ok(ScanBatch {
+            scanned: end,
+            events,
+            withheld: Vec::new(),
+            done: end >= self.tip,
+        })
+    }
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+    fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+        self.extends.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A payment paying 1 RTM to the P2PKH `payee`; the 16-bit `tag` keeps
+/// the txid distinct well past 255 payments.
+fn grow_pay_tx(payee: &Hash160, tag: u16) -> RawTx {
+    let mut id = [0u8; 32];
+    id[0] = tag as u8;
+    id[1] = (tag >> 8) as u8;
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::from_stored(id),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            value: 100_000_000,
+            script: grow_p2pkh_script(payee),
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    }
+}
+
+fn grow_p2pkh_script(h: &Hash160) -> Vec<u8> {
+    let mut s = vec![0x76u8, 0xa9, 0x14];
+    s.extend_from_slice(h.as_bytes());
+    s.extend_from_slice(&[0x88, 0xac]);
+    s
+}
+
+/// Register a derived address in the ledger's `addresses` table so a
+/// payment to it is booked (the relevance check in `LedgerEvent::Mined`).
+fn note_address(ledger: &Ledger, h: &Hash160, index: u32) {
+    let addr = Address::p2pkh(*h).display(&Params::REGTEST);
+    ledger
+        .db()
+        .conn()
+        .execute(
+            "INSERT INTO addresses (account, chain, derivation_index, address) \
+             VALUES (0, 0, ?1, ?2)",
+            rusqlite::params![index as i64, addr],
+        )
+        .unwrap();
+}
+/// The finding's scripted test: 450 sequentially used addresses (one
+/// payment each, heights 10..4490 on a 4500-block chain). Step 1 grows
+/// the window between batches, so ONE main pass finds every payment —
+/// the window keeps up inside the pass; the option-B rescan then runs
+/// once with the grown window and finds nothing new. On main the same
+/// wallet takes 8 passes (each widens the window by only 50) and ends in
+/// an error with the resume point back at the start.
+#[test]
+fn deep_sequential_growth_finishes_in_one_full_pass_plus_one_rescan() {
+    const TIP: u64 = 4500;
+    const N: u32 = 450;
+    let side = Arc::new(BatchSide::new(TIP));
+    let wallet = GrowWallet::new(50);
+    let (_dir, db_path) = {
+        let d = temp_dir("grow450");
+        let p = d.join("wallet.sqlite");
+        (d, p)
+    };
+    Ledger::create(&db_path, Params::REGTEST).unwrap();
+    let db = WalletDb::open(&db_path).unwrap();
+    db.settings_set("scan_from", "1").unwrap();
+    drop(db);
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    let mut ids = Vec::new();
+    for k in 0..N {
+        note_address(&ledger, &GrowWallet::address_at(k), k);
+        ids.push(side.queue(10 * (k as u64 + 1), &GrowWallet::address_at(k), k as u16));
+    }
+    let (tx, mut rx) = broadcast::channel::<Event>(256);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    let res = rt.startup(&wallet);
+    assert!(
+        res.is_ok(),
+        "one full pass plus one rescan must not hit the pass cap \
+         (main took eight passes and errored): {res:?}"
+    );
+    let mut warnings = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = ev {
+            warnings.push(m);
+        }
+    }
+    assert!(
+        warnings.iter().all(|w| !w.contains("still growing")),
+        "no cap warning for a wallet the window kept up with: {warnings:?}"
+    );
+
+    let calls = side.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![
+            (50, 1),
+            (100, 501),
+            (150, 1001),
+            (200, 1501),
+            (250, 2001),
+            (300, 2501),
+            (350, 3001),
+            (400, 3501),
+            (450, 4001),
+            (500, 1),
+            (500, 501),
+            (500, 1001),
+            (500, 1501),
+            (500, 2001),
+            (500, 2501),
+            (500, 3001),
+            (500, 3501),
+            (500, 4001)
+        ],
+        "one main pass widens the window BETWEEN batches (50 → 500, each batch \
+         already scanning with the grown window); ONE option-B rescan then re-covers \
+         the whole range with the final window and finds nothing new (the payments \
+         were delivered once); no further pass: {calls:?}"
+    );
+
+    let watch = wallet.watch().unwrap();
+    assert_eq!(
+        watch.hash160s.len(),
+        500,
+        "450 used + gap 50: the final window is 0..500"
+    );
+    assert!(
+        watch.hash160s.contains(&GrowWallet::address_at(499)),
+        "the final watch covers index 499"
+    );
+    for k in 0..N {
+        assert!(
+            watch.hash160s.contains(&GrowWallet::address_at(k)),
+            "the final watch still covers used index {k}"
+        );
+    }
+
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    for id in &ids {
+        assert_eq!(
+            ledger.status_of(id).unwrap(),
+            Some(TxStatus::Confirmed),
+            "the oracle: every one of the {N} payments is booked and confirmed"
+        );
+    }
+    assert_eq!(
+        side.extends.load(Ordering::SeqCst),
+        9,
+        "step 1 handed the grown set to the running session after every \
+         batch that grew it"
+    );
+    assert_eq!(
+        scanned_height(db_path.as_path()),
+        TIP,
+        "the resume point reached the tip"
+    );
+}
+
+/// The confirmation-order slack case: an address 30 past the window (80,
+/// window 0..50) is paid 10 blocks BEFORE the in-window payment (index 40,
+/// which reveals it) confirms. The B rescan re-covers the pre-growth part
+/// of the range and finds it. This guard holds on main too (main's
+/// full-window passes also re-cover it) — it pins that the rescan's
+/// COVERAGE does not shrink with the new in-pass growth.
+#[test]
+fn slack_case_out_of_window_payment_found_by_the_rescan() {
+    const TIP: u64 = 200;
+    let side = Arc::new(BatchSide::new(TIP));
+    let wallet = GrowWallet::new(50);
+    let reveals = GrowWallet::address_at(40); // in window: extends it to 0..91
+    let slack = GrowWallet::address_at(80); // 30 past 0..50, paid FIRST
+    let (_dir, db_path) = run_grow_startup_db("slack", "1");
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    note_address(&ledger, &reveals, 40);
+    note_address(&ledger, &slack, 80);
+    let id_slack = side.queue(10, &slack, 1); // h10 — mined first
+    let id_reveals = side.queue(20, &reveals, 2); // h20 — reveals index 80
+
+    let (tx, _rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    rt.startup(&wallet).expect("the slack wallet restores");
+
+    let calls = side.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![(50, 1), (91, 1), (131, 1)],
+        "pass 1 marks index 40 (window 0..50 → 0..91); the rescan marks \
+         index 80 (0..91 → 0..131); the third pass grows nothing: {calls:?}"
+    );
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    assert_eq!(
+        ledger.status_of(&id_reveals).unwrap(),
+        Some(TxStatus::Confirmed),
+        "the in-window payment is booked"
+    );
+    assert_eq!(
+        ledger.status_of(&id_slack).unwrap(),
+        Some(TxStatus::Confirmed),
+        "the out-of-window payment, mined 10 blocks earlier, is found by the rescan"
+    );
+    let watch = wallet.watch().unwrap();
+    assert!(
+        watch.hash160s.contains(&slack),
+        "the final window covers the revealed address"
+    );
+}
+
+/// A wallet that grows on EVERY pass (a non-conforming key pool paying
+/// one address deep past the window per pass) reaches
+/// SCAN_GROWTH_MAX_PASSES. The cap no longer errors with the resume point
+/// rolled back to the start: it ends with a warning and the progress
+/// kept — the resume point sits where the last finished batch left it.
+#[test]
+fn growth_at_the_cap_warns_and_keeps_progress() {
+    const TIP: u64 = 60;
+    let side = Arc::new(BatchSide::new(TIP));
+    let wallet = GrowWallet::new(50);
+    let (_dir, db_path) = run_grow_startup_db("cap", "1");
+    let ledger = Ledger::open(&db_path, Params::REGTEST).unwrap();
+    for k in 1..=8u32 {
+        let idx = 50 * k - 1; // 49, 99, … 399 — one pass deep past the window each
+        note_address(&ledger, &GrowWallet::address_at(idx), idx);
+        side.queue(5 + k as u64, &GrowWallet::address_at(idx), k as u16);
+    }
+
+    let (tx, mut rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    let res = rt.startup(&wallet);
+    assert!(
+        res.is_ok(),
+        "the cap warns and keeps progress — it no longer errors: {res:?}"
+    );
+    let mut warnings = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let Event::Warning(CoreWarning::Message(m)) = ev {
+            warnings.push(m);
+        }
+    }
+    assert!(
+        warnings.iter().any(|w| w.contains("still growing")),
+        "the cap ends with a warning: {warnings:?}"
+    );
+    let calls = side.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.len(),
+        8,
+        "the pass cap is still enforced (8 passes): {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().map(|(len, _)| *len).collect::<Vec<_>>(),
+        vec![50, 100, 150, 200, 250, 300, 350, 400],
+        "each pass grew by one window step: {calls:?}"
+    );
+    assert_eq!(
+        scanned_height(db_path.as_path()),
+        TIP,
+        "progress kept: the resume point sits where the last finished \
+         batch left it (main rolled it back to the start − 1)"
+    );
+}
+
+/// The shared fresh wallet db for the growth tests (`scan_from` = `start`).
+fn run_grow_startup_db(tag: &str, start: &str) -> (PathBuf, PathBuf) {
+    let dir = temp_dir(tag);
+    let db_path = dir.join("wallet.sqlite");
+    Ledger::create(&db_path, Params::REGTEST).unwrap();
+    let db = WalletDb::open(&db_path).unwrap();
+    db.settings_set("scan_from", start).unwrap();
+    drop(db);
+    (dir, db_path)
 }

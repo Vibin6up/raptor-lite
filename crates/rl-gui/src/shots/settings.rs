@@ -31,6 +31,9 @@ pub fn render(
     // (P5-B3-F1 finding 2) — the product's own choice, driven here like a user.
     app.global::<rl_gui::Settings>()
         .set_theme_choice(if dark { 1 } else { 0 });
+    // P6-THEMES: and the colour-scheme chip mirrors the scheme the run renders.
+    app.global::<rl_gui::Settings>()
+        .set_scheme_choice(super::scheme().index());
     ctx.pump_ticks(5);
     ctx.draw(window, dark, width, height)
 }

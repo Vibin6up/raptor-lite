@@ -567,11 +567,17 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
 // 553b — draft_send_max (P5-C1-2 decision 3)
 
 /// Build a `SendAmount::Max` draft (api.rs row 553, P5-C1-2): spend
-/// EVERY selectable RTM coin into ONE payment output — no change — and
+/// EVERY spendable RTM coin into ONE payment output — no change — and
 /// size the miner fee like [`sweep_imported`]'s one-output path (input
 /// sizes + one output + overhead). The [`Draft`] then shows the
 /// resulting amount (Fable 048 — Core sizes Max): `amount +
 /// miner_fee == the spendable total`, by construction.
+///
+/// Finding 001: only `Coin::is_spendable()` coins become inputs —
+/// immature, frozen and asset rows are left in place, each named in the
+/// draft's warnings with the same note [`sweep_imported`] uses
+/// (finding 029), and the "no spendable coins" refusal looks at the
+/// filtered list.
 ///
 /// Refusals, before any state is touched:
 /// - a future wrapper (v0: pass a fixed amount);
@@ -599,7 +605,10 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
 
     // 1. Coins: the ledger's selectable utxos (read-only open on the same
     //    WAL file; the handle drops before any write path) — ALL of them;
-    //    there is no selection step for Max.
+    //    there is no selection step for Max. Finding 001: only the
+    //    spendable ones become inputs — immature, frozen and asset rows
+    //    are left in place, each named in the draft's warnings with the
+    //    same note `sweep_imported` uses (finding 029).
     let db_path = db.path();
     let ledger = Ledger::open(db_path, rt.params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
@@ -607,11 +616,31 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         .selectable_utxos()
         .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
-    let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
+    let all: Vec<Coin> = views.iter().map(Coin::from).collect();
+    let mut skipped: Vec<String> = Vec::new();
+    let coins: Vec<Coin> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            if c.is_spendable() {
+                Some(c.clone())
+            } else {
+                skipped.push(sweep_skip_note(c.flags, &views[i].address));
+                None
+            }
+        })
+        .collect();
     if coins.is_empty() {
-        return Err(CoreError::Other(
-            "no spendable coins to send: the wallet balance is zero".into(),
-        ));
+        // The refusal looks at the FILTERED list (finding 001): nothing at
+        // all vs. coins that are not spendable yet, named.
+        let detail = if all.is_empty() {
+            "the wallet balance is zero".to_string()
+        } else {
+            skipped.join("; ")
+        };
+        return Err(CoreError::Other(format!(
+            "no spendable coins to send: {detail}"
+        )));
     }
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset — the same
@@ -631,8 +660,9 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         None => FeeRate::NORMAL,
     };
 
-    // 3. Inputs: every coin, matched to its derived or imported key —
-    //    the same keymap `draft_send` uses (scan window + imported keys).
+    // 3. Inputs: every (spendable) coin, matched to its derived or imported
+    //    key — the same keymap `draft_send` uses (scan window + imported
+    //    keys).
     //    Input sizes are per key form (P4F-4, as in `sweep_imported`):
     //    derived keys are compressed (the 148 B estimate); an uncompressed
     //    imported key pushes 65 bytes (+32 B → 180).
@@ -768,7 +798,8 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        warnings: Vec::new(),
+        // Finding 001: the non-spendable coins left in place, each named.
+        warnings: skipped,
         // Max spends everything into the one payment output — no change.
         change_index: None,
         asset_change_index: None,

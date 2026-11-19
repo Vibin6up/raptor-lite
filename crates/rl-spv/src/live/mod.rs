@@ -3518,18 +3518,34 @@ impl LiveNet {
     pub fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<LiveScanBatch, LiveError> {
         SCAN_SESSION.with(|slot| {
             // A continuing batch resumes the live scanner; anything else
-            // (first call, a growth rescan with a wider watch, a
-            // different resume point, or leftovers from another
-            // instance) tears the session down and rebuilds from
-            // `start` — fresh peers and partition, exactly as a fresh
-            // run.
+            // (first call, a different wallet's set, a different resume
+            // point, or leftovers from another instance) tears the
+            // session down and rebuilds from `start` — fresh peers and
+            // partition, exactly as a fresh run. The one exception
+            // (P6-F011, fable 011, Michael 11-18 — step 1): a WIDER watch
+            // that covers the session's set (the wallet's gap window only
+            // grows within a pass) continues the running session — the new
+            // elements are handed to it, not torn down for a rebuild.
             match slot.take() {
                 Some(mut sess)
                     if sess.store_dir == self.store_dir
                         && sess.endpoints == self.endpoints
                         && sess.next_start == start
-                        && sess.watch == *watch =>
+                        && (sess.watch == *watch || Self::watch_covers(&sess.watch, watch)) =>
                 {
+                    // P6-F011 (fable 011 — step 1): a grown (superset)
+                    // watch continues the session: the new elements go
+                    // out by `filteradd` to their share peers, and the
+                    // scanner's growth rescan re-covers the range the
+                    // running pass already requested under the
+                    // pre-growth filter (P3-A4-5, `grow_pending`).
+                    if *watch != sess.watch {
+                        sess.scanner.extend_watch(watch).map_err(|e| match e {
+                            ScanError::Cancelled => LiveError::Cancelled,
+                            e => LiveError::Scan(e.to_string()),
+                        })?;
+                        sess.watch = watch.clone();
+                    }
                     // Drive the open batch on; keep the session unless
                     // this batch ends the scan (or fails — its peers
                     // are dead, banned or stalled either way).
@@ -3555,6 +3571,16 @@ impl LiveNet {
                 }
             }
         })
+    }
+
+    /// P6-F011 (fable 011): `outer` covers everything `inner` watches —
+    /// every hash160 and outpoint the running session loaded is in the
+    /// newer set. A wallet's gap window only grows within a pass, so a
+    /// covering watch keeps every element the session's filters already
+    /// hold (the new elements are a strict superset).
+    fn watch_covers(inner: &WatchSet, outer: &WatchSet) -> bool {
+        inner.hash160s.iter().all(|h| outer.hash160s.contains(h))
+            && inner.outpoints.iter().all(|o| outer.outpoints.contains(o))
     }
 
     /// Drive the open batch to its boundary: step the scanner until the

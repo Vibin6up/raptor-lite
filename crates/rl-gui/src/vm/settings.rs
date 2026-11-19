@@ -28,7 +28,7 @@
 use rl_core::api::{CoreConfig, CoreError, PeerSummary, Settings};
 use slint::{ComponentHandle, SharedString};
 
-use crate::config::{ConfigError, GuiConfig, Theme};
+use crate::config::{ConfigError, GuiConfig, Scheme, Theme};
 use crate::events::UiFlush;
 use crate::vm::onboarding_services::OnboardingServicesVm;
 use crate::vm::router::Screen;
@@ -189,6 +189,8 @@ pub struct SettingsVm {
     /// The selected theme (applies at once — `Theme.dark` mirrors
     /// `theme.is_dark()` on every sync).
     theme: Theme,
+    /// The colour scheme (P6-THEMES: applies at once, like the theme).
+    scheme: Scheme,
     /// The auto-lock minutes (P5-B3-2 decision 3: seeded from `gui.toml`,
     /// 1–60; a valid edit persists at once and feeds the lock limit).
     auto_lock_minutes: u32,
@@ -220,6 +222,7 @@ impl Default for SettingsVm {
             currency_pending: None,
             explorer_links: false,
             theme: Theme::Light,
+            scheme: Scheme::Classic,
             auto_lock_minutes: 10,
             auto_lock_input: "10".to_owned(),
             auto_lock_error: String::new(),
@@ -254,6 +257,7 @@ impl SettingsVm {
         self.electrum_servers_input = cfg.electrum_servers.join(", ");
         self.explorer_links = cfg.explorer_links;
         self.theme = cfg.theme;
+        self.scheme = cfg.scheme;
         self.auto_lock_minutes = cfg.auto_lock_minutes;
         self.auto_lock_input = cfg.auto_lock_minutes.to_string();
         self.auto_lock_error.clear();
@@ -380,6 +384,18 @@ impl SettingsVm {
         gui.theme = theme;
         gui.save()?;
         self.theme = theme;
+        Ok(())
+    }
+
+    /// The colour scheme choice (P6-THEMES: applied at once — `Theme.scheme` follows
+    /// `scheme.index()`; `gui.toml` persists the choice).
+    pub fn set_scheme(&mut self, scheme: Scheme) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        gui.scheme = scheme;
+        gui.save()?;
+        self.scheme = scheme;
         Ok(())
     }
 
@@ -658,6 +674,12 @@ impl SettingsVm {
         self.theme
     }
 
+    /// The selected colour scheme.
+    #[must_use]
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
     /// The auto-lock minutes (the last value that reached `gui.toml`).
     #[must_use]
     pub fn auto_lock_minutes(&self) -> u32 {
@@ -735,6 +757,9 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     g.set_theme_choice(i32::from(theme_choice_index(vm.theme())));
     // Decision 2: the theme applies at once — no restart, no delay.
     app.global::<crate::Theme>().set_dark(vm.theme().is_dark());
+    // P6-THEMES: the scheme applies at once too.
+    g.set_scheme_choice(vm.scheme().index());
+    app.global::<crate::Theme>().set_scheme(vm.scheme().index());
     // Services section (P5-B3-1b).
     let s = vm.services();
     g.set_services_load_state(s.load_state().discriminant());
@@ -980,6 +1005,31 @@ mod tests {
         vm.cancel_restarting();
         assert!(!vm.restarting());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheme_round_trips_in_guiconfig() {
+        let dir = temp_dir("scheme");
+        let mut vm = SettingsVm::new();
+        vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
+        assert_eq!(
+            vm.scheme(),
+            Scheme::Classic,
+            "Raptoreum Classic is the default"
+        );
+        for s in [Scheme::Blue, Scheme::Ink, Scheme::Classic] {
+            vm.set_scheme(s).expect("save");
+            assert_eq!(vm.scheme(), s);
+            let reloaded = GuiConfig::load(&dir).expect("reload");
+            assert_eq!(reloaded.scheme, s, "gui.toml keeps {}", s.as_str());
+        }
+        // Index and name round trip; out of range falls back to Classic.
+        for s in Scheme::ALL {
+            assert_eq!(Scheme::from_index(s.index()), s);
+            assert_eq!(Scheme::from_name(s.as_str()), Some(s));
+        }
+        assert_eq!(Scheme::from_index(7), Scheme::Classic);
+        assert_eq!(Scheme::from_name("purple"), None);
     }
 
     #[test]

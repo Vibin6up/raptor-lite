@@ -1649,6 +1649,7 @@ impl World {
     ) -> Result<Vec<PremultipliedRgbaColor>, ShotError> {
         let app = self.app()?;
         app.global::<rl_gui::Theme>().set_dark(dark);
+        app.global::<rl_gui::Theme>().set_scheme(scheme().index());
         window.set_size(PhysicalSize::new(width, height));
         app.window().request_redraw();
         slint::platform::update_timers_and_animations();
@@ -2499,4 +2500,14 @@ fn parse_hex_after(out: &str, marker: &str) -> Result<String, ShotError> {
         }
     }
     Err(format!("no {marker} in the harness output:\n{out}").into())
+}
+
+/// The colour scheme this run renders (P6-THEMES): `RL_SHOTS_SCHEME=classic|blue|ink`,
+/// default Raptoreum Classic. A run in another scheme writes to `ui-shots-<scheme>/` so
+/// the Classic baseline stays as it was. An unknown name is refused by the binary at start.
+pub fn scheme() -> rl_gui::config::Scheme {
+    std::env::var("RL_SHOTS_SCHEME")
+        .ok()
+        .and_then(|v| rl_gui::config::Scheme::from_name(v.trim()))
+        .unwrap_or(rl_gui::config::Scheme::Classic)
 }

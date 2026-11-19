@@ -1646,6 +1646,15 @@ impl SpvRuntime {
                         scanned = resume;
                     } else {
                         for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                            // P6-F011 (Fable 011, Michael 11-18): set when a batch's
+                            // `mark_paid` grew the window MID-PASS (step 1 handed the
+                            // new elements to the running session). At the pass end
+                            // the rescan then covers [start, growth point] once — even
+                            // when the pass's final window read shows no further
+                            // growth (option B: the rescan's coverage never shrinks).
+                            // Per-pass: a pass that grows nothing must end at the
+                            // fixed point, not carry its predecessor's flag on.
+                            let mut grew_between_batches = false;
                             // P4-A6-2: the scan streams in height batches
                             // of at most 2,000 fully-scanned blocks. Each
                             // is applied and its resume point persisted
@@ -1720,6 +1729,28 @@ impl SpvRuntime {
                                         }
                                     }
                                 }
+                                // P6-F011 (Fable 011, Michael 11-18 — step 1):
+                                // the batch's `mark_paid` may have grown the
+                                // window. Hand the new elements to the running
+                                // session so THIS pass's later batches already
+                                // cover them — instead of rescanning the whole
+                                // range once per 50-address widening (the old
+                                // shape: a new pass per widening, error after
+                                // eight). Option B: the rescan at the pass end
+                                // below re-covers [start, growth point] once
+                                // with the full window.
+                                let grown_batch = wallet.watch().map_err(Self::map_side)?;
+                                if grown_batch.len() > watch.len() {
+                                    if let Err(e) = self.side.extend_watch(&grown_batch) {
+                                        eprintln!(
+                                            "spv: extend_watch rejected the grown watch mid-pass ({e}); \
+                                             the rescan pass re-covers it"
+                                        );
+                                    }
+                                    self.watch = grown_batch;
+                                    watch = self.watch.clone();
+                                    grew_between_batches = true;
+                                }
                                 // P6-A2g: one balance computation per batch
                                 // (fable 022 item 2) — the per-tx emissions
                                 // ride the batch's close.
@@ -1767,22 +1798,39 @@ impl SpvRuntime {
                             }
                             withheld = batch;
                             let grown = wallet.watch().map_err(Self::map_side)?;
-                            if grown.len() > watch.len() {
+                            if grew_between_batches || grown.len() > watch.len() {
                                 // A batch marked new addresses: the same
                                 // rescan of the range follows (the pass
-                                // loop). The batches just persisted were
-                                // scanned with the narrow window, so roll
+                                // loop). `grew_between_batches` covers the
+                                // mid-pass growth step 1 already handed to
+                                // the session (the final read then shows no
+                                // further growth); the length check covers
+                                // growth that slipped past it.
+                                if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                                    // P6-F011 (Fable 011, Michael 11-18): the cap
+                                    // no longer errors — the restore ends with a
+                                    // warning and the progress KEPT: the batches
+                                    // above persisted their resume points as they
+                                    // went, so the next sync resumes from the
+                                    // last scanned batch instead of the range's
+                                    // start (old behaviour: error + rollback to
+                                    // `start - 1`).
+                                    self.on_event(SpvEvent::ScanWarning {
+                                        message: format!(
+                                            "scan: wallet watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes — \
+                                             progress kept, the next sync resumes from the last scanned batch"
+                                        ),
+                                    })?;
+                                    self.watch = grown;
+                                    break;
+                                }
+                                // Below the cap: the batches just persisted
+                                // were scanned with the narrow window, so roll
                                 // the resume point back to pre-scan — an
-                                // interruption mid-rescan then re-covers
-                                // them.
+                                // interruption mid-rescan then re-covers them.
                                 self.persist_scanned_height(start.saturating_sub(1));
                                 self.watch = grown.clone();
                                 watch = grown;
-                                if pass + 1 == SCAN_GROWTH_MAX_PASSES {
-                                    return Err(CoreError::Other(format!(
-                                        "scan: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
-                                    )));
-                                }
                                 continue; // rescan the same range, wider window
                             }
                             self.watch = grown;
@@ -2680,6 +2728,10 @@ impl SpvRuntime {
     /// marks the paid addresses so the next pass sees a wider window.
     /// The buffered events are returned only when the window is stable
     /// and every asked scripthash proved; any failure discards them all.
+    /// The one exception (P6-F011): at the pass cap the window is still
+    /// growing, but every pass proved its window's full history, so the
+    /// buffer is complete for the final window — the exchange returns it
+    /// with a warning event instead of failing into the P2P fallback.
     /// The fourth result element (P4F-7, finding 009) is the deduped
     /// proven header times for heights below the header store's base —
     /// no stored header exists there, so they feed
@@ -2820,11 +2872,24 @@ impl SpvRuntime {
             if grown.len() > watch.len() {
                 watch = grown;
                 if pass + 1 == SCAN_GROWTH_MAX_PASSES {
-                    return Err(FastRestoreError::Exchange(format!(
-                        "watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
-                    )));
+                    // P6-F011 (Fable 011, Michael 11-18): the cap no
+                    // longer fails the exchange — every pass proved its
+                    // window's full history, so the buffered events are
+                    // complete for the FINAL window. Keep them (with a
+                    // warning) instead of discarding them all and falling
+                    // back to the slow P2P rescan; later growth is
+                    // covered by the steady-state rounds.
+                    events.push(SpvEvent::ScanWarning {
+                        message: format!(
+                            "fast restore: wallet watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes — \
+                             progress kept, later growth is covered by the steady-state rounds"
+                        ),
+                    });
+                    // Fall through: the events are proven and sorted like
+                    // the stable-window return below.
+                } else {
+                    continue; // wider window, same range
                 }
-                continue; // wider window, same range
             }
             // Stable window, everything proved: the scan is done. Sort
             // by mined order — height, then the PROVEN merkle position
@@ -3481,6 +3546,13 @@ impl SpvRuntime {
                     let mut cursor = start;
                     let mut batch: Vec<(Hash256, u64)> = Vec::new();
                     let mut more: Vec<Hash160> = Vec::new();
+                    // P6-F011 (Fable 011, Michael 11-18): a batch's
+                    // `mark_paid` grew the window mid-pass (step 1 handed
+                    // the new elements to the running session) — the
+                    // rescan at the pass end then re-covers [start,
+                    // growth point] once even when the final window read
+                    // shows no further growth (option B).
+                    let mut grew_between_batches = false;
                     // P5-FX-020c (Fable 020 item 5): per-batch sync
                     // progress, same session shape as the startup scan —
                     // a growth pass starts a fresh session.
@@ -3521,6 +3593,27 @@ impl SpvRuntime {
                         for h in &more[before..] {
                             wallet.mark_paid(h).map_err(Self::map_side)?;
                         }
+                        // P6-F011 (Fable 011, Michael 11-18 — step 1): the
+                        // batch's `mark_paid` may have grown the window
+                        // mid-pass. Hand the new elements to the running
+                        // session so THIS pass's later batches already
+                        // cover them — instead of a fresh full-range
+                        // rescan per 50-address widening (the old shape).
+                        // Option B: the rescan at the pass end below
+                        // re-covers [start, growth point] once with the
+                        // full window.
+                        let grown_batch = wallet.watch().map_err(Self::map_side)?;
+                        if grown_batch.len() > grown.len() {
+                            if let Err(e) = self.side.extend_watch(&grown_batch) {
+                                eprintln!(
+                                    "spv: extend_watch rejected the grown watch mid-pass ({e}); \
+                                     the rescan pass re-covers it"
+                                );
+                            }
+                            self.watch = grown_batch;
+                            grown = self.watch.clone();
+                            grew_between_batches = true;
+                        }
                         // P6-A2g: one balance computation per batch
                         // (fable 022 item 2) — the per-tx emissions ride
                         // the batch's close.
@@ -3560,26 +3653,40 @@ impl SpvRuntime {
                         break; // fixed point: nothing new paid this pass
                     }
                     let wider = wallet.watch().map_err(Self::map_side)?;
-                    if wider.len() <= grown.len() {
+                    if grew_between_batches || wider.len() > grown.len() {
+                        if pass + 1 == SCAN_GROWTH_MAX_PASSES {
+                            // P6-F011 (Fable 011, Michael 11-18): the cap no
+                            // longer errors — the round ends with a warning
+                            // and the progress KEPT: every batch persisted
+                            // its resume point as it went, so the next round
+                            // resumes from the last finished batch (old
+                            // behaviour: error + rollback to
+                            // `start - 1`).
+                            self.on_event(SpvEvent::ScanWarning {
+                                message: format!(
+                                    "pump: wallet watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes — \
+                                     progress kept, the next round resumes from the last scanned batch"
+                                ),
+                            })?;
+                            self.watch = wider;
+                            break;
+                        }
+                        // Still growing: hand the wider set to the side and
+                        // rescan the same range with it. (Step 1 above has
+                        // usually already handed this exact set to the
+                        // running session after the last batch's `mark_paid`
+                        // — re-extending only when the final read shows
+                        // something newer, so a single-batch pass hands each
+                        // grown set over exactly once.)
+                        if wider.len() > grown.len() {
+                            self.side.extend_watch(&wider).map_err(Self::map_side)?;
+                        }
+                        self.watch = wider.clone();
+                        grown = wider;
+                    } else {
                         self.watch = wider;
                         break; // the window stopped growing
                     }
-                    if pass + 1 == SCAN_GROWTH_MAX_PASSES {
-                        // Still growing at the cap: leave the floor
-                        // persisted so the next round re-covers the
-                        // range with a wider window (an older resume is
-                        // the safe direction — the startup loop's
-                        // rollback).
-                        self.persist_scanned_height(start.saturating_sub(1));
-                        return Err(CoreError::Other(format!(
-                            "pump: watch set still growing after {SCAN_GROWTH_MAX_PASSES} passes"
-                        )));
-                    }
-                    // Still growing: hand the wider set to the side and
-                    // rescan the same range with it.
-                    self.side.extend_watch(&wider).map_err(Self::map_side)?;
-                    self.watch = wider.clone();
-                    grown = wider;
                 }
             }
         }

@@ -31,6 +31,7 @@ pub fn render(
     ctx.stop();
     let gallery = rl_gui::KitGallery2::new()?;
     gallery.invoke_set_dark(dark);
+    gallery.invoke_set_scheme(super::scheme().index());
     // Decision 2: the VM side makes the image (src/qr.rs); the component only displays it.
     let qr = rl_gui::qr::qr_to_pixels("raptoreum:RTM1q2cxk5u9w3mN7pL4vT8xHfEj6yBdArGZc")
         .map_err(|e| format!("qr encode failed: {e}"))?;
