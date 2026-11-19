@@ -30,6 +30,7 @@ mod fetch_many_endpoints;
 mod first_round;
 mod futures_outgoing;
 mod futures_triggers;
+mod header_prune_cover;
 mod header_times;
 mod hidden_catchup;
 mod live_scan;
