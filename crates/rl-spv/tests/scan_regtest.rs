@@ -799,3 +799,134 @@ fn scan_regtest_acceptance() {
         scenario.self_spends.len()
     );
 }
+
+/// P6-F013 (finding 013 items 2 and 4), wired end to end: the LIVE
+/// session shape — real scan peers reporting their payloads into ONE
+/// shared bounded inbox, the scanner attached to the same channel —
+/// must complete a full scan. Every payload rides the shared channel
+/// (the peers' private channels carry only the handshake and the death
+/// report), so `Done` here proves the channel carries live traffic and
+/// the quiet rounds' blocking wait wakes on peer messages instead of
+/// sleep-polling. Skips when no live regtest environment is present
+/// (same shape as `scan_regtest_acceptance`).
+#[test]
+fn scan_session_shares_one_inbound_channel() {
+    let (nodes, _mock_start) = match load_env() {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("E2E-SKIP: scan_session_shares_one_inbound_channel: {e}");
+            return;
+        }
+    };
+    let n0 = nodes
+        .iter()
+        .find(|n| n.idx == 0)
+        .cloned()
+        .expect("no node 0");
+    let ep0 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n0.p2p_port);
+    let headers_vec = rl_spv::scan::tcp::fetch_headers(
+        PARAMS.magic,
+        ep0.clone(),
+        PARAMS.genesis_hash,
+        rl_p2p::peer::transport::Proxy::None,
+    )
+    .expect("fetch_headers");
+    let tip = headers_vec.len() as u64 - 1;
+    let mut store = MemoryHeaders::new();
+    for h in &headers_vec {
+        store.push(*h);
+    }
+
+    // ONE shared inbox for both peers — the production shape (the live
+    // session and the probe attach one channel per session); the tag is
+    // the peer's slot in the scanner's list.
+    let inbound = rl_spv::scan::tcp::session_inbound();
+    let index = HeightIndex::build(&store, 0).expect("height index over the stored headers");
+    let p0 = TcpScanPeer::connect_proxied_inbound(
+        PARAMS.magic,
+        ep0.clone(),
+        index.clone(),
+        rl_p2p::peer::transport::Proxy::None,
+        inbound.clone(),
+        0,
+    )
+    .expect("peer 0 connect");
+    let n1 = nodes
+        .iter()
+        .find(|n| n.idx == 1)
+        .cloned()
+        .expect("no node 1");
+    let ep1 = rl_p2p::peer::transport::Endpoint::new("127.0.0.1", n1.p2p_port);
+    let p1 = match TcpScanPeer::connect_proxied_inbound(
+        PARAMS.magic,
+        ep1,
+        index.clone(),
+        rl_p2p::peer::transport::Proxy::None,
+        inbound.clone(),
+        1,
+    ) {
+        Ok(p1) => p1,
+        Err(e) => {
+            eprintln!(
+                "node 1 refused the scan connection ({e}); using a second connection to node 0"
+            );
+            TcpScanPeer::connect_proxied_inbound(
+                PARAMS.magic,
+                ep0,
+                index,
+                rl_p2p::peer::transport::Proxy::None,
+                inbound.clone(),
+                1,
+            )
+            .expect("peer 1 (node 0) connect")
+        }
+    };
+
+    // One real watched hash160 — the scanner refuses an EMPTY watch set
+    // (`EmptyWatchSet`); node 0 holds the harness's only wallet. Nothing
+    // is ever paid to it, so the scan must come back clean: the point is
+    // the channel, not the hits.
+    let addr = n0
+        .rpc("getnewaddress", &[])
+        .expect("getnewaddress on node 0")
+        .as_str()
+        .expect("address string")
+        .to_string();
+    let watch = WatchSet {
+        hash160s: vec![hash160_of(&addr).expect("hash160 of the watched address")],
+        outpoints: Vec::new(),
+    };
+    let mut scanner = Scanner::new(
+        store,
+        vec![Box::new(p0), Box::new(p1)],
+        watch,
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(unix_secs),
+        0,
+    )
+    .expect("scanner")
+    .attach_inbound(inbound);
+    // The session's scanner must drain the shared inbox — without it the
+    // peers' payloads would never reach it (their private channels carry
+    // only the handshake and the death report).
+    assert!(
+        scanner.has_inbound(),
+        "the session's scanner must drain the shared inbox"
+    );
+
+    let mut sink = VecSink(Vec::new());
+    scanner.run(&mut sink).expect("scan");
+    assert!(scanner.is_done());
+    assert_eq!(
+        scanner.progress().iter().max().copied(),
+        Some(tip),
+        "scan must reach the fetched tip"
+    );
+    eprintln!(
+        "inbox-attached live scan done: {} blocks, {} events, {} quiet walks",
+        tip + 1,
+        sink.0.len(),
+        scanner.quiet_walks(),
+    );
+}

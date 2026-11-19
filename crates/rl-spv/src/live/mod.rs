@@ -3798,6 +3798,13 @@ impl LiveNet {
         // process (its 15 s `HANDSHAKE_WAIT` included) unless the round
         // would be left below that floor.
         let eps = self.dialable(&eps, MIN_SCAN_PEERS);
+        // P6-F013 (finding 013 items 2 and 4): ONE shared bounded inbox
+        // for the session's peers — each worker reports its scan payloads
+        // into it (a full channel blocks the send, so TCP pushes back
+        // instead of a peer queueing without limit), the scanner drains
+        // it every round, and the quiet branch BLOCKS on it for one beat
+        // (waking on a peer message) instead of sleep-polling.
+        let inbound = crate::scan::tcp::session_inbound();
         let mut peer_eps: Vec<Endpoint> = Vec::new();
         for ep in &eps {
             if peers.len() >= MAX_SCAN_PEERS {
@@ -3807,7 +3814,14 @@ impl LiveNet {
                 eprintln!("live scan: peer {ep}: no height index (see above)");
                 continue;
             };
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), index.clone(), self.proxy) {
+            match TcpScanPeer::connect_proxied_inbound(
+                magic,
+                ep.clone(),
+                index.clone(),
+                self.proxy,
+                inbound.clone(),
+                peers.len(),
+            ) {
                 Ok(p) => {
                     eprintln!("live scan: peer up {ep}");
                     peers.push(Box::new(p));
@@ -3839,7 +3853,10 @@ impl LiveNet {
             clock,
             from,
         )
-        .map_err(|e| LiveError::Scan(e.to_string()))?;
+        .map_err(|e| LiveError::Scan(e.to_string()))?
+        // P6-F013: the session's quiet rounds block on the shared inbox
+        // (waking on a peer message) instead of sleep-polling.
+        .attach_inbound(inbound);
         let mut sess = ScanSession {
             store_dir: self.store_dir.clone(),
             endpoints: self.endpoints.clone(),

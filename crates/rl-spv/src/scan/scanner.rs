@@ -63,7 +63,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -93,6 +93,13 @@ pub const BAN_DURATION_SECS: u32 = 24 * 60 * 60;
 /// scan, every live peer re-scans this many trailing blocks under a
 /// fresh filter partition.
 pub const DEFENSE_WINDOW: u64 = 2000;
+/// Debug builds re-walk `mask` in the quiet branch to verify the
+/// [`Scanner::open_heights`] counter ONLY while the pass is this small
+/// (P6-F013, finding 013 item 1): the walk is exactly the O(heights)
+/// cost being removed, so scripted suites (small passes) verify the
+/// counter on every quiet round, while a full-scale pass (mainnet:
+/// ~1.47 M heights) never pays it and `quiet_walks` stays zero.
+pub const OPEN_WALK_MAX: usize = 1024;
 
 // --------------------------------------------------------------------
 // Scan stop flags (P5-A0-3 + P5-FX-004a): stop / cancel a scan in flight
@@ -418,6 +425,13 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     lag_checked_at: Option<u32>,
     /// How many lag walks ran (see [`Self::lag_walks`]).
     lag_walks: u64,
+    /// How many times the quiet branch's debug agreement check re-walked
+    /// [`Self::mask`] to verify [`Self::open_heights`] (P6-F013, finding
+    /// 013 item 1). Release builds never walk — the quiet branch reads
+    /// the counter.
+    quiet_walks: u64,
+    /// Nanoseconds spent in those debug walks ([`Self::quiet_walk_ns`]).
+    quiet_walk_ns: u64,
     /// Per height: the peers that must confirm it (bit per peer index)
     /// under the current load.
     mask: HashMap<u64, u8>,
@@ -486,6 +500,33 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// any later pass begins; [`Self::progress`] stays global so no
     /// height is reported twice and progress never goes backwards.
     pass_done: BTreeSet<u64>,
+    /// How many heights in [`Self::mask`] are not yet in
+    /// [`Self::pass_done`] — the open set the quiet branch of
+    /// [`Self::step`] reads (P6-F013, finding 013 item 1). The quiet
+    /// branch used to RECOMPUTE this by walking `mask` — every height of
+    /// the pass, O(heights) with a `BTreeSet` probe per entry — on every
+    /// quiet round; with the 10 ms poll that kept one core busy for the
+    /// whole pass (91-100% `spv-startup` on the full-history run). Now it
+    /// is O(1): [`Self::request_batch`] adds 1 when a height first enters
+    /// `mask`, [`Self::complete_if_done`] subtracts 1 when a height
+    /// enters `pass_done`, and [`Self::rebuild_counters`] re-derives it
+    /// at pass boundaries and after a peer-death re-partition (the only
+    /// other paths that mutate those two structures).
+    open_heights: u64,
+    /// The session's shared bounded inbound channel (P6-F013, finding
+    /// 013 item 2): built with [`super::tcp::session_inbound`] (a
+    /// [`super::tcp::BoundedInbox`]), handed in via
+    /// [`Self::attach_inbound`]. While attached, [`Self::step`] drains
+    /// it before each round and the quiet branch BLOCKS on it for one
+    /// beat instead of sleeping. `None` for scripted peers (in-memory
+    /// [`ScanPeer`]s have no channel): the quiet branch keeps the 10 ms
+    /// sleep.
+    inbound: Option<Arc<super::tcp::BoundedInbox>>,
+    /// Per-peer staging for messages drained from [`Self::inbound`]:
+    /// each peer's payloads keep arrival order, ONE is consumed per peer
+    /// per round (the fairness rule), the rest carry over to the next
+    /// round. Sized like `peers` in [`Self::new`].
+    inbound_stage: Vec<VecDeque<ScanMessage>>,
 
     /// The scan's original start — growth rescans never extend below
     /// it (PLAN §5.8).
@@ -666,6 +707,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             lagging_since: vec![None; n],
             lag_checked_at: None,
             lag_walks: 0,
+            quiet_walks: 0,
+            quiet_walk_ns: 0,
             mask: HashMap::new(),
             confirmed: HashMap::new(),
             owed: vec![0; n],
@@ -686,6 +729,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             mint_height: None,
             minted: Vec::new(),
             pass_done: BTreeSet::new(),
+            // The first requests below run `request_batch`, which
+            // brings the counter up with the mask (P6-F013).
+            open_heights: 0,
+            inbound: None,
+            inbound_stage: (0..n).map(|_| VecDeque::new()).collect(),
             base_start: start,
             pass_end: tip,
             max_requested: start.saturating_sub(1),
@@ -727,6 +775,34 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             s.next_batch[i] = first;
         }
         Ok(s)
+    }
+
+    /// Route the session's shared inbound channel into [`Self::step`]
+    /// (P6-F013, finding 013 item 2): build it with
+    /// [`super::tcp::session_inbound`], hand the same `Arc` to every
+    /// peer's [`super::tcp::TcpScanPeer::connect_with_inbound`] (the
+    /// message carries the peer's index in this scanner's list), and
+    /// attach it here. Every round then drains it before the per-peer
+    /// loop, and the quiet branch BLOCKS on it for one beat (a peer
+    /// message arriving mid-wake is staged for the next round) instead
+    /// of sleeping — the 10 ms walk-and-poll cycle that kept a core busy
+    /// goes away. In-memory scripted peers never attach one: the quiet
+    /// branch keeps its 10 ms sleep.
+    #[must_use]
+    pub fn attach_inbound(mut self, inbound: Arc<super::tcp::BoundedInbox>) -> Self {
+        self.inbound = Some(inbound);
+        self
+    }
+
+    /// Whether the scanner drains a session's shared inbound channel
+    /// (P6-F013): a `true` answer means the quiet branch BLOCKS on the
+    /// channel — waking on a peer message — instead of sleeping its 10 ms
+    /// beat. A live session's scanner must report `true` (its peers all
+    /// report their payloads into that one channel, so without it the
+    /// scan would never see them). See [`Self::attach_inbound`].
+    #[must_use]
+    pub fn has_inbound(&self) -> bool {
+        self.inbound.is_some()
     }
 
     /// Unix expiry of peer `p`'s ban, if it is currently banned.
@@ -786,6 +862,44 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.lag_walks
     }
 
+    /// How many heights the current pass still owes a confirmation for —
+    /// what the quiet branch of [`Self::step`] reads (P6-F013, finding
+    /// 013 item 1): an O(1) counter instead of a per-round walk over
+    /// the pass's height mask (`mask`). Zero means the pass's range is
+    /// fully confirmed.
+    #[must_use]
+    pub fn open_heights(&self) -> u64 {
+        self.open_heights
+    }
+
+    /// How many times the quiet branch's debug agreement check re-walked
+    /// the pass's height mask (`mask`) to verify [`Self::open_heights`]
+    /// (P6-F013, finding 013 item 1, the P4F-15 counter pattern): release
+    /// builds never walk — the quiet branch reads the counter — so a
+    /// full-scale pass shows ZERO walks here; debug builds walk only while the pass is small
+    /// enough that the walk is cheap ([`OPEN_WALK_MAX`]), which keeps the
+    /// counter verified in the scripted suites without paying the
+    /// per-round cost the finding removed.
+    #[must_use]
+    pub fn quiet_walks(&self) -> u64 {
+        self.quiet_walks
+    }
+
+    /// Nanoseconds spent in those debug walks ([`Self::quiet_walk_ns`]).
+    #[must_use]
+    pub fn quiet_walk_ns(&self) -> u64 {
+        self.quiet_walk_ns
+    }
+
+    /// Messages drained from the shared inbox into the per-peer staging
+    /// and not consumed yet, over all peers. The drain keeps it at most
+    /// the inbox's capacity, plus the one message a quiet wait may add
+    /// (P6-F013 review fix).
+    #[must_use]
+    pub fn staged_inbound(&self) -> usize {
+        self.inbound_stage.iter().map(VecDeque::len).sum()
+    }
+
     /// Every filter load recorded so far (one entry per peer per reload),
     /// in send order: the sizing element count, wire bytes and hash
     /// functions of what each peer's filter actually is (P3-A4-8).
@@ -832,7 +946,9 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// non-banned peer can deliver any more ([`ScanPeer::exhausted`])
     /// while heights stay unconfirmed is [`ScanError::Stalled`]; a round
     /// that is merely quiet — a live peer mid round-trip — waits one beat
-    /// (10 ms) and returns `false`.
+    /// (10 ms — BLOCKING on the session's shared inbound channel when
+    /// [`Self::attach_inbound`] is attached, a sleep otherwise) and
+    /// returns `false`.
     ///
     /// When a pass completes, the next one (pass 2, a growth rescan, or
     /// the missing-tx defence) begins within the same step; `done` then
@@ -840,11 +956,47 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// pass still drains.
     pub fn step(&mut self, sink: &mut impl ScanSink) -> Result<bool, ScanError> {
         let mut acted = false;
+        // P6-F013 (finding 013, items 2 and 4): drain the session's
+        // shared BOUNDED inbound channel (every TCP peer of the session
+        // reports its payloads into it, tagged with its index) into the
+        // per-peer staging first. A peer's messages keep arrival order,
+        // ONE is consumed per peer per round (the fairness rule), the
+        // rest carry over to the next round. A full channel blocks the
+        // peer's worker, so TCP pushes back instead of a peer queueing
+        // without limit.
+        //
+        // The staging is bounded by the inbox's own capacity (P6-F013
+        // review fix): the drain stops once that many messages wait in
+        // the staging, so the rest stay in the inbox and a full inbox
+        // does push back into TCP. Before, every round moved the whole
+        // inbox into unbounded staging and the bound never bit. A
+        // banned peer's messages are dropped, not staged: the round
+        // skips that peer, so they would only pile up.
+        if let Some(inbox) = self.inbound.as_ref() {
+            let mut staged: usize = self.inbound_stage.iter().map(VecDeque::len).sum();
+            while staged < inbox.cap() {
+                let Some((i, msg)) = inbox.try_pop() else {
+                    break;
+                };
+                if i < self.inbound_stage.len() && self.banned[i].is_none() {
+                    self.inbound_stage[i].push_back(msg);
+                    staged += 1;
+                }
+            }
+        }
         for i in 0..self.peers.len() {
             if self.banned[i].is_some() {
                 continue;
             }
-            match self.peers[i].next_message() {
+            // Shared-channel peers deliver their scan payloads through
+            // the staging; `next_message` still runs — for in-memory
+            // scripted peers it IS the payload source, and for a TCP
+            // peer in shared mode it surfaces the worker's death report
+            // (their private channel carries nothing else).
+            let msg = self.inbound_stage[i]
+                .pop_front()
+                .or_else(|| self.peers[i].next_message());
+            match msg {
                 Some(msg) => {
                     acted = true;
                     match msg {
@@ -878,11 +1030,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             return Ok(self.done);
         }
         if !acted {
-            let unconfirmed = self
-                .mask
-                .keys()
-                .filter(|h| !self.pass_done.contains(h))
-                .count() as u64;
+            // P6-F013 (finding 013, item 1): the quiet branch's count is
+            // the O(1) open-height counter, not a walk over `mask` (the
+            // old walk was O(heights) with a `pass_done` probe per entry,
+            // and ran on MOST rounds of a full-history pass).
+            let unconfirmed = self.open_heights_now();
             if unconfirmed == 0 {
                 self.done = true;
                 self.maybe_begin_next_pass(sink)?;
@@ -915,7 +1067,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                     .any(|(i, p)| self.banned[i].is_none() && !p.exhausted())
             };
             if waiting {
-                std::thread::sleep(Duration::from_millis(10));
+                self.quiet_wait();
                 return Ok(false);
             }
             if self.phase == 3 || self.phase == 4 {
@@ -948,6 +1100,58 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             });
         }
         Ok(self.done)
+    }
+
+    /// The quiet branch's open-height count (P6-F013, finding 013 item 1):
+    /// the O(1) [`Self::open_heights`] counter, with a debug-build
+    /// agreement check. Debug builds re-walk `mask` — exactly the work
+    /// the finding removed — while the pass is small enough that the
+    /// walk is cheap ([`OPEN_WALK_MAX`]), and assert the counter matches
+    /// (the P4F-15 counter pattern), counting those walks
+    /// ([`Self::quiet_walks`], [`Self::quiet_walk_ns`]). At full scale
+    /// (a 200,000-height scripted scan; mainnet: ~1.47 M heights) the
+    /// walk is skipped, so a full-history pass costs ZERO walks and no
+    /// core sits busy in them (finding 013's 91-100% `spv-startup`).
+    fn open_heights_now(&mut self) -> u64 {
+        #[cfg(debug_assertions)]
+        if self.mask.len() <= OPEN_WALK_MAX {
+            let t0 = Instant::now();
+            let walked = self
+                .mask
+                .keys()
+                .filter(|h| !self.pass_done.contains(h))
+                .count() as u64;
+            self.quiet_walk_ns += t0.elapsed().as_nanos() as u64;
+            self.quiet_walks += 1;
+            assert_eq!(
+                self.open_heights, walked,
+                "open-height counter {} disagrees with the mask walk {walked}",
+                self.open_heights
+            );
+        }
+        self.open_heights
+    }
+
+    /// One quiet-round wait (P6-F013, finding 013 item 2): with the
+    /// session's shared inbound channel attached ([`Self::attach_inbound`]),
+    /// BLOCK on it for one beat — the scanner thread sleeps until a peer
+    /// message arrives (or the beat runs out) instead of burning the core
+    /// on the walk-and-poll cycle; a message that lands mid-wake is
+    /// staged for the NEXT round, so the per-peer fairness and the
+    /// per-height event order are untouched. Without a channel (in-memory
+    /// scripted peers have none) the old 10 ms sleep stands.
+    fn quiet_wait(&mut self) {
+        let beat = Duration::from_millis(10);
+        let Some(inbox) = self.inbound.as_ref() else {
+            std::thread::sleep(beat);
+            return;
+        };
+        if let Some((i, msg)) = inbox.recv_timeout(beat)
+            && i < self.inbound_stage.len()
+            && self.banned[i].is_none()
+        {
+            self.inbound_stage[i].push_back(msg);
+        }
     }
 
     /// Run until the range is fully scanned, emitting
@@ -1623,6 +1827,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 std::collections::hash_map::Entry::Occupied(o) => *o.get(),
                 std::collections::hash_map::Entry::Vacant(v) => {
                     v.insert(mask);
+                    // P6-F013 (finding 013, item 1): a brand-new height
+                    // in `mask` is open unless the pass already finished
+                    // it (a height re-requested under a reload or a new
+                    // pass that `pass_done` covers owes nothing).
+                    if !self.pass_done.contains(h) {
+                        self.open_heights += 1;
+                    }
                     0
                 }
             };
@@ -1747,6 +1958,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         tlog!("TRACE ban peer={p} reason={}", reason.as_str());
         let now = (self.clock)();
         self.banned[p] = Some((now.saturating_add(BAN_DURATION_SECS), reason));
+        // P6-F013 review fix: drop what the banned peer had staged; the
+        // drain drops its later messages too.
+        if let Some(stage) = self.inbound_stage.get_mut(p) {
+            stage.clear();
+        }
 
         let survivors = self.live_peers();
         if survivors.len() < policy::MIN_SCAN_PEERS {
@@ -2686,6 +2902,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             return;
         }
         self.pass_done.insert(height);
+        // P6-F013 (finding 013, item 1): the height leaves the open set —
+        // it was counted when `request_batch` first put it in `mask`;
+        // within a pass nothing removes a height from `mask` (a peer
+        // death rewrites bits only) and `begin_rescan` clears `mask` and
+        // `pass_done` together, so the counter can only drift in
+        // `request_batch` or here.
+        if self.mask.contains_key(&height) {
+            self.open_heights -= 1;
+        }
         // `progress` is global across passes: a height already reported by
         // pass 1 is re-confirmed silently in pass 2 — no repeat event, no
         // backwards motion.
@@ -2810,6 +3035,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     fn rebuild_counters(&mut self) {
         self.owed = vec![0; self.peers.len()];
         self.batch_done = vec![0; self.nbatches];
+        // P6-F013 (finding 013, item 1): re-derive the open-height
+        // counter in the same walk (a pass boundary or a peer-death
+        // re-partition — the rare events where the O(heights) walk here
+        // is already paid).
+        self.open_heights = 0;
         // The debt structure just changed (a re-partition or a new
         // pass): a lag mark earned under the old debt is meaningless —
         // the laggard's open heights are no longer the same set — so
@@ -2819,6 +3049,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             *ts = None;
         }
         for (h, m) in &self.mask {
+            // P6-F013 (finding 013, item 1): an open height — in `mask`,
+            // not yet in `pass_done`.
+            if !self.pass_done.contains(h) {
+                self.open_heights += 1;
+            }
             // `pass_done` heights are fully confirmed by definition
             // (entry requires every mask bit confirmed), so they add no
             // debt but DO count as complete for their batch — do not

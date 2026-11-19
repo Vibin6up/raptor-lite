@@ -1,0 +1,13 @@
+# P6-F013 — scanner: no walk on quiet rounds, wake on messages, bounded inbox
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/tests/it/scan_core.rs
+# production wiring (scope added by the planner, 2026-11-19): the scan
+# session's peer connect + the probe's scan-peer connect ride the same
+# shared inbox, so the wake-on-message wait runs in the product
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/bin/scan_probe.rs
+# the live wiring test (one shared inbox, two real peers, full scan)
+crates/rl-spv/tests/scan_regtest.rs
+RETRY-NOTES-p6f-013-quiet.md
+.cards/P6-F013.owns

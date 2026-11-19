@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -247,6 +248,54 @@ impl ScanPeer for MemPeer {
     fn disconnect(&mut self) {
         self.dead = true;
         self.log.lock().unwrap().disconnected = true;
+    }
+}
+
+/// An in-memory [`ScanPeer`] that never delivers from its own queue: its
+/// merkleblocks arrive through the session's shared inbox (the scripted
+/// equivalent of a TCP worker thread — `spawn_feeders`). A silent poll
+/// is an in-flight round-trip, not the end of the peer's life, so it is
+/// never `exhausted` for the session's lifetime (unlike [`MemPeer`],
+/// whose drained queue IS its whole future) — the scanner keeps polling
+/// instead of stalling on the first quiet round.
+struct InboxPeer {
+    log: Arc<Mutex<PeerLog>>,
+}
+
+impl InboxPeer {
+    fn new() -> (Self, Arc<Mutex<PeerLog>>) {
+        let log = Arc::new(Mutex::new(PeerLog::default()));
+        (Self { log: log.clone() }, log)
+    }
+}
+
+impl ScanPeer for InboxPeer {
+    fn load_filter(&mut self, filter: &BloomFilter) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().filters.push(filter.to_bytes());
+        Ok(())
+    }
+
+    fn request_filtered_blocks(&mut self, heights: &[u64]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested.push(heights.to_vec());
+        Ok(())
+    }
+
+    fn request_txs(&mut self, txids: &[Hash256]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().requested_txs.push(txids.to_vec());
+        Ok(())
+    }
+
+    fn add_elements(&mut self, items: &[Vec<u8>]) -> Result<(), rl_spv::scan::PeerError> {
+        self.log.lock().unwrap().added.extend_from_slice(items);
+        Ok(())
+    }
+
+    fn next_message(&mut self) -> Option<ScanMessage> {
+        None // everything arrives through the shared inbox
+    }
+
+    fn exhausted(&self) -> bool {
+        false // an open socket: silence is a round-trip in flight
     }
 }
 
@@ -2448,5 +2497,447 @@ fn lag_walk_runs_at_most_once_per_clock_second() {
         scanner.lag_walks(),
         2,
         "the next clock second: one more walk"
+    );
+}
+
+// --------------------------------------------------------------------
+// P6-F013 — quiet rounds: no walk, wake on the shared session inbox
+// --------------------------------------------------------------------
+
+/// One event as a multiset key: a run's EVENT MULTISET (what happened, not
+/// in which order) is what must be identical across delivery schedules —
+/// the finding's check that the fix changed nothing but the cadence.
+fn event_key(ev: &ScanEvent) -> String {
+    match ev {
+        ScanEvent::Tx { height, .. } => format!("Tx@{height}"),
+        ScanEvent::Progress { height } => format!("P{height}"),
+        ScanEvent::Warning { message } => format!("W|{message}"),
+        ScanEvent::Done => "Done".to_owned(),
+    }
+}
+
+fn event_multiset(events: &[ScanEvent]) -> std::collections::BTreeMap<String, usize> {
+    let mut m = std::collections::BTreeMap::new();
+    for ev in events {
+        *m.entry(event_key(ev)).or_insert(0) += 1;
+    }
+    m
+}
+
+/// One feeder thread per peer — the scripted version of a peer's TCP worker
+/// (finding 013 item 2): it watches the peer's request log and pushes the
+/// merkleblock for every requested height into the session's SHARED inbox,
+/// tagged with that peer's index. A few blocks are held back briefly
+/// (round-trip jitter) so the scanner's quiet branch genuinely waits for
+/// deliveries instead of running ahead of them.
+fn spawn_feeders(
+    blocks: Arc<Vec<Block>>,
+    logs: &[Arc<Mutex<PeerLog>>],
+    inbox: Arc<rl_spv::scan::tcp::BoundedInbox>,
+) -> (
+    Vec<std::thread::JoinHandle<()>>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    // The feeders must outlive the last REQUEST GROWTH, not just pass 1:
+    // the defence and audit passes re-request batches after every height
+    // was already requested once, so an idle-for-500-ms exit would kill
+    // the feeder mid-scan and livelock the quiet branch (no messages,
+    // nothing left to request). The test sets the stop flag after
+    // `run` returns; until then a feeder idles at 1 ms.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handles: Vec<std::thread::JoinHandle<()>> = logs
+        .iter()
+        .enumerate()
+        .map(|(i, log)| {
+            let log = Arc::clone(log);
+            let blocks = Arc::clone(&blocks);
+            let inbox = Arc::clone(&inbox);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut served = 0usize;
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let n = log.lock().unwrap().requested.len();
+                    if n > served {
+                        let batches = log.lock().unwrap().requested[served..].to_vec();
+                        // Match against the filter as held at this moment —
+                        // the same rule as FilterPeer (a later `filteradd`
+                        // re-reads the newest load).
+                        let filter = log
+                            .lock()
+                            .unwrap()
+                            .filters
+                            .last()
+                            .and_then(|bytes| BloomFilter::from_bytes(bytes).ok());
+                        for batch in &batches {
+                            for &h in batch {
+                                if h % 7 == 0 {
+                                    // the peer's round-trip: the scanner's
+                                    // quiet branch waits on the inbox for it
+                                    std::thread::sleep(Duration::from_micros(300));
+                                }
+                                let block = &blocks[h as usize];
+                                let matched: Vec<usize> = filter
+                                    .as_ref()
+                                    .map(|f| {
+                                        block
+                                            .txs
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, tx)| filter_matches(f, tx))
+                                            .map(|(idx, _)| idx)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                inbox.send((
+                                    i,
+                                    ScanMessage::MerkleBlock(merkleblock(block, &matched)),
+                                ));
+                                for idx in &matched {
+                                    inbox.send((i, ScanMessage::Tx(block.txs[*idx].clone())));
+                                }
+                            }
+                        }
+                        served = n;
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            })
+        })
+        .collect();
+    (handles, stop)
+}
+
+/// Finding 013 items 1 + 4, and its first check: a scripted 200,000-height
+/// scan performs ZERO O(heights) quiet walks. Before the fix the quiet
+/// branch walked `mask` (every height of the pass) on every quiet round —
+/// thousands of walks here; after, the branch reads the open-height counter
+/// and the debug-build agreement walk only fires while the pass is small
+/// enough that the walk is cheap (`OPEN_WALK_MAX`), so a full-scale pass
+/// stays at zero walks and zero walk nanoseconds.
+#[test]
+fn full_scale_quiet_rounds_do_not_walk_heights() {
+    const N: u64 = 200_000;
+    let blocks = Arc::new(build_chain(N));
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    let mut logs: Vec<Arc<Mutex<PeerLog>>> = Vec::new();
+    for _ in 0..4 {
+        let (p, l) = InboxPeer::new();
+        peers.push(Box::new(p));
+        logs.push(l);
+    }
+    let inbox = rl_spv::scan::tcp::session_inbound();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(42),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+
+    let mut sink = VecSink::default();
+    let (feeders, feed_stop) = spawn_feeders(blocks, &logs, inbox);
+    let t0 = Instant::now();
+    scanner.run(&mut sink).unwrap();
+    let wall = t0.elapsed();
+    feed_stop.store(true, Ordering::Relaxed);
+    for f in feeders {
+        f.join().unwrap();
+    }
+
+    assert_eq!(scanner.open_heights(), 0, "no open heights at the end");
+    assert_eq!(
+        scanner.quiet_walks(),
+        0,
+        "a full-scale pass must not walk the mask (wall {wall:?})"
+    );
+    assert_eq!(scanner.quiet_walk_ns(), 0, "no walk time either");
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        (0..N).collect::<BTreeSet<_>>(),
+        "every height exactly once"
+    );
+    assert!(
+        sink.0.iter().any(|e| matches!(e, ScanEvent::Done)),
+        "the run reports Done"
+    );
+}
+
+/// Finding 013's second check: the event multiset of a scripted run is
+/// identical before and after — here verified within one tree by two
+/// delivery schedules for the same chain: eager in-memory peers (the old
+/// path, no inbox) vs the shared-inbox feed (the new production path).
+/// The fix must change cadence, not events.
+#[test]
+fn inbox_feed_event_multiset_matches_eager_peers() {
+    const N: u64 = 20_000;
+    let blocks = Arc::new(build_chain(N));
+
+    // Schedule 1: eager peers, no shared inbox (the pre-fix path).
+    let mut eager: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..4 {
+        let (p, _) = FilterPeer::new((Arc::clone(&blocks)).as_slice().to_vec());
+        eager.push(Box::new(p));
+    }
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        eager,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(42),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    scanner.run(&mut sink).unwrap();
+    let eager_events = sink.0.clone();
+
+    // Schedule 2: the shared-inbox feed (peers deliver through the
+    // bounded channel their TCP workers use in production).
+    let mut fed: Vec<Box<dyn ScanPeer>> = Vec::new();
+    let mut logs: Vec<Arc<Mutex<PeerLog>>> = Vec::new();
+    for _ in 0..4 {
+        let (p, l) = InboxPeer::new();
+        fed.push(Box::new(p));
+        logs.push(l);
+    }
+    let inbox = rl_spv::scan::tcp::session_inbound();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        fed,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(42),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+    let (feeders, feed_stop) = spawn_feeders(blocks, &logs, inbox);
+    scanner.run(&mut sink).unwrap();
+    feed_stop.store(true, Ordering::Relaxed);
+    for f in feeders {
+        f.join().unwrap();
+    }
+
+    assert_eq!(
+        event_multiset(&sink.0),
+        event_multiset(&eager_events),
+        "the event multiset must not depend on the delivery schedule"
+    );
+}
+
+/// Finding 013 item 2: a quiet round BLOCKS on the session's shared inbox
+/// (a `recv_timeout` for one beat) instead of sleeping the beat through.
+/// A delivery arriving mid-wake wakes the scanner early; the message is
+/// staged and consumed in the next round, so the per-peer fairness (one
+/// message per peer per round) and the per-height event order are intact.
+#[test]
+fn quiet_round_wakes_on_an_inbound_message() {
+    let blocks = build_chain(2000);
+    // Two peers: the scanner refuses to run on fewer than
+    // MIN_SCAN_PEERS (2). Every live peer requests every batch, so a
+    // height's mask carries a bit per peer and it completes only when
+    // all of them confirmed it.
+    let (p0, _l0) = InboxPeer::new();
+    let (p1, _l1) = InboxPeer::new();
+    let inbox = rl_spv::scan::tcp::session_inbound();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(p0), Box::new(p1)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+
+    // The constructor already requested every batch (each peer's share
+    // fits under the inflight cap), the peers' queues are empty, and
+    // 2000 heights are open: the next round is quiet. With the inbox
+    // empty it pays the full 10 ms beat.
+    let t0 = Instant::now();
+    assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
+    let empty_beat = t0.elapsed();
+    assert!(
+        empty_beat >= Duration::from_millis(9),
+        "an empty quiet round must cost a full beat: {empty_beat:?}"
+    );
+
+    // Deliveries land mid-wake — both peers' workers pushing their
+    // copies of height 5 onto the shared channel, tagged with the peer
+    // index (one message per session, back to back).
+    let mb0 = merkleblock(&blocks[5], &[]);
+    let mb1 = merkleblock(&blocks[5], &[]);
+    let mid_wait = empty_beat / 4;
+    let sender_inbox = Arc::clone(&inbox);
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(mid_wait);
+        sender_inbox.send((0, ScanMessage::MerkleBlock(mb0)));
+        sender_inbox.send((1, ScanMessage::MerkleBlock(mb1)));
+    });
+    let t1 = Instant::now();
+    assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
+    let woken = t1.elapsed();
+    assert!(
+        woken < empty_beat,
+        "a message must wake the quiet round before the beat runs out: {woken:?} vs full beat {empty_beat:?}"
+    );
+    assert!(
+        woken < Duration::from_millis(50),
+        "the wake is early, not the tail of a second wait: {woken:?}"
+    );
+    sender.join().unwrap();
+
+    // The staged messages confirm height 5 on the following rounds
+    // (one message per peer per round: both confirmations land within
+    // the next two rounds at the latest — no delivery is lost in the
+    // wake, and the per-height event order is intact).
+    for _ in 0..4 {
+        scanner.step(&mut sink).unwrap();
+        let done_now = sink
+            .0
+            .iter()
+            .any(|e| matches!(e, ScanEvent::Progress { height: 5 }));
+        if done_now {
+            break;
+        }
+    }
+    let progress: BTreeSet<u64> = sink
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Progress { height } => Some(*height),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        progress.contains(&5),
+        "the woken merkleblocks confirm height 5"
+    );
+}
+
+/// P6-F013 review fix: the per-peer staging is bounded by the inbox's
+/// capacity. One round drains at most that many messages and the rest stay
+/// in the inbox, so a full inbox pushes back into TCP. Before the fix a
+/// round moved the whole inbox into unbounded staging.
+#[test]
+fn inbox_drain_stops_at_the_staging_bound() {
+    const CAP: usize = 8;
+    let blocks = build_chain(50);
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..3 {
+        let (p, _log) = InboxPeer::new();
+        peers.push(Box::new(p));
+    }
+    let inbox = Arc::new(rl_spv::scan::tcp::BoundedInbox::new(CAP));
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+
+    // An empty `inv` is ignored by the scanner but still takes the peer's
+    // one message of the round.
+    for _ in 0..CAP {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        inbox.len(),
+        0,
+        "the round drains the inbox while the staging has room"
+    );
+    assert_eq!(
+        scanner.staged_inbound(),
+        CAP - 1,
+        "one of peer 0's messages was consumed"
+    );
+
+    for _ in 0..CAP {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        scanner.staged_inbound(),
+        CAP - 1,
+        "the staging refilled to the bound, minus the round's message"
+    );
+    assert_eq!(inbox.len(), CAP - 1, "the rest waits in the inbox");
+}
+
+/// P6-F013 review fix: a banned peer's inbox messages are dropped, not
+/// staged. The round skips a banned peer, so staged messages would only
+/// pile up (a banned flooder used to grow the staging without limit).
+#[test]
+fn banned_peer_inbox_messages_are_dropped() {
+    let blocks = build_chain(50);
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..3 {
+        let (p, _log) = InboxPeer::new();
+        peers.push(Box::new(p));
+    }
+    let inbox = Arc::new(rl_spv::scan::tcp::BoundedInbox::new(64));
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(8),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+
+    inbox.send((
+        0,
+        ScanMessage::MerkleBlock(corrupt(merkleblock(&blocks[0], &[]))),
+    ));
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        scanner.banned_until(0),
+        Some(NOW + BAN_DURATION_SECS),
+        "the forger is banned"
+    );
+
+    for _ in 0..10 {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    inbox.send((1, ScanMessage::Inv(Vec::new())));
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(inbox.len(), 0, "the round drained the inbox");
+    assert_eq!(
+        scanner.staged_inbound(),
+        0,
+        "peer 0's messages were dropped and peer 1's one was consumed"
     );
 }
