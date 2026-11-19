@@ -30,6 +30,7 @@ pub fn render(
     ctx.stop();
     let gallery = rl_gui::KitGallery::new()?;
     gallery.invoke_set_dark(dark);
+    gallery.invoke_set_scheme(super::scheme().index());
     gallery.show()?;
     window.set_size(slint::PhysicalSize::new(width, height));
     gallery.window().request_redraw();

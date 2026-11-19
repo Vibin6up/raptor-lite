@@ -82,6 +82,7 @@ export component ButtonHost inherits Window {
     title: "kit — button";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> text: "OK";
     in property<bool> disabled: false;
     in property<bool> secondary: false;
@@ -89,6 +90,7 @@ export component ButtonHost inherits Window {
     out property<color> fill: button.fill;
     out property<color> outline: button.outline;
     out property<color> label-color: button.label-color;
+    out property<float> fill-opacity: button.fill-opacity;
     public function focus-target() { button.focus(); }
     button := KitButton {
         x: Theme.s4;
@@ -110,6 +112,7 @@ export component ChipHost inherits Window {
     title: "kit — chip";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     // The solo chip's properties (its selection state is a look, never disabled).
     in property<bool> solo-selected: false;
     in property<bool> solo-disabled: false;
@@ -154,6 +157,7 @@ export component IconButtonHost inherits Window {
     title: "kit — icon button";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> icon-glyph: "+";
     in property<bool> disabled: false;
     in-out property<int> clicks: 0;
@@ -177,6 +181,7 @@ export component CardHost inherits Window {
     title: "kit — card";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> card-title: "Raptoreum";
     in property<string> subtitle: "Asset · confirmed";
     in property<string> value: "12.5 RTM";
@@ -207,6 +212,7 @@ export component BadgeHost inherits Window {
     title: "kit — badge";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in-out property<BadgeStatus> status: unverified;
     in property<string> label: "";
     out property<color> status-color: badge.status-color;
@@ -230,6 +236,7 @@ export component SyncPillHost inherits Window {
     title: "kit — sync pill";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> text: "Synced · #1,458,817";
     in property<bool> syncing: false;
     out property<color> dot-color: pill.dot-color;
@@ -248,6 +255,7 @@ export component ToggleHost inherits Window {
     title: "kit — toggle";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> label: "Sound";
     in property<bool> disabled: false;
     in-out property<bool> checked: false;
@@ -272,6 +280,7 @@ export component FieldHost inherits Window {
     title: "kit — field";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> label: "Address";
     in-out property<string> value: "";
     in property<string> error: "";
@@ -302,6 +311,7 @@ export component ListRowHost inherits Window {
     title: "kit — list row";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> row-title: "Raptoreum";
     in property<string> subtitle: "Asset · confirmed";
     in property<string> trailing: "12.5 RTM";

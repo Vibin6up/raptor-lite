@@ -53,6 +53,68 @@ impl Theme {
     }
 }
 
+/// The colour scheme (`gui.toml` `scheme`; the `Theme` global's `scheme` index, P6-THEMES,
+/// Michael 11-19). Light and dark stay a separate choice ([`Theme`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    /// Raptoreum Classic: the raptoreum.com palette (the default).
+    Classic,
+    /// Blue (Fable P6 palette A).
+    Blue,
+    /// Ink and Paper (Fable P6 palette B).
+    Ink,
+}
+
+impl Scheme {
+    /// Every scheme, in the Settings chip order (= its `Theme.scheme` index).
+    pub const ALL: [Scheme; 3] = [Scheme::Classic, Scheme::Blue, Scheme::Ink];
+
+    /// The `gui.toml` value (`scheme = "classic" | "blue" | "ink"`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Scheme::Classic => "classic",
+            Scheme::Blue => "blue",
+            Scheme::Ink => "ink",
+        }
+    }
+
+    /// The name the Settings chips show.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Scheme::Classic => "Raptoreum Classic",
+            Scheme::Blue => "Blue",
+            Scheme::Ink => "Ink",
+        }
+    }
+
+    /// The `Theme` global's `scheme` index (theme.slint picks the palette from it).
+    #[must_use]
+    pub fn index(&self) -> i32 {
+        match self {
+            Scheme::Classic => 0,
+            Scheme::Blue => 1,
+            Scheme::Ink => 2,
+        }
+    }
+
+    /// A `gui.toml` value back to a scheme (`None` for anything else).
+    #[must_use]
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+
+    /// A `Theme.scheme` index back to a scheme (out of range → Classic, the default).
+    #[must_use]
+    pub fn from_index(i: i32) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|x| x.index() == i)
+            .unwrap_or(Scheme::Classic)
+    }
+}
+
 /// Everything `gui.toml` carries, with every key already defaulted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuiConfig {
@@ -70,6 +132,8 @@ pub struct GuiConfig {
     pub electrum_servers: Vec<String>,
     /// Window theme (default: light).
     pub theme: Theme,
+    /// Colour scheme (default: Raptoreum Classic; P6-THEMES).
+    pub scheme: Scheme,
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
     pub auto_lock_minutes: u32,
@@ -135,6 +199,7 @@ impl GuiConfig {
             electrum_enabled: false,
             electrum_servers: Vec::new(),
             theme: Theme::Light,
+            scheme: Scheme::Classic,
             auto_lock_minutes: 10,
             explorer_links: false,
             connect: Vec::new(),
@@ -194,6 +259,13 @@ impl GuiConfig {
                     )));
                 }
             };
+        }
+        if let Some(scheme) = value.get("scheme").and_then(toml::Value::as_str) {
+            cfg.scheme = Scheme::from_name(scheme).ok_or_else(|| {
+                ConfigError::InvalidValue(format!(
+                    "scheme must be \"classic\", \"blue\" or \"ink\" (got {scheme:?})"
+                ))
+            })?;
         }
         cfg.auto_lock_minutes = parse_auto_lock(&value)?;
         cfg.explorer_links = value
@@ -283,6 +355,10 @@ impl GuiConfig {
         table.insert(
             "theme".into(),
             toml::Value::String(self.theme.as_str().to_string()),
+        );
+        table.insert(
+            "scheme".into(),
+            toml::Value::String(self.scheme.as_str().to_string()),
         );
         table.insert(
             "auto_lock_minutes".into(),

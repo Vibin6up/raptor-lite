@@ -53,6 +53,7 @@ export component KitGallery inherits Window {
     default-font-family: "Inter";
 
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
 
     VerticalLayout {
         width: parent.width;
@@ -138,6 +139,7 @@ export component KitGallery2 inherits Window {
     default-font-family: "Inter";
 
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     public function open-sheet() { sheet.open(); }
     public function show-toast-demo() { toast.show-toast("Copied"); }
     public function set-qr-code(code: image) { qr.code = code; }
@@ -233,6 +235,7 @@ export component AmountTextHost inherits Window {
     title: "kit — amount text";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> large-text: "12.5";
     in property<string> small-text: "RTM";
     out property<string> large-rendered: amount.large-rendered;
@@ -253,6 +256,7 @@ export component AmountInputHost inherits Window {
     title: "kit — amount input";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> label: "Amount";
     in-out property<string> value: "";
     in property<string> error: "";
@@ -282,6 +286,7 @@ export component AddressInputHost inherits Window {
     title: "kit — address input";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> label: "Address";
     in-out property<string> value: "";
     in property<string> error: "";
@@ -310,6 +315,7 @@ export component SheetHost inherits Window {
     title: "kit — sheet";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> sheet-title: "Details";
     in property<string> sheet-body: "Sheet content";
     out property<bool> shown: sheet.shown;
@@ -344,6 +350,7 @@ export component ToastHost inherits Window {
     title: "kit — toast";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<int> dismiss-after-ticks: 5;
     in-out property<int> dismissed-count: 0;
     public function show-target(message: string) { toast.show-toast(message); }
@@ -367,6 +374,7 @@ export component QrViewHost inherits Window {
     title: "kit — qr view";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<image> code;
     out property<int> image-width: qr.image-width;
     out property<int> image-height: qr.image-height;
@@ -382,6 +390,7 @@ export component SkeletonHost inherits Window {
     title: "kit — skeleton";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<bool> loading: false;
     in property<string> content: "Balance";
     out property<bool> content-visible: skeleton.content-visible;
@@ -399,6 +408,7 @@ export component CountdownHost inherits Window {
     title: "kit — countdown";
     background: Theme.bg;
     public function set-dark(d: bool) { Theme.dark = d; }
+    public function set-scheme(s: int) { Theme.scheme = s; }
     in property<string> label: "0:30";
     in-out property<bool> running: false;
     in property<length> progress: Theme.s6 * 3 / 4;

@@ -193,6 +193,7 @@ pub fn bootstrap_with_send_door(
     let app = Rc::new(App::new().map_err(|e| format!("slint: {e}"))?);
     app.global::<crate::Theme>()
         .set_dark(cfg.theme == Theme::Dark);
+    app.global::<crate::Theme>().set_scheme(cfg.scheme.index());
 
     // The app VM (P5-A1-2): the router stack, the toast queue and the
     // lock/auto-lock state. The first route comes from the wallet's state

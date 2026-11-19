@@ -24,6 +24,9 @@ export global Settings {
     in-out property<bool> explorer-links: false;
     // The theme picker: 0 = light, 1 = dark, 2 = system (applied at once).
     in-out property<int> theme-choice: 0;
+    // The colour scheme: 0 = Raptoreum Classic, 1 = Blue, 2 = Ink (applied at once,
+    // P6-THEMES).
+    in-out property<int> scheme-choice: 0;
     // The services section (P5-B3-1b: onboarding's shared VM) — the VM
     // writes these; the section reads them.
     in property<int> services-load-state: 0; // 0 = loading, 1 = loaded, 2 = error
@@ -55,6 +58,9 @@ export global Settings {
     // A theme row fired (the app VM persists + applies at once; the row
     // sets `theme-choice` before firing).
     callback theme-selected;
+    // A scheme chip fired (the app VM persists + applies at once; the chip sets
+    // `scheme-choice` before firing).
+    callback scheme-selected;
     // A page row was tapped (P5-FX-002a item 4): the Settings root links to
     // its three pages — 0 = Network and peers, 1 = Security, 2 = About
     // (forward navigation; the VM pushes the route).
@@ -73,6 +79,10 @@ export global Settings {
     public function select-theme(i: int) {
         Settings.theme-choice = i;
         Settings.theme-selected();
+    }
+    public function select-scheme(i: int) {
+        Settings.scheme-choice = i;
+        Settings.scheme-selected();
     }
     // A services IPFS chip fired — the test driver. Since P5-FX-029 the
     // row is a real KitChipRow (unselected chips are pressable, so the
@@ -236,6 +246,23 @@ export component SettingsScreen inherits Rectangle {
                     changed(idx) => {
                         Settings.theme-choice = idx;
                         Settings.theme-selected();
+                    }
+                }
+
+                // ── Colour scheme (P6-THEMES: applied at once) ──────────────
+                section-scheme := Text {
+                    text: "Colour scheme";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                scheme-row := KitChipRow {
+                    options: ["Raptoreum Classic", "Blue", "Ink"];
+                    selected-index: Settings.scheme-choice;
+                    changed(idx) => {
+                        Settings.scheme-choice = idx;
+                        Settings.scheme-selected();
                     }
                 }
 

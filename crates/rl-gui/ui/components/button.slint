@@ -23,6 +23,8 @@ export component KitButton inherits FocusScope {
     out property<color> fill: background.background;
     out property<color> outline: background.border-color;
     out property<color> label-color: label.color;
+    // P6-THEMES: a disabled primary is the accent at reduced opacity, not a new colour.
+    out property<float> fill-opacity: background.opacity;
     out property<bool> pressed-state: touch.pressed;
 
     width: max(label.width + Theme.s8, Theme.s7);
@@ -53,9 +55,11 @@ export component KitButton inherits FocusScope {
         width: parent.width;
         height: parent.height;
         border-radius: Theme.r-md;
-        background: root.disabled ? Theme.surface
-            : (root.secondary ? Theme.surface : Theme.accent);
-        border-color: (root.disabled || root.secondary) ? Theme.border : transparent;
+        // A disabled primary stays the accent, faded (Fable P6 UI pass): with a neutral accent
+        // (Ink), surface + border would read as a secondary button. Secondary keeps its look.
+        background: root.secondary ? Theme.surface : Theme.accent;
+        opacity: (root.disabled && !root.secondary) ? 0.4 : 1.0;
+        border-color: root.secondary ? Theme.border : transparent;
         border-width: Theme.s1 / 2;
     }
 
@@ -64,8 +68,8 @@ export component KitButton inherits FocusScope {
         x: Theme.s4;
         y: (root.height - self.height) / 2;
         text: root.text;
-        color: root.disabled ? Theme.muted
-            : (root.secondary ? Theme.text : Theme.on-accent);
+        color: root.secondary ? (root.disabled ? Theme.muted : Theme.text) : Theme.on-accent;
+        opacity: (root.disabled && !root.secondary) ? 0.7 : 1.0;
         font-size: Theme.t-body;
         font-weight: 500;
     }
