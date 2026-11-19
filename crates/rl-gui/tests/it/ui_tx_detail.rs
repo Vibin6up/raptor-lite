@@ -549,6 +549,36 @@ fn label_value_fits_at_minimum_size() {
     assert_label_fits(&labelled_at(480.0, 360.0), 480.0);
 }
 
+/// P6-UI1-F1 (UI1-R F1): the amount card's value is drawn at the minimum window. With the
+/// 32 px amount and 24 px card padding, the Flickable column clamped to the 360 px viewport
+/// squashed the card until the value had no room and vanished (pixel-verified by the
+/// reviewer). The value element must be at least one amount line tall and inside its card.
+#[test]
+fn amount_value_visible_at_minimum_size() {
+    let app = labelled_at(480.0, 360.0);
+    let value = ElementHandle::find_by_element_id(app.as_ref(), "KitCard::value-t")
+        .next()
+        .expect("the amount card's value is visible at 480x360");
+    let card = ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::amount-card")
+        .next()
+        .expect("the amount card");
+    let (vp, vs) = (value.absolute_position(), value.size());
+    let (cp, cs) = (card.absolute_position(), card.size());
+    assert!(
+        vs.height >= 30.0,
+        "the amount value is {:.1} px tall (squashed; it needs one 32 px line)",
+        vs.height
+    );
+    assert!(
+        vp.y >= cp.y - 0.5 && vp.y + vs.height <= cp.y + cs.height + 0.5,
+        "the amount value (y={:.1}..{:.1}) escapes its card (y={:.1}..{:.1})",
+        vp.y,
+        vp.y + vs.height,
+        cp.y,
+        cp.y + cs.height
+    );
+}
+
 // ── Fable 031 (B5): the "Yours" chip and the received-tx special fee ────────
 
 /// B5: our side of the detail reads "(yours)" in the rows' accessible

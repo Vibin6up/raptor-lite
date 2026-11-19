@@ -64,7 +64,8 @@ export component KitCard inherits Rectangle {
             }
         }
 
-        if root.value != "": Text {
+        // `value-t`: the tests find the amount by id (its role is none).
+        if root.value != "": value-t := Text {
             accessible-role: none;
             text: root.value;
             color: root.value-color;

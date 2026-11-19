@@ -88,6 +88,11 @@ export component TxDetailScreen inherits Rectangle {
         if TxDetail.found && !TxDetail.loading:
         detail-col := VerticalLayout {
             width: parent.width;
+            // P6-UI1-F1 (UI1-R F1): exactly its content (the settings-network pattern). 1.18.1
+            // clamps a Flickable child to the viewport unless it is explicitly taller, so at
+            // 480x360 the column squashed the 32 px amount card until the value vanished; with
+            // its own height the Flickable scrolls instead.
+            height: self.preferred-height;
             alignment: start;
             cross-axis-alignment: stretch;
             padding: Theme.s4;
