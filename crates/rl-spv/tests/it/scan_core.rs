@@ -2836,3 +2836,108 @@ fn quiet_round_wakes_on_an_inbound_message() {
         "the woken merkleblocks confirm height 5"
     );
 }
+
+/// P6-F013 review fix: the per-peer staging is bounded by the inbox's
+/// capacity. One round drains at most that many messages and the rest stay
+/// in the inbox, so a full inbox pushes back into TCP. Before the fix a
+/// round moved the whole inbox into unbounded staging.
+#[test]
+fn inbox_drain_stops_at_the_staging_bound() {
+    const CAP: usize = 8;
+    let blocks = build_chain(50);
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..3 {
+        let (p, _log) = InboxPeer::new();
+        peers.push(Box::new(p));
+    }
+    let inbox = Arc::new(rl_spv::scan::tcp::BoundedInbox::new(CAP));
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(7),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+
+    // An empty `inv` is ignored by the scanner but still takes the peer's
+    // one message of the round.
+    for _ in 0..CAP {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        inbox.len(),
+        0,
+        "the round drains the inbox while the staging has room"
+    );
+    assert_eq!(
+        scanner.staged_inbound(),
+        CAP - 1,
+        "one of peer 0's messages was consumed"
+    );
+
+    for _ in 0..CAP {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        scanner.staged_inbound(),
+        CAP - 1,
+        "the staging refilled to the bound, minus the round's message"
+    );
+    assert_eq!(inbox.len(), CAP - 1, "the rest waits in the inbox");
+}
+
+/// P6-F013 review fix: a banned peer's inbox messages are dropped, not
+/// staged. The round skips a banned peer, so staged messages would only
+/// pile up (a banned flooder used to grow the staging without limit).
+#[test]
+fn banned_peer_inbox_messages_are_dropped() {
+    let blocks = build_chain(50);
+    let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
+    for _ in 0..3 {
+        let (p, _log) = InboxPeer::new();
+        peers.push(Box::new(p));
+    }
+    let inbox = Arc::new(rl_spv::scan::tcp::BoundedInbox::new(64));
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        peers,
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(8),
+        Box::new(|| NOW),
+        0,
+    )
+    .unwrap()
+    .attach_inbound(Arc::clone(&inbox));
+    let mut sink = VecSink::default();
+
+    inbox.send((
+        0,
+        ScanMessage::MerkleBlock(corrupt(merkleblock(&blocks[0], &[]))),
+    ));
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(
+        scanner.banned_until(0),
+        Some(NOW + BAN_DURATION_SECS),
+        "the forger is banned"
+    );
+
+    for _ in 0..10 {
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+    }
+    inbox.send((1, ScanMessage::Inv(Vec::new())));
+    scanner.step(&mut sink).unwrap();
+    assert_eq!(inbox.len(), 0, "the round drained the inbox");
+    assert_eq!(
+        scanner.staged_inbound(),
+        0,
+        "peer 0's messages were dropped and peer 1's one was consumed"
+    );
+}

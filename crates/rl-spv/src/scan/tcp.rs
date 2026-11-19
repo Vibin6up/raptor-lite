@@ -20,6 +20,7 @@
 //! instead of stalling on it.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -115,6 +116,12 @@ fn inbox_lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// back on the peer — the bound is enforced by the queue, not by a
 /// drop. Build one per session with [`session_inbound`] and hand the
 /// same `Arc` to every peer's [`TcpScanPeer::connect_with_inbound`].
+///
+/// A worker parked on a full queue gives up when its peer is dropped:
+/// the drop sets that worker's stop flag and calls
+/// [`Self::wake_senders`], so [`Self::send_unless`] returns `false` and
+/// the drop's join cannot hang (P6-F013 review fix).
+#[derive(Debug)]
 pub struct BoundedInbox {
     queue: Mutex<VecDeque<SharedInbound>>,
     not_empty: Condvar,
@@ -147,9 +154,27 @@ impl BoundedInbox {
     /// messages this BLOCKS until the scanner pops some — the sending
     /// worker thread parks here, so it stops reading its socket and
     /// TCP applies back-pressure to the peer (the finding's bound).
+    /// It never gives up; a peer's worker uses [`Self::send_unless`].
     pub fn send(&self, msg: SharedInbound) {
+        let never = AtomicBool::new(false);
+        let _ = self.send_unless(msg, &never);
+    }
+
+    /// [`Self::send`] that gives up once `stop` is set: it returns
+    /// `false` without queueing, at once if `stop` is already set, or
+    /// when [`Self::wake_senders`] wakes it while it is parked on a full
+    /// queue (P6-F013 review fix: the peer's drop sets the flag, wakes
+    /// the senders, then joins the worker). `true` = queued.
+    pub fn send_unless(&self, msg: SharedInbound, stop: &AtomicBool) -> bool {
         let mut guard = inbox_lock(&self.queue);
         loop {
+            if stop.load(Ordering::Acquire) {
+                // Pass on a pop's single wake-up this sender may have
+                // taken, so a live sender parked beside it is not left
+                // waiting on room that is already free.
+                self.not_full.notify_one();
+                return false;
+            }
             if guard.len() < self.cap {
                 break;
             }
@@ -160,6 +185,22 @@ impl BoundedInbox {
         }
         guard.push_back(msg);
         self.not_empty.notify_one();
+        true
+    }
+
+    /// Wake every sender parked on a full queue so each re-checks its
+    /// stop flag (set the flag first). Taking the lock orders this after
+    /// a sender's check-then-wait, so no wake-up is lost.
+    pub fn wake_senders(&self) {
+        let _guard = inbox_lock(&self.queue);
+        self.not_full.notify_all();
+    }
+
+    /// The most messages the queue holds at once. The scanner bounds
+    /// its per-peer staging by the same number.
+    #[must_use]
+    pub fn cap(&self) -> usize {
+        self.cap
     }
 
     /// Pop one queued message WITHOUT blocking (`None` if the queue is
@@ -338,6 +379,10 @@ pub struct TcpScanPeer {
     inbound: Receiver<Inbound>,
     /// The worker thread (joined on drop; `None` once reaped).
     worker: Option<std::thread::JoinHandle<()>>,
+    /// The session's shared inbox and this worker's stop flag, when the
+    /// peer reports into one: the drop sets the flag and wakes the
+    /// inbox's senders before it joins (P6-F013 review fix).
+    inbox_stop: Option<(Arc<BoundedInbox>, Arc<AtomicBool>)>,
     /// Set once the session is known dead.
     dead: bool,
     /// The worker's last error text (`Inbound::Error`) — surfaced through
@@ -347,9 +392,24 @@ pub struct TcpScanPeer {
 
 impl Drop for TcpScanPeer {
     fn drop(&mut self) {
-        // Ask the worker to stop; if it is already gone, the send fails
-        // and the join below reclaims it.
-        if let Some(out) = self.out.as_ref() {
+        self.stop_worker();
+    }
+}
+
+impl TcpScanPeer {
+    /// Stop the worker thread and reap it. First the shared-inbox stop
+    /// flag (P6-F013 review fix): a worker parked on a full session
+    /// inbox never reaches its `select!`, so without the flag the join
+    /// below would hang. Then the close: `out` is taken, so even when
+    /// the close cannot be queued (a full command channel) the dropped
+    /// sender ends the worker's `recv`. A worker already gone just
+    /// joins.
+    fn stop_worker(&mut self) {
+        if let Some((inbox, stop)) = self.inbox_stop.as_ref() {
+            stop.store(true, Ordering::Release);
+            inbox.wake_senders();
+        }
+        if let Some(out) = self.out.take() {
             let _ = out.try_send(OutCmd::Close);
         }
         if let Some(worker) = self.worker.take() {
@@ -489,6 +549,19 @@ impl TcpScanPeer {
             )));
         }
 
+        // P6-F013 review fix: the worker's stop flag for the shared
+        // inbox. The drop sets it, so a worker parked on a full inbox
+        // returns instead of hanging the join.
+        let (worker_inbound, inbox_stop) = match session_inbound {
+            Some((inbox, slot)) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                (
+                    Some((Arc::clone(&inbox), slot, Arc::clone(&stop))),
+                    Some((inbox, stop)),
+                )
+            }
+            None => (None, None),
+        };
         let (out, out_rx) = tokio::sync::mpsc::channel::<OutCmd>(64);
         let (in_tx, inbound) = std::sync::mpsc::channel::<Inbound>();
         let worker = std::thread::Builder::new()
@@ -501,7 +574,7 @@ impl TcpScanPeer {
                     in_tx,
                     read_timeout,
                     proxy,
-                    session_inbound,
+                    worker_inbound,
                 )
             })
             .map_err(|e| PeerError::Failed(format!("{name}: spawn worker: {e}")))?;
@@ -515,15 +588,13 @@ impl TcpScanPeer {
             worker: Some(worker),
             dead: false,
             last_error: None,
+            inbox_stop,
         };
         // Wait for the handshake result (or a failure reason).
         match peer.inbound.recv_timeout(HANDSHAKE_WAIT) {
             Ok(Inbound::Ready(services)) => {
                 if services & NODE_BLOOM == 0 {
-                    let _ = peer.out.as_ref().map(|o| o.try_send(OutCmd::Close));
-                    if let Some(worker) = peer.worker.take() {
-                        let _ = worker.join();
-                    }
+                    peer.stop_worker();
                     return Err(PeerError::Failed(format!(
                         "{}: services 0x{services:016x} do not advertise NODE_BLOOM",
                         peer.name
@@ -569,7 +640,7 @@ fn run_worker(
     in_tx: mpsc::Sender<Inbound>,
     read_timeout: Duration,
     proxy: Proxy,
-    session_inbound: Option<(Arc<BoundedInbox>, usize)>,
+    session_inbound: Option<(Arc<BoundedInbox>, usize, Arc<AtomicBool>)>,
 ) {
     let report = |in_tx: &mpsc::Sender<Inbound>, msg: Inbound| {
         let _ = in_tx.send(msg);
@@ -594,8 +665,10 @@ fn run_worker(
         // to the private channel, as before. `Ready` and the final
         // death report always travel the private channel.
         let report_msg = |msg: ScanMessage| {
-            if let Some((inbox, peer_index)) = &session_inbound {
-                inbox.send((*peer_index, msg));
+            if let Some((inbox, peer_index, stop)) = &session_inbound {
+                // `false` = the peer is being dropped: the message is
+                // moot and the loop's next `select!` sees the close.
+                let _ = inbox.send_unless((*peer_index, msg), stop);
             } else {
                 let _ = in_tx.send(Inbound::Msg(msg));
             }
@@ -1308,6 +1381,7 @@ mod tests {
             worker: None,
             dead: false,
             last_error: None,
+            inbox_stop: None,
         }
     }
 
@@ -1750,5 +1824,131 @@ mod tests {
             "the wake lands on the send, not the one-second deadline ({:?})",
             t1.elapsed()
         );
+    }
+
+    /// P6-F013 review fix: a sender parked on a full inbox gives up once
+    /// its stop flag is set and the senders are woken. The peer's drop
+    /// does exactly that before it joins the worker.
+    #[test]
+    fn stopped_sender_gives_up_on_a_full_inbox() {
+        let inbox = Arc::new(BoundedInbox::new(1));
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = mpsc::channel();
+        let parked = {
+            let inbox = Arc::clone(&inbox);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let sent = inbox.send_unless((1, ScanMessage::Inv(Vec::new())), &stop);
+                let _ = done_tx.send(sent);
+            })
+        };
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the sender parks while the inbox is full"
+        );
+        stop.store(true, Ordering::Release);
+        inbox.wake_senders();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "woken, it gives up without queueing"
+        );
+        parked.join().expect("the sender returned");
+        assert_eq!(inbox.len(), 1, "only the first message is queued");
+        assert!(
+            !inbox.send_unless((1, ScanMessage::Inv(Vec::new())), &stop),
+            "a stopped sender never queues"
+        );
+    }
+
+    /// P6-F013 review fix, end to end: a fake peer floods `inv` frames
+    /// into a session inbox that holds ONE message and that nobody
+    /// drains, so the worker parks on the full inbox. Dropping the peer
+    /// must still return. Before the fix the drop joined a worker that
+    /// never woke: a session's scanner stops draining when the session
+    /// ends, and a flooding peer can fill the inbox between rounds.
+    #[test]
+    fn drop_returns_while_the_worker_is_parked_on_a_full_inbox() {
+        let magic = Params::REGTEST.magic;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer_thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame_blocking(&mut stream, "our version");
+            stream.write_all(&silent_peer_version_bytes(magic)).unwrap();
+            let _ = read_frame_blocking(&mut stream, "our verack");
+            // An empty `inv` (count 0) is a valid frame that the worker
+            // routes into the shared inbox.
+            let inv = Frame::new(magic, Command::new(names::INV).unwrap(), vec![0u8])
+                .unwrap()
+                .encode();
+            for _ in 0..16 {
+                if stream.write_all(&inv).is_err() {
+                    return;
+                }
+            }
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let mut buf = [0u8; 256];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break, // the worker closed (or 20 s passed)
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let mut headers = crate::scan::MemoryHeaders::new();
+        headers.push(BlockHeader {
+            version: 3,
+            prev_block: Hash256::ZERO,
+            merkle_root: Hash256::ZERO,
+            time: 1,
+            bits: 0x1d00_ffff,
+            nonce: 0,
+        });
+        let ep = Endpoint {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let index = HeightIndex::build(&headers, 0).expect("index from the one stored header");
+        let inbox = Arc::new(BoundedInbox::new(1));
+        let peer = TcpScanPeer::connect_with_inbound(
+            magic,
+            ep,
+            index,
+            Duration::from_secs(30),
+            Proxy::None,
+            Arc::clone(&inbox),
+            0,
+        )
+        .expect("handshake with the flooding peer");
+
+        let t0 = Instant::now();
+        while inbox.is_empty() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "no inv reached the inbox"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The next inv parks the worker on the full inbox.
+        std::thread::sleep(Duration::from_millis(300));
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(peer);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "dropping the peer hung on the full inbox"
+        );
+        assert_eq!(inbox.len(), 1, "nothing was queued past the bound");
+        peer_thread
+            .join()
+            .expect("the fake peer exits once the worker closes");
     }
 }

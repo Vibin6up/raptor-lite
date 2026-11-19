@@ -891,6 +891,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         self.quiet_walk_ns
     }
 
+    /// Messages drained from the shared inbox into the per-peer staging
+    /// and not consumed yet, over all peers. The drain keeps it at most
+    /// the inbox's capacity, plus the one message a quiet wait may add
+    /// (P6-F013 review fix).
+    #[must_use]
+    pub fn staged_inbound(&self) -> usize {
+        self.inbound_stage.iter().map(VecDeque::len).sum()
+    }
+
     /// Every filter load recorded so far (one entry per peer per reload),
     /// in send order: the sizing element count, wire bytes and hash
     /// functions of what each peer's filter actually is (P3-A4-8).
@@ -955,11 +964,24 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         // rest carry over to the next round. A full channel blocks the
         // peer's worker, so TCP pushes back instead of a peer queueing
         // without limit.
+        //
+        // The staging is bounded by the inbox's own capacity (P6-F013
+        // review fix): the drain stops once that many messages wait in
+        // the staging, so the rest stay in the inbox and a full inbox
+        // does push back into TCP. Before, every round moved the whole
+        // inbox into unbounded staging and the bound never bit. A
+        // banned peer's messages are dropped, not staged: the round
+        // skips that peer, so they would only pile up.
         if let Some(inbox) = self.inbound.as_ref() {
-            while let Some((i, msg)) = inbox.try_pop()
-                && i < self.inbound_stage.len()
-            {
-                self.inbound_stage[i].push_back(msg);
+            let mut staged: usize = self.inbound_stage.iter().map(VecDeque::len).sum();
+            while staged < inbox.cap() {
+                let Some((i, msg)) = inbox.try_pop() else {
+                    break;
+                };
+                if i < self.inbound_stage.len() && self.banned[i].is_none() {
+                    self.inbound_stage[i].push_back(msg);
+                    staged += 1;
+                }
             }
         }
         for i in 0..self.peers.len() {
@@ -1126,6 +1148,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         };
         if let Some((i, msg)) = inbox.recv_timeout(beat)
             && i < self.inbound_stage.len()
+            && self.banned[i].is_none()
         {
             self.inbound_stage[i].push_back(msg);
         }
@@ -1935,6 +1958,11 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         tlog!("TRACE ban peer={p} reason={}", reason.as_str());
         let now = (self.clock)();
         self.banned[p] = Some((now.saturating_add(BAN_DURATION_SECS), reason));
+        // P6-F013 review fix: drop what the banned peer had staged; the
+        // drain drops its later messages too.
+        if let Some(stage) = self.inbound_stage.get_mut(p) {
+            stage.clear();
+        }
 
         let survivors = self.live_peers();
         if survivors.len() < policy::MIN_SCAN_PEERS {
