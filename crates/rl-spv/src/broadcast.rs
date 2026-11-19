@@ -1,11 +1,18 @@
 //! P2P transaction broadcast (PLAN §5.9) — P3-B3-2.
 //!
-//! [`broadcast_tx`] hands a signed raw tx to the first two endpoints that
-//! open and listens on the third open endpoint until the txid comes back
-//! as an `inv` echo (independent propagation) or an InstantSend lock; a
-//! peer `reject` is a typed error. A dead peer is skipped (one stderr
-//! line) so stale entries in a seed list cannot sink a send (P3-G-F2).
-//! Rebroadcast and the 48 h mempool drop land with B4-2.
+//! [`broadcast_tx`] sends a signed raw tx to **every** opened peer and
+//! reads **all three** connections until the txid comes back as an `inv`
+//! echo or an `islock`/`isdlock` carrying it (independent propagation). A
+//! peer `reject` for the txid is a typed error; a reject or lock for
+//! another hash is ignored (P6-F002 finding 002 — before, only the third
+//! peer was read, so a reject from a sender was never seen and any
+//! `islock`, even for another tx, ended the wait as success). A send that
+//! reached at least one peer but was not echoed within the budget is
+//! `Unconfirmed`: it is returned `Ok` and flagged for the recording layer,
+//! which stores it like a success and surfaces "waiting for confirmation"
+//! — never "failed". A dead peer is skipped (one stderr line) so stale
+//! entries in a seed list cannot sink a send (P3-G-F2). Rebroadcast and
+//! the 48 h mempool drop land with B4-2.
 //!
 //! Built on A1's transport — `connect` + `Handshake` + frame framing, the
 //! same primitives `crate::sync::fetch` drives: there is no second codec
@@ -23,6 +30,7 @@
 
 use std::time::Duration;
 
+use rl_p2p::IsLockPayload;
 use rl_p2p::cmd::Command;
 use rl_p2p::discovery::InvType;
 use rl_p2p::framing::Frame;
@@ -87,12 +95,13 @@ pub enum BroadcastError {
 
 /// Connect + handshake one peer (the `fetch::open` pattern).
 ///
-/// `relay`: advertise a relaying peer in the version services. Senders
-/// stay `relay: false` (spec 10); the ECHO LISTENER must be `relay: true`
-/// — Core clears the tx-inv queue for a peer with `fRelayTxes == false`
-/// (`net_processing.cpp:4540`: `if (!pto->fRelayTxes)
-/// pto->setInventoryTxToSend.clear();`), so a non-relaying listener never
-/// receives the `inv` echo.
+/// `relay`: advertise a relaying peer in the version services. P6-F002
+/// opens **every** peer `relay: true` so any of them can serve as the
+/// random echo listener — Core clears the tx-inv queue for a peer with
+/// `fRelayTxes == false` (`net_processing.cpp:4540`: `if (!pto->fRelayTxes)
+/// pto->setInventoryTxToSend.clear();`), so a non-relaying peer never
+/// receives the `inv` echo. (Before P6-F002 only the third peer was read,
+/// so the two senders could be `relay: false`.)
 ///
 /// `proxy` routes the connect (`Proxy::None` direct; a SOCKS5 failure is
 /// a `BroadcastError::Connect`, never a direct fallback — P4F-12
@@ -122,18 +131,33 @@ async fn open(
     Ok(hs.into_inner())
 }
 
-/// Send `tx` to the first two endpoints that **open**, then wait on the
-/// third open endpoint for an `inv` echo of the txid or an `islock`.
+/// Send `tx` to **every** opened peer, then read **all three** connections
+/// until the txid comes back as an `inv` echo or an `islock` / `isdlock`
+/// carrying it (P6-F002 finding 002).
 ///
 /// At least three `host:port` endpoints must be supplied. The list is
-/// walked in order and each failure is skipped (one stderr line) until
-/// three peers are open — the first two open are senders, the third open
-/// is the echo listener — so a dead peer ahead of live ones (stale seed
-/// entries, P3-G-F2) does not sink the send. Fewer than three open is
-/// [`BroadcastError::NotEnoughOpen`] with the count. No `select!` over
-/// `read_frame` (it is not cancel-safe): both sends go out first, then the
-/// listener is read sequentially until the deadline; `reject` is a typed
-/// error, any other frame (ping, addr, …) is skipped.
+/// walked in order and each failed open is skipped (one stderr line) until
+/// three peers are open — fewer than three open is
+/// [`BroadcastError::NotEnoughOpen`] with the count, and nothing is sent.
+/// Every opened peer is relaying (`relay: true`) so any of them can supply
+/// the echo — a non-relaying peer clears its tx-inv queue (Core
+/// `net_processing.cpp:4540`) and could never echo, and the echo listener
+/// is chosen randomly among them (`pick_listener`). The tx is written to
+/// all of them (a failed write is skipped, one stderr line); at least one
+/// successful write is required for the send to count as out.
+///
+/// All three written connections are read — one reader task per transport
+/// feeding a shared channel. `read_frame` is not cancel-safe, so there is no
+/// `select!` over it: each reader loops inside its own task, and the main
+/// path `select!`s over the (cancel-safe) channel receive and the deadline.
+/// A peer's `reject` for our txid is [`BroadcastError::Rejected`] with the
+/// node-side reason; a reject for another hash is ignored. An `inv` echo of
+/// our txid, or an `islock` / `isdlock` decoded and found to carry our txid
+/// (a lock for another txid does NOT end the wait), is `Accepted`. If the
+/// budget expires with no echo or matching lock but the tx reached at least
+/// one peer, the outcome is `Unconfirmed`: the txid is flagged
+/// ([`mark_unconfirmed`]) and returned `Ok` so the recording layer stores it
+/// like a success and surfaces "waiting for confirmation" — never "failed".
 ///
 /// `socks5` routes every open through the SOCKS5 proxy (PLAN §5.3 /
 /// P4F-12): `None` connects direct; with a proxy set a refused tunnel is
@@ -167,17 +191,16 @@ pub async fn broadcast_tx(
     })?;
     let txid = tx.txid();
 
-    // Walk the list in order until three peers are open. Open peers 0-1
-    // are senders (relay: false per spec 10); peer 2 is the echo listener
-    // (relay: true — see `open`).
+    // Walk the list in order until three peers are open. Every opened peer
+    // is relaying (relay: true) so any of them can serve as the random echo
+    // listener — a non-relaying peer could never echo (see `open`).
     let mut peers: Vec<(Endpoint, Transport)> = Vec::with_capacity(3);
     for (host, port) in endpoints {
         if peers.len() == 3 {
             break;
         }
         let ep = Endpoint::new(host.clone(), *port);
-        let is_listener = peers.len() == 2;
-        match open(magic, &ep, is_listener, proxy).await {
+        match open(magic, &ep, true, proxy).await {
             Ok(t) => peers.push((ep, t)),
             Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
         }
@@ -186,84 +209,221 @@ pub async fn broadcast_tx(
         return Err(BroadcastError::NotEnoughOpen { n: peers.len() });
     }
 
-    // Send to the first two peers.
-    for (ep, t) in peers.iter_mut().take(2) {
+    // The echo listener is picked at random among the open peers,
+    // preferring a /16 different from the senders (a diversity measure).
+    // Crucially it is NOT written the tx: it must learn it from the network
+    // (relayed by the senders) and re-announce it back as an independent
+    // `inv` echo. A node does not re-inv a tx it just received directly from
+    // you, so writing the listener would suppress that echo and the wait
+    // would run the whole budget to the Unconfirmed path.
+    let eps: Vec<Endpoint> = peers.iter().map(|(ep, _)| ep.clone()).collect();
+    let listener_idx = pick_listener(&eps);
+    let listener_ep = eps[listener_idx].clone();
+    eprintln!(
+        "rl-spv broadcast: echo listener {listener_ep} (senders: other {}, reading all {})",
+        peers.len() - 1,
+        peers.len()
+    );
+
+    // Write the tx to every sender (all open peers except the listener). A
+    // failed write is noted (one stderr line) so a flaky peer does not sink
+    // the send; at least one sender must accept it for the send to count as
+    // "out". The listener stays unwritten (see above).
+    let mut senders_ok = 0usize;
+    for (i, (ep, t)) in peers.iter_mut().enumerate() {
+        if i == listener_idx {
+            continue;
+        }
         let w = tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await;
-        let res = match w {
-            Ok(r) => r,
-            Err(_) => {
-                return Err(BroadcastError::Send {
-                    endpoint: ep.to_string(),
-                    reason: "write timeout".into(),
-                });
-            }
-        };
-        res.map_err(|e| BroadcastError::Send {
-            endpoint: ep.to_string(),
-            reason: e.to_string(),
-        })?;
+        match &w {
+            Ok(Ok(())) => senders_ok += 1,
+            Ok(Err(e)) => eprintln!("rl-spv broadcast: write to {ep}: {e}"),
+            Err(_) => eprintln!("rl-spv broadcast: write timeout to {ep}"),
+        }
+    }
+    if senders_ok == 0 {
+        return Err(BroadcastError::Send {
+            endpoint: peers[0].0.to_string(),
+            reason: "no sender accepted the tx".into(),
+        });
     }
 
-    // Listen on the third open peer for the echo (or a lock / reject).
-    let listener_ep = peers[2].0.clone();
-    let inv_cmd = Command::new("inv").map_err(|e| BroadcastError::Frame {
-        reason: e.to_string(),
-    })?;
-    let reject_cmd = Command::new("reject").map_err(|e| BroadcastError::Frame {
-        reason: e.to_string(),
-    })?;
-    let islock_cmd = Command::new("islock").map_err(|e| BroadcastError::Frame {
-        reason: e.to_string(),
-    })?;
+    // Read every opened connection: one reader task per transport feeding a
+    // shared channel. A sender's `reject` for our txid is a typed error; the
+    // listener's independent `inv` echo (or a matching lock) is success; a
+    // reject or lock for another hash is ignored. `read_frame` is not
+    // cancel-safe, so each reader loops inside its own task and the main
+    // path `select!`s over the (cancel-safe) channel receive and the deadline.
+    let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel::<Obs>(16);
+    for (ep, t) in peers.into_iter() {
+        let rx = obs_tx.clone();
+        let our = txid;
+        let who = ep.to_string();
+        tokio::spawn(async move {
+            let mut t = t;
+            loop {
+                let raw = match t.read_frame().await {
+                    Ok(r) => r,
+                    Err(_) => break, // reader-side drop: stop feeding
+                };
+                let obs = classify(&raw, &our, &who);
+                if rx.send(obs).await.is_err() {
+                    break; // coordinator finished (accepted / rejected)
+                }
+            }
+        });
+    }
+    drop(obs_tx);
+
+    // Wait for a terminal observation or the budget. A reject for our txid
+    // is a typed error; an echo or a matching lock is success; the deadline
+    // with ≥1 write out and no echo is Unconfirmed.
     let deadline = tokio::time::Instant::now() + BROADCAST_TIMEOUT;
     loop {
-        let raw = tokio::time::timeout_at(deadline, peers[2].1.read_frame())
-            .await
-            .map_err(|_| BroadcastError::NoEcho {
-                secs: BROADCAST_TIMEOUT.as_secs(),
-            })?
-            .map_err(|e| BroadcastError::Read {
-                endpoint: listener_ep.to_string(),
-                reason: e.to_string(),
-            })?;
-        let f = Frame::decode(&raw).map_err(|e| BroadcastError::Frame {
-            reason: e.to_string(),
-        })?;
-        if f.command == reject_cmd {
-            let reason = match Payload::decode(&f.command, &f.payload).map_err(|e| {
-                BroadcastError::Frame {
-                    reason: e.to_string(),
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                mark_unconfirmed(txid);
+                return Ok(txid);
+            }
+            Some(obs) = obs_rx.recv() => match obs {
+                Obs::Rejected { reason, endpoint } => {
+                    return Err(BroadcastError::Rejected {
+                        endpoint,
+                        reason,
+                    });
                 }
-            })? {
-                Payload::Reject(r) => format!("{}: {}", r.message, r.reason),
-                _ => "reject payload".to_string(),
-            };
-            return Err(BroadcastError::Rejected {
-                endpoint: listener_ep.to_string(),
-                reason,
-            });
+                Obs::Accepted => return Ok(txid),
+                Obs::Ignored => continue,
+            },
         }
-        if f.command == islock_cmd {
-            return Ok(txid);
-        }
-        if f.command != inv_cmd {
-            continue;
-        }
-        let Payload::Inv(invs) =
-            Payload::decode(&f.command, &f.payload).map_err(|e| BroadcastError::Frame {
-                reason: e.to_string(),
-            })?
-        else {
-            continue;
-        };
-        if invs
-            .iter()
-            .any(|i| i.inv_type == InvType::Tx && i.hash == txid)
-        {
-            return Ok(txid);
-        }
-        // Anything else (ping, addr, …) is skipped: the deadline bounds the loop.
     }
+}
+
+/// A frame read from a peer, classified against our broadcast.
+#[derive(Debug)]
+enum Obs {
+    /// A `reject` for our txid (the node-side reason, and who sent it).
+    Rejected { endpoint: String, reason: String },
+    /// An `inv` echo of our txid, or an `islock` / `isdlock` carrying it.
+    Accepted,
+    /// Any other frame (another hash's reject/lock, ping, addr, …) — skip.
+    Ignored,
+}
+
+/// Decode `raw` and classify it against `txid` (who: the peer's endpoint,
+/// carried only for the reject we report). A decode failure is `Ignored` —
+/// a stray or malformed frame from one peer must not sink a send that is
+/// propagating through the others.
+fn classify(raw: &[u8], txid: &Hash256, who: &str) -> Obs {
+    let Ok(f) = Frame::decode(raw) else {
+        return Obs::Ignored;
+    };
+    match f.command.as_str() {
+        "reject" => {
+            let Ok(Payload::Reject(r)) = Payload::decode(&f.command, &f.payload) else {
+                return Obs::Ignored;
+            };
+            if r.hash == Some(*txid) {
+                Obs::Rejected {
+                    endpoint: who.to_string(),
+                    reason: format!("{}: {}", r.message, r.reason),
+                }
+            } else {
+                Obs::Ignored
+            }
+        }
+        "inv" => {
+            let Ok(Payload::Inv(invs)) = Payload::decode(&f.command, &f.payload) else {
+                return Obs::Ignored;
+            };
+            if invs
+                .iter()
+                .any(|i| i.inv_type == InvType::Tx && i.hash == *txid)
+            {
+                Obs::Accepted
+            } else {
+                Obs::Ignored
+            }
+        }
+        "islock" | "isdlock" => {
+            let Ok(Payload::IsLock(lock)) = Payload::decode(&f.command, &f.payload) else {
+                return Obs::Ignored;
+            };
+            let lock_txid = match &lock {
+                IsLockPayload::IsLock(l) => l.txid,
+                IsLockPayload::IsdLock(l) => l.txid,
+            };
+            if lock_txid == *txid {
+                Obs::Accepted
+            } else {
+                Obs::Ignored
+            }
+        }
+        _ => Obs::Ignored,
+    }
+}
+
+/// The /16 key of an endpoint host: the first 16 bits of an IP literal, or
+/// the hostname (treated as its own subnet) for a non-IP host.
+fn subnet_key(host: &str) -> String {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            format!("{:02x}{:02x}", v4.octets()[0], v4.octets()[1])
+        }
+        Ok(std::net::IpAddr::V6(v6)) => format!("{:04x}", v6.segments()[0]),
+        Err(_) => format!("host:{host}"),
+    }
+}
+
+/// Pick the echo listener among the open peers. When exactly one peer sits
+/// on a /16 different from the other two (which share a /16), it is chosen
+/// — a diverse echo avoids sharing a partition with the senders. Otherwise
+/// the pick is random. Returns an index in `0..endpoints.len()`.
+fn pick_listener(endpoints: &[Endpoint]) -> usize {
+    let n = endpoints.len();
+    debug_assert!(n > 0);
+    if n == 3 {
+        let keys = [
+            subnet_key(&endpoints[0].host),
+            subnet_key(&endpoints[1].host),
+            subnet_key(&endpoints[2].host),
+        ];
+        for i in 0..3 {
+            let me = &keys[i];
+            let a = keys[(i + 1) % 3].as_str();
+            let b = keys[(i + 2) % 3].as_str();
+            if a == b && a != me && b != me {
+                return i;
+            }
+        }
+    }
+    rand::random_range(0..n)
+}
+
+/// Txids sent but not echoed within the budget (Unconfirmed). Set by
+/// [`broadcast_tx`], consumed by the recording layer (`take_unconfirmed`).
+/// A process-global because the frozen `Broadcaster` seam flattens the
+/// outcome to `Result<Txid, CoreError>` — the Unconfirmed-vs-Accepted
+/// distinction cannot ride the return value, so it rides this flag. One
+/// confirm runs per process at a time (the wallet confirms sequentially).
+static UNCONFIRMED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Hash256>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Flag `txid` as sent-but-unconfirmed; the recorder surfaces a "waiting
+/// for confirmation" warning for it (and records it like a success). Set by
+/// [`broadcast_tx`] on the deadline path; `pub` so the recording layer
+/// (`rl-core`) and its tests drive the same flag the broadcaster sets.
+pub fn mark_unconfirmed(txid: Hash256) {
+    if let Ok(mut s) = UNCONFIRMED.lock() {
+        s.insert(txid);
+    }
+}
+
+/// Consume the unconfirmed flag for `txid`: `true` if it was set (the
+/// recorder then emits the warning), `false` otherwise (a confirmed send).
+#[must_use]
+pub fn take_unconfirmed(txid: Hash256) -> bool {
+    UNCONFIRMED.lock().is_ok_and(|mut s| s.remove(&txid))
 }
 
 #[cfg(test)]
@@ -397,6 +557,313 @@ mod tests {
         };
         assert!(e.to_string().contains("minrelayfee"));
         assert!(e.to_string().contains("127.0.0.1:1"));
+    }
+
+    // ------------------------------------------------------------------
+    // P6-F002: frame classification, listener pick, and the unconfirmed
+    // side channel.
+    // ------------------------------------------------------------------
+
+    /// Encode a full frame (header + payload) for a test to feed
+    /// [`classify`] or a mock peer.
+    fn frame_bytes(magic: [u8; 4], cmd: &str, payload: &Payload) -> Vec<u8> {
+        let c = Command::new(cmd).expect("command");
+        let mut e = Encoder::new();
+        payload.encode(&mut e).expect("encode payload");
+        Frame::new(magic, c, e.finish()).expect("frame").encode()
+    }
+
+    /// A test tx and its txid (so a mock peer's reject/lock can carry the
+    /// exact hash we broadcast).
+    fn test_tx() -> (RawTx, Hash256) {
+        let tx = RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs: vec![],
+            outputs: vec![],
+            nlocktime: 0,
+            extra_payload: vec![],
+        };
+        (tx.clone(), tx.txid())
+    }
+
+    /// P6-F002 item 3+4: a frame counts toward the outcome only when its
+    /// decoded txid matches ours. A reject/lock for another hash, and a
+    /// garbage frame, are ignored — one bad peer must not sink the send.
+    #[test]
+    fn classify_counts_only_our_txid() {
+        let magic = Params::REGTEST.magic;
+        let our = Hash256::from_stored([0x11; 32]);
+        let other = Hash256::from_stored([0x22; 32]);
+
+        let rej_ours = Payload::Reject(rl_p2p::session::Reject {
+            message: "tx".into(),
+            code: 16,
+            reason: "minrelayfee (fee too low)".into(),
+            hash: Some(our),
+        });
+        assert!(matches!(
+            classify(&frame_bytes(magic, "reject", &rej_ours), &our, "peer0"),
+            Obs::Rejected { endpoint, reason }
+                if endpoint == "peer0" && reason.contains("minrelayfee")
+        ));
+
+        let rej_other = Payload::Reject(rl_p2p::session::Reject {
+            message: "tx".into(),
+            code: 16,
+            reason: "bad-txns".into(),
+            hash: Some(other),
+        });
+        assert!(matches!(
+            classify(&frame_bytes(magic, "reject", &rej_other), &our, "peer1"),
+            Obs::Ignored
+        ));
+
+        let inv_ours = Payload::Inv(vec![rl_p2p::discovery::Inv {
+            inv_type: InvType::Tx,
+            hash: our,
+        }]);
+        assert!(matches!(
+            classify(&frame_bytes(magic, "inv", &inv_ours), &our, "p"),
+            Obs::Accepted
+        ));
+
+        let inv_other = Payload::Inv(vec![rl_p2p::discovery::Inv {
+            inv_type: InvType::Tx,
+            hash: other,
+        }]);
+        assert!(matches!(
+            classify(&frame_bytes(magic, "inv", &inv_other), &our, "p"),
+            Obs::Ignored
+        ));
+
+        let lock_ours = Payload::IsLock(IsLockPayload::IsLock(rl_p2p::IsLock {
+            inputs: vec![],
+            txid: our,
+            signature: [0; 96],
+        }));
+        assert!(matches!(
+            classify(&frame_bytes(magic, "islock", &lock_ours), &our, "p"),
+            Obs::Accepted
+        ));
+
+        // An islock for ANOTHER txid must not end the wait (item 4).
+        let lock_other = Payload::IsLock(IsLockPayload::IsLock(rl_p2p::IsLock {
+            inputs: vec![],
+            txid: other,
+            signature: [0; 96],
+        }));
+        assert!(matches!(
+            classify(&frame_bytes(magic, "islock", &lock_other), &our, "p"),
+            Obs::Ignored
+        ));
+
+        let dlock_ours = Payload::IsLock(IsLockPayload::IsdLock(rl_p2p::IsdLock {
+            version: 1,
+            inputs: vec![],
+            txid: our,
+            cycle_hash: other,
+            signature: [0; 96],
+        }));
+        assert!(matches!(
+            classify(&frame_bytes(magic, "isdlock", &dlock_ours), &our, "p"),
+            Obs::Accepted
+        ));
+
+        // A garbage frame from a stray peer is ignored, not a failure.
+        assert!(matches!(classify(&[0u8; 5], &our, "p"), Obs::Ignored));
+    }
+
+    /// Item 4: the echo listener is the peer on the odd /16 (diversity from
+    /// the senders); with no odd one out the pick is a valid index.
+    #[test]
+    fn pick_listener_prefers_a_diverse_subnet() {
+        let eps = vec![
+            Endpoint::new("10.0.1.1", 1),
+            Endpoint::new("10.0.2.2", 2),
+            Endpoint::new("192.168.9.9", 3),
+        ];
+        assert_eq!(pick_listener(&eps), 2);
+
+        let eps2 = vec![
+            Endpoint::new("10.9.9.9", 1),
+            Endpoint::new("192.168.1.1", 2),
+            Endpoint::new("192.168.2.2", 3),
+        ];
+        assert_eq!(pick_listener(&eps2), 0);
+
+        // No odd one out (all one /16): any index is acceptable.
+        let eps3 = vec![
+            Endpoint::new("10.0.1.1", 1),
+            Endpoint::new("10.0.1.2", 2),
+            Endpoint::new("10.0.1.3", 3),
+        ];
+        assert!(pick_listener(&eps3) < 3);
+    }
+
+    #[test]
+    fn subnet_key_buckets_by_16_bits() {
+        assert_eq!(subnet_key("10.0.1.1"), subnet_key("10.0.9.9"));
+        assert_ne!(subnet_key("10.0.1.1"), subnet_key("10.1.1.1"));
+        assert_eq!(subnet_key("seed.example.com"), "host:seed.example.com");
+    }
+
+    /// The unconfirmed flag is set once and consumed once (the recorder
+    /// reads it exactly per confirm).
+    #[test]
+    fn unconfirmed_flag_round_trips() {
+        let t = Hash256::from_stored([0x77; 32]);
+        assert!(!take_unconfirmed(t), "no stale flag for a fresh txid");
+        mark_unconfirmed(t);
+        assert!(take_unconfirmed(t), "flag set by mark");
+        assert!(!take_unconfirmed(t), "flag consumed by take");
+    }
+
+    /// A mock peer: completes the P2P handshake, then sends `preset`
+    /// encoded frames (in order) and holds the connection open so a silent
+    /// peer is read as "no echo" (not EOF) across the whole wait window.
+    async fn spawn_mock_peer(magic: [u8; 4], preset: Vec<Vec<u8>>) -> (String, u16) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let (stream, _peer) = match listener.accept().await {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            let cfg = HandshakeConfig::new(magic);
+            let mut hs = Handshake::new(stream, cfg);
+            if hs.start(Duration::from_secs(15)).await.is_err() {
+                return;
+            }
+            let mut s = hs.into_inner();
+            use tokio::io::AsyncWriteExt;
+            for f in &preset {
+                if s.write_all(f).await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        });
+        (addr.ip().to_string(), addr.port())
+    }
+
+    /// P6-F002 item 1: a sender's `reject` for our txid is now read (from
+    /// peer 0, not just peer 2) and is a typed error with the node-side
+    /// reason, well under the 30 s budget. On main only the third peer is
+    /// read, so this reject was never seen (NoEcho instead).
+    #[tokio::test]
+    async fn sender_reject_is_reported_not_lost() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx();
+        let rej = Payload::Reject(rl_p2p::session::Reject {
+            message: "tx".into(),
+            code: 16,
+            reason: "minrelayfee (fee too low)".into(),
+            hash: Some(txid),
+        });
+        let reject_frame = frame_bytes(magic, "reject", &rej);
+
+        let p0 = spawn_mock_peer(magic, vec![reject_frame]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let endpoints = vec![p0, p1, p2];
+
+        let t0 = std::time::Instant::now();
+        let e = broadcast_tx(magic, &endpoints, &tx, None)
+            .await
+            .unwrap_err();
+        let el = t0.elapsed();
+        assert!(el.as_secs() < 30, "reject reported after {el:?}");
+        match &e {
+            BroadcastError::Rejected { reason, .. } => {
+                assert!(reason.contains("minrelayfee"), "reason: {reason}");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    /// P6-F002 item 2/3: the tx reached a peer but was never echoed within
+    /// the budget -> Unconfirmed: `Core::confirm` returns `Ok(txid)` and the
+    /// recording layer sees the flag (records it like a success + warns),
+    /// never "failed". (Main returned a `NoEcho` error here.)
+    #[tokio::test]
+    async fn silent_peers_are_unconfirmed_not_failed() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx();
+        let _ = take_unconfirmed(txid); // clear any stale flag
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let endpoints = vec![p0, p1, p2];
+
+        let r = broadcast_tx(magic, &endpoints, &tx, None).await;
+        assert_eq!(r, Ok(txid));
+        assert!(
+            take_unconfirmed(txid),
+            "a sent-but-unechoed tx must carry the unconfirmed flag"
+        );
+    }
+
+    /// P6-F002 item 4 end-to-end: an `islock` carrying our txid (decoded and
+    /// compared) is `Accepted` — no unconfirmed flag, returned `Ok` promptly.
+    #[tokio::test]
+    async fn matching_islock_is_accepted() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx();
+        let _ = take_unconfirmed(txid);
+        let lock = Payload::IsLock(IsLockPayload::IsLock(rl_p2p::IsLock {
+            inputs: vec![],
+            txid,
+            signature: [0; 96],
+        }));
+        let frame = frame_bytes(magic, "islock", &lock);
+        let p0 = spawn_mock_peer(magic, vec![frame]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let endpoints = vec![p0, p1, p2];
+
+        let t0 = std::time::Instant::now();
+        let r = broadcast_tx(magic, &endpoints, &tx, None).await;
+        let el = t0.elapsed();
+        assert_eq!(r, Ok(txid));
+        assert!(
+            el.as_secs() < 30,
+            "a matching lock ends the wait early ({el:?})"
+        );
+        assert!(
+            !take_unconfirmed(txid),
+            "a matching lock is Accepted, not Unconfirmed"
+        );
+    }
+
+    /// P6-F002 item 4 end-to-end: an `islock` for ANOTHER txid does not end
+    /// the wait — the send runs the full budget and comes back Unconfirmed
+    /// (main returned `Ok` immediately on any islock).
+    #[tokio::test]
+    async fn foreign_islock_does_not_end_the_wait() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx();
+        let _ = take_unconfirmed(txid);
+        let other = Hash256::from_stored([0x22; 32]);
+        let lock = Payload::IsLock(IsLockPayload::IsLock(rl_p2p::IsLock {
+            inputs: vec![],
+            txid: other,
+            signature: [0; 96],
+        }));
+        let frame = frame_bytes(magic, "islock", &lock);
+        let p0 = spawn_mock_peer(magic, vec![frame]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let endpoints = vec![p0, p1, p2];
+
+        let r = broadcast_tx(magic, &endpoints, &tx, None).await;
+        assert_eq!(r, Ok(txid));
+        assert!(
+            take_unconfirmed(txid),
+            "a foreign islock must not end the wait as success"
+        );
     }
 
     /// P3-G-F2 harness test (mirrors `rl-core/tests/send.rs`, a separate
