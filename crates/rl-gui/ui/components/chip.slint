@@ -33,7 +33,8 @@ export component KitChip inherits Rectangle {
     out property<color> fill: root.background;
     out property<color> label-color: label.color;
 
-    width: max(label.width + Theme.s8, Theme.s7);
+    // P6-UI1: a centred label with 16 px each side (it sat 16 left / 32 right).
+    width: max(label.width + Theme.s6, Theme.control-min-w);
     height: Theme.s6;
     border-radius: Theme.r-md;
     // Selected = accent fill (the selection look); unselected = surface with
@@ -46,7 +47,7 @@ export component KitChip inherits Rectangle {
 
     label := Text {
         accessible-role: none;
-        x: Theme.s4;
+        x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         text: root.text;
         color: root.disabled ? Theme.muted

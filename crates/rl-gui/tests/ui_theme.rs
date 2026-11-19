@@ -262,8 +262,15 @@ fn non_color_tokens() {
         ("r-lg", t.get_r_lg(), 12.0),
         ("t-caption", t.get_t_caption(), 12.0),
         ("t-body", t.get_t_body(), 14.0),
-        ("t-title", t.get_t_title(), 18.0),
-        ("t-amount", t.get_t_amount(), 24.0),
+        ("t-title", t.get_t_title(), 20.0),
+        ("t-amount", t.get_t_amount(), 32.0),
+        ("t-page", t.get_t_page(), 24.0),
+        ("t-label", t.get_t_label(), 13.0),
+        ("t-subtitle", t.get_t_subtitle(), 16.0),
+        ("t-amount-sm", t.get_t_amount_sm(), 20.0),
+        ("control-h", t.get_control_h(), 36.0),
+        ("control-min-w", t.get_control_min_w(), 72.0),
+        ("content-max-sheet", t.get_content_max_sheet(), 560.0),
     ] {
         assert_eq!(got, want, "{name} token");
     }

@@ -42,8 +42,20 @@ export component KitListRow inherits FocusScope {
     background := Rectangle {
         width: parent.width;
         height: parent.height;
-        background: root.selected ? Theme.accent : transparent;
+        // P6-UI1: selected = surface with an accent bar on the left; a full accent slab per
+        // row outweighed the page title (and is a black block in Ink).
+        background: root.selected ? Theme.surface : transparent;
         border-radius: Theme.r-md;
+    }
+
+    select-bar := Rectangle {
+        x: 0;
+        y: Theme.s2;
+        width: Theme.s1;
+        height: root.height - Theme.s4;
+        border-radius: Theme.s1 / 2;
+        background: Theme.accent;
+        visible: root.selected;
     }
 
     icon-t := Text {
@@ -51,7 +63,7 @@ export component KitListRow inherits FocusScope {
         x: Theme.s3;
         y: (root.height - self.height) / 2;
         text: root.icon;
-        color: root.selected ? Theme.on-accent : Theme.accent-text;
+        color: Theme.accent-text;
         font-size: Theme.t-title;
         font-weight: 600;
         visible: root.icon != "";
@@ -65,7 +77,7 @@ export component KitListRow inherits FocusScope {
         x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: Theme.s2;
         text: root.title;
-        color: root.selected ? Theme.on-accent : Theme.text;
+        color: Theme.text;
         font-size: Theme.t-body;
         font-weight: 500;
     }
@@ -75,10 +87,9 @@ export component KitListRow inherits FocusScope {
         x: (root.icon != "" ? Theme.s3 + Theme.s5 : Theme.s3);
         y: title-t.y + title-t.height + Theme.s1 / 2;
         text: root.subtitle;
-        // Selected: on-accent (white) on the accent fill — 5.5:1 in both themes, since
-        // `accent`/`on-accent` share one value across themes (P5-B0-R3 finding 1: the
-        // muted grey was 1.13:1 light / 2.12:1 dark — WCAG-AA fail).
-        color: root.selected ? Theme.on-accent : Theme.muted;
+        // P6-UI1: a selected row keeps its normal colours on the surface (the accent bar
+        // marks it), so muted stays ≥ 4.5:1 on surface in every scheme.
+        color: Theme.muted;
         font-size: Theme.t-caption;
         visible: root.subtitle != "";
     }
@@ -88,7 +99,7 @@ export component KitListRow inherits FocusScope {
         x: root.width - Theme.s3 - self.width;
         y: (root.height - self.height) / 2;
         text: root.trailing;
-        color: root.selected ? Theme.on-accent : Theme.accent-text;
+        color: Theme.accent-text;
         font-size: Theme.t-body;
         font-weight: 600;
         visible: root.trailing != "";

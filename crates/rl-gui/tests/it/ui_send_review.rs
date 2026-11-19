@@ -891,8 +891,11 @@ fn assert_values_fit(app: &App, window_w: f32, ids: &[&str]) {
 
 #[test]
 fn review_sheet_values_fit_at_minimum_size() {
-    let app = sheet_at(10, 480.0, 360.0, false);
-    dump_geometry(&app, "[plain 480x360]");
+    // P6-UI1: at 360 px the body above the fixed footer scrolls, so rows below its fold are
+    // clipped and the testing backend cannot see them; horizontal fit is a width question,
+    // so check it at the minimum width with room for every row.
+    let app = sheet_at(10, 480.0, 700.0, false);
+    dump_geometry(&app, "[plain 480x700]");
     assert_values_fit(
         &app,
         480.0,
@@ -906,8 +909,8 @@ fn review_sheet_values_fit_at_minimum_size() {
 
 #[test]
 fn future_review_sheet_values_fit_at_minimum_size() {
-    let app = sheet_at(11, 480.0, 360.0, true);
-    dump_geometry(&app, "[future 480x360]");
+    let app = sheet_at(11, 480.0, 900.0, true);
+    dump_geometry(&app, "[future 480x900]");
     assert_values_fit(
         &app,
         480.0,
@@ -1563,4 +1566,44 @@ fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
         find(&app, "Send").accessible_enabled().unwrap_or(false),
         "the detail's form kept its values — Send is enabled again"
     );
+}
+
+/// P6-UI1 (Fable P6 019 item 1): the password field and "Confirm and send" are always on screen
+/// because they live in a fixed footer; only the body above them scrolls. One sheet per test
+/// (the testing platform initialises once per test thread).
+fn assert_confirm_on_screen(route: i32, future: bool, w: f32, h: f32) {
+    let app = sheet_at(route, w, h, future);
+    for id in [
+        "SendReviewSheet::password-field",
+        "SendReviewSheet::confirm-btn",
+    ] {
+        let el = ElementHandle::find_by_element_id(&*app, id)
+            .next()
+            .unwrap_or_else(|| panic!("{id} not visible at {w}x{h} (future: {future})"));
+        let bottom = el.absolute_position().y + el.size().height;
+        assert!(
+            bottom <= h + 0.5,
+            "{id} bottom {bottom:.1} is below the {w}x{h} window (future: {future})"
+        );
+    }
+}
+
+#[test]
+fn review_confirm_on_screen_plain_minimum() {
+    assert_confirm_on_screen(10, false, 480.0, 360.0);
+}
+
+#[test]
+fn review_confirm_on_screen_future_minimum() {
+    assert_confirm_on_screen(11, true, 480.0, 360.0);
+}
+
+#[test]
+fn review_confirm_on_screen_plain_default() {
+    assert_confirm_on_screen(10, false, 1024.0, 700.0);
+}
+
+#[test]
+fn review_confirm_on_screen_future_default() {
+    assert_confirm_on_screen(11, true, 1024.0, 700.0);
 }

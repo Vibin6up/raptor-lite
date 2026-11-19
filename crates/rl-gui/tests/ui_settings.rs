@@ -230,7 +230,7 @@ fn save_button_keeps_its_declared_height_at_the_compaction_window() {
     // (a KitField is 96 px), so its declared height was shorter than its
     // content — the layout compressed the rows and the Save button
     // rendered 19 px tall at 1024x700 (its declared height is
-    // Theme.s6 = 32 px). `height: self.preferred-height` makes the
+    // Theme.s6 = 32 px; Theme.control-h = 36 px since P6-UI1). `height: self.preferred-height` makes the
     // column exactly its content (the Flickable scrolls instead of
     // compressing), so the button keeps its full height.
     let dir = temp_dir("save-fit");
@@ -247,8 +247,8 @@ fn save_button_keeps_its_declared_height_at_the_compaction_window() {
         by_label(app.as_ref(), "Save", AccessibleRole::Button)
             .size()
             .height,
-        32.0,
-        "the Save button must keep its declared height (Theme.s6)"
+        36.0,
+        "the Save button must keep its declared height (Theme.control-h)"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
