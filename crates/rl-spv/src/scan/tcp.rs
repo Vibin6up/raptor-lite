@@ -19,8 +19,9 @@
 //! it (re-partitioning its unfinished range across the live peers)
 //! instead of stalling on it.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
@@ -79,6 +80,131 @@ enum OutCmd {
     Frame(Frame),
     /// Close the session after the command is handled.
     Close,
+}
+
+/// Bound for the session's shared inbound channel (P6-F013, finding 013
+/// item 4): a few thousand messages, so a peer cannot queue without
+/// limit while the scanner is busy elsewhere — a full channel blocks
+/// the worker's send, and TCP pushes back on the socket instead.
+pub const INBOUND_BOUND: usize = 4096;
+
+/// One message on the session's shared inbound channel: the sending
+/// peer's index (its slot in the scanner's peer list) and the payload.
+pub type SharedInbound = (usize, ScanMessage);
+
+/// Lock a `Mutex`, recovering the guard from a poisoned lock. A lock is
+/// poisoned only if a thread panicked while holding it; the queue's
+/// memory stays intact, so the guard is usable (same recovery as
+/// [`crate::pow::pool`]).
+fn inbox_lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The shared bounded inbound channel of ONE scan session (P6-F013,
+/// finding 013 items 2 and 4). Every peer of the session pushes its
+/// `merkleblock` / `tx` / `notfound` payloads into it — tagged with its
+/// index — instead of an UNBOUNDED per-peer channel that could grow
+/// without limit while the scanner was busy elsewhere. The scanner
+/// ([`super::scanner::Scanner::attach_inbound`]) drains it at the start
+/// of every round and BLOCKS on it for one beat in a quiet round
+/// instead of sleeping and re-polling — the 10 ms walk-and-poll cycle
+/// that kept a core busy through a full-history pass (finding 013).
+///
+/// A `send` on a full queue parks the sending worker until the scanner
+/// drains some, so the worker stops reading its socket and TCP pushes
+/// back on the peer — the bound is enforced by the queue, not by a
+/// drop. Build one per session with [`session_inbound`] and hand the
+/// same `Arc` to every peer's [`TcpScanPeer::connect_with_inbound`].
+pub struct BoundedInbox {
+    queue: Mutex<VecDeque<SharedInbound>>,
+    not_empty: Condvar,
+    not_full: Condvar,
+    cap: usize,
+}
+
+impl BoundedInbox {
+    /// A queue holding at most `cap` tagged messages (clamped to ≥1).
+    pub fn new(cap: usize) -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    /// Number of messages currently queued.
+    pub fn len(&self) -> usize {
+        inbox_lock(&self.queue).len()
+    }
+
+    /// Whether the queue is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Push a tagged message. If the queue already holds `cap`
+    /// messages this BLOCKS until the scanner pops some — the sending
+    /// worker thread parks here, so it stops reading its socket and
+    /// TCP applies back-pressure to the peer (the finding's bound).
+    pub fn send(&self, msg: SharedInbound) {
+        let mut guard = inbox_lock(&self.queue);
+        loop {
+            if guard.len() < self.cap {
+                break;
+            }
+            guard = self
+                .not_full
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.push_back(msg);
+        self.not_empty.notify_one();
+    }
+
+    /// Pop one queued message WITHOUT blocking (`None` if the queue is
+    /// empty) — the scanner's per-round drain.
+    pub fn try_pop(&self) -> Option<SharedInbound> {
+        let mut guard = inbox_lock(&self.queue);
+        let msg = guard.pop_front();
+        if msg.is_some() {
+            self.not_full.notify_one();
+        }
+        msg
+    }
+
+    /// Block for up to `timeout` waiting for one tagged message
+    /// ([`None`] on timeout) — the scanner's quiet-round wake: it
+    /// sleeps on the channel instead of a fixed 10 ms `thread::sleep`,
+    /// and returns as soon as ANY peer delivers.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<SharedInbound> {
+        let mut guard = inbox_lock(&self.queue);
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(msg) = guard.pop_front() {
+                self.not_full.notify_one();
+                return Some(msg);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (g, _status) = self
+                .not_empty
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = g;
+            // A spurious wake re-enters the loop; an empty queue at the
+            // deadline returns `None` on the next check.
+        }
+    }
+}
+
+/// The shared bounded inbound channel of ONE scan session, ready to be
+/// shared between the session's peers (they `send` into it) and the
+/// scanner (`attach_inbound` the receiver side). See [`BoundedInbox`].
+pub fn session_inbound() -> Arc<BoundedInbox> {
+    Arc::new(BoundedInbox::new(INBOUND_BOUND))
 }
 
 /// P4F-15 (finding 030): the height → block-hash index shared by every
@@ -264,6 +390,35 @@ impl TcpScanPeer {
         Self::connect_with(magic, endpoint, index, READ_TIMEOUT, proxy)
     }
 
+    /// [`Self::connect_proxied`] reporting the scan payloads into the
+    /// session's SHARED bounded inbound channel (P6-F013, finding 013
+    /// items 2 and 4) — the production shape: both the live scan
+    /// session (`live::LiveNet::start_session`) and the probe build ONE
+    /// channel with [`session_inbound`], hand every peer's worker the
+    /// same `Arc` tagged with the peer's slot in the scanner's list, and
+    /// attach the receiver to the scanner via
+    /// [`super::scanner::Scanner::attach_inbound`]. Same handshake /
+    /// death-report routing as [`Self::connect_with_inbound`]; default
+    /// session read timeout.
+    pub fn connect_proxied_inbound(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        index: HeightIndex,
+        proxy: Proxy,
+        inbound: Arc<BoundedInbox>,
+        peer_index: usize,
+    ) -> Result<Self, PeerError> {
+        Self::connect_with_inbound(
+            magic,
+            endpoint,
+            index,
+            READ_TIMEOUT,
+            proxy,
+            inbound,
+            peer_index,
+        )
+    }
+
     /// [`TcpScanPeer::connect_proxied`] with an explicit session read timeout.
     ///
     /// The session is live while inbound bytes keep arriving: it ends
@@ -277,6 +432,49 @@ impl TcpScanPeer {
         index: HeightIndex,
         read_timeout: Duration,
         proxy: Proxy,
+    ) -> Result<Self, PeerError> {
+        Self::connect_inner(magic, endpoint, index, read_timeout, proxy, None)
+    }
+
+    /// [`Self::connect_with`] reporting the scan payloads into the
+    /// session's SHARED bounded inbound channel (P6-F013, finding 013 items 2 and
+    /// 4): build the channel with [`session_inbound`] and attach its
+    /// receiver to the scanner via
+    /// [`super::scanner::Scanner::attach_inbound`]. The handshake
+    /// (`Ready`) and the worker's final death report still travel on
+    /// this peer's private channel — the scanner's per-peer
+    /// [`ScanPeer::next_message`] surfaces them — while
+    /// `merkleblock` / `tx` / `notfound` payloads ride the shared
+    /// channel tagged with `peer_index`, the peer's slot in the
+    /// scanner's peer list. A full channel blocks the worker's send, so
+    /// the worker stops reading its socket and TCP pushes back instead
+    /// of the peer queueing without limit.
+    pub fn connect_with_inbound(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        index: HeightIndex,
+        read_timeout: Duration,
+        proxy: Proxy,
+        inbound: Arc<BoundedInbox>,
+        peer_index: usize,
+    ) -> Result<Self, PeerError> {
+        Self::connect_inner(
+            magic,
+            endpoint,
+            index,
+            read_timeout,
+            proxy,
+            Some((inbound, peer_index)),
+        )
+    }
+
+    fn connect_inner(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        index: HeightIndex,
+        read_timeout: Duration,
+        proxy: Proxy,
+        session_inbound: Option<(Arc<BoundedInbox>, usize)>,
     ) -> Result<Self, PeerError> {
         let name = format!("{endpoint}");
         let Some(tip) = index.tip() else {
@@ -295,7 +493,17 @@ impl TcpScanPeer {
         let (in_tx, inbound) = std::sync::mpsc::channel::<Inbound>();
         let worker = std::thread::Builder::new()
             .name(format!("scan-peer-{name}"))
-            .spawn(move || run_worker(magic, endpoint, out_rx, in_tx, read_timeout, proxy))
+            .spawn(move || {
+                run_worker(
+                    magic,
+                    endpoint,
+                    out_rx,
+                    in_tx,
+                    read_timeout,
+                    proxy,
+                    session_inbound,
+                )
+            })
             .map_err(|e| PeerError::Failed(format!("{name}: spawn worker: {e}")))?;
 
         let mut peer = Self {
@@ -361,6 +569,7 @@ fn run_worker(
     in_tx: mpsc::Sender<Inbound>,
     read_timeout: Duration,
     proxy: Proxy,
+    session_inbound: Option<(Arc<BoundedInbox>, usize)>,
 ) {
     let report = |in_tx: &mpsc::Sender<Inbound>, msg: Inbound| {
         let _ = in_tx.send(msg);
@@ -377,6 +586,20 @@ fn run_worker(
     };
     runtime.block_on(async move {
         let name = format!("{endpoint}");
+        // P6-F013 (finding 013, items 2 and 4): scan payloads ride the
+        // session's shared BOUNDED channel tagged with the peer's index
+        // — a full channel blocks this send, so the worker stops reading
+        // its socket and TCP pushes back instead of the peer queueing
+        // without limit. Without one (a standalone peer) they fall back
+        // to the private channel, as before. `Ready` and the final
+        // death report always travel the private channel.
+        let report_msg = |msg: ScanMessage| {
+            if let Some((inbox, peer_index)) = &session_inbound {
+                inbox.send((*peer_index, msg));
+            } else {
+                let _ = in_tx.send(Inbound::Msg(msg));
+            }
+        };
         let t =
             match tokio::time::timeout(CONNECT_TIMEOUT, connect(&endpoint, proxy, CONNECT_TIMEOUT))
                 .await
@@ -459,21 +682,21 @@ fn run_worker(
                         };
                         match decoded {
                             Payload::MerkleBlock(mb) => {
-                                report(&in_tx, Inbound::Msg(ScanMessage::MerkleBlock(mb)));
+                                report_msg(ScanMessage::MerkleBlock(mb));
                             }
                             Payload::Tx(tx) => {
-                                report(&in_tx, Inbound::Msg(ScanMessage::Tx(tx)));
+                                report_msg(ScanMessage::Tx(tx));
                             }
                             Payload::Notfound(invs) => {
                                 for inv in invs {
-                                    report(&in_tx, Inbound::Msg(ScanMessage::NotFound(inv.hash)));
+                                    report_msg(ScanMessage::NotFound(inv.hash));
                                 }
                             }
                             Payload::Inv(invs) => {
-                                report(&in_tx, Inbound::Msg(ScanMessage::Inv(invs)));
+                                report_msg(ScanMessage::Inv(invs));
                             }
                             Payload::IsLock(lock) => {
-                                report(&in_tx, Inbound::Msg(ScanMessage::IsLock(lock)));
+                                report_msg(ScanMessage::IsLock(lock));
                             }
                             Payload::Ping(nonce) => {
                                 let mut enc = Encoder::new();
@@ -1455,6 +1678,77 @@ mod tests {
             peer_seen.load(Ordering::SeqCst),
             0,
             "a direct fallback reached the peer"
+        );
+    }
+
+    /// Finding 013 item 4: the session's shared inbox is BOUNDED. When the
+    /// cap is reached a peer's worker BLOCKS on send — it stops reading its
+    /// socket and TCP applies back-pressure — instead of letting one fast
+    /// peer pile unbounded messages onto the scanner thread. Draining one
+    /// frees space; the blocked send completes.
+    #[test]
+    fn bounded_inbox_backpressure_blocks_when_full() {
+        let inbox = Arc::new(BoundedInbox::new(2));
+        inbox.send((0, ScanMessage::Inv(Vec::new())));
+        inbox.send((1, ScanMessage::Inv(Vec::new())));
+        assert_eq!(inbox.len(), 2, "at the cap");
+
+        // A third send (the worker's side) parks until space frees up.
+        let sender = {
+            let inbox = Arc::clone(&inbox);
+            std::thread::spawn(move || inbox.send((2, ScanMessage::Inv(Vec::new()))))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            inbox.len(),
+            2,
+            "a full inbox must not grow past its cap while the send is parked"
+        );
+
+        let popped = inbox
+            .recv_timeout(Duration::from_secs(1))
+            .expect("one was queued");
+        assert_eq!(popped.0, 0, "FIFO: the oldest tagged message drains first");
+        sender
+            .join()
+            .expect("the parked send completes once space is freed");
+        assert_eq!(inbox.len(), 2, "back at the cap, never above it");
+        assert_eq!(inbox.recv_timeout(Duration::from_millis(50)).unwrap().0, 1);
+        assert_eq!(inbox.recv_timeout(Duration::from_millis(50)).unwrap().0, 2);
+        assert!(inbox.is_empty());
+    }
+
+    /// Finding 013 item 2, the wait half: `recv_timeout` BLOCKS until a
+    /// message arrives (returning it as soon as it does) or until the
+    /// deadline — an empty wait consumes the full beat (the quiet branch's
+    /// 10 ms), so no thread spins a core polling for peer data.
+    #[test]
+    fn bounded_inbox_recv_timeout_wakes_on_send() {
+        let inbox = Arc::new(BoundedInbox::new(4));
+        let t0 = Instant::now();
+        assert!(
+            inbox.recv_timeout(Duration::from_millis(20)).is_none(),
+            "an empty inbox times out"
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_millis(15),
+            "the wait must block the full beat, not spin (took {:?})",
+            t0.elapsed()
+        );
+
+        let waiter = {
+            let inbox = Arc::clone(&inbox);
+            std::thread::spawn(move || inbox.recv_timeout(Duration::from_secs(1)))
+        };
+        std::thread::sleep(Duration::from_millis(20)); // let the waiter reach the block
+        let t1 = Instant::now();
+        inbox.send((3, ScanMessage::Inv(Vec::new())));
+        let got = waiter.join().expect("the waiter returned");
+        assert_eq!(got.expect("the arrival wakes the wait").0, 3);
+        assert!(
+            t1.elapsed() < Duration::from_millis(900),
+            "the wake lands on the send, not the one-second deadline ({:?})",
+            t1.elapsed()
         );
     }
 }

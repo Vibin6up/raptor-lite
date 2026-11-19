@@ -1274,6 +1274,12 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut peers: Vec<Box<dyn ScanPeer>> = Vec::new();
     let mut peer_stats: Vec<Arc<PeerStats>> = Vec::new();
     let t0 = Instant::now();
+    // P6-F013 (finding 013 items 2 and 4): the probe's scan peers share
+    // ONE bounded inbound channel — the scanner drains it every round
+    // and the quiet branch BLOCKS on it for one beat (waking on a peer
+    // message) instead of sleep-polling; a full channel pushes back into
+    // TCP instead of a peer queueing without limit.
+    let inbound = rl_spv::scan::tcp::session_inbound();
     // P4-G-F4 decision 3: the scan peers are the fastest `--peers` of the
     // handshake order (a failed handshake is still tried — a seed can fail
     // a probe and answer a real connect).
@@ -1281,7 +1287,14 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if peers.len() >= args.peers {
             break;
         }
-        match TcpScanPeer::connect(params.magic, s.ep.clone(), index.clone()) {
+        match TcpScanPeer::connect_proxied_inbound(
+            params.magic,
+            s.ep.clone(),
+            index.clone(),
+            rl_p2p::peer::transport::Proxy::None,
+            inbound.clone(),
+            peers.len(),
+        ) {
             Ok(p) => {
                 eprintln!(
                     "[probe] scan peer up: {} (handshake probe {})",
@@ -1324,7 +1337,8 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         StdRng::seed_from_u64(RNG_SEED),
         clock,
         args.from,
-    )?;
+    )?
+    .attach_inbound(inbound);
     let t0 = Instant::now();
     // ---- Streaming event processing (P4-A6-1) -----------------------------
     // A full-history scan delivers ~1.5M events. The old shape — a `VecSink`
