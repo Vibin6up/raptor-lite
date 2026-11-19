@@ -1,0 +1,8 @@
+# PLACEHOLDER (P6-F008) — no release signing key exists yet.
+#
+# The minisign key pair is kept off this box (D4). Once it exists, replace
+# this file with the public key file `minisign -G` writes (an "untrusted
+# comment:" line plus the base64 key blob). Until then
+# tools/verify-release.sh treats every release as unsigned: checksums only,
+# exit 3 unless --allow-unsigned. This stub is deliberately NOT a valid
+# minisign public key, so it can never authorise a signature.

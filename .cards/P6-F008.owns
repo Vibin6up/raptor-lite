@@ -1,0 +1,10 @@
+# P6-F008 — release pipeline: Windows graph checked, locked builds, unsigned fails
+deny.toml
+about.toml
+THIRD_PARTY_LICENSES.html
+xtask/src/dist.rs
+xtask/src/gate.rs
+tools/verify-release.sh
+packaging/minisign.pub
+.cards/P6-F008.*
+RETRY-NOTES-p6f-008-rel.md
