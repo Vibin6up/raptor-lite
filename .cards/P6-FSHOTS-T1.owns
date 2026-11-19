@@ -1,0 +1,8 @@
+# P6-FSHOTS-T1 — send_live_plain_and_future accepts Instant before mining
+# (Claude, on top of [P6-FSHOTS]; the branch union)
+crates/rl-gui/src/shots/**
+tools/regtest/rl_env.py
+crates/rl-gui/tests/ui_send_live.rs
+.cards/P6-FSHOTS.*
+.cards/P6-FSHOTS-T1.*
+RETRY-NOTES-p6f-shots-assets.md
