@@ -72,21 +72,36 @@ impl Address {
         if s.is_empty() {
             return Err(DecodeError::Invalid("empty address".into()));
         }
+        // Bound the input BEFORE any decode (Fable 004): b58_decode is
+        // quadratic in the length and parse runs on the UI thread, so a
+        // multi-megabyte paste would freeze the window. No valid base58Check
+        // or bech32 address exceeds 90 characters (a 21-byte base58Check
+        // payload is 25 chars; the longest bech32 form is well under 80).
+        let chars = s.chars().count();
+        if chars > 90 {
+            return Err(DecodeError::Invalid(format!(
+                "address is {chars} characters; the maximum is 90"
+            )));
+        }
         // Core key_io.cpp `DecodeDestination`: base58Check first (P2PKH /
         // P2SH). A string with a valid base58Check checksum settles there —
         // right or wrong — and is never re-read as bech32.
         if let Ok(payload) = b58check_decode(s) {
+            // Length BEFORE indexing (Fable 004): base58Check accepts any
+            // 4+-byte string with a valid checksum — e.g. "3QJmnh" decodes
+            // to the EMPTY payload — so the prefix must never be read from
+            // an unchecked slice.
+            if payload.len() != 21 {
+                return Err(DecodeError::Invalid(format!(
+                    "base58Check payload after the prefix is {} bytes; expected 20 (a Hash160)",
+                    payload.len().saturating_sub(1)
+                )));
+            }
             let prefix = payload[0];
             if prefix != params.address.p2pkh && prefix != params.address.p2sh {
                 return Err(DecodeError::Invalid(format!(
                     "base58Check prefix 0x{prefix:02x} is not a {} P2PKH (0x{:02x}) or P2SH (0x{:02x}) address",
                     params.chain, params.address.p2pkh, params.address.p2sh
-                )));
-            }
-            if payload.len() != 21 {
-                return Err(DecodeError::Invalid(format!(
-                    "base58Check payload after the prefix is {} bytes; expected 20 (a Hash160)",
-                    payload.len() - 1
                 )));
             }
             let hash_bytes: [u8; 20] = match payload[1..].try_into() {
@@ -1024,5 +1039,59 @@ mod tests {
             // the render stays canonical lowercase
             assert_eq!(p.render(), format!("raptoreum:{ADDR}?amount=1.5"));
         }
+    }
+
+    // P6-FIN (Fable 004): input edges never panic.
+
+    #[test]
+    fn empty_b58check_payload_is_rejected_not_panicked() {
+        // "3QJmnh" is the base58Check encoding of the EMPTY string (a
+        // 4-byte checksum over 0 payload bytes): b58check_decode accepts
+        // it, and parse must reject the 0-byte payload with a typed error,
+        // never index out of bounds.
+        for params in [&Params::MAINNET, &Params::REGTEST] {
+            assert!(Address::parse("3QJmnh", params).is_err());
+            assert!(wif_parse("3QJmnh", params).is_err());
+        }
+    }
+
+    #[test]
+    fn b58check_payloads_other_than_21_bytes_rejected() {
+        // Every base58Check string whose payload is not exactly 21 bytes is
+        // an error, on both networks (checked BEFORE the prefix is read).
+        for len in (0..=20u8).chain(22..=40) {
+            let payload = vec![0u8; len as usize];
+            let s = b58check_encode(&payload);
+            assert!(
+                Address::parse(&s, &Params::MAINNET).is_err(),
+                "mainnet len {len} must be rejected"
+            );
+            assert!(
+                Address::parse(&s, &Params::REGTEST).is_err(),
+                "regtest len {len} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn overlong_input_is_refused_before_any_decode() {
+        // b58_decode is quadratic in the length; a multi-megabyte paste on
+        // the UI thread must be refused fast, not decoded.
+        let big = "a".repeat(1_000_000);
+        let start = std::time::Instant::now();
+        let err =
+            Address::parse(&big, &Params::MAINNET).expect_err("a 1 MB string must be refused");
+        let elapsed = start.elapsed();
+        match err {
+            DecodeError::Invalid(msg) => assert!(
+                msg.contains("90"),
+                "the refusal must name the bound: {msg:?}"
+            ),
+            other => panic!("unexpected error kind: {other:?}"),
+        }
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "refusal must be fast, took {elapsed:?}"
+        );
     }
 }

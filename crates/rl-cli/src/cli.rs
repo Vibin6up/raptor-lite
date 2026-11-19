@@ -22,8 +22,8 @@
 //! explicit "shown once" line and appears exactly once as the `mnemonic`
 //! field in `--json` output. Secrets (vault password, BIP39 passphrase,
 //! mnemonic words, WIF) come from a `--<name>-file` argument — a path, or
-//! `-` for stdin — read into a zeroizing buffer with one trailing newline
-//! trimmed, or from the inline `--<name>` form, which prints one stderr
+//! `-` for stdin — read into a zeroizing buffer with one trailing line ending (LF or CR LF)
+//! removed, or from the inline `--<name>` form, which prints one stderr
 //! warning (the value is visible to other users in the process list while
 //! the command runs and sits in shell history; the inline forms are hidden
 //! from `--help`). `$RL_VAULT_PASSWORD` remains the fallback for the vault
@@ -190,8 +190,8 @@ pub struct CreateArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -200,7 +200,7 @@ pub struct CreateArgs {
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// BIP39 passphrase from a file (or `-` for stdin); one trailing
-    /// newline is trimmed.
+    /// line ending (LF or CR LF) is removed.
     #[arg(long, value_name = "PATH")]
     pub passphrase_file: Option<PathBuf>,
     /// Optional BIP39 passphrase.
@@ -217,8 +217,8 @@ pub struct RestoreArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -227,7 +227,7 @@ pub struct RestoreArgs {
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
     /// BIP39 passphrase from a file (or `-` for stdin); one trailing
-    /// newline is trimmed (applies to `--words` / `--words-file`).
+    /// line ending (LF or CR LF) is removed (applies to `--words` / `--words-file`).
     #[arg(long, value_name = "PATH")]
     pub passphrase_file: Option<PathBuf>,
     /// BIP39 passphrase (applies to `--words`).
@@ -237,14 +237,14 @@ pub struct RestoreArgs {
     #[arg(long, group = "source", value_name = "PATH")]
     pub file: Option<PathBuf>,
     /// A WIF private key from a file (or `-` for stdin); one trailing
-    /// newline is trimmed.
+    /// line ending (LF or CR LF) is removed.
     #[arg(long, group = "source", value_name = "PATH")]
     pub wif_file: Option<PathBuf>,
     /// An inline WIF private key.
     #[arg(long, hide = true, group = "source", value_name = "WIF")]
     pub wif: Option<String>,
     /// BIP39 mnemonic words (12-24, space-separated) from a file (or `-`
-    /// for stdin); one trailing newline is trimmed.
+    /// for stdin); one trailing line ending (LF or CR LF) is removed.
     #[arg(long, group = "source", value_name = "PATH")]
     pub words_file: Option<PathBuf>,
     /// Inline BIP39 mnemonic words (12-24, space-separated).
@@ -286,8 +286,8 @@ pub struct ImportArgs {
     /// Wallet name (1-64 chars; no '/', '\\' or leading '.').
     #[arg(long, default_value = "main", value_name = "NAME")]
     pub name: String,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -309,8 +309,8 @@ pub struct AddressArgs {
     /// Address-book label to attach to the returned address.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -421,8 +421,8 @@ pub struct ReceiveArgs {
     /// Address-book label to attach to the returned address.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -451,8 +451,8 @@ pub struct SendArgs {
     /// NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -515,8 +515,8 @@ pub struct AssetSendArgs {
     /// NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -559,8 +559,8 @@ pub struct SweepArgs {
     /// (receive) address.
     #[arg(long)]
     pub to_internal: bool,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -639,8 +639,8 @@ pub struct FutureSendArgs {
     /// fixed by spork 22 and cannot be overridden.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
-    /// Vault password from a file (or `-` for stdin); one trailing newline
-    /// is trimmed. Keeps the secret off the command line (`--password`
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
     /// the last fallback.
     #[arg(long, value_name = "PATH")]
@@ -929,10 +929,11 @@ fn validate_name(name: &str) -> Result<(), String> {
 }
 
 /// Read a secret from `path` into a zeroizing buffer: `-` reads stdin to
-/// EOF, anything else a file. One trailing newline byte is trimmed (secret
-/// files are conventionally newline-terminated); empty after the trim and
-/// non-UTF-8 are errors. The buffer is wiped when it drops (AGENTS.md rule
-/// 8 — P6-W2, P3 Fable F4).
+/// EOF, anything else a file. A leading UTF-8 BOM and one trailing line
+/// ending (LF or CR LF) are removed — nothing else: inner and leading
+/// spaces stay (a passphrase may contain them, Fable 003). Empty after
+/// that and non-UTF-8 are errors. The buffer is wiped when it drops
+/// (AGENTS.md rule 8 — P6-W2, P3 Fable F4).
 fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, String> {
     let mut raw: Zeroizing<Vec<u8>> = if path == Path::new("-") {
         let mut buf = Vec::new();
@@ -946,7 +947,17 @@ fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, String> {
             fs::read(path).map_err(|e| format!("reading secret file {}: {e}", path.display()))?,
         )
     };
-    if raw.last() == Some(&b'\n') {
+    // A leading UTF-8 BOM (PowerShell 5.1 `-Encoding utf8`) is not part of
+    // the secret, then exactly ONE trailing line ending — LF, or the
+    // Windows CR LF — is removed. Nothing more: an inner CR (`x\r\r\n` →
+    // `x\r`) or surrounding spaces stay.
+    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        raw.drain(..3);
+    }
+    if raw.ends_with(b"\r\n") {
+        let n = raw.len();
+        raw.truncate(n - 2);
+    } else if raw.last() == Some(&b'\n') {
         raw.pop();
     }
     if raw.is_empty() {
@@ -956,7 +967,7 @@ fn read_secret_file(path: &Path) -> Result<Zeroizing<String>, String> {
             path.display().to_string()
         };
         return Err(format!(
-            "no secret in {where_} (empty after trimming the trailing newline)"
+            "no secret in {where_} (empty after removing the BOM and trailing line ending)"
         ));
     }
     let s = String::from_utf8(raw.to_vec()).map_err(|_| {
@@ -1361,7 +1372,7 @@ fn cmd_xpub(cli: &Cli, a: &XpubArgs) -> i32 {
 /// whitespace-separated token (Core `dumpwallet`/`importwallet` line
 /// format: `<WIF> <date> [label=..] [reserve=1] # addr=..`).
 fn wif_from_file(path: &Path) -> Result<String, WifFileError> {
-    // `-` reads the WIF from stdin (P6-W2): one trailing newline trimmed.
+    // `-` reads the WIF from stdin (P6-W2): one trailing line ending (LF or CR LF) removed.
     let text = if path == Path::new("-") {
         let mut buf = String::new();
         std::io::stdin()

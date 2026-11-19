@@ -13,6 +13,10 @@ libfuzzer-sys = "0.4"
 rl-primitives = { path = ".." }
 
 [[bin]]
+name = "addr"
+path = "fuzz_targets/addr.rs"
+
+[[bin]]
 name = "header"
 path = "fuzz_targets/header.rs"
 
