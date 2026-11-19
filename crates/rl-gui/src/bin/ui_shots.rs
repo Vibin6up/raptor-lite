@@ -153,9 +153,24 @@ fn main() -> Result<(), String> {
     let (min_w, min_h) = min_window_size()?;
     let sizes = [(LARGE.0, LARGE.1), (min_w, min_h)];
 
+    // P6-THEMES: `RL_SHOTS_SCHEME` picks the colour scheme; a non-default one renders into
+    // its own directory so the Classic baseline is untouched.
+    if let Ok(v) = std::env::var("RL_SHOTS_SCHEME")
+        && rl_gui::config::Scheme::from_name(v.trim()).is_none()
+    {
+        return Err(format!(
+            "RL_SHOTS_SCHEME must be classic, blue or ink (got {v:?})"
+        ));
+    }
+    let scheme = shots::scheme();
+    let out_name = match scheme {
+        rl_gui::config::Scheme::Classic => "ui-shots".to_string(),
+        other => format!("ui-shots-{}", other.as_str()),
+    };
     let dir = build_dir()
         .map_err(|e| format!("build dir: {e}"))?
-        .join("ui-shots");
+        .join(out_name);
+    println!("ui-shots: colour scheme {}", scheme.label());
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     println!("ui-shots: output dir {}", dir.display());
 

@@ -37,7 +37,8 @@ fn hex_of(c: slint::Color) -> String {
 }
 
 /// Button: render on the accent in both themes; a pointer click and the keyboard path
-/// (Return, Space) fire `clicked`; a disabled button repaints surface/muted and fires
+/// (Return, Space) fire `clicked`; a disabled primary keeps the accent at 40 % opacity (P6-THEMES:
+/// with a neutral accent, surface + border would read as a secondary button) and fires
 /// neither; a secondary button (P5-V F3) repaints surface + border outline + text
 /// label in both themes, and disabled stays surface/muted.
 #[test]
@@ -74,10 +75,19 @@ fn kit_button_render_click_keyboard_disabled() {
     });
     assert_eq!(host.get_clicks(), 3);
 
-    // Disabled: repaints surface/muted; neither pointer nor keyboard fires.
+    // Disabled primary: the accent, faded (P6-THEMES); neither pointer nor keyboard fires.
+    assert_eq!(
+        host.get_fill_opacity(),
+        1.0,
+        "enabled primary is fully opaque"
+    );
     host.set_disabled(true);
-    assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // Theme.surface (light)
-    assert_eq!(hex_of(host.get_label_color()), "69727D"); // Theme.muted (light)
+    assert_eq!(hex_of(host.get_fill()), "B64225"); // Theme.accent
+    assert_eq!(hex_of(host.get_label_color()), "FFFFFF"); // Theme.on-accent
+    assert!(
+        (host.get_fill_opacity() - 0.4).abs() < 1e-6,
+        "disabled primary at 40 %"
+    );
     button.mock_single_click(PointerEventButton::Left);
     host.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Return.into(),
@@ -97,10 +107,11 @@ fn kit_button_render_click_keyboard_disabled() {
     assert_eq!(hex_of(host.get_label_color()), "F2F1EF"); // text (dark)
     host.invoke_set_dark(false);
 
-    // A disabled secondary keeps the plain disabled look (surface/muted).
+    // A disabled secondary keeps the plain disabled look (surface/muted, fully opaque).
     host.set_disabled(true);
     assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // surface (light)
     assert_eq!(hex_of(host.get_label_color()), "69727D"); // muted (light)
+    assert_eq!(host.get_fill_opacity(), 1.0);
 }
 
 /// Chip (P5-FX-029): selected is a LOOK (accent fill), never disabled — an

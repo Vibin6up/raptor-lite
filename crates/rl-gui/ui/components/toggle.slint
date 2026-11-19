@@ -72,7 +72,9 @@ export component KitToggle inherits FocusScope {
         width: Theme.s3;
         height: Theme.s3;
         border-radius: Theme.s3 / 2;
-        background: Theme.text;
+        // On the accent track the knob is `on-accent` (≥ 4.5:1 in every scheme; `text` on
+        // the track was ~2.6:1 in Classic and invisible in Ink and Blue dark). Off, `text`.
+        background: root.checked ? Theme.on-accent : Theme.text;
         animate x { duration: Theme.m-normal; easing: ease-in-out; }
     }
 

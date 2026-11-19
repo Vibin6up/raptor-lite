@@ -3,42 +3,75 @@
 // Single source of truth for colours, spacing, radii, type sizes and motion. Screens bind to
 // these tokens — never use literal colours, sizes or durations in .slint (PLAN §7 rule).
 //
-// Every text token is ≥ 4.5:1 (WCAG AA) against `bg` and against `surface` in both themes, and
-// `on-accent` is ≥ 4.5:1 against `accent`; tests/ui_theme.rs recomputes the contrast for every
-// pair on each run.
+// In every scheme, every text token is ≥ 4.5:1 (WCAG AA) against `bg` and against `surface` in
+// both modes, and `on-accent` is ≥ 4.5:1 against `accent`; tests/ui_theme.rs recomputes the
+// contrast for every scheme, mode and pair on each run.
+
+// One complete colour set (P6-THEMES): every scheme has a light and a dark one.
+export struct Palette {
+    bg: color,
+    surface: color,
+    border: color,
+    text: color,
+    muted: color,
+    accent: color,
+    accent-text: color,
+    on-accent: color,
+    success: color,
+    final: color,
+    instant: color,
+    warning: color,
+    danger: color,
+    scrollbar-thumb: color,
+}
 
 export global Theme {
     // Switches every colour below between its light and dark value.
     in-out property<bool> dark: false;
 
-    // ── Semantic colours (raptoreum.com palette, Michael 11-07) ──────────────────────────────
-    in property<color> bg: dark ? #0F0F0F : #F7F6F4;
-    in property<color> surface: dark ? #1C1C1C : #FFFFFF;
-    in property<color> border: dark ? #353534 : #E9E8E6;
-    in property<color> text: dark ? #F2F1EF : #1A1A1A;
-    in property<color> muted: dark ? #9AA1AA : #69727D;
+    // ── Colour schemes (P6-THEMES, Michael 11-19) ────────────────────────────────────────────
+    // The user picks one in Settings (`gui.toml` `scheme`): 0 = Raptoreum Classic (the
+    // raptoreum.com palette, Michael 11-07; the default), 1 = Blue, 2 = Ink (both from Fable's
+    // P6 review, palette-a-blue.md / palette-b-ink.md). Each scheme is a light and a dark
+    // `Palette`; the tokens below read the active one, so screens never see a scheme. A new
+    // scheme is two literals here, one branch in `p`, its rows in tests/ui_theme.rs and its
+    // name in the Settings chips and `config::Scheme`.
+    in-out property<int> scheme: 0;
+    out property<Palette> classic-light: { bg: #F7F6F4, surface: #FFFFFF, border: #E9E8E6, text: #1A1A1A, muted: #69727D, accent: #B64225, accent-text: #B64225, on-accent: #FFFFFF, success: #2E7D32, final: #1B5E20, instant: #1275B1, warning: #9A5B00, danger: #C2185B, scrollbar-thumb: #BDBDBD };
+    out property<Palette> classic-dark: { bg: #0F0F0F, surface: #1C1C1C, border: #353534, text: #F2F1EF, muted: #9AA1AA, accent: #B64225, accent-text: #E2734F, on-accent: #FFFFFF, success: #66BB6A, final: #81C784, instant: #4FA3D9, warning: #FFB74D, danger: #F06292, scrollbar-thumb: #4B4B4B };
+    out property<Palette> blue-light: { bg: #F8FAFD, surface: #FFFFFF, border: #DADCE0, text: #1F1F1F, muted: #5F6368, accent: #0B57D0, accent-text: #0B57D0, on-accent: #FFFFFF, success: #188038, final: #0D652D, instant: #6B2FB3, warning: #9A5B00, danger: #B3261E, scrollbar-thumb: #BDC1C6 };
+    out property<Palette> blue-dark: { bg: #131314, surface: #1E1F20, border: #3C4043, text: #E3E3E3, muted: #9AA0A6, accent: #A8C7FA, accent-text: #A8C7FA, on-accent: #062E6F, success: #5BB974, final: #A8DAB5, instant: #C58AF9, warning: #FDD663, danger: #F28B82, scrollbar-thumb: #5F6368 };
+    out property<Palette> ink-light: { bg: #F6F5F2, surface: #FFFFFF, border: #E4E2DD, text: #17181A, muted: #5E6470, accent: #1F2328, accent-text: #A2391B, on-accent: #FFFFFF, success: #1F7A3A, final: #14532D, instant: #1D5FA8, warning: #8A5200, danger: #C2185B, scrollbar-thumb: #BDBBB6 };
+    out property<Palette> ink-dark: { bg: #0E0F11, surface: #1A1B1E, border: #33353A, text: #F1F0ED, muted: #9BA1AC, accent: #ECEAE6, accent-text: #F0906C, on-accent: #17181A, success: #6CC788, final: #A6E3B8, instant: #7DB3F2, warning: #F2B84B, danger: #F07A9F, scrollbar-thumb: #4B4D52 };
+    property<Palette> p: scheme == 1 ? (dark ? blue-dark : blue-light)
+        : scheme == 2 ? (dark ? ink-dark : ink-light)
+        : (dark ? classic-dark : classic-light);
+
+    // ── Semantic colours (the active palette) ──────────────────────────────────────────
+    in property<color> bg: p.bg;
+    in property<color> surface: p.surface;
+    in property<color> border: p.border;
+    in property<color> text: p.text;
+    in property<color> muted: p.muted;
     // Fills (buttons, chips); text/icons on it use `on-accent`.
-    in property<color> accent: #B64225;
-    // Accent as text (links, emphasis); lightened in dark mode so it reads on dark surfaces.
-    in property<color> accent-text: dark ? #E2734F : #B64225;
+    in property<color> accent: p.accent;
+    // Accent as text (links, emphasis); in Classic, lightened in dark mode so it reads on
+    // dark surfaces; in Ink, the brand rust kept as a text-only note.
+    in property<color> accent-text: p.accent-text;
     // Text/icons drawn on top of `accent`.
-    in property<color> on-accent: #FFFFFF;
+    in property<color> on-accent: p.on-accent;
     // TX confirmed.
-    in property<color> success: dark ? #66BB6A : #2E7D32;
+    in property<color> success: p.success;
     // TX final.
-    in property<color> final: dark ? #81C784 : #1B5E20;
-    // InstantSend.
-    in property<color> instant: dark ? #4FA3D9 : #1275B1;
-    in property<color> warning: dark ? #FFB74D : #9A5B00;
-    // Errors and destructive actions — raspberry, so it never reads as the rust accent.
-    in property<color> danger: dark ? #F06292 : #C2185B;
-    // Scrollbar indicator (P5-V N-a): the bounded ListViews on the onboarding
-    // create/restore and the settings-security words screen draw their own
-    // thumb from this token — a neutral grey. Dark is a little brighter than
-    // the fluent palette default (8 % white over #1C1C1C ≈ unreadable); light
-    // matches the fluent default's effective colour on `surface`, so light
-    // renders are unchanged.
-    in property<color> scrollbar-thumb: dark ? #4B4B4B : #BDBDBD;
+    in property<color> final: p.final;
+    // InstantSend (purple in Blue, so it never matches the blue buttons).
+    in property<color> instant: p.instant;
+    in property<color> warning: p.warning;
+    // Errors and destructive actions.
+    in property<color> danger: p.danger;
+    // Scrollbar indicator (P5-V N-a): the bounded ListViews draw their own thumb from this
+    // token, a neutral grey from each scheme's family.
+    in property<color> scrollbar-thumb: p.scrollbar-thumb;
 
     // ── Spacing (4 px grid) ───────────────────────────────────────────────────────────────────
     in property<length> s1: 4px;

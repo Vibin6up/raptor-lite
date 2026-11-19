@@ -3167,6 +3167,23 @@ impl AppVm {
         self.sync_settings();
     }
 
+    /// A colour-scheme chip fired (P6-THEMES: applied at once — the `Theme` global's
+    /// `scheme` follows on the sync; `gui.toml` persists the choice). An out-of-range
+    /// index means Raptoreum Classic.
+    pub fn on_scheme_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_scheme_choice();
+        let scheme = crate::config::Scheme::from_index(i);
+        if let Err(e) = self.settings.set_scheme(scheme) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sync_settings();
+    }
+
     /// The SOCKS5 field edited (live validation; the error shows under the
     /// field as the user types).
     pub fn on_socks5_edited(&mut self) {
@@ -4677,6 +4694,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<SettingsGlobal>().on_theme_selected(move || {
         with_vm(&v, |vm| vm.on_theme_selected());
+    });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>().on_scheme_selected(move || {
+        with_vm(&v, |vm| vm.on_scheme_selected());
     });
     // Services section (P5-B3-1b: the shared onboarding VM): the toggles
     // and IPFS rows delegate to the settings VM (the global's in-out

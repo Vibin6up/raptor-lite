@@ -1,0 +1,19 @@
+# P6-THEMES — rl-gui: colour schemes Raptoreum Classic, Blue and Ink (Claude, 11-19)
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/kit_1.rs
+crates/rl-gui/src/shots/kit_2.rs
+crates/rl-gui/src/bin/ui_shots.rs
+crates/rl-gui/tests/ui_theme.rs
+crates/rl-gui/tests/it/ui_components.rs
+.cards/P6-THEMES.owns

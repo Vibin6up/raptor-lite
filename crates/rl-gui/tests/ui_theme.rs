@@ -60,26 +60,77 @@ fn hex_of(c: slint::Color) -> String {
     format!("{:02X}{:02X}{:02X}", c.red(), c.green(), c.blue())
 }
 
-/// Every semantic colour in declaration order: (token, light value, dark value) — the exact
-/// values from the P5-B0-1 body (raptoreum.com palette, Michael 11-07). The getter calls in
-/// `assert_palette` must stay in this same order.
-const PALETTE: [(&str, &str, &str); 13] = [
-    ("bg", "F7F6F4", "0F0F0F"),
-    ("surface", "FFFFFF", "1C1C1C"),
-    ("border", "E9E8E6", "353534"),
-    ("text", "1A1A1A", "F2F1EF"),
-    ("muted", "69727D", "9AA1AA"),
-    ("accent", "B64225", "B64225"),
-    ("accent-text", "B64225", "E2734F"),
-    ("on-accent", "FFFFFF", "FFFFFF"),
-    ("success", "2E7D32", "66BB6A"),
-    ("final", "1B5E20", "81C784"),
-    ("instant", "1275B1", "4FA3D9"),
-    ("warning", "9A5B00", "FFB74D"),
-    ("danger", "C2185B", "F06292"),
+/// Every semantic colour of every colour scheme, in declaration order: (token, light value,
+/// dark value). Index = the `Theme.scheme` value. Raptoreum Classic is the raptoreum.com
+/// palette (P5-B0-1, Michael 11-07); Blue and Ink are Fable P6's palette A and B (P6-THEMES,
+/// Michael 11-19). The getter calls in `assert_palette` must stay in this same order.
+type Palette = [(&'static str, &'static str, &'static str); 13];
+const PALETTES: [(&str, Palette); 3] = [
+    (
+        "classic",
+        [
+            ("bg", "F7F6F4", "0F0F0F"),
+            ("surface", "FFFFFF", "1C1C1C"),
+            ("border", "E9E8E6", "353534"),
+            ("text", "1A1A1A", "F2F1EF"),
+            ("muted", "69727D", "9AA1AA"),
+            ("accent", "B64225", "B64225"),
+            ("accent-text", "B64225", "E2734F"),
+            ("on-accent", "FFFFFF", "FFFFFF"),
+            ("success", "2E7D32", "66BB6A"),
+            ("final", "1B5E20", "81C784"),
+            ("instant", "1275B1", "4FA3D9"),
+            ("warning", "9A5B00", "FFB74D"),
+            ("danger", "C2185B", "F06292"),
+        ],
+    ),
+    (
+        "blue",
+        [
+            ("bg", "F8FAFD", "131314"),
+            ("surface", "FFFFFF", "1E1F20"),
+            ("border", "DADCE0", "3C4043"),
+            ("text", "1F1F1F", "E3E3E3"),
+            ("muted", "5F6368", "9AA0A6"),
+            ("accent", "0B57D0", "A8C7FA"),
+            ("accent-text", "0B57D0", "A8C7FA"),
+            ("on-accent", "FFFFFF", "062E6F"),
+            ("success", "188038", "5BB974"),
+            ("final", "0D652D", "A8DAB5"),
+            ("instant", "6B2FB3", "C58AF9"),
+            ("warning", "9A5B00", "FDD663"),
+            ("danger", "B3261E", "F28B82"),
+        ],
+    ),
+    (
+        "ink",
+        [
+            ("bg", "F6F5F2", "0E0F11"),
+            ("surface", "FFFFFF", "1A1B1E"),
+            ("border", "E4E2DD", "33353A"),
+            ("text", "17181A", "F1F0ED"),
+            ("muted", "5E6470", "9BA1AC"),
+            ("accent", "1F2328", "ECEAE6"),
+            ("accent-text", "A2391B", "F0906C"),
+            ("on-accent", "FFFFFF", "17181A"),
+            ("success", "1F7A3A", "6CC788"),
+            ("final", "14532D", "A6E3B8"),
+            ("instant", "1D5FA8", "7DB3F2"),
+            ("warning", "8A5200", "F2B84B"),
+            ("danger", "C2185B", "F07A9F"),
+        ],
+    ),
+];
+/// An sRGB pixel.
+type Rgb = (u8, u8, u8);
+/// The light and dark page background of each scheme (the bg pixel checks).
+const BG: [(Rgb, Rgb); 3] = [
+    ((0xF7, 0xF6, 0xF4), (0x0F, 0x0F, 0x0F)),
+    ((0xF8, 0xFA, 0xFD), (0x13, 0x13, 0x14)),
+    ((0xF6, 0xF5, 0xF2), (0x0E, 0x0F, 0x11)),
 ];
 
-fn assert_palette(theme: &Theme, dark: bool) {
+fn assert_palette(theme: &Theme, scheme: &str, palette: &Palette, dark: bool) {
     let got = [
         hex_of(theme.get_bg()),
         hex_of(theme.get_surface()),
@@ -95,12 +146,12 @@ fn assert_palette(theme: &Theme, dark: bool) {
         hex_of(theme.get_warning()),
         hex_of(theme.get_danger()),
     ];
-    for (i, (name, light, dk)) in PALETTE.iter().enumerate() {
+    for (i, (name, light, dk)) in palette.iter().enumerate() {
         let want = if dark { *dk } else { *light };
         assert_eq!(
             got[i].as_str(),
             want,
-            "{name} must be #{want} in {dark:?} mode"
+            "{scheme}: {name} must be #{want} in {dark:?} mode"
         );
     }
 }
@@ -129,37 +180,50 @@ fn window_builds_headless_light(window: &MinimalSoftwareWindow) {
     );
 }
 
-/// Toggling `Theme.dark` switches every semantic colour between its light and dark value,
-/// and the rendered background follows.
+/// For every colour scheme, toggling `Theme.dark` switches every semantic colour between its
+/// light and dark value, and the rendered background follows (P6-THEMES).
 fn theme_dark_toggles_colours(window: &MinimalSoftwareWindow) {
     let app = App::new().expect("new App");
     let theme = app.global::<Theme>();
-
-    assert_palette(&theme, false);
-    let light = render(window, &app, 640, 480);
     assert_eq!(
-        pixel(&light, 640, 320, 240),
-        (0xF7, 0xF6, 0xF4),
-        "light bg renders"
+        theme.get_scheme(),
+        0,
+        "Raptoreum Classic is the default scheme"
     );
 
-    theme.set_dark(true);
-    assert_palette(&theme, true);
-    let dark = render(window, &app, 640, 480);
-    assert_eq!(
-        pixel(&dark, 640, 320, 240),
-        (0x0F, 0x0F, 0x0F),
-        "dark bg renders"
-    );
+    for (i, (scheme, palette)) in PALETTES.iter().enumerate() {
+        let (light_bg, dark_bg) = BG[i];
+        theme.set_scheme(i as i32);
+        theme.set_dark(false);
+        assert_palette(&theme, scheme, palette, false);
+        let light = render(window, &app, 640, 480);
+        assert_eq!(
+            pixel(&light, 640, 320, 240),
+            light_bg,
+            "{scheme}: light bg renders"
+        );
 
-    theme.set_dark(false);
-    assert_palette(&theme, false);
-    let back = render(window, &app, 640, 480);
-    assert_eq!(
-        pixel(&back, 640, 320, 240),
-        (0xF7, 0xF6, 0xF4),
-        "toggle back renders"
-    );
+        theme.set_dark(true);
+        assert_palette(&theme, scheme, palette, true);
+        let dark = render(window, &app, 640, 480);
+        assert_eq!(
+            pixel(&dark, 640, 320, 240),
+            dark_bg,
+            "{scheme}: dark bg renders"
+        );
+
+        theme.set_dark(false);
+        assert_palette(&theme, scheme, palette, false);
+        let back = render(window, &app, 640, 480);
+        assert_eq!(
+            pixel(&back, 640, 320, 240),
+            light_bg,
+            "{scheme}: toggle back renders"
+        );
+    }
+    // An out-of-range index falls back to Raptoreum Classic.
+    theme.set_scheme(9);
+    assert_palette(&theme, "fallback", &PALETTES[0].1, false);
 }
 
 /// The window minimum size comes from the theme tokens: 480x360, and the shell renders
@@ -229,43 +293,46 @@ fn contrast(fg: slint::Color, bg: slint::Color) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Every text token is ≥ 4.5:1 against `bg` and `surface` in both themes; `on-accent` is
-/// ≥ 4.5:1 against `accent`.
+/// In every colour scheme, every text token is ≥ 4.5:1 against `bg` and `surface` in both
+/// modes; `on-accent` is ≥ 4.5:1 against `accent`.
 fn theme_contrast_meets_wcag_aa() {
     let app = App::new().expect("new App");
     let theme = app.global::<Theme>();
 
-    for dark in [false, true] {
-        theme.set_dark(dark);
-        let bases = [("bg", theme.get_bg()), ("surface", theme.get_surface())];
-        let text_tokens: [(&str, slint::Color); 8] = [
-            ("text", theme.get_text()),
-            ("muted", theme.get_muted()),
-            ("accent-text", theme.get_accent_text()),
-            ("success", theme.get_success()),
-            ("final", theme.get_final()),
-            ("instant", theme.get_instant()),
-            ("warning", theme.get_warning()),
-            ("danger", theme.get_danger()),
-        ];
-        for (name, fg) in text_tokens {
-            for (base_name, bg) in bases {
-                let ratio = contrast(fg, bg);
-                assert!(
-                    ratio >= 4.5,
-                    "{name} on {base_name} in {} mode: {:.2}:1 < 4.5:1",
-                    if dark { "dark" } else { "light" },
-                    ratio
-                );
+    for (i, (scheme, _)) in PALETTES.iter().enumerate() {
+        theme.set_scheme(i as i32);
+        for dark in [false, true] {
+            theme.set_dark(dark);
+            let bases = [("bg", theme.get_bg()), ("surface", theme.get_surface())];
+            let text_tokens: [(&str, slint::Color); 8] = [
+                ("text", theme.get_text()),
+                ("muted", theme.get_muted()),
+                ("accent-text", theme.get_accent_text()),
+                ("success", theme.get_success()),
+                ("final", theme.get_final()),
+                ("instant", theme.get_instant()),
+                ("warning", theme.get_warning()),
+                ("danger", theme.get_danger()),
+            ];
+            for (name, fg) in text_tokens {
+                for (base_name, bg) in bases {
+                    let ratio = contrast(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{scheme}: {name} on {base_name} in {} mode: {:.2}:1 < 4.5:1",
+                        if dark { "dark" } else { "light" },
+                        ratio
+                    );
+                }
             }
+            let ratio = contrast(theme.get_on_accent(), theme.get_accent());
+            assert!(
+                ratio >= 4.5,
+                "{scheme}: on-accent on accent in {} mode: {:.2}:1 < 4.5:1",
+                if dark { "dark" } else { "light" },
+                ratio
+            );
         }
-        let ratio = contrast(theme.get_on_accent(), theme.get_accent());
-        assert!(
-            ratio >= 4.5,
-            "on-accent on accent in {} mode: {:.2}:1 < 4.5:1",
-            if dark { "dark" } else { "light" },
-            ratio
-        );
     }
 }
 
