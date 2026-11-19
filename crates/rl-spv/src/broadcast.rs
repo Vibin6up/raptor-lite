@@ -255,11 +255,14 @@ pub async fn broadcast_tx(
     // cancel-safe, so each reader loops inside its own task and the main
     // path `select!`s over the (cancel-safe) channel receive and the deadline.
     let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel::<Obs>(16);
+    // P6-F002-R note 2: every return path below aborts the readers, so no
+    // connection outlives the send (see [`AbortOnDrop`]).
+    let mut readers = AbortOnDrop(Vec::with_capacity(peers.len()));
     for (ep, t) in peers.into_iter() {
         let rx = obs_tx.clone();
         let our = txid;
         let who = ep.to_string();
-        tokio::spawn(async move {
+        readers.0.push(tokio::spawn(async move {
             let mut t = t;
             loop {
                 let raw = match t.read_frame().await {
@@ -271,7 +274,7 @@ pub async fn broadcast_tx(
                     break; // coordinator finished (accepted / rejected)
                 }
             }
-        });
+        }));
     }
     drop(obs_tx);
 
@@ -295,6 +298,20 @@ pub async fn broadcast_tx(
                 Obs::Accepted => return Ok(txid),
                 Obs::Ignored => continue,
             },
+        }
+    }
+}
+
+/// Aborts the broadcast's reader tasks when it goes out of scope, on every
+/// return path of [`broadcast_tx`] (P6-F002-R note 2). A reader parked in
+/// `read_frame` on a quiet peer otherwise kept that connection open after
+/// the send returned, and the long-lived GUI collected idle connections.
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
         }
     }
 }
@@ -836,6 +853,84 @@ mod tests {
             !take_unconfirmed(txid),
             "a matching lock is Accepted, not Unconfirmed"
         );
+    }
+
+    /// [`spawn_mock_peer`] that also reports when its connection closes:
+    /// after the handshake and `preset` it reads until EOF, then fires the
+    /// returned receiver.
+    async fn spawn_mock_peer_watching_close(
+        magic: [u8; 4],
+        preset: Vec<Vec<u8>>,
+    ) -> ((String, u16), tokio::sync::oneshot::Receiver<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let Ok((stream, _peer)) = listener.accept().await else {
+                return;
+            };
+            let cfg = HandshakeConfig::new(magic);
+            let mut hs = Handshake::new(stream, cfg);
+            if hs.start(Duration::from_secs(15)).await.is_err() {
+                return;
+            }
+            let mut s = hs.into_inner();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for f in &preset {
+                if s.write_all(f).await.is_err() {
+                    return;
+                }
+            }
+            let mut buf = [0u8; 1024];
+            loop {
+                match tokio::time::timeout(Duration::from_secs(60), s.read(&mut buf)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) => {
+                        let _ = closed_tx.send(());
+                        return;
+                    }
+                    Ok(Ok(_)) => {}
+                    // Still open after 60 s: give up (the test's 5 s wait fails first).
+                    Err(_) => return,
+                }
+            }
+        });
+        ((addr.ip().to_string(), addr.port()), closed_rx)
+    }
+
+    /// P6-F002-R note 2: the per-peer readers end with the send. A matching
+    /// lock from one peer ends the wait at once while the other two stay
+    /// silent; every mock peer must then see its connection close. Before,
+    /// a reader on a silent peer stayed blocked in `read_frame` and held the
+    /// connection open until that peer sent another frame.
+    #[tokio::test]
+    async fn every_connection_closes_when_the_send_returns() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx();
+        let _ = take_unconfirmed(txid);
+        let lock = Payload::IsLock(IsLockPayload::IsLock(rl_p2p::IsLock {
+            inputs: vec![],
+            txid,
+            signature: [0; 96],
+        }));
+        let frame = frame_bytes(magic, "islock", &lock);
+        let (p0, c0) = spawn_mock_peer_watching_close(magic, vec![frame]).await;
+        let (p1, c1) = spawn_mock_peer_watching_close(magic, vec![]).await;
+        let (p2, c2) = spawn_mock_peer_watching_close(magic, vec![]).await;
+        let endpoints = vec![p0, p1, p2];
+
+        let r = broadcast_tx(magic, &endpoints, &tx, None).await;
+        assert_eq!(r, Ok(txid));
+        for (i, closed) in [c0, c1, c2].into_iter().enumerate() {
+            assert!(
+                matches!(
+                    tokio::time::timeout(Duration::from_secs(5), closed).await,
+                    Ok(Ok(()))
+                ),
+                "peer {i}'s connection is still open 5 s after the send returned"
+            );
+        }
     }
 
     /// P6-F002 item 4 end-to-end: an `islock` for ANOTHER txid does not end
