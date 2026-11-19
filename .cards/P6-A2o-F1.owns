@@ -1,0 +1,4 @@
+# P6-A2o-F1 — rl-spv: lag check once per second, not every step
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/tests/it/scan_core.rs
+.cards/P6-A2o-F1.owns
