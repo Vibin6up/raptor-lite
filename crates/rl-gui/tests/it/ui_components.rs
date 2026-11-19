@@ -289,12 +289,12 @@ fn kit_card_render_themes_and_content() {
     host.show().expect("show");
 
     assert_eq!(hex_of(host.get_card_background()), "FFFFFF"); // surface, light
-    assert_eq!(hex_of(host.get_card_title_color()), "1A1A1A"); // text, light
+    assert_eq!(hex_of(host.get_card_title_color()), "69727D"); // muted, light (P6-UI1: a label)
     assert_eq!(hex_of(host.get_card_value_color()), "1A1A1A"); // default text
 
     host.invoke_set_dark(true);
     assert_eq!(hex_of(host.get_card_background()), "1C1C1C"); // surface, dark
-    assert_eq!(hex_of(host.get_card_title_color()), "F2F1EF"); // text, dark
+    assert_eq!(hex_of(host.get_card_title_color()), "9AA1AA"); // muted, dark (P6-UI1: a label)
     host.invoke_set_dark(false);
 
     // Assistive tech: one element, labelled title + amount (the inner texts are
@@ -504,13 +504,13 @@ fn kit_field_value_typing_error_disabled() {
     host.set_error(SharedString::from("Required"));
     assert_eq!(hex_of(host.get_input_border()), "C2185B"); // danger, light
 
-    // P5-V F4: the reserved error line costs s4 + s2 + the caption line (32 px
-    // with this label); show-error-line: false drops it (96 → 64).
-    assert_eq!(host.get_field_height(), 96.0);
+    // P5-V F4 / P6-UI1: the reserved error line costs s1 + the caption line (20 px
+    // with this label); show-error-line: false drops it (84 → 64).
+    assert_eq!(host.get_field_height(), 84.0);
     host.set_show_error_line(false);
     assert_eq!(host.get_field_height(), 64.0);
     host.set_show_error_line(true);
-    assert_eq!(host.get_field_height(), 96.0);
+    assert_eq!(host.get_field_height(), 84.0);
 
     // Disabled: the text mutes.
     host.set_disabled(true);
@@ -551,7 +551,7 @@ fn kit_field_unlabelled_no_error_line_takes_box_height_only() {
     host.set_label(SharedString::from("Address"));
     assert_eq!(host.get_field_height(), 64.0, "labelled: slot + gap + box");
     host.set_show_error_line(true);
-    assert_eq!(host.get_field_height(), 96.0, "labelled + error line");
+    assert_eq!(host.get_field_height(), 84.0, "labelled + error line");
 }
 
 /// KitField reports BOTH ways (P5-FX-009): `edited(text)` on every change —
@@ -639,10 +639,11 @@ fn kit_list_row_render_click_keyboard_disabled() {
     assert_eq!(hex_of(host.get_row_title_color()), "1A1A1A"); // text, light
     assert_eq!(hex_of(host.get_row_subtitle_color()), "69727D"); // muted, light
 
+    // P6-UI1: selected = surface with an accent bar; the colours stay text / muted.
     host.set_selected(true);
-    assert_eq!(hex_of(host.get_row_background()), "B64225"); // accent
-    assert_eq!(hex_of(host.get_row_title_color()), "FFFFFF"); // on-accent
-    assert_eq!(hex_of(host.get_row_subtitle_color()), "FFFFFF"); // on-accent, ≥ 4.5:1
+    assert_eq!(hex_of(host.get_row_background()), "FFFFFF"); // surface
+    assert_eq!(hex_of(host.get_row_title_color()), "1A1A1A"); // text
+    assert_eq!(hex_of(host.get_row_subtitle_color()), "69727D"); // muted
     host.set_selected(false);
 
     // Interaction: pointer click on the row.
@@ -673,10 +674,10 @@ fn kit_list_row_render_click_keyboard_disabled() {
     assert_eq!(host.get_clicks(), 3); // unchanged
     host.invoke_set_dark(true);
 
-    // The on-accent subtitle holds in the dark theme too (the accent and on-accent tokens
-    // share one value across themes, but pin it — finding 1 failed in BOTH themes).
+    // P6-UI1: a selected row keeps muted for its subtitle in the dark theme too (on the
+    // surface it is >= 4.5:1; finding 1 failed in BOTH themes, so pin it).
     host.set_selected(true);
-    assert_eq!(hex_of(host.get_row_subtitle_color()), "FFFFFF"); // on-accent, dark
+    assert_eq!(hex_of(host.get_row_subtitle_color()), "9AA1AA"); // muted, dark
     host.set_selected(false);
 }
 

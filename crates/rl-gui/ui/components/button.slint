@@ -27,8 +27,10 @@ export component KitButton inherits FocusScope {
     out property<float> fill-opacity: background.opacity;
     out property<bool> pressed-state: touch.pressed;
 
-    width: max(label.width + Theme.s8, Theme.s7);
-    height: Theme.s6;
+    // P6-UI1: 16 px on each side of a centred label (it sat 16 left / 32 right), never
+    // narrower than `control-min-w`; `control-h` high.
+    width: max(label.width + Theme.s6, Theme.control-min-w);
+    height: Theme.control-h;
     enabled: !root.disabled;
 
     states [
@@ -65,13 +67,13 @@ export component KitButton inherits FocusScope {
 
     label := Text {
         accessible-role: none;
-        x: Theme.s4;
+        x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         text: root.text;
         color: root.secondary ? (root.disabled ? Theme.muted : Theme.text) : Theme.on-accent;
         opacity: (root.disabled && !root.secondary) ? 0.7 : 1.0;
         font-size: Theme.t-body;
-        font-weight: 500;
+        font-weight: 600;
     }
 
     touch := TouchArea {

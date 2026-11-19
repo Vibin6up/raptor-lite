@@ -2991,6 +2991,28 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
 /// keychain, send.rs), so a missing one is a usage error. A spend is never
 /// confirmed by silence: a prompt answered with anything but y/yes (or
 /// EOF) leaves the draft unbroadcast and exits 0.
+/// P6-F002-F1: the user-facing warning texts (`CoreWarning::Message`) on
+/// the bus since `events` subscribed. An Unconfirmed broadcast (written to
+/// a peer, never echoed within the budget) still returns `Ok`, and its
+/// "Sent — waiting for the network to confirm it" rides such an event. The
+/// GUI toasts it; the broadcasting commands print it before they exit (the
+/// process would end before anything else read the bus). Other events are
+/// skipped, and so is a gap a lagged receiver missed.
+fn drain_warning_messages(
+    events: &mut tokio::sync::broadcast::Receiver<rl_core::api::Event>,
+) -> Vec<String> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(rl_core::api::Event::Warning(rl_core::api::CoreWarning::Message(m))) => out.push(m),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    out
+}
+
 fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
@@ -3064,20 +3086,34 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         }
         return EXIT_OK;
     }
+    // P6-F002-F1: watch the bus across the confirm (see
+    // [`drain_warning_messages`]).
+    let mut events = guard.run(|c, _rt| c.subscribe()).ok();
     match guard
         .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
+            let warnings = events
+                .as_mut()
+                .map(drain_warning_messages)
+                .unwrap_or_default();
             if a.json {
-                print_json_line(&json!({
+                let mut out = json!({
                     "ok": true,
                     "draft": draft_json(&draft, &params),
                     "confirmed": true,
                     "txid": txid.to_string(),
-                }));
+                });
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                print_json_line(&out);
             } else {
                 println!("broadcast: {txid}");
+                for w in &warnings {
+                    println!("{w}");
+                }
             }
             EXIT_OK
         }
@@ -3148,20 +3184,34 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         }
         return EXIT_OK;
     }
+    // P6-F002-F1: watch the bus across the confirm (see
+    // [`drain_warning_messages`]).
+    let mut events = guard.run(|c, _rt| c.subscribe()).ok();
     match guard
         .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
+            let warnings = events
+                .as_mut()
+                .map(drain_warning_messages)
+                .unwrap_or_default();
             if a.json {
-                print_json_line(&json!({
+                let mut out = json!({
                     "ok": true,
                     "draft": draft_json(&draft, &params),
                     "confirmed": true,
                     "txid": txid.to_string(),
-                }));
+                });
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                print_json_line(&out);
             } else {
                 println!("broadcast: {txid}");
+                for w in &warnings {
+                    println!("{w}");
+                }
             }
             EXIT_OK
         }
@@ -3305,20 +3355,34 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         }
         return EXIT_OK;
     }
+    // P6-F002-F1: watch the bus across the confirm (see
+    // [`drain_warning_messages`]).
+    let mut events = guard.run(|c, _rt| c.subscribe()).ok();
     match guard
         .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
+            let warnings = events
+                .as_mut()
+                .map(drain_warning_messages)
+                .unwrap_or_default();
             if a.json {
-                print_json_line(&json!({
+                let mut out = json!({
                     "ok": true,
                     "draft": draft_json(&draft, &params),
                     "confirmed": true,
                     "txid": txid.to_string(),
-                }));
+                });
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                print_json_line(&out);
             } else {
                 println!("broadcast: {txid}");
+                for w in &warnings {
+                    println!("{w}");
+                }
             }
             EXIT_OK
         }
@@ -3515,20 +3579,34 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         }
         return EXIT_OK;
     }
+    // P6-F002-F1: watch the bus across the confirm (see
+    // [`drain_warning_messages`]).
+    let mut events = guard.run(|c, _rt| c.subscribe()).ok();
     match guard
         .run(|c, rt| rt.block_on(c.confirm(draft.id, password)))
         .flatten()
     {
         Ok(txid) => {
+            let warnings = events
+                .as_mut()
+                .map(drain_warning_messages)
+                .unwrap_or_default();
             if a.json {
-                print_json_line(&json!({
+                let mut out = json!({
                     "ok": true,
                     "draft": draft_json(&draft, &params),
                     "confirmed": true,
                     "txid": txid.to_string(),
-                }));
+                });
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                print_json_line(&out);
             } else {
                 println!("broadcast: {txid}");
+                for w in &warnings {
+                    println!("{w}");
+                }
             }
             EXIT_OK
         }
@@ -4699,5 +4777,29 @@ mod tests {
             lock_countdown(&timed, 12, 1_700_000_700),
             json!({"seconds_left": 0})
         );
+    }
+
+    /// P6-F002-F1: the warning texts queued since the subscription come
+    /// back in order; other events (here a `LowPeers` warning) are skipped
+    /// and a drained receiver gives nothing more.
+    #[test]
+    fn drain_warning_messages_keeps_only_warning_texts() {
+        use rl_core::api::{CoreWarning, Event};
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        tx.send(Event::Warning(CoreWarning::LowPeers(1))).unwrap();
+        tx.send(Event::Warning(CoreWarning::Message(
+            "Sent — waiting for the network to confirm it".to_string(),
+        )))
+        .unwrap();
+        tx.send(Event::Warning(CoreWarning::Message("second".to_string())))
+            .unwrap();
+        assert_eq!(
+            drain_warning_messages(&mut rx),
+            vec![
+                "Sent — waiting for the network to confirm it".to_string(),
+                "second".to_string()
+            ]
+        );
+        assert!(drain_warning_messages(&mut rx).is_empty(), "drained");
     }
 }

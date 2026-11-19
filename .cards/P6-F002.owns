@@ -1,0 +1,5 @@
+# P6-F002 — broadcast: read every peer; sent but unechoed is recorded
+crates/rl-spv/src/broadcast.rs
+crates/rl-core/src/spv.rs
+crates/rl-gui/src/vm/send.rs
+.cards/P6-F002.*

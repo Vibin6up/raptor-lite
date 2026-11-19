@@ -117,9 +117,10 @@ export component NavRail inherits Rectangle {
         brand-t := Text {
             accessible-role: none;
             text: "Raptor Lite";
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            font-weight: 400;
+            // P6-UI1: the brand as a subtitle, not the faintest text in the window.
+            color: Theme.text;
+            font-size: Theme.t-subtitle;
+            font-weight: 600;
         }
 
         nav-home := NavRow {

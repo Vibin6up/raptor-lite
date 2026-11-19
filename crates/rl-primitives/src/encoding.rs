@@ -1,4 +1,4 @@
-//! Wire encoding: Bitcoin-style CompactSize varint plus the `Encodable` /
+//! Wire encoding: Core's CompactSize varint plus the `Encodable` /
 //! `Decodable` traits every consensus type in this crate implements.
 //!
 //! P2P framing (magic, 12-byte command, u32 length, 4-byte checksum, payload —
@@ -106,8 +106,11 @@ impl Encoder {
         self.buf.extend_from_slice(v);
     }
 
-    /// Append raw bytes with no length prefix (fixed-size types like hashes).
-    pub(crate) fn raw(&mut self, bytes: &[u8]) {
+    /// Append raw bytes with no length prefix (fixed-size types like
+    /// hashes). Public since P6-F007 so `rl-p2p::cs` can delegate its
+    /// compact-size writes to [`write_varint`] instead of copying the
+    /// form logic.
+    pub fn raw(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
@@ -212,16 +215,21 @@ pub trait Decodable: Sized {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError>;
 }
 
-/// Write `v` as a CompactSize varint:
+/// Write `v` as Core's CompactSize (`WriteCompactSize`, `src/serialize.h`
+/// @458a069) — the one varint in the tree:
 ///
 /// | range | encoding |
 /// |---|---|
-/// | `0x00..=0x7F` | the value itself (1 byte) |
-/// | `0x80..=0xFFFF` | `0xFD` + 2-byte LE |
+/// | `0x00..=0xFC` (0..=252) | the value itself (1 byte) |
+/// | `0xFD..=0xFFFF` (253..=65535) | `0xFD` + 2-byte LE |
 /// | `0x10000..=0xFFFFFFFF` | `0xFE` + 4-byte LE |
 /// | above | `0xFF` + 8-byte LE |
+///
+/// The 1-byte form extends to 252 (`0xFC`), not 127: Core takes any bare
+/// count byte below `0xFD` as-is. (P6-F007 unfroze the P0-06 0x7F boundary
+/// — the API shape is unchanged, only the bytes for 128..=252.)
 pub fn write_varint(v: u64, out: &mut Vec<u8>) {
-    if v < 0x80 {
+    if v < 0xFD {
         out.push(v as u8);
     } else if v <= 0xFFFF {
         out.push(0xFD);
@@ -235,38 +243,44 @@ pub fn write_varint(v: u64, out: &mut Vec<u8>) {
     }
 }
 
-/// Read a CompactSize varint. Returns the value and leaves the decoder after
-/// it. Encodings must be minimal, like Core's `ReadCompactSize`: the body
-/// must carry the form's minimum value (`0x80` for `0xFD`, `0x10000` for
-/// `0xFE`, `0x100000000` for `0xFF`); the max is guaranteed by the body width.
+/// Read a CompactSize varint (Core `ReadCompactSize` — byte-for-byte the
+/// inverse of [`write_varint`]). Returns the value and leaves the decoder
+/// after it. Any first byte below `0xFD` is a plain 1-byte value; the
+/// widened forms must be canonical, exactly as Core throws on them: the
+/// body must carry the form's minimum value (`0xFD`/253 for `0xFD`,
+/// `0x10000` for `0xFE`, `0x100000000` for `0xFF`); the max is guaranteed
+/// by the body width.
 pub fn read_varint(d: &mut Decoder) -> Result<u64, DecodeError> {
     let first = d.u8()?;
-    if first < 0x80 {
-        Ok(first as u64)
-    } else {
-        let (n, cap, min) = match first {
-            0xFD => (2u32, 0xFFFF_u64, 0x80),
-            0xFE => (4, 0xFFFFFFFF, 0x1_0000),
-            0xFF => (8, u64::MAX, 0x1_0000_0000),
-            // 0x80..=0xFE are not valid prefixes (they must carry the
-            // alternative encodings' minimum values); Core would reject.
-            p => {
+    match first {
+        0..=0xFC => Ok(first as u64),
+        0xFD..=0xFF => {
+            let (n, cap, min) = match first {
+                0xFD => (2u32, 0xFFFF_u64, 0xFD),
+                0xFE => (4, 0xFFFFFFFF, 0x1_0000),
+                _ => (8, u64::MAX, 0x1_0000_0000), // 0xFF
+            };
+            let b = d.bytes(n as usize)?;
+            let mut words = [0u8; 8];
+            words[..n as usize].copy_from_slice(b);
+            let v = u64::from_le_bytes(words);
+            if v > cap || v < min {
                 return Err(DecodeError::Invalid(format!(
-                    "invalid varint prefix 0x{p:02x} (expected 0x00..=0x7F, 0xFD, 0xFE or 0xFF)"
+                    "non-canonical compact size: 0x{first:02x} form with value {v} (need {min}..={cap})"
                 )));
             }
-        };
-        let b = d.bytes(n as usize)?;
-        let mut words = [0u8; 8];
-        words[..n as usize].copy_from_slice(b);
-        let v = u64::from_le_bytes(words);
-        if v > cap || v < min {
-            return Err(DecodeError::Invalid(format!(
-                "varint prefix 0x{first:02x} inconsistent with body {v} (need {min}..={cap})"
-            )));
+            Ok(v)
         }
-        Ok(v)
     }
+}
+
+/// Crate-internal: write Core's CompactSize to `e` — [`write_varint`]
+/// bound to an `Encoder` (its `buf` field is not reachable from sibling
+/// modules, e.g. `tx`, `merkle` and `block`).
+pub(crate) fn write_csize(e: &mut Encoder, n: u64) {
+    let mut out = Vec::with_capacity(9);
+    write_varint(n, &mut out);
+    e.raw(&out);
 }
 
 // --- primitive impls -------------------------------------------------------
@@ -420,6 +434,8 @@ mod tests {
         write_varint(1, &mut e.buf);
         write_varint(0x7F, &mut e.buf);
         write_varint(0x80, &mut e.buf);
+        write_varint(0xFC, &mut e.buf);
+        write_varint(0xFD, &mut e.buf);
         write_varint(0x7FFF, &mut e.buf);
         write_varint(0x8000, &mut e.buf);
         write_varint(0xFFFF, &mut e.buf);
@@ -432,9 +448,11 @@ mod tests {
             vec![
                 // 0
                 0x00, // 1
-                0x01, // 0x7F — largest 1-byte
-                0x7F, // 0x80 — smallest 2-byte
-                0xFD, 0x80, 0x00, // 0x7FFF
+                0x01, // 0x7F
+                0x7F, // 0x80 — now a plain 1-byte value (Core form)
+                0x80, // 0xFC — largest 1-byte value (Core's 252)
+                0xFC, // 0xFD — smallest widened form
+                0xFD, 0xFD, 0x00, // 0x7FFF
                 0xFD, 0xFF, 0x7F, // 0x8000
                 0xFD, 0x00, 0x80, // 0xFFFF — largest 2-byte
                 0xFD, 0xFF, 0xFF, // 0x10000 — smallest 4-byte
@@ -446,6 +464,30 @@ mod tests {
         );
     }
 
+    /// The card's required pinning (P6-F007): round trip plus the exact
+    /// Core bytes for 127, 128, 252, 253, 0xFFFF and 0x10000. On main
+    /// (the P0-06 0x7F boundary) 128..=252 encode as non-canonical
+    /// `0xFD xx 00` and fail this test.
+    #[test]
+    fn compact_size_matches_core_bytes() {
+        let cases: [(u64, &[u8]); 6] = [
+            (127, &[0x7F]),
+            (128, &[0x80]),
+            (252, &[0xFC]),
+            (253, &[0xFD, 0xFD, 0x00]),
+            (0xFFFF, &[0xFD, 0xFF, 0xFF]),
+            (0x1_0000, &[0xFE, 0x00, 0x00, 0x01, 0x00]),
+        ];
+        for (v, core_bytes) in cases {
+            let mut out = Vec::new();
+            write_varint(v, &mut out);
+            assert_eq!(&out, core_bytes, "write {v}: Core byte form");
+            let mut d = Decoder::new(core_bytes);
+            assert_eq!(read_varint(&mut d).unwrap(), v, "roundtrip {v}");
+            assert!(d.is_finished(), "roundtrip {v}: fully consumed");
+        }
+    }
+
     #[test]
     fn varint_roundtrip_boundaries() {
         for v in [
@@ -453,6 +495,8 @@ mod tests {
             1,
             0x7F,
             0x80,
+            0xFC,
+            0xFD,
             0xFFFF,
             0x1_0000,
             0xFFFF_FFFF,
@@ -469,15 +513,16 @@ mod tests {
     }
 
     #[test]
-    fn varint_rejects_bogus_prefixes() {
-        for prefix in [0x80u8, 0xC0, 0xFC] {
+    fn varint_accepts_bare_bytes_to_252() {
+        // Every first byte below 0xFD is a plain value (Core ReadCompactSize):
+        // the old 0x80 boundary rejected 0x80..=0xFC as "bogus prefixes".
+        for prefix in [0x7F_u8, 0x80, 0xC0, 0xFC] {
             let raw = [prefix];
             let mut d = Decoder::new(&raw);
             assert_eq!(
-                read_varint(&mut d),
-                Err(DecodeError::Invalid(format!(
-                    "invalid varint prefix 0x{prefix:02x} (expected 0x00..=0x7F, 0xFD, 0xFE or 0xFF)"
-                )))
+                read_varint(&mut d).unwrap(),
+                prefix as u64,
+                "bare byte 0x{prefix:02x}"
             );
         }
     }
@@ -485,9 +530,12 @@ mod tests {
     #[test]
     fn varint_rejects_prefix_body_mismatch() {
         // Non-minimal encodings are rejected (Core's ReadCompactSize): the
-        // 0xFD form is only valid for values >= 0x80, but body [0x05, 0x00]
-        // encodes 5.
+        // 0xFD form is only valid for values >= 253; body [0x05, 0x00]
+        // encodes 5, and body [0x80, 0x00] encodes 128 (the old helper's
+        // widened form for 128 — now non-canonical, Core rejects it).
         let mut d = Decoder::new(&[0xFD, 0x05, 0x00]);
+        assert!(matches!(read_varint(&mut d), Err(DecodeError::Invalid(_))));
+        let mut d = Decoder::new(&[0xFD, 0x80, 0x00]);
         assert!(matches!(read_varint(&mut d), Err(DecodeError::Invalid(_))));
         // 0xFE form is only valid for values >= 0x10000; this body encodes 0.
         let mut d = Decoder::new(&[0xFE, 0x00, 0x00, 0x00, 0x00]);

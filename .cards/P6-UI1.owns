@@ -1,0 +1,33 @@
+# P6-UI1 — rl-gui: Fable P6 UI pass Part 1 + 019 items 1-3 (Claude, 11-19)
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/ui_theme.rs
+crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/card.slint
+crates/rl-gui/ui/components/chip.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/list-row.slint
+crates/rl-gui/ui/components/nav-rail.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/theme.slint
+.cards/P6-UI1.owns
+# plus P6-THEMES (this branch sits on swarm/p6-themes; the owned-check sees the union):
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/settings.rs
+crates/rl-gui/src/shots/kit_1.rs
+crates/rl-gui/src/shots/kit_2.rs
+crates/rl-gui/src/bin/ui_shots.rs
+.cards/P6-THEMES.owns

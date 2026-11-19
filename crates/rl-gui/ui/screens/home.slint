@@ -271,6 +271,17 @@ export component HomeScreen inherits Rectangle {
             // scrolls instead of the layout compressing something: 1.18.1
             // sizes a Flickable child to the viewport unless the child is
             // explicitly taller (which is what squashed the card before).
+            // Empty state (decision 3): no wallet or no rows → this line, never an error.
+            // P6-UI1 (Fable 019 item 3): a normal layout child with its own height — inside the
+            // Flickable it was clipped under the section header.
+            if Home.rows.length == 0: Text {
+                text: "No activity yet";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "No activity yet";
+            }
+
             rows-flick := Flickable {
                 vertical-stretch: 1;
 
@@ -280,17 +291,7 @@ export component HomeScreen inherits Rectangle {
                     spacing: Theme.s3;
                     height: Home.rows.length > 0
                         ? Home.rows.length * Theme.s8 + (Home.rows.length - 1) * Theme.s3
-                        : Theme.s4 * 2;
-
-                    // Empty state (decision 3): no wallet or no rows → this
-                    // line, never an error.
-                    if Home.rows.length == 0: Text {
-                        text: "No activity yet";
-                        color: Theme.muted;
-                        font-size: Theme.t-body;
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "No activity yet";
-                    }
+                        : 0px;
 
                     // The five newest rows (the VM keeps them sorted and
                     // capped — decision 3).

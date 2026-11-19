@@ -123,6 +123,18 @@ const HIDDEN_FETCH_BATCH: usize = 16;
 /// every pass is a bug, not a wallet.
 const SCAN_GROWTH_MAX_PASSES: u64 = 8;
 
+/// P6-F015 (Fable 015): how far past the lowest unresolved withheld
+/// height the scan's frontier must be before the list resolves against
+/// its full blocks MID-PASS. The resume cap is computed per batch, so
+/// one bloom false positive (~1 per 860 blocks on mainnet) otherwise
+/// pins the persisted resume point at its height − 1 until the pass
+/// ends — an interrupted restore then starts over from the pin (11-18:
+/// 232,000 → 180,003). A few thousand blocks is the re-ask cost a
+/// restart pays when an entry keeps its cap (a genuine payment or an
+/// unserved height); each resolve fetches at most one block per
+/// withheld height, the same total the pass-end resolve paid.
+const RESOLVE_GAP_BLOCKS: u64 = 4_000;
+
 /// P4F-6 (finding 012): the fast-restore per-reply read timeout. The
 /// ElectrumX server is one hop away and every fast-restore request is
 /// small, so a reply that does not arrive within 20 s is treated as
@@ -1666,6 +1678,15 @@ impl SpvRuntime {
                             // duplicates a row).
                             let mut cursor = start;
                             let mut batch: Vec<(Hash256, u64)> = Vec::new();
+                            // P6-F015 (Fable 015): the lowest unresolved
+                            // withheld height last resolved mid-pass.
+                            // Re-resolving the same min would re-fetch
+                            // the same full blocks every batch; a new
+                            // min re-arms the trigger (an old low
+                            // dropped, or a lower one appearing). The
+                            // pass-end resolve retries whatever stayed
+                            // unserved.
+                            let mut last_resolved_min: Option<u64> = None;
                             // P5-FX-020c (Fable 020 item 5): per-batch sync
                             // progress — the pill sees scanned/target rise
                             // through the range instead of 0→100. The ETA
@@ -1755,11 +1776,35 @@ impl SpvRuntime {
                                 // (fable 022 item 2) — the per-tx emissions
                                 // ride the batch's close.
                                 self.apply_scan_batch(&sc.events)?;
+                                // P6-F015 (Fable 015, Michael 11-18): resolve
+                                // the withheld entries the frontier has
+                                // outrun — a false positive otherwise caps
+                                // the resume point (below) for the whole
+                                // pass, and a kill in between restarts the
+                                // restore from the pin. A served false
+                                // positive drops off; a genuine payment is
+                                // booked and stays capped (F20); an unserved
+                                // height keeps its cap (the safe default,
+                                // retried by the pass-end resolve). Trigger
+                                // only while the min is NEW: re-resolving an
+                                // unchanged min would re-fetch the same
+                                // blocks every batch.
+                                if let Some(low) = batch.iter().map(|(_, h)| *h).min()
+                                    && sc.scanned.saturating_sub(low) >= RESOLVE_GAP_BLOCKS
+                                    && last_resolved_min != Some(low)
+                                {
+                                    last_resolved_min = Some(low);
+                                    self.resolve_withheld(wallet, &mut batch)?;
+                                }
                                 // Persist the batch's resume point: the
                                 // batch's highest fully-scanned height,
-                                // capped below the lowest withheld height
-                                // this pass has seen (P3-H7's cap — a
-                                // withheld payment stays re-asked).
+                                // capped below the lowest UNRESOLVED
+                                // withheld height this pass has seen
+                                // (P3-H7's cap — a withheld payment stays
+                                // re-asked; P6-F015: the mid-pass
+                                // resolution above has already dropped the
+                                // served false positives, so they stop
+                                // capping).
                                 let resume = match batch.iter().map(|(_, h)| *h).min() {
                                     Some(h) => sc.scanned.min(h.saturating_sub(1)),
                                     None => sc.scanned,
@@ -6170,6 +6215,25 @@ pub fn spv_register_own(tx: &RawTx) {
     }
 }
 
+/// P6-F002: surface "Sent — waiting for the network to confirm it" for an
+/// Unconfirmed send — the tx was written to at least one peer but no echo or
+/// matching lock arrived within the budget. It rides the existing
+/// warning-style event (`CoreWarning::Message`), which the GUI toast pump and
+/// the CLI surface verbatim; no new event variant is introduced. Soft-fails
+/// like [`spv_register_own`] when the SPV side is unwired (offline send).
+fn emit_broadcast_unconfirmed_warning() {
+    let ev = Event::Warning(CoreWarning::Message(
+        "Sent — waiting for the network to confirm it".to_string(),
+    ));
+    let _ = crate::core::with_runtime(|rt| {
+        let Some(spv) = rt.spv.as_ref() else {
+            return Ok(()); // No SPV wiring (offline side): no bus to warn on.
+        };
+        send_ev(spv.bus.as_ref(), &spv.events, ev);
+        Ok(())
+    });
+}
+
 /// The production [`WalletWatch`] for the process slot: watch/gap against
 /// the live runtime (its `db`, `watch_only`, `gap`). `mark_paid` also
 /// persists the resolved `addresses` row (P3-B4-11 item 4) so a restored
@@ -6275,6 +6339,12 @@ impl WalletWatch for RuntimeWatch {
 /// fact + rebroadcast registry, PLAN §5.9). This is how `Core::confirm`
 /// (frozen api.rs) feeds the runtime without a surface change.
 ///
+/// P6-F002: when the inner send comes back Unconfirmed (the tx reached a
+/// peer but no echo or matching lock arrived within the budget), the
+/// recorder still records it exactly like success (its inputs stay held;
+/// the 48 h drop releases them if it never appears) and surfaces
+/// "Sent — waiting for the network to confirm it" — never "failed".
+///
 /// The registration re-acquires the process slot — safe because callers
 /// (`confirm`, `spv_rebroadcast_if_due`) always drop the guard before
 /// awaiting the broadcast.
@@ -6304,9 +6374,20 @@ impl Broadcaster for RecordingBroadcaster {
     {
         Box::pin(async move {
             let id = self.inner.broadcast(tx).await?;
+            // P6-F002: a send that reached a peer but was never echoed within
+            // the budget is Unconfirmed — not "failed". The flag rides a
+            // side channel (the frozen seam flattens the outcome to
+            // `Result<Txid, CoreError>`), so read it here, exactly once.
+            let unconfirmed = rl_spv::broadcast::take_unconfirmed(id);
             // Own broadcast fact + rebroadcast registry (soft-fail: the
-            // broadcast itself already succeeded).
+            // broadcast itself already succeeded). Recorded for BOTH the
+            // Accepted and the Unconfirmed outcome — a sent-but-unechoed tx
+            // joins the registry like success (its inputs stay held; the 48 h
+            // drop releases them if it never appears).
             spv_register_own(tx);
+            if unconfirmed {
+                emit_broadcast_unconfirmed_warning();
+            }
             Ok(id)
         })
     }
@@ -6342,6 +6423,48 @@ pub(crate) mod tests {
         own.mined(t.txid());
         assert!(!own.is_tracked(t.txid()));
         assert!(own.unmined().is_empty());
+    }
+
+    /// P6-F002: the recorder reads the unconfirmed flag exactly once per
+    /// confirm and returns `Ok` for BOTH outcomes — an Unconfirmed send is
+    /// recorded like success (its inputs stay held, it joins the registry),
+    /// never "failed". Consuming the flag is what gates the "waiting for
+    /// confirmation" warning to fire exactly once. No process slot here:
+    /// `spv_register_own` and the warning soft-fail; the recording +
+    /// emission ride the runtime in production (covered by the own-row
+    /// tests above and the `send_ev` pattern).
+    #[tokio::test]
+    async fn unconfirmed_broadcast_is_recorded_and_the_flag_is_consumed_once() {
+        struct FakeBroadcaster(Txid);
+        impl Broadcaster for FakeBroadcaster {
+            fn broadcast<'a>(
+                &'a self,
+                _tx: &'a RawTx,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>,
+            > {
+                let id = self.0;
+                Box::pin(async move { Ok(id) })
+            }
+        }
+
+        let tx = minimal_tx();
+        let id = tx.txid();
+
+        // Unconfirmed: the send reached a peer but nothing echoed back.
+        rl_spv::broadcast::mark_unconfirmed(id);
+        let rec = RecordingBroadcaster::new(std::sync::Arc::new(FakeBroadcaster(id)));
+        let out = rec.broadcast(&tx).await.expect("Unconfirmed is a success");
+        assert_eq!(out, id);
+        assert!(
+            !rl_spv::broadcast::take_unconfirmed(id),
+            "the recorder consumed the flag exactly once"
+        );
+
+        // A confirmed re-confirm of the same txid: no flag, still Ok.
+        let out2 = rec.broadcast(&tx).await.expect("confirmed is a success");
+        assert_eq!(out2, id);
+        assert!(!rl_spv::broadcast::take_unconfirmed(id));
     }
 
     /// P6-W7 (P5-FX-RB-R N1): the restart reload — an own row can reach

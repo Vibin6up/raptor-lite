@@ -38,7 +38,8 @@ export component KitCard inherits Rectangle {
     HorizontalLayout {
         width: parent.width;
         height: parent.height;
-        padding: Theme.s4;
+        // P6-UI1: the amount card is the calmest, largest block (24 px padding).
+        padding: Theme.s5;
         spacing: Theme.s3;
 
         body := VerticalLayout {
@@ -48,9 +49,10 @@ export component KitCard inherits Rectangle {
             title-t := Text {
                 accessible-role: none;
                 text: root.title;
-                color: Theme.text;
-                font-size: Theme.t-title;
-                font-weight: 600;
+                // P6-UI1: "Available" labels the number; it is not a heading.
+                color: Theme.muted;
+                font-size: Theme.t-label;
+                font-weight: 500;
             }
 
             if root.subtitle != "": Text {
@@ -62,7 +64,8 @@ export component KitCard inherits Rectangle {
             }
         }
 
-        if root.value != "": Text {
+        // `value-t`: the tests find the amount by id (its role is none).
+        if root.value != "": value-t := Text {
             accessible-role: none;
             text: root.value;
             color: root.value-color;

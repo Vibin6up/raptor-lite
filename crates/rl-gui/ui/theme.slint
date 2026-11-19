@@ -91,11 +91,25 @@ export global Theme {
     // ── Type scale (font sizes). Weight pairing: caption 400, body 500, title 600, amount 700 ─
     in property<length> t-caption: 12px;
     in property<length> t-body: 14px;
-    in property<length> t-title: 18px;
+    in property<length> t-title: 20px;
     // Page title (the screen's own header — the four settings screens;
     // section headings stay t-title. P5-B3-F1 finding 3).
-    in property<length> t-page: 22px;
-    in property<length> t-amount: 24px;
+    in property<length> t-page: 24px;
+    in property<length> t-amount: 32px;
+    // Fable P6 UI pass (P6-UI1): the steps between body and title, so each level leads.
+    // Field and card labels, badge text.
+    in property<length> t-label: 13px;
+    // Section headings inside a page; the total row of a sheet.
+    in property<length> t-subtitle: 16px;
+    // Secondary amounts that must stand out (the review total).
+    in property<length> t-amount-sm: 20px;
+
+    // ── Controls and content widths (Fable P6 UI pass, P6-UI1) ────────────────────────────
+    // A button's height and its minimum width (chips stay `s6` high).
+    in property<length> control-h: 36px;
+    in property<length> control-min-w: 72px;
+    // The widest a review sheet's content gets (centred on wider windows).
+    in property<length> content-max-sheet: 560px;
 
     // ── Motion ────────────────────────────────────────────────────────────────────────────────
     in property<duration> m-fast: 150ms;

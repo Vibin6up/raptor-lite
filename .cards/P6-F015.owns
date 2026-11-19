@@ -1,0 +1,5 @@
+# P6-F015 — scan: withheld entries resolve as the scan goes
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/scan_resume.rs
+.cards/P6-F015.owns
+RETRY-NOTES-p6f-015-resume.md
