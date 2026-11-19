@@ -46,7 +46,8 @@ export component KitToast inherits Rectangle {
         // Floating chip: centred on the root, `s4` below its top edge, sized to the
         // message (s3 padding each side) — never full-width.
         x: (root.width - self.width) / 2;
-        y: Theme.s4;
+        // P6-UI1 (Fable 019 item 2): bottom centre — at the top it covered the Activity search.
+        y: root.height - self.height - Theme.s5;
         width: text-t.width + Theme.s6;
         height: Theme.s5;
         background: Theme.surface;

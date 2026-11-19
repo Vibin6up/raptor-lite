@@ -175,7 +175,7 @@ export component TxDetailScreen inherits Rectangle {
 
                         Text {
                             text: TxDetail.miner-fee;
-                            color: Theme.accent-text;
+                            color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 600;
                             accessible-role: AccessibleRole.content-info;
@@ -200,7 +200,7 @@ export component TxDetailScreen inherits Rectangle {
 
                         Text {
                             text: TxDetail.special-fee;
-                            color: Theme.accent-text;
+                            color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 600;
                             accessible-role: AccessibleRole.content-info;
@@ -387,7 +387,10 @@ export component TxDetailScreen inherits Rectangle {
                             // "Yours" doesn't fit in).
                             width: ours-t.preferred-width + Theme.s2;
                             height: Theme.s3;
-                            background: Theme.accent;
+                            // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
+                            background: transparent;
+                            border-color: Theme.muted;
+                            border-width: Theme.s1 / 4;
                             border-radius: Theme.r-sm;
 
                             ours-t := Text {
@@ -396,7 +399,7 @@ export component TxDetailScreen inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                                 text: "Yours";
-                                color: Theme.on-accent;
+                                color: Theme.muted;
                                 font-size: Theme.t-caption;
                             }
                         }
@@ -470,7 +473,10 @@ export component TxDetailScreen inherits Rectangle {
                             // "Yours" doesn't fit in).
                             width: out-ours-t.preferred-width + Theme.s2;
                             height: Theme.s3;
-                            background: Theme.accent;
+                            // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
+                            background: transparent;
+                            border-color: Theme.muted;
+                            border-width: Theme.s1 / 4;
                             border-radius: Theme.r-sm;
 
                             out-ours-t := Text {
@@ -479,7 +485,7 @@ export component TxDetailScreen inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                                 text: "Yours";
-                                color: Theme.on-accent;
+                                color: Theme.muted;
                                 font-size: Theme.t-caption;
                             }
                         }

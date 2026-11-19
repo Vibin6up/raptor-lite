@@ -121,7 +121,7 @@ component LockRow inherits Rectangle {
                 text: root.countdown;
                 // P5-V-F6 (F5): "Spendable" is Theme.success; the countdowns
                 // ("in 5 blocks", "waiting for confirmation") stay the accent.
-                color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
+                color: root.countdown == "Spendable" ? Theme.success : Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 600;
                 horizontal-alignment: right;
@@ -190,7 +190,7 @@ component LockRow inherits Rectangle {
         count-n := Text {
             text: root.countdown;
             // P5-V-F6 (F5): same colour rule as the wide variant above.
-            color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
+            color: root.countdown == "Spendable" ? Theme.success : Theme.text;
             font-size: Theme.t-body;
             font-weight: 600;
             visible: root.countdown != "";

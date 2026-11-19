@@ -141,8 +141,12 @@ export component SendReviewSheet inherits Rectangle {
         border-radius: Theme.r-lg;
 
         flick := Flickable {
+            // P6-UI1: the body fills the panel above the fixed footer, pinned at the top-left
+            // (an element without x/y is centred in its parent).
+            x: 0;
+            y: 0;
             width: parent.width;
-            height: parent.height;
+            height: parent.height - footer.height;
             // P5-A3-2-F2: pin the scrollable content to the viewport
             // width. The Flickable otherwise CENTRES a child it computes
             // narrower than the viewport (its width follows the widest
@@ -157,7 +161,12 @@ export component SendReviewSheet inherits Rectangle {
             // pattern): the content is exactly the viewport minus one
             // Theme padding on each side, at every size.
             content-col := VerticalLayout {
-                width: parent.width;
+                // P6-UI1: capped at `content-max-sheet` and centred on wide windows, so an
+                // amount is never a screen away from its label.
+                width: Math.min(parent.width, Theme.content-max-sheet);
+                x: (parent.width - self.width) / 2;
+                // Top-aligned: a Flickable centres a child shorter than its viewport.
+                y: 0;
                 padding: Theme.s4;
                 spacing: Theme.s2;
                 cross-axis-alignment: stretch;
@@ -253,7 +262,8 @@ export component SendReviewSheet inherits Rectangle {
                             // — P5-FX-008); "RTM" otherwise (or the asset
                             // name for a fungible amount — P5-A4-1b).
                             text: row.amount + (row.unit != "" ? " " + row.unit : "");
-                            color: row.kind == "recipient" ? Theme.accent-text : Theme.muted;
+                            // P6-UI1: money is not an action or an error: text, not accent.
+                            color: row.kind == "recipient" ? Theme.text : Theme.muted;
                             font-size: Theme.t-body;
                             font-weight: row.kind == "recipient" ? 600 : 500;
                         }
@@ -344,15 +354,15 @@ export component SendReviewSheet inherits Rectangle {
                             horizontal-stretch: 1;
                             text: "Total leaving your wallet";
                             color: Theme.text;
-                            font-size: Theme.t-title;
+                            font-size: Theme.t-subtitle;
                             font-weight: 600;
                         }
 
                         total-val := Text {
                             accessible-role: none;
                             text: SendReview.total + " RTM";
-                            color: Theme.accent-text;
-                            font-size: Theme.t-title;
+                            color: Theme.text;
+                            font-size: Theme.t-amount-sm;
                             font-weight: 600;
                         }
                     }
@@ -498,73 +508,94 @@ export component SendReviewSheet inherits Rectangle {
                         }
                     }
                 }
-
-                // ── the confirm (decision 3) ──
-                password-field := KitField {
-                    label: "Password";
-                    password: true;
-                    value <=> SendReview.password;
-                    error: SendReview.confirm-error;
+                // The body's slack goes here (content stays top-aligned; when the content is taller
+                // than the viewport it collapses and the body scrolls).
+                body-spacer := Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
                 }
+            }
+        }
 
-                if SendReview.confirm-error != "": Text {
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: SendReview.confirm-error;
-                    text: SendReview.confirm-error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                }
+        // ── the confirm (decision 3) in a fixed footer (P6-UI1, Fable 019 item 1): the
+        // password and the buttons stay on screen at every window size; only the body
+        // above scrolls.
+        // A hairline on the footer's top edge: where the scrolling body ends (content cut there
+        // reads as "more above", not as a clipped row).
+        footer-rule := Rectangle {
+            x: 0;
+            y: footer.y;
+            width: parent.width;
+            height: Theme.s1 / 4;
+            background: Theme.border;
+        }
 
-                if SendReview.txid != "": Text {
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Sent " + SendReview.txid;
-                    height: Theme.s7;
-                    text: "Sent " + SendReview.txid;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                }
+        footer := VerticalLayout {
+            // Pinned to the panel's bottom at its own height; exactly as wide as the body's
+            // content column (capped at `content-max-sheet`, its padding inside), centred.
+            width: Math.min(parent.width, Theme.content-max-sheet);
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height;
+            padding-left: Theme.s4;
+            padding-right: Theme.s4;
+            padding-bottom: Theme.s4;
+            padding-top: Theme.s2;
+            spacing: Theme.s2;
 
-                actions := HorizontalLayout {
-                    height: Theme.s6;
-                    cross-axis-alignment: center;
-                    spacing: Theme.s3;
+            password-field := KitField {
+                label: "Password";
+                password: true;
+                value <=> SendReview.password;
+                error: SendReview.confirm-error;
+            }
 
-                    // Cancel (P5-V-F4 F3): the kit's secondary variant —
-                    // surface fill + border outline + Theme.text label, so
-                    // the "no" reads as a non-primary action next to the
-                    // accent Confirm (the old ghost chip predated
-                    // KitButton's `secondary` flag).
-                    cancel := KitButton {
-                        text: "Cancel";
-                        secondary: true;
-                        disabled: SendReview.confirming || SendReview.txid != "";
-                        clicked => {
-                            SendReview.cancel-pressed();
-                        }
+            if SendReview.confirm-error != "": Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: SendReview.confirm-error;
+                text: SendReview.confirm-error;
+                color: Theme.danger;
+                font-size: Theme.t-caption;
+            }
+
+            if SendReview.txid != "": Text {
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: "Sent " + SendReview.txid;
+                height: Theme.s7;
+                text: "Sent " + SendReview.txid;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+            }
+
+            actions := HorizontalLayout {
+                height: Theme.control-h;
+                cross-axis-alignment: center;
+                spacing: Theme.s3;
+
+                // Cancel (P5-V-F4 F3): the kit's secondary variant —
+                // surface fill + border outline + Theme.text label, so
+                // the "no" reads as a non-primary action next to the
+                // accent Confirm (the old ghost chip predated
+                // KitButton's `secondary` flag).
+                cancel := KitButton {
+                    text: "Cancel";
+                    secondary: true;
+                    disabled: SendReview.confirming || SendReview.txid != "";
+                    clicked => {
+                        SendReview.cancel-pressed();
                     }
+                }
 
-                    confirm-btn := KitButton {
-                        text: SendReview.confirming ? "Sending…" : "Confirm and send";
-                        // The double-submit guard (decision 4): disabled
-                        // while confirming, after a result, when the VM
-                        // says not-armed or the password is empty.
-                        disabled: !SendReview.confirm-enabled
-                            || SendReview.password == ""
-                            || SendReview.confirming;
-                        clicked => {
-                            SendReview.confirm-pressed();
-                        }
-                    }
-
-                    // P5-A3-2-F2: the stretch spacer — if the Flickable
-                    // stretches this column to its viewport height, the
-                    // spacer absorbs the slack (content stays top-aligned,
-                    // killing F1's ~125 px dead space above the title);
-                    // when the content is taller than the viewport it
-                    // collapses to zero and the column scrolls.
-                    spacer := Rectangle {
-                        vertical-stretch: 1;
-                        background: transparent;
+                confirm-btn := KitButton {
+                    text: SendReview.confirming ? "Sending…" : "Confirm and send";
+                    // The double-submit guard (decision 4): disabled
+                    // while confirming, after a result, when the VM
+                    // says not-armed or the password is empty.
+                    disabled: !SendReview.confirm-enabled
+                        || SendReview.password == ""
+                        || SendReview.confirming;
+                    clicked => {
+                        SendReview.confirm-pressed();
                     }
                 }
             }
