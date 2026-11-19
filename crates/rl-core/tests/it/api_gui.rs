@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use rl_core::api::{
-    Core, CoreConfig, CoreError, CreateWallet, FEE_PRESETS_SAT_PER_VB, FINALITY_DEPTH,
+    Core, CoreConfig, CoreError, CreateWallet, Draft, FEE_PRESETS_SAT_PER_VB, FINALITY_DEPTH,
     HistoryQuery, RestoreSource, RestoreWallet, SecretString, SendAmount, SendRequest,
 };
 use rl_core::{Address, Chain, Params};
@@ -963,6 +963,207 @@ async fn max_send_refuses_sub_dust_result() {
         }
         other => panic!("expected the sub-dust refusal, got {other:?}"),
     }
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-F001 — Send Max spends only spendable coins (finding 001). Each of the
+// three non-spendable shapes — an immature coinbase, a frozen coin and an
+// asset coin — beside a spendable RTM coin is left in place: the draft's
+// inputs are exactly the spendable coins, amount + fee equals their sum,
+// and a warning names what was left out.
+
+/// A synthetic coinbase (`tx_type` 5) minting `addr` — recorded by the
+/// ledger as `is_coinbase`, so the 100-confirmation maturity applies.
+fn synthetic_coinbase(addr: &Address, amount_sats: u64) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 5,
+        inputs: vec![],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script: p2pkh_script(addr),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+/// A synthetic asset-transfer output paying `addr`: the 25-byte P2PKH frame
+/// (the payee) plus the trailing `CAssetTransfer` serialization in the
+/// short-push layout (`OP_ASSET_ID <len> "rtm" <payload>`), so the ledger
+/// flags the coin `FLAG_ASSET`.
+fn synthetic_asset_funding(addr: &Address, amount_sats: u64) -> RawTx {
+    let mut script = p2pkh_script(addr);
+    // CAssetTransfer: var-string asset id (1 byte, 0xAB) | isUnique (false)
+    // | i64 amount LE.
+    let payload: Vec<u8> = vec![0x01, 0xAB, 0x00, 1, 0, 0, 0, 0, 0, 0, 0];
+    script.push(0xBC);
+    script.push(payload.len() as u8);
+    script.extend_from_slice(b"rtm");
+    script.extend_from_slice(&payload);
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Txid::ZERO,
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script,
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+/// The finding's shared shape: the Max draft spends EXACTLY the 100_000 sat
+/// coin on `spendable` (inputs are just that coin, amount + fee = 100_000,
+/// one output at the destination) and a warning names the coin left out
+/// (its name contains `needle`).
+fn assert_max_leaves_one_out(draft: &Draft, spendable: &Address, needle: &str) {
+    assert_eq!(
+        draft.inputs.len(),
+        1,
+        "exactly the spendable coins: {draft:?}"
+    );
+    assert_eq!(draft.inputs[0].address, Some(spendable.clone()));
+    assert_eq!(draft.outputs.len(), 1, "one output: {draft:?}");
+    let amount = draft.outputs[0]
+        .value_sats
+        .expect("the draft shows the Max amount");
+    assert_eq!(
+        amount + draft.miner_fee_sats,
+        100_000,
+        "amount + fee = the spendable sum"
+    );
+    assert!(
+        draft.warnings.iter().any(|w| w.contains(needle)),
+        "a warning names the left-out coin: {draft:?}"
+    );
+}
+
+#[tokio::test]
+async fn max_send_leaves_out_immature_coinbase() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maximm");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // One spendable coin…
+    let a1 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a1, 100_000),
+        10,
+        Hash256::of(b"b10"),
+    );
+    // …and a coinbase minted at the tip: one confirmation, far below the
+    // 100-confirmation maturity, so the ledger flags it `immature`.
+    let a2 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_coinbase(&a2, 60_000),
+        10,
+        Hash256::of(b"b10c"),
+    );
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    let draft = core
+        .draft_send(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
+    assert_max_leaves_one_out(&draft, &a1, "immature");
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn max_send_leaves_out_frozen_coin() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maxfrz");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // One spendable coin…
+    let a1 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a1, 100_000),
+        10,
+        Hash256::of(b"b10"),
+    );
+    // …and a second coin the user froze.
+    let a2 = core.receive_address(None).await;
+    let fund2 = synthetic_funding(&a2, 60_000);
+    feed_ledger(&dir, &fund2, 11, Hash256::of(b"b11"));
+    let ledger = open_ledger(&dir);
+    ledger
+        .freeze_coin(&fund2.txid(), 0)
+        .unwrap_or_else(|e| panic!("freeze_coin: {e}"));
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    let draft = core
+        .draft_send(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
+    assert_max_leaves_one_out(&draft, &a1, "frozen");
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn max_send_leaves_out_asset_coin() {
+    let _lock = lock().await;
+    let dir = fresh_dir("maxast");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    // One spendable RTM coin…
+    let a1 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a1, 100_000),
+        10,
+        Hash256::of(b"b10"),
+    );
+    // …and an asset-transfer coin beside it (RTM value of the output
+    // irrelevant: the FLAG_ASSET row is not RTM spendable).
+    let a2 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_asset_funding(&a2, 60_000),
+        11,
+        Hash256::of(b"b11a"),
+    );
+
+    let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    let draft = core
+        .draft_send(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
+    assert_max_leaves_one_out(&draft, &a1, "asset");
     core.shutdown().await;
 }
 

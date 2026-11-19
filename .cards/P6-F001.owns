@@ -1,0 +1,6 @@
+# P6-F001 — Send Max spends only spendable coins (finding 001)
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/api_gui.rs
+# the owns file itself (P0-01 precedent):
+.cards/P6-F001.owns
+RETRY-NOTES-p6f-001-max.md
