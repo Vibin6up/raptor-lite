@@ -6215,6 +6215,25 @@ pub fn spv_register_own(tx: &RawTx) {
     }
 }
 
+/// P6-F002: surface "Sent — waiting for the network to confirm it" for an
+/// Unconfirmed send — the tx was written to at least one peer but no echo or
+/// matching lock arrived within the budget. It rides the existing
+/// warning-style event (`CoreWarning::Message`), which the GUI toast pump and
+/// the CLI surface verbatim; no new event variant is introduced. Soft-fails
+/// like [`spv_register_own`] when the SPV side is unwired (offline send).
+fn emit_broadcast_unconfirmed_warning() {
+    let ev = Event::Warning(CoreWarning::Message(
+        "Sent — waiting for the network to confirm it".to_string(),
+    ));
+    let _ = crate::core::with_runtime(|rt| {
+        let Some(spv) = rt.spv.as_ref() else {
+            return Ok(()); // No SPV wiring (offline side): no bus to warn on.
+        };
+        send_ev(spv.bus.as_ref(), &spv.events, ev);
+        Ok(())
+    });
+}
+
 /// The production [`WalletWatch`] for the process slot: watch/gap against
 /// the live runtime (its `db`, `watch_only`, `gap`). `mark_paid` also
 /// persists the resolved `addresses` row (P3-B4-11 item 4) so a restored
@@ -6320,6 +6339,12 @@ impl WalletWatch for RuntimeWatch {
 /// fact + rebroadcast registry, PLAN §5.9). This is how `Core::confirm`
 /// (frozen api.rs) feeds the runtime without a surface change.
 ///
+/// P6-F002: when the inner send comes back Unconfirmed (the tx reached a
+/// peer but no echo or matching lock arrived within the budget), the
+/// recorder still records it exactly like success (its inputs stay held;
+/// the 48 h drop releases them if it never appears) and surfaces
+/// "Sent — waiting for the network to confirm it" — never "failed".
+///
 /// The registration re-acquires the process slot — safe because callers
 /// (`confirm`, `spv_rebroadcast_if_due`) always drop the guard before
 /// awaiting the broadcast.
@@ -6349,9 +6374,20 @@ impl Broadcaster for RecordingBroadcaster {
     {
         Box::pin(async move {
             let id = self.inner.broadcast(tx).await?;
+            // P6-F002: a send that reached a peer but was never echoed within
+            // the budget is Unconfirmed — not "failed". The flag rides a
+            // side channel (the frozen seam flattens the outcome to
+            // `Result<Txid, CoreError>`), so read it here, exactly once.
+            let unconfirmed = rl_spv::broadcast::take_unconfirmed(id);
             // Own broadcast fact + rebroadcast registry (soft-fail: the
-            // broadcast itself already succeeded).
+            // broadcast itself already succeeded). Recorded for BOTH the
+            // Accepted and the Unconfirmed outcome — a sent-but-unechoed tx
+            // joins the registry like success (its inputs stay held; the 48 h
+            // drop releases them if it never appears).
             spv_register_own(tx);
+            if unconfirmed {
+                emit_broadcast_unconfirmed_warning();
+            }
             Ok(id)
         })
     }
@@ -6387,6 +6423,48 @@ pub(crate) mod tests {
         own.mined(t.txid());
         assert!(!own.is_tracked(t.txid()));
         assert!(own.unmined().is_empty());
+    }
+
+    /// P6-F002: the recorder reads the unconfirmed flag exactly once per
+    /// confirm and returns `Ok` for BOTH outcomes — an Unconfirmed send is
+    /// recorded like success (its inputs stay held, it joins the registry),
+    /// never "failed". Consuming the flag is what gates the "waiting for
+    /// confirmation" warning to fire exactly once. No process slot here:
+    /// `spv_register_own` and the warning soft-fail; the recording +
+    /// emission ride the runtime in production (covered by the own-row
+    /// tests above and the `send_ev` pattern).
+    #[tokio::test]
+    async fn unconfirmed_broadcast_is_recorded_and_the_flag_is_consumed_once() {
+        struct FakeBroadcaster(Txid);
+        impl Broadcaster for FakeBroadcaster {
+            fn broadcast<'a>(
+                &'a self,
+                _tx: &'a RawTx,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>,
+            > {
+                let id = self.0;
+                Box::pin(async move { Ok(id) })
+            }
+        }
+
+        let tx = minimal_tx();
+        let id = tx.txid();
+
+        // Unconfirmed: the send reached a peer but nothing echoed back.
+        rl_spv::broadcast::mark_unconfirmed(id);
+        let rec = RecordingBroadcaster::new(std::sync::Arc::new(FakeBroadcaster(id)));
+        let out = rec.broadcast(&tx).await.expect("Unconfirmed is a success");
+        assert_eq!(out, id);
+        assert!(
+            !rl_spv::broadcast::take_unconfirmed(id),
+            "the recorder consumed the flag exactly once"
+        );
+
+        // A confirmed re-confirm of the same txid: no flag, still Ok.
+        let out2 = rec.broadcast(&tx).await.expect("confirmed is a success");
+        assert_eq!(out2, id);
+        assert!(!rl_spv::broadcast::take_unconfirmed(id));
     }
 
     /// P6-W7 (P5-FX-RB-R N1): the restart reload — an own row can reach
