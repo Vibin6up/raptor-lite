@@ -746,6 +746,12 @@ fn batch_gate_matches_sequential_including_bad_headers() {
                     *height == TIP - count + 1 + bad_bits_at.expect("case has an index") as u64
                 );
             }
+            // P6-F010: the run's synthetic headers carry strictly rising
+            // past times (height * 120), so neither timestamp rule can
+            // fire in these cases — the arms pin that.
+            Err(PolicyError::TimeTooOld { .. }) | Err(PolicyError::TimeTooNew { .. }) => {
+                panic!("{name}: the run's past monotonic times cannot trip a timestamp rule")
+            }
             Err(PolicyError::Serialize(_)) => panic!("{name}: serialization cannot fail here"),
             Ok(classes) => assert!(classes.iter().all(|c| *c == HeaderClass::TipWindow)),
         }

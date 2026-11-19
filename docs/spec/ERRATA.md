@@ -470,3 +470,21 @@ Action: `SmlEntry::decode` now reads `isValid` with the strict `bool::decode`
         Core only ever writes 0 or 1, so honest peers are unaffected. The on-chain
         bool fields (special.rs, script.rs, tx decoders) keep the lenient `!= 0`
         reading: a block can carry anything Core accepts, so they must stay lenient.
+
+### 2026-11-19 — time-too-new cap is 15 minutes, not 2 hours (card: P6-F010)
+Spec:  the P6-F010 card body (finding fable-findings-p6/010) specifies the gate's
+        time-too-new rule as `time <= wall clock + 2 h` — the Bitcoin-lineage value
+        (`MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60`). No spec file carries the line yet
+        (P6-F018 adds the PLAN §5.5 line).
+Core:  `ContextualCheckBlockHeader` (src/validation.cpp:3997-4001, develop@458a069)
+        refuses `nTime > nAdjustedTime + MAX_FUTURE_BLOCK_TIME`, and Raptoreum
+        defines `MAX_FUTURE_BLOCK_TIME = 15 * 60` (src/chain.h:24-25) — 15 minutes.
+Action: rule 11 — the synchronous gate (crates/rl-spv/src/pow/verify.rs,
+        `check_header_time`) implements Core's 15-minute cap
+        (`pow::verify::MAX_FUTURE_BLOCK_TIME = 15 * 60`). A header 2 h + 1 s in
+        the future is refused all the more; the difference from the card body
+        only affects headers 15 min–2 h ahead of the wall clock, which Core
+        itself would refuse. The time-too-old half of the rule (`nTime <=
+        pindexPrev->GetMedianTimePast()`, validation.cpp:3992, window per
+        chain.h:282-293) matches the card body exactly. P6-F018 should write
+        the 15-minute value into PLAN §5.5.
