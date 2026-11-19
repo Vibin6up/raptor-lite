@@ -1,0 +1,9 @@
+# P6-FIN — input edges: secret files from Windows, and Address::parse
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/it/secrets.rs
+crates/rl-primitives/src/address.rs
+# one new fuzz target beside uri.rs (glob per the P6-A1a precedent):
+crates/rl-primitives/fuzz/**
+docs/USER-GUIDE.md
+# the owns file itself:
+.cards/P6-FIN.owns

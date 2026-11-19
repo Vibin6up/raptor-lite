@@ -79,7 +79,7 @@ It prints the mnemonic **exactly once** to standard output.
 line (a `--password` there sits in your shell history and is visible to other users in
 the process list for the process's life):
 
-- `--<name>-file <PATH>` — the value comes from a file; one trailing newline is trimmed.
+- `--<name>-file <PATH>` — the value comes from a file; one trailing line ending (LF or CR LF) is removed.
 - `--<name>-file -` — the value is read from **stdin** to EOF.
 - The inline `--password` / `--passphrase` / `--words` / `--wif` still work but are
   hidden from `--help` and print a one-line warning to stderr each time.

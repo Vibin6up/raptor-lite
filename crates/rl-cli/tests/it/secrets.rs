@@ -448,6 +448,184 @@ fn passphrase_file_and_inline_derive_same_xpub() {
 }
 
 // ---------------------------------------------------------------------------
+// Windows file endings (Fable 003, P6-FIN): a leading UTF-8 BOM and one
+// trailing line ending (LF or CR LF) are removed — nothing else (inner and
+// leading spaces stay). Each case stores the secret from one form and must
+// unlock it with another that resolves to the same secret; on main the CRLF
+// and BOM variants red (the CR / BOM bytes become part of the stored value).
+
+#[test]
+fn password_file_bom_crlf_and_crcrlf_unlock_the_same_vault() {
+    // (tag, create-file content, unlock-file content) pairs: `x\n`, `x\r\n`
+    // and BOM+`x\r\n` all give `x`; `x\r\r\n` keeps one CR (exactly one line
+    // ending is removed).
+    let cases: [(&str, &str, &str); 4] = [
+        ("pw-lf", "pw\n", "pw"),
+        ("pw-crlf", "pw\r\n", "pw"),
+        ("pw-bom", "\u{feff}pw\r\n", "pw"),
+        ("pw-crcrlf", "pw\r\r\n", "pw\r"),
+    ];
+    for (tag, create_content, unlock_content) in cases {
+        let dir = TmpDir::new(tag);
+        let ds = dir.path().to_str().unwrap();
+        let cf = secret_file(dir.path(), "create", create_content);
+        let out = run(&[
+            "create",
+            "--data-dir",
+            ds,
+            "--network",
+            "regtest",
+            "--password-file",
+            cf.to_str().unwrap(),
+        ]);
+        assert!(
+            out.status.success(),
+            "{tag}: create stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let uf = secret_file(dir.path(), "unlock", unlock_content);
+        let out = run(&[
+            "receive",
+            "--data-dir",
+            ds,
+            "--network",
+            "regtest",
+            "--password-file",
+            uf.to_str().unwrap(),
+        ]);
+        assert!(
+            out.status.success(),
+            "{tag}: unlock failed (the stored secret differs): stderr: {} stdout: {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+#[test]
+fn password_stdin_bom_and_crlf_unlock_the_same_vault() {
+    for (tag, stdin, unlock_content) in [
+        ("stdin-lf", "pw\n", "pw"),
+        ("stdin-crlf", "pw\r\n", "pw"),
+        ("stdin-bom", "\u{feff}pw\r\n", "pw"),
+    ] {
+        let dir = TmpDir::new(tag);
+        let ds = dir.path().to_str().unwrap();
+        let out = run_with_stdin(
+            &[
+                "create",
+                "--data-dir",
+                ds,
+                "--network",
+                "regtest",
+                "--password-file",
+                "-",
+            ],
+            stdin,
+        );
+        assert!(
+            out.status.success(),
+            "{tag}: create stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let uf = secret_file(dir.path(), "unlock", unlock_content);
+        let out = run(&[
+            "receive",
+            "--data-dir",
+            ds,
+            "--network",
+            "regtest",
+            "--password-file",
+            uf.to_str().unwrap(),
+        ]);
+        assert!(
+            out.status.success(),
+            "{tag}: unlock failed (the stored secret differs): stderr: {} stdout: {}",
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+#[test]
+fn passphrase_file_bom_crlf_derive_the_same_xpub() {
+    let words = format!("{M12_WORDS}\n");
+
+    // (tag, passphrase-file content, comparison: inline passphrase or a
+    // file resolving to the same value). CRLF / BOM files must derive the
+    // same seed (xpub) as the plain form; `pp\r\r\n` keeps one CR, so it is
+    // compared against a `pp\r` file (the inline form would be trimmed by
+    // str::trim).
+    for (tag, content, inline) in [
+        ("pp-lf", "pp\n", Some("pp")),
+        ("pp-crlf", "pp\r\n", Some("pp")),
+        ("pp-bom", "\u{feff}pp\r\n", Some("pp")),
+        ("pp-crcrlf", "pp\r\r\n", None),
+    ] {
+        let dir = TmpDir::new(tag);
+        let pf = secret_file(dir.path(), "pw", "pw\n");
+        let wf = secret_file(dir.path(), "words", &words);
+        let ppf = secret_file(dir.path(), "pp", content);
+        let out = run(&[
+            "restore",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--network",
+            "regtest",
+            "--json",
+            "--password-file",
+            pf.to_str().unwrap(),
+            "--words-file",
+            wf.to_str().unwrap(),
+            "--passphrase-file",
+            ppf.to_str().unwrap(),
+        ]);
+        assert!(
+            out.status.success(),
+            "{tag}: stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let xpub = json_stdout(&out)
+            .get("xpub")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_string();
+
+        // Same words into a fresh dir; the seed (so the xpub) must be
+        // identical.
+        let dir2 = TmpDir::new(&format!("{tag}-compare"));
+        let mut args = vec![
+            "restore",
+            "--data-dir",
+            dir2.path().to_str().unwrap(),
+            "--network",
+            "regtest",
+            "--json",
+            "--password-file",
+            pf.to_str().unwrap(),
+            "--words-file",
+            wf.to_str().unwrap(),
+        ];
+        let pp2 = secret_file(dir2.path(), "pp", "pp\r"); // only read when `inline` is None
+        match inline {
+            Some(p) => args.extend(["--passphrase", p]),
+            None => args.extend(["--passphrase-file", pp2.to_str().unwrap()]),
+        }
+        let out = run(&args);
+        assert!(
+            out.status.success(),
+            "{tag}: stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            json_stdout(&out).get("xpub").and_then(Value::as_str),
+            Some(xpub.as_str()),
+            "{tag}: the line ending leaked into the seed"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // the words: file, stdin and inline reproduce the published vector
 
 #[test]
