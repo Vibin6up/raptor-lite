@@ -2402,3 +2402,51 @@ fn stop_flag_set_before_construction_cancels_the_initial_load() {
         "no batch was requested before the cancel"
     );
 }
+
+/// P6-A2o-F1: the lag check walks the open heights at most once per clock
+/// second. `mask` keeps every height of the pass, so a walk on every step
+/// made a full-history mainnet scan quadratic (210 -> 30 blocks/s by height
+/// 179,500). With a frozen clock many steps cost one walk; the next second
+/// costs one more. (On `main` there is no gate: one walk per step.)
+#[test]
+fn lag_walk_runs_at_most_once_per_clock_second() {
+    let blocks = build_chain(600);
+    let (b, _blog) = FilterPeer::new(blocks.clone());
+    let (c, _clog) = FilterPeer::new(blocks.clone());
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(b), Box::new(c)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(11),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    for _ in 0..40 {
+        assert!(
+            !scanner.step(&mut sink).unwrap(),
+            "600 blocks outlast 40 steps"
+        );
+    }
+    assert_eq!(
+        scanner.lag_walks(),
+        1,
+        "40 steps in one clock second: one lag walk"
+    );
+    time.fetch_add(1, Ordering::Relaxed);
+    for _ in 0..40 {
+        assert!(
+            !scanner.step(&mut sink).unwrap(),
+            "600 blocks outlast 80 steps"
+        );
+    }
+    assert_eq!(
+        scanner.lag_walks(),
+        2,
+        "the next clock second: one more walk"
+    );
+}

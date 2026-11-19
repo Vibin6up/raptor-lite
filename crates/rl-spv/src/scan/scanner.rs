@@ -408,6 +408,16 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     /// [`Self::rebuild_counters`]). [`Self::retire_lagging`] retires a
     /// peer whose mark has stood for [`policy::LAG_SECS`] seconds.
     lagging_since: Vec<Option<u32>>,
+    /// The clock second in which [`Self::retire_lagging`] last walked the
+    /// open heights (P6-A2o-F1). The walk is O(heights in `mask`), and
+    /// `mask` keeps every height of the pass, so a walk on every step made
+    /// a full-history scan quadratic (mainnet: 210 -> 30 blocks/s by height
+    /// 179,500). Lag marks count whole clock seconds and a retirement waits
+    /// [`policy::LAG_SECS`], so one walk per second retires the same peers,
+    /// at most one second later.
+    lag_checked_at: Option<u32>,
+    /// How many lag walks ran (see [`Self::lag_walks`]).
+    lag_walks: u64,
     /// Per height: the peers that must confirm it (bit per peer index)
     /// under the current load.
     mask: HashMap<u64, u8>,
@@ -654,6 +664,8 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             next_batch: vec![0; n],
             last_advance: vec![t0; n],
             lagging_since: vec![None; n],
+            lag_checked_at: None,
+            lag_walks: 0,
             mask: HashMap::new(),
             confirmed: HashMap::new(),
             owed: vec![0; n],
@@ -765,6 +777,13 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     #[must_use]
     pub fn filter_loads(&self) -> u64 {
         self.filter_loads
+    }
+
+    /// How many times the lag check (`retire_lagging`) walked the open heights:
+    /// at most once per clock second (P6-A2o-F1; the tests check the gate).
+    #[must_use]
+    pub fn lag_walks(&self) -> u64 {
+        self.lag_walks
     }
 
     /// Every filter load recorded so far (one entry per peer per reload),
@@ -2045,6 +2064,15 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// survive, `step`'s quiet round abandons the pass).
     fn retire_lagging(&mut self, sink: &mut impl ScanSink) -> Result<(), ScanError> {
         let now = (self.clock)();
+        // P6-A2o-F1: at most one walk per clock second (see
+        // `lag_checked_at`). The marks and `LAG_SECS` count whole seconds,
+        // so a mark set or cleared in the next second moves a retirement by
+        // at most one second; walking on every step cost O(pass heights).
+        if self.lag_checked_at == Some(now) {
+            return Ok(());
+        }
+        self.lag_checked_at = Some(now);
+        self.lag_walks += 1;
         // Who confirms what in the current pass — the same scope
         // `retire_stalled` uses (the defence/audit passes are held by
         // their pass peers; the main passes by the live set).
