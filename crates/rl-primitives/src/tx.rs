@@ -11,7 +11,9 @@
 //! bodies. The type *shapes* below are frozen: adding a field or changing a
 //! type is a contract change (PLAN §4.7).
 
-use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder};
+use crate::encoding::{
+    Decodable, DecodeError, Decoder, Encodable, Encoder, read_varint, write_csize,
+};
 use crate::hash::Hash256;
 
 /// A transaction id (256-bit sha256d of the serialized transaction; stored in
@@ -59,7 +61,7 @@ impl Encodable for TxIn {
     /// Wire layout: outpoint, var-bytes scriptSig, 4-byte sequence.
     fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
         self.prev_out.encode(e)?;
-        write_compact_size(e, self.script_sig.len() as u64);
+        write_csize(e, self.script_sig.len() as u64);
         e.raw(&self.script_sig);
         e.u32(self.sequence);
         Ok(())
@@ -69,7 +71,7 @@ impl Encodable for TxIn {
 impl Decodable for TxIn {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let prev_out = OutPoint::decode(d)?;
-        let n = read_compact_size(d)?;
+        let n = read_varint(d)?;
         // Bounded by the remaining slice; no unchecked allocation.
         let script_sig = d.bytes(n as usize)?.to_vec();
         let sequence = d.u32()?;
@@ -94,7 +96,7 @@ impl Encodable for TxOut {
     /// Wire layout: 8-byte little-endian value, var-bytes scriptPubKey.
     fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
         e.u64(self.value);
-        write_compact_size(e, self.script.len() as u64);
+        write_csize(e, self.script.len() as u64);
         e.raw(&self.script);
         Ok(())
     }
@@ -103,7 +105,7 @@ impl Encodable for TxOut {
 impl Decodable for TxOut {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let value = d.u64()?;
-        let n = read_compact_size(d)?;
+        let n = read_varint(d)?;
         let script = d.bytes(n as usize)?.to_vec();
         Ok(TxOut { value, script })
     }
@@ -242,87 +244,22 @@ impl RawTx {
 /// so this never fires on a valid transaction.
 const MAX_IO_COUNT: u64 = 200_000;
 
-/// Read Core's compact size (`ReadCompactSize`, `src/serialize.h`): a
-/// 1-byte length covers 0..=252, then `0xFD` + u16, `0xFE` + u32, `0xFF` +
-/// u64.
-///
-/// Deliberately NOT [`crate::encoding::read_varint`], which rejects
-/// 1-byte lengths 0x80..=0xFC that Core accepts — e.g. the 160-byte (0xA0)
-/// payload length in `test-vectors/tx/type8_newasset.json`. The frozen
-/// helper is left untouched (P0-06 freeze); see the P1-B1 kanban note.
-///
-/// Rejects non-canonical widened forms the same way [`crate::merkle`]'s
-/// `read_csize` does (fuzz-found in P1-G: a `0xFD`-form zero re-encodes as
-/// one byte, so a lenient read would change the payload's length and break
-/// byte-exact round trips): a widened body must carry that form's minimum
-/// value (253 / 0x10000 / 0x100000000).
-fn read_compact_size(d: &mut Decoder) -> Result<u64, DecodeError> {
-    let first = d.u8()?;
-    match first {
-        0..=252 => Ok(first as u64),
-        0xFD => {
-            let v = d.u16()? as u64;
-            if v < 253 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFD form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFE => {
-            let v = d.u32()? as u64;
-            if v <= 0xFFFF {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFE form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        _ => {
-            let v = d.u64()?;
-            if v <= u32::MAX as u64 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFF form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-    }
-}
-
-/// Write Core's compact size (`WriteCompactSize`, `src/serialize.h`): 1 byte
-/// for 0..=252 (mirrors [`read_compact_size`]).
-fn write_compact_size(e: &mut Encoder, n: u64) {
-    if n < 253 {
-        e.u8(n as u8)
-    } else if n <= u16::MAX as u64 {
-        e.u8(0xFD);
-        e.u16(n as u16)
-    } else if n <= u32::MAX as u64 {
-        e.u8(0xFE);
-        e.u32(n as u32)
-    } else {
-        e.u8(0xFF);
-        e.u64(n)
-    }
-}
-
 impl Encodable for RawTx {
     /// Full spec 04 layout: n32bitVersion, vin, vout, nLockTime, vExtraPayload
     /// (only when `version == 3 && tx_type != 0`).
     fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
         e.u32(self.n32bit_version());
-        write_compact_size(e, self.inputs.len() as u64);
+        write_csize(e, self.inputs.len() as u64);
         for input in &self.inputs {
             input.encode(e)?;
         }
-        write_compact_size(e, self.outputs.len() as u64);
+        write_csize(e, self.outputs.len() as u64);
         for output in &self.outputs {
             output.encode(e)?;
         }
         e.u32(self.nlocktime);
         if self.version == 3 && self.tx_type != 0 {
-            write_compact_size(e, self.extra_payload.len() as u64);
+            write_csize(e, self.extra_payload.len() as u64);
             e.raw(&self.extra_payload);
         }
         Ok(())
@@ -339,7 +276,7 @@ impl Decodable for RawTx {
         let n32 = d.u32()?;
         let version = n32 & 0xFFFF;
         let tx_type = ((n32 >> 16) & 0xFFFF) as u16;
-        let nin = read_compact_size(d)?;
+        let nin = read_varint(d)?;
         if nin > MAX_IO_COUNT {
             return Err(DecodeError::Invalid(format!(
                 "unreasonably many inputs ({nin}); max is {MAX_IO_COUNT}"
@@ -348,7 +285,7 @@ impl Decodable for RawTx {
         let inputs = (0..nin)
             .map(|_| TxIn::decode(d))
             .collect::<Result<Vec<_>, _>>()?;
-        let nout = read_compact_size(d)?;
+        let nout = read_varint(d)?;
         if nout > MAX_IO_COUNT {
             return Err(DecodeError::Invalid(format!(
                 "unreasonably many outputs ({nout}); max is {MAX_IO_COUNT}"
@@ -359,7 +296,7 @@ impl Decodable for RawTx {
             .collect::<Result<Vec<_>, _>>()?;
         let nlocktime = d.u32()?;
         let extra_payload = if version == 3 && tx_type != 0 {
-            let n = read_compact_size(d)?;
+            let n = read_varint(d)?;
             if n as usize > d.remaining() {
                 return Err(DecodeError::Invalid(format!(
                     "extra payload length {n} exceeds remaining {} bytes",
@@ -458,7 +395,7 @@ impl Encodable for FutureTx {
         e.u16(self.fee);
         e.u8(u8::from(self.updatable_by_destination));
         e.u16(self.ex_chain_type);
-        write_compact_size(e, self.external_payout_script.len() as u64);
+        write_csize(e, self.external_payout_script.len() as u64);
         e.raw(&self.external_payout_script);
         e.raw(self.external_txid.as_bytes());
         e.u16(self.external_confirmations);
@@ -476,7 +413,7 @@ impl Decodable for FutureTx {
         let fee = d.u16()?;
         let updatable_by_destination = d.u8()? != 0;
         let ex_chain_type = d.u16()?;
-        let n = read_compact_size(d)?;
+        let n = read_varint(d)?;
         let external_payout_script = d.bytes(n as usize)?.to_vec();
         let external_txid = Txid::from_stored(d.fixed::<32>()?);
         let external_confirmations = d.u16()?;
@@ -531,7 +468,7 @@ impl Encodable for AssetTransfer {
     /// Wire layout: var-string assetId, bool isUnique, [u64 uniqueId],
     /// i64 amount.
     fn encode(&self, e: &mut Encoder) -> Result<(), crate::encoding::EncodeError> {
-        write_compact_size(e, self.asset_id.len() as u64);
+        write_csize(e, self.asset_id.len() as u64);
         e.raw(self.asset_id.as_bytes());
         e.u8(u8::from(self.is_unique));
         if let Some(id) = self.unique_id {
@@ -544,7 +481,7 @@ impl Encodable for AssetTransfer {
 
 impl Decodable for AssetTransfer {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
-        let n = read_compact_size(d)?;
+        let n = read_varint(d)?;
         let asset_id = std::str::from_utf8(d.bytes(n as usize)?)
             .map_err(|_| DecodeError::Invalid("asset id is not valid UTF-8".to_string()))?
             .to_string();
@@ -579,7 +516,7 @@ impl Decodable for AssetMeta {
     /// [`RawTx::extra_payload`].
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let _version = d.u16()?;
-        let n = read_compact_size(d)?;
+        let n = read_varint(d)?;
         let name = std::str::from_utf8(d.bytes(n as usize)?)
             .map_err(|_| DecodeError::Invalid("asset name is not valid UTF-8".to_string()))?
             .to_string();
@@ -709,7 +646,7 @@ mod tests {
         // otherwise they re-encode shorter and break byte-exact round trips.
         let read = |b: &[u8]| {
             let mut d = Decoder::new(b);
-            read_compact_size(&mut d)
+            read_varint(&mut d)
         };
         assert_eq!(read(&[0x00]).unwrap(), 0);
         assert_eq!(read(&[0xfd, 0xfd, 0x00]).unwrap(), 253); // canonical min

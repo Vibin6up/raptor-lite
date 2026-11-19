@@ -1,0 +1,22 @@
+# P6-F007 — one CompactSize: the primitives varint matches Core
+#
+# One shared varint (rl-primitives::encoding, Core's CompactSize, 1-byte
+# 0..=252) replaces the seven private copies; SML store STATE_VERSION
+# bumped 0 -> 1 (old blob = absent, full refetch).
+
+crates/rl-primitives/src/encoding.rs
+crates/rl-primitives/src/tx.rs
+crates/rl-primitives/src/sighash.rs
+crates/rl-primitives/src/merkle.rs
+crates/rl-primitives/src/block.rs
+crates/rl-primitives/src/script.rs
+crates/rl-primitives/src/special.rs
+crates/rl-p2p/src/cs.rs
+crates/rl-p2p/src/peer/handshake.rs
+crates/rl-spv/src/sml/mod.rs
+crates/rl-spv/src/sml/store.rs
+crates/rl-spv/src/sporks/mod.rs
+crates/rl-core/src/asset_meta.rs
+crates/rl-spv/tests/it/sml_sync.rs
+RETRY-NOTES-p6f-007-cs.md
+.cards/P6-F007.owns

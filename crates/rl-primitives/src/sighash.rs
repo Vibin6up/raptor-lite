@@ -8,6 +8,7 @@
 //! and the sighash entry point, implemented in P1-B3 against the Core
 //! reference (develop@458a069) with vectors in `test-vectors/sighash/`.
 
+use crate::encoding::write_varint;
 use crate::hash::Hash256;
 use crate::tx::RawTx;
 
@@ -178,7 +179,7 @@ fn write_preimage(
 
     // vin: ACP collapses the count to 1 (only the signed input).
     let n_inputs = if acp { 1 } else { tx.inputs.len() };
-    write_compact_size(buf, n_inputs as u64);
+    write_varint(n_inputs as u64, buf);
     for i in 0..n_inputs {
         let j = if acp { n_in } else { i };
         let input = &tx.inputs[j];
@@ -210,7 +211,7 @@ fn write_preimage(
     } else {
         tx.outputs.len()
     };
-    write_compact_size(buf, n_outputs as u64);
+    write_varint(n_outputs as u64, buf);
     for k in 0..n_outputs {
         if single && k != n_in {
             // blanked output: Core serializes a DEFAULT `CTxOut()` whose
@@ -221,7 +222,7 @@ fn write_preimage(
         } else {
             let out = &tx.outputs[k];
             buf.extend_from_slice(&out.value.to_le_bytes());
-            write_compact_size(buf, out.script.len() as u64);
+            write_varint(out.script.len() as u64, buf);
             buf.extend_from_slice(&out.script);
         }
     }
@@ -232,7 +233,7 @@ fn write_preimage(
 
     // v3 special txs fold vExtraPayload into the signed serialization.
     if tx.version == 3 && tx.tx_type != 0 {
-        write_compact_size(buf, tx.extra_payload.len() as u64);
+        write_varint(tx.extra_payload.len() as u64, buf);
         buf.extend_from_slice(&tx.extra_payload);
     }
 }
@@ -251,7 +252,7 @@ fn write_script_code(buf: &mut Vec<u8>, script: &[u8]) {
         }
         pos = next;
     }
-    write_compact_size(buf, (script.len() - n_sep) as u64);
+    write_varint((script.len() - n_sep) as u64, buf);
     let mut seg_start = 0usize;
     pos = 0;
     while pos < script.len() {
@@ -296,22 +297,6 @@ fn next_opcode(script: &[u8], pos: usize) -> (u8, usize) {
         _ => pos + 1,
     };
     (op, next.min(script.len()))
-}
-
-/// Core's `WriteCompactSize` (varint).
-fn write_compact_size(buf: &mut Vec<u8>, n: u64) {
-    if n < 0xFD {
-        buf.push(n as u8);
-    } else if n <= 0xFFFF {
-        buf.push(0xFD);
-        buf.extend_from_slice(&(n as u16).to_le_bytes());
-    } else if n <= 0xFFFF_FFFF {
-        buf.push(0xFE);
-        buf.extend_from_slice(&(n as u32).to_le_bytes());
-    } else {
-        buf.push(0xFF);
-        buf.extend_from_slice(&n.to_le_bytes());
-    }
 }
 
 #[cfg(test)]

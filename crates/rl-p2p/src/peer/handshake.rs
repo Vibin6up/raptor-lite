@@ -51,7 +51,7 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use rl_primitives::Hash256;
-use rl_primitives::encoding::{DecodeError, EncodeError};
+use rl_primitives::encoding::{DecodeError, Decoder, EncodeError, read_varint, write_varint};
 
 use crate::cmd::{Command, names};
 use crate::framing::{Frame, FrameError};
@@ -295,19 +295,12 @@ fn read_caddress26(buf: &[u8], off: usize) -> Result<Address, DecodeError> {
     })
 }
 
-/// Append a compact-size-prefixed string (Bitcoin `LIMITED_STRING` form:
-/// 1-byte length below 0xFD, then `0xFD`+u16 or `0xFE`+u32). Total — all
-/// three branches, so a long `subVersion` can never fail encoding.
+/// Append a compact-size-prefixed string (Bitcoin `LIMITED_STRING` form —
+/// the one canonical varint, [`rl_primitives::encoding::write_varint`],
+/// P6-F007): 1-byte length below 0xFD, then `0xFD`+u16, `0xFE`+u32 or
+/// `0xFF`+u64.
 fn write_varstr(out: &mut Vec<u8>, bytes: &[u8]) {
-    if bytes.len() < 0xfd {
-        out.push(bytes.len() as u8);
-    } else if (bytes.len() as u32) < 0x10000 {
-        out.push(0xfd);
-        out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-    } else {
-        out.push(0xfe);
-        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    }
+    write_varint(bytes.len() as u64, out);
     out.extend_from_slice(bytes);
 }
 
@@ -325,20 +318,15 @@ fn take<'a>(buf: &'a [u8], off: &mut usize, n: usize) -> Result<&'a [u8], Decode
     Ok(s)
 }
 
-/// Read a compact-size length (see [`write_varstr`]).
+/// Read a compact-size length (see [`write_varstr`]) — delegates to
+/// [`rl_primitives::encoding::read_varint`]: every first byte below 0xFD is
+/// a plain value, and widened forms must be canonical (Core throws on a
+/// non-minimal body).
 fn read_compact_len(buf: &[u8], off: &mut usize) -> Result<usize, DecodeError> {
-    let first = take(buf, off, 1)?[0];
-    if first < 0xfd {
-        Ok(first as usize)
-    } else if first == 0xfd {
-        let mut b = [0u8; 2];
-        b.copy_from_slice(take(buf, off, 2)?);
-        Ok(u16::from_le_bytes(b) as usize)
-    } else {
-        let mut b = [0u8; 4];
-        b.copy_from_slice(take(buf, off, 4)?);
-        Ok(u32::from_le_bytes(b) as usize)
-    }
+    let mut d = Decoder::new(&buf[*off..]);
+    let n = read_varint(&mut d)?;
+    *off += (buf.len() - *off) - d.remaining();
+    Ok(n as usize)
 }
 
 /// Assemble the full eleven-field `version` payload in Core's wire order

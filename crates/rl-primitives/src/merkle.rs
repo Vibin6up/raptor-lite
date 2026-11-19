@@ -11,7 +11,9 @@
 //! needed) and returns the recomputed root. Structurally malleable trees —
 //! a traversed sibling pair whose halves are equal — are rejected.
 
-use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
+use crate::encoding::{
+    Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder, read_varint, write_csize,
+};
 use crate::hash::Hash256;
 use std::fmt;
 
@@ -323,12 +325,12 @@ impl Encodable for PartialMerkleTree {
 impl Decodable for PartialMerkleTree {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let n_transactions = d.u32()?;
-        let n_hashes = read_csize(d)? as usize;
+        let n_hashes = read_varint(d)? as usize;
         let mut v_hash = Vec::with_capacity(n_hashes);
         for _ in 0..n_hashes {
             v_hash.push(Hash256::decode(d)?);
         }
-        let n_flag_bytes = read_csize(d)? as usize;
+        let n_flag_bytes = read_varint(d)? as usize;
         let v_bits = d.bytes(n_flag_bytes)?.to_vec();
         let n_bits = v_bits.len() * 8;
         Ok(Self {
@@ -338,64 +340,6 @@ impl Decodable for PartialMerkleTree {
             n_bits,
             f_bad: false,
         })
-    }
-}
-
-/// Write Core's compact size (`WriteCompactSize`, develop@458a069
-/// `src/serialize.h`): values below 253 are one byte; above, `0xFD + u16`,
-/// `0xFE + u32`, `0xFF + u64` little-endian. NOTE: this is NOT
-/// `encoding::write_varint`'s 0x80-threshold form — the PMT wire format is
-/// frozen by Core's serialization, so the two prefixes differ for counts in
-/// `[128, 252]`.
-fn write_csize(e: &mut Encoder, v: u64) {
-    if v < 253 {
-        e.u8(v as u8);
-    } else if v <= 0xFFFF {
-        e.u8(0xFD);
-        e.u16(v as u16);
-    } else if v <= 0xFFFF_FFFF {
-        e.u8(0xFE);
-        e.u32(v as u32);
-    } else {
-        e.u8(0xFF);
-        e.u64(v);
-    }
-}
-
-/// Read Core's compact size (`ReadCompactSize`), rejecting non-canonical
-/// forms the way Core throws on them: a widened body must carry that form's
-/// minimum value (253 / 0x10000 / 0x100000000).
-fn read_csize(d: &mut Decoder) -> Result<u64, DecodeError> {
-    let first = d.u8()?;
-    match first {
-        0..=252 => Ok(first as u64),
-        0xFD => {
-            let v = d.u16()? as u64;
-            if v < 253 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFD form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFE => {
-            let v = d.u32()? as u64;
-            if v <= 0xFFFF {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFE form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFF => {
-            let v = d.u64()?;
-            if v <= 0xFFFF_FFFF {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFF form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
     }
 }
 
