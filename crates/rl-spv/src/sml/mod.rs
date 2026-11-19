@@ -30,7 +30,7 @@ use rl_bls::Quorum;
 use rl_p2p::mn::{CbTx, FinalCommitment, MnListDiff, SmlEntry as WireSmlEntry};
 use rl_p2p::pmt::PartialMerkleTree as WirePmt;
 use rl_primitives::block::BlockHeader;
-use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
+use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder, read_varint};
 use rl_primitives::hash::Hash256;
 use rl_primitives::merkle::PartialMerkleTree;
 use rl_primitives::special::{self, QuorumCommitment, SmlEntry};
@@ -325,45 +325,17 @@ fn coinbase_v2(cb_tx: &CbTx) -> Result<CoinbaseV2, SmlError> {
     Ok(cb)
 }
 
-/// Read a length prefix in the 0xFD/0xFE/0xFF framing (varint and
-/// compact-size agree on every form except the 128..252 threshold; the
-/// DYNBITSET counts in `CFinalCommitment` are written with the varint
-/// framing, which is a 1-byte plain value below 0xFD anyway).
+/// Read a length prefix in the 0xFD/0xFE/0xFF framing — delegates to the one
+/// canonical [`rl_primitives::encoding::read_varint`] (P6-F007): 1 byte for
+/// 0..=252, then the widened forms, canonical. The DYNBITSET counts in
+/// `CFinalCommitment` are written in this framing (Core `DYNBITSET::Serialize`
+/// uses `WriteCompactSize` for the bit count), and are a 1-byte plain value
+/// below 0xFD in practice. Returns `(value, bytes consumed)`.
 fn read_len(b: &[u8]) -> Result<(u64, usize), SmlError> {
-    let err = || {
-        SmlError::MalformedCommitment(format!(
-            "truncated length prefix ({} byte(s) left)",
-            b.len()
-        ))
-    };
-    if b.is_empty() {
-        return Err(err());
-    }
-    match b[0] {
-        0..=0xFC => Ok((b[0] as u64, 1)),
-        0xFD => {
-            if b.len() < 3 {
-                return Err(err());
-            }
-            Ok((u16::from_le_bytes([b[1], b[2]]) as u64, 3))
-        }
-        0xFE => {
-            if b.len() < 5 {
-                return Err(err());
-            }
-            let mut v = [0u8; 4];
-            v.copy_from_slice(&b[1..5]);
-            Ok((u32::from_le_bytes(v) as u64, 5))
-        }
-        0xFF => {
-            if b.len() < 9 {
-                return Err(err());
-            }
-            let mut v = [0u8; 8];
-            v.copy_from_slice(&b[1..9]);
-            Ok((u64::from_le_bytes(v), 9))
-        }
-    }
+    let mut d = Decoder::new(b);
+    let v = read_varint(&mut d)
+        .map_err(|e| SmlError::MalformedCommitment(format!("bad length prefix: {e}")))?;
+    Ok((v, b.len() - d.remaining()))
 }
 
 /// Extract `quorumHash` (32 bytes) and `quorumPublicKey` (48 bytes) from raw

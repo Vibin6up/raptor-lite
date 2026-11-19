@@ -33,7 +33,12 @@ use rusqlite::{Connection, params};
 use super::{SmlError, SmlState, StoredQuorum, parse_commitment_fields};
 
 /// Serialized state format version.
-const STATE_VERSION: u32 = 0;
+///
+/// Bumped to 1 by P6-F007: the varint lengths in the blob moved to Core's
+/// CompactSize form (1 byte now covers 0..=252 instead of 0..=127), so a
+/// v0 blob's 128..=252 lengths are misframed. A v0 blob is treated as
+/// **absent** (a full refetch) — never misread (see [`decode_blob`]).
+const STATE_VERSION: u32 = 1;
 
 /// Reserved `sml_snapshots` height for the sliding "latest" snapshot row.
 pub const LATEST_SNAPSHOT_HEIGHT: i64 = -1;
@@ -84,7 +89,9 @@ impl SmlStore {
 
     /// The latest snapshot (the row at [`LATEST_SNAPSHOT_HEIGHT`]), or
     /// `None` on a store that never saved one — resume from an empty state
-    /// (base = zero, full diff).
+    /// (base = zero, full diff). A row whose blob predates the current
+    /// `STATE_VERSION` (P6-F007 varint unification) also reads as `None`:
+    /// a full refetch, never a misread.
     pub fn load_latest(db: &Connection) -> Result<Option<SmlState>, SmlError> {
         Self::row(db, LATEST_SNAPSHOT_HEIGHT)
     }
@@ -167,7 +174,7 @@ impl SmlStore {
             Err(e) => return Err(SmlError::Db(e)),
         };
         match blob {
-            Some(b) => Ok(Some(SmlState::deserialize(&b)?)),
+            Some(b) => decode_blob(&b),
             None => Ok(None),
         }
     }
@@ -186,8 +193,25 @@ impl SmlStore {
             None => Err(SmlError::CorruptState(format!(
                 "snapshot row at height {height} predates the state blob (pre-v2 row)"
             ))),
-            Some(b) => SmlState::deserialize(&b).map(Some),
+            Some(b) => decode_blob(&b),
         }
+    }
+}
+
+/// Decode a snapshot blob. A pre-P6-F007 version maps to `None` (the
+/// snapshot is absent — resume starts a full refetch) instead of an error:
+/// the varint lengths changed form at 128..=252, so an old blob must never
+/// be misread. Other decode failures stay errors.
+fn decode_blob(blob: &[u8]) -> Result<Option<SmlState>, SmlError> {
+    match SmlState::deserialize(blob) {
+        Ok(s) => Ok(Some(s)),
+        Err(SmlError::UnsupportedStateVersion(v)) => {
+            eprintln!(
+                "sml: state blob version {v} predates the current format ({STATE_VERSION}); treating the snapshot as absent"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
     }
 }
 

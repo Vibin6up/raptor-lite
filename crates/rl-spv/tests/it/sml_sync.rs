@@ -435,7 +435,8 @@ fn snapshot_cadence_latest_row_plus_periodic_rows() {
     // varint entry count (0) | varint quorum-type count (0).
     fn blob_at(height: u32, hash_byte: u8) -> Vec<u8> {
         let mut b = Vec::with_capacity(8 + 32 + 2);
-        b.extend_from_slice(&0u32.to_le_bytes());
+        // Must equal sml::store::STATE_VERSION (bumped 0 -> 1 by P6-F007).
+        b.extend_from_slice(&1u32.to_le_bytes());
         b.extend_from_slice(&height.to_le_bytes());
         b.extend_from_slice(&[hash_byte; 32]);
         b.push(0); // varint: 0 entries

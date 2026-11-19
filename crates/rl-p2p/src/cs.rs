@@ -1,8 +1,8 @@
-//! Core's compact-size integer codec.
+//! Core's compact-size integer codec — a thin alias layer over
+//! [`rl_primitives::encoding`] (P6-F007: one CompactSize in the tree).
 //!
-//! Byte-exact with Raptoreum Core's `ReadCompactSize`/`WriteCompactSize`
-//! (`raptoreum-src/src/serialize.h`) and with the frozen `rl-primitives`
-//! helpers:
+//! The form (byte-exact with Raptoreum Core's `ReadCompactSize` /
+//! `WriteCompactSize`, `raptoreum-src/src/serialize.h` @458a069):
 //!
 //! ```text
 //! n < 0xFD          -> 1 byte (n)
@@ -14,90 +14,44 @@
 //! The 1-byte limit is `0xFD` (253), NOT `0x80`: a bare count byte of 252 or
 //! less is taken as-is, while 253/254/255 are discriminators.
 
-use rl_primitives::encoding::{DecodeError, Decoder, EncodeError, Encoder};
+use rl_primitives::encoding::{
+    DecodeError, Decoder, EncodeError, Encoder, read_varint, write_varint,
+};
 
-/// Read one compact-size number (Core `ReadCompactSize`).
-///
-/// Rejects non-canonical widened forms the way Core throws on them (and the
-/// way [`rl_primitives::merkle`]'s `read_csize` and rl-primitives' `tx`
-/// reader do): a widened body must carry that form's minimum value
-/// (253 / 0x10000 / 0x100000000). Fuzz-found in P1-G (crash
-/// `878e4c0f…`, `getaddr` payload `0xFD 00 00`): a lenient read of a
-/// `0xFD`-form zero re-encodes as one byte, so every `read_vec` count would
-/// break byte-exact round trips.
+/// Read one compact-size number (Core `ReadCompactSize`) — delegates to
+/// [`rl_primitives::encoding::read_varint`], which rejects non-canonical
+/// widened forms the way Core throws on them (a widened body must carry
+/// that form's minimum value: 253 / 0x10000 / 0x100000000). Fuzz-found in
+/// P1-G (crash `878e4c0f…`, `getaddr` payload `0xFD 00 00`): a lenient read
+/// of a `0xFD`-form zero re-encodes as one byte, so every `read_vec` count
+/// would break byte-exact round trips.
 pub(crate) fn read_compact_size(d: &mut Decoder) -> Result<u64, DecodeError> {
-    let first = d.u8()?;
-    match first {
-        0..=252 => Ok(first as u64),
-        0xFD => {
-            let v = d.u16()? as u64;
-            if v < 253 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFD form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFE => {
-            let v = d.u32()? as u64;
-            if v < 0x10000 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFE form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFF => {
-            let v = d.u64()?;
-            if v < 0x100000000 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFF form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-    }
+    read_varint(d)
 }
 
-/// Write one compact-size number (Core `WriteCompactSize`).
+/// Write one compact-size number (Core `WriteCompactSize`) — delegates to
+/// [`rl_primitives::encoding::write_varint`].
 pub(crate) fn write_compact_size(e: &mut Encoder, n: u64) -> Result<(), EncodeError> {
-    if n < 0xFD {
-        e.u8(n as u8);
-    } else if n <= 0xFFFF {
-        e.u8(0xFD);
-        e.u16(n as u16);
-    } else if n <= 0xFFFF_FFFF {
-        e.u8(0xFE);
-        e.u32(n as u32);
-    } else {
-        e.u8(0xFF);
-        e.u64(n);
-    }
+    let mut out = Vec::with_capacity(9);
+    write_varint(n, &mut out);
+    e.raw(&out);
     Ok(())
 }
 
 /// Write `v` with a canonical compact-size length prefix — the Core
 /// `vector<T>` / `CBloomFilter::vData` wire form: `WriteCompactSize(len)`
-/// followed by the raw bytes.
-///
-/// Deliberately NOT [`Encoder::var_bytes`]: `rl_primitives::write_varint`
-/// (frozen, P0-06) ends its 1-byte form at `0x7F`, so lengths 128..=252 go
-/// out as a non-canonical `0xFD xx 00` that Core's `ReadCompactSize` rejects
-/// (the P3-A4-4C pass-2 `filterload` died on exactly this).
+/// followed by the raw bytes. Byte-identical to [`Encoder::var_bytes`]
+/// since P6-F007 unified the helper; kept as the named alias for the P2P
+/// payloads that document their fields as compact-size vectors.
 pub fn write_cs_bytes(e: &mut Encoder, v: &[u8]) {
-    // Every `Encoder` write is infallible, so this `Result` is always `Ok`.
-    let _ = write_compact_size(e, v.len() as u64);
-    for &b in v {
-        e.u8(b);
-    }
+    e.var_bytes(v);
 }
 
 /// Read a compact-size-length-prefixed byte slice (inverse of
 /// [`write_cs_bytes`]). Rejects non-canonical prefixes the way Core throws
 /// on them (see `read_compact_size`).
 pub fn read_cs_bytes(d: &mut Decoder) -> Result<Vec<u8>, DecodeError> {
-    let n = read_compact_size(d)? as usize;
-    Ok(d.bytes(n)?.to_vec())
+    d.var_bytes()
 }
 
 #[cfg(test)]

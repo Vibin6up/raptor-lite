@@ -6,7 +6,9 @@
 //! header value layer and the pure target math (P1-A1). `check_pow` stays a
 //! stub: the DGW difficulty engine is P2-A3's scope.
 
-use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder};
+use crate::encoding::{
+    Decodable, DecodeError, Decoder, Encodable, EncodeError, Encoder, read_varint, write_csize,
+};
 use crate::hash::Hash256;
 use crate::tx::RawTx;
 use std::fmt;
@@ -105,62 +107,6 @@ pub struct Block {
     pub transactions: Vec<RawTx>,
 }
 
-/// Core's compact size (`WriteCompactSize`, `src/serialize.h` @458a069):
-/// 1 byte for 0..=252, then `0xFD` + u16, `0xFE` + u32, `0xFF` + u64.
-/// Deliberately NOT [`crate::encoding::write_varint`] (0x80 threshold) —
-/// the block wire format is Core's `CBlock::SERIALIZE_METHODS`.
-fn write_csize(e: &mut Encoder, n: u64) {
-    if n < 253 {
-        e.u8(n as u8)
-    } else if n <= u16::MAX as u64 {
-        e.u8(0xFD);
-        e.u16(n as u16)
-    } else if n <= u32::MAX as u64 {
-        e.u8(0xFE);
-        e.u32(n as u32)
-    } else {
-        e.u8(0xFF);
-        e.u64(n)
-    }
-}
-
-/// Read Core's compact size; rejects non-canonical widened forms the same
-/// way [`crate::tx`] does (a `0xFD`-form value < 253 would change the
-/// payload's length on re-encode and break byte-exact round trips).
-fn read_csize(d: &mut Decoder) -> Result<u64, DecodeError> {
-    let first = d.u8()?;
-    match first {
-        0..=252 => Ok(first as u64),
-        0xFD => {
-            let v = d.u16()? as u64;
-            if v < 253 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFD form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        0xFE => {
-            let v = d.u32()? as u64;
-            if v <= 0xFFFF {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFE form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-        _ => {
-            let v = d.u64()?;
-            if v <= u32::MAX as u64 {
-                return Err(DecodeError::Invalid(format!(
-                    "non-canonical compact size: 0xFF form with value {v}"
-                )));
-            }
-            Ok(v)
-        }
-    }
-}
-
 impl Encodable for Block {
     /// Core's `CBlock::SERIALIZE_METHODS` (develop@458a069
     /// `src/primitives/block.h:87-92`): the 80-byte header, then the tx
@@ -186,7 +132,7 @@ impl Decodable for Block {
     /// allocation before the per-tx bounds bite.
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let header = BlockHeader::decode(d)?;
-        let n = read_csize(d)?;
+        let n = read_varint(d)?;
         if n == 0 {
             return Err(DecodeError::Invalid(
                 "block carries zero transactions (Core blocks always have the coinbase)".into(),

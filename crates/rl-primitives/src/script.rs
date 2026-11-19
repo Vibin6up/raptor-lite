@@ -557,6 +557,39 @@ mod tests {
     }
 
     #[test]
+    fn asset_transfer_agrees_on_long_ids_128_to_235() {
+        use crate::encoding::Decodable;
+        // P6-F007: the id length is Core's CompactSize — 128..=235 bytes use
+        // the 1-byte form (the old 0x7F helper widened them to `0xFD xx 00`
+        // and the old reader rejected them as bogus prefixes). For such ids
+        // `Script::asset_transfer` (via `var_bytes`) and `AssetTransfer::decode`
+        // must agree, and the built script must round-trip.
+        for len in [128usize, 129, 200, 235] {
+            let t = AssetTransfer {
+                asset_id: format!("a{}", "b".repeat(len - 1)),
+                is_unique: false,
+                unique_id: None,
+                amount: 7,
+            };
+            // 1) Both decode paths agree on the same transfer bytes, which
+            //    must start with a bare 1-byte length (Core form, len ≤ 252).
+            let mut e = Encoder::new();
+            t.encode(&mut e).expect("encode");
+            let wire = e.finish();
+            assert_eq!(wire[0], len as u8, "id length {len} is 1-byte compact size");
+            let decoded =
+                AssetTransfer::decode(&mut Decoder::new(&wire)).expect("AssetTransfer::decode");
+            assert_eq!(decoded, t);
+            // 2) The full asset script round-trips through Script::asset_transfer
+            //    to the same value (payload = 3 + 1 + len + 1 + 8 ≤ 248 → PUSHDATA1).
+            let h = Hash160::from_stored([0x33; 20]);
+            let s = Script::p2pkh_asset_transfer(h, &t).expect("builds");
+            assert!(s.is_asset_script());
+            assert_eq!(s.asset_transfer().expect("round-trips"), decoded);
+        }
+    }
+
+    #[test]
     fn p2pkh_asset_transfer_roundtrip_unique() {
         // Unique transfer: isUnique 1 + u64 uniqueId in the payload.
         let h = Hash160::from_stored([0x22; 20]);
