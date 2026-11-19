@@ -77,9 +77,12 @@ fn linux() -> Result<(), String> {
 
     // 1. Build both binaries with the dist profile. Only the two product
     //    bins — not rl-gui's ui_shots/gui_bench — so the packaging build
-    //    stays as small as it needs to be.
+    //    stays as small as it needs to be. `--locked` (P6-F008): a release
+    //    must build from the committed Cargo.lock exactly — a stale or
+    //    drifting lock fails the build instead of silently changing the
+    //    dependency set.
     println!(
-        "dist: cargo build --profile dist (build dir {})",
+        "dist: cargo build --profile dist --locked (build dir {})",
         target.display()
     );
     let st = Command::new("cargo")
@@ -87,6 +90,7 @@ fn linux() -> Result<(), String> {
             "build",
             "--profile",
             "dist",
+            "--locked",
             "-p",
             "rl-gui",
             "--bin",
@@ -688,10 +692,11 @@ fn windows() -> Result<(), String> {
     check_licenses(&root, &out)?;
 
     // 1. Cross-build both binaries with the dist profile. As on linux, only
-    //    the two product bins — not rl-gui's ui_shots/gui_bench.
+    //    the two product bins — not rl-gui's ui_shots/gui_bench. `--locked`
+    //    (P6-F008) as on linux: the release builds from the committed lock.
     let bin_dir = target.join("x86_64-pc-windows-gnu").join("dist");
     println!(
-        "dist: cargo build --profile dist --target x86_64-pc-windows-gnu (build dir {})",
+        "dist: cargo build --profile dist --target x86_64-pc-windows-gnu --locked (build dir {})",
         target.display()
     );
     let st = Command::new("cargo")
@@ -701,6 +706,7 @@ fn windows() -> Result<(), String> {
             "dist",
             "--target",
             "x86_64-pc-windows-gnu",
+            "--locked",
             "-p",
             "rl-gui",
             "--bin",

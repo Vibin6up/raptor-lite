@@ -2,8 +2,14 @@
 # Run by `cargo xtask gate workspace` (G1).
 
 [graph]
-# Phase 0 runs on the x86_64 GPU workstation only.
-targets = [{ triple = "x86_64-unknown-linux-gnu" }]
+# The workstation is x86_64; the Windows cross-build (dist ships
+# x86_64-pc-windows-gnu, P6-F008) is checked as a second target so its
+# windows-only dependency branches (windows-sys et al.) get the same
+# licence/advisory/yank scrutiny as the native one.
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "x86_64-pc-windows-gnu" },
+]
 
 [licenses]
 # The repo is MIT; allow the common permissive companions.

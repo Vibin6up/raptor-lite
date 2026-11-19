@@ -42,4 +42,7 @@ accepted = [
     "LicenseRef-Slint-Software-3.0",
 ]
 
-targets = ["x86_64-unknown-linux-gnu"]
+# Both triples: the native build and the Windows cross-build dist ships
+# (P6-F008) — must mirror deny.toml's [graph].targets or cargo-about walks
+# branches deny never sees (or vice versa, a stale licence list).
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
