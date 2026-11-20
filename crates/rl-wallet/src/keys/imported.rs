@@ -10,12 +10,14 @@
 //! `Debug`/`Display` output of any type in this module. P6-W1 (PLAN §6.2):
 //! every stored scalar is also erased in place on drop — secp256k1's
 //! `SecretKey` does not zeroize on drop, so both types run
-//! `non_secure_erase` in their `Drop` impls.
+//! `non_secure_erase` in their `Drop` impls. P6-F006 item 3: the imported
+//! account's map is keyed by a public hash160 (not a scalar copy), so the
+//! only secret material in the account lives in value `SecretKey`s, which
+//! are wiped in place before the map drops.
 
 use std::fmt;
 
 use secp256k1::SecretKey;
-use zeroize::Zeroize;
 
 use crate::keys::errors::KeyError;
 use rl_primitives::address::Address;
@@ -110,14 +112,20 @@ impl Eq for ImportedKey {}
 /// The "imported" pseudo-account: a flat set of ingested keys with no
 /// derivation (spec 13 §"Imported keys").
 ///
-/// Every stored scalar — each value's `SecretKey` **and** the map-key copy
-/// of the same scalar bytes — is erased in place when the account drops
-/// (P6-W1).
+/// P6-F006 item 3: the map is keyed by a **public** value — the hash160 of
+/// the key's uncompressed public key — so no second copy of the secret
+/// scalar lives in the map's storage (a `BTreeMap` key cannot be wiped in
+/// place, which is why the old scalar-bytes key leaked on drop). Every
+/// stored scalar now lives only in a value's `SecretKey`, which is erased
+/// in place on drop (P6-W1).
 #[derive(Clone)]
 pub struct ImportedAccount {
-    /// Key bytes → key. BTreeMap over the scalar bytes keeps iteration
-    /// deterministic. (Debug is manual below: it redacts the raw bytes.)
-    keys: std::collections::BTreeMap<[u8; 32], ImportedKey>,
+    /// hash160(uncompressed pubkey) → key. A public, flag-independent
+    /// function of the scalar: re-ingesting the same key with the other
+    /// compression flag upserts (replaces the flag) instead of adding a
+    /// second entry, and iteration order is restored in `keys()` (Debug is
+    /// manual below: it redacts the raw bytes).
+    keys: std::collections::BTreeMap<Hash160, ImportedKey>,
 }
 
 impl Default for ImportedAccount {
@@ -159,12 +167,19 @@ impl ImportedAccount {
             // the scalar bytes are deliberately not echoed back.
             KeyError::PrivateKey("invalid key scalar (zero or out of range)")
         })?;
-        // Upsert: re-ingesting the same key replaces its compression flag
-        // (Core `importprivkey` behaviour). `entry` hands us the stored key
-        // back directly — no second lookup.
+        // Map key = the hash160 of the key's UNCOMPRESSED public key: a
+        // public, flag-independent function of the scalar (P6-F006 item 3).
+        // Keying by it stores no secret in the map slot, and upserting on it
+        // keeps re-ingesting the same key (with any flag) as ONE entry —
+        // Core `importprivkey` behaviour. `entry` hands the stored key back
+        // directly; no second lookup.
+        let pkh = Hash160::of(
+            &secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret)
+                .serialize_uncompressed(),
+        );
         let stored = self
             .keys
-            .entry(key32)
+            .entry(pkh)
             .or_insert_with(|| ImportedKey { secret, compressed });
         stored.compressed = compressed;
         Ok(stored)
@@ -183,15 +198,38 @@ impl ImportedAccount {
     }
 
     /// True if a key with these exact bytes is present.
+    ///
+    /// The map is keyed by a public hash160 (P6-F006 item 3), so membership
+    /// derives that key from the scalar. An invalid scalar (zero or
+    /// out-of-range) can never be stored, so it answers `false`.
     #[inline]
     pub fn contains(&self, key: &[u8]) -> bool {
-        key.len() == 32 && self.keys.contains_key(key)
+        let Ok(key32) = <[u8; 32]>::try_from(key) else {
+            return false;
+        };
+        let Ok(secret) = SecretKey::from_slice(&key32) else {
+            return false;
+        };
+        let pkh = Hash160::of(
+            &secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret)
+                .serialize_uncompressed(),
+        );
+        self.keys.contains_key(&pkh)
     }
 
     /// Iterate the imported keys (deterministic order).
+    ///
+    /// Order is the scalar bytes ascending — the vault's WIF order that
+    /// `persist_imported_addresses` uses for `derivation_index`. The map is
+    /// now keyed by a public hash160 (P6-F006 item 3), so `keys()` restores
+    /// the scalar order by sorting the values; the 32-byte comparison keys
+    /// are transient (comparison only), not a second stored copy of a
+    /// scalar.
     #[inline]
     pub fn keys(&self) -> impl Iterator<Item = &ImportedKey> {
-        self.keys.values()
+        let mut v: Vec<&ImportedKey> = self.keys.values().collect();
+        v.sort_by_key(|k| k.bytes());
+        v.into_iter()
     }
 
     /// The distinct P2PKH addresses of all imported keys.
@@ -206,18 +244,20 @@ impl ImportedAccount {
         false
     }
 
-    /// Erase every stored scalar — each value's `SecretKey` **and** the
-    /// map-key copy of the same bytes — in place (idempotent); [`Drop`]
-    /// runs this so nothing survives the account (P6-W1).
+    /// Erase every stored scalar in place (idempotent); [`Drop`] runs this
+    /// so nothing survives the account (P6-W1). P6-F006 item 3: the map is
+    /// keyed by a public hash160, so each `SecretKey` is the ONLY copy of
+    /// its scalar — we erase each value in place through `values_mut` (the
+    /// map's own storage, not a moved-out copy whose node memory would be
+    /// freed untouched), then drop the wiped entries.
     #[inline]
     pub(crate) fn wipe_all(&mut self) {
-        // `BTreeMap` has no `drain`; `take` hands us ownership of every
-        // entry and leaves the map empty — the post-wipe state we want
-        // anyway. Zero both copies of each scalar before they go away.
-        for (mut key, mut value) in std::mem::take(&mut self.keys) {
+        // Erase each scalar in the map's own storage, then clear the
+        // entries. The hash160 keys are public data — nothing to wipe.
+        for value in self.keys.values_mut() {
             value.wipe();
-            key.zeroize();
         }
+        self.keys.clear();
     }
 }
 
@@ -382,8 +422,8 @@ mod tests {
     }
 
     /// P6-W1: `ImportedAccount`'s drop path wipes every stored scalar —
-    /// each value's `SecretKey` **and** the map-key copy of the same bytes.
-    /// The drain is observable: after the wipe the account is empty.
+    /// each value's `SecretKey` (the map's public hash160 keys hold no
+    /// secret). The drain is observable: after the wipe the account is empty.
     #[test]
     fn account_drop_path_wipes_every_scalar() {
         const C_KEY: [u8; 32] = [0x43; 32];
@@ -391,7 +431,7 @@ mod tests {
         acc.ingest(&KEY_BYTES, true).expect("one");
         acc.ingest(&C_KEY, false).expect("two");
         assert_eq!(acc.len(), 2);
-        acc.wipe_all(); // the exact call `Drop` runs: zero both copies, drain
+        acc.wipe_all(); // the exact call `Drop` runs: wipe each value in place
         assert_eq!(acc.len(), 0);
         assert!(acc.is_empty());
     }
@@ -403,5 +443,17 @@ mod tests {
         acc.ingest(&KEY_BYTES, true).expect("ingest");
         assert_eq!(acc.len(), 1);
         drop(acc); // runs wipe_all
+    }
+
+    /// P6-F006 item 3: the map is keyed by a PUBLIC `Hash160`, not the
+    /// `[u8; 32]` secret scalar. Type-level pin: this line only compiles if
+    /// the field's key type is exactly `Hash160`. Re-keying the map by the
+    /// raw bytes fails to compile here, so a secret can never quietly move
+    /// back into the map's storage (a `BTreeMap` key cannot be wiped in
+    /// place, which is what leaked before).
+    #[test]
+    fn map_is_keyed_by_public_hash160_not_the_scalar() {
+        let acc = ImportedAccount::new();
+        let _: &std::collections::BTreeMap<Hash160, ImportedKey> = &acc.keys;
     }
 }

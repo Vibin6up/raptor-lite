@@ -47,7 +47,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{
     AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FiatPrice, FutureLock, HistoryQuery,
@@ -648,6 +648,13 @@ pub struct AppVm {
     auto_lock: Duration,
     /// When the last user activity happened (button presses, typing, Escape).
     last_activity: Instant,
+    /// The wall-clock stamp of the last activity (P6-F006 item 5). The
+    /// monotonic `last_activity` pauses while the machine suspends on Linux,
+    /// so a laptop closed all night would wake up with only part of its idle
+    /// budget used. The wall clock advances through suspend; comparing the
+    /// two lets `on_auto_lock_tick` lock at once when the wall clock jumped
+    /// forward past the limit between ticks.
+    last_activity_wall: SystemTime,
     results_tx: mpsc::Sender<VmResult>,
     results_rx: mpsc::Receiver<VmResult>,
 }
@@ -809,6 +816,7 @@ impl AppVm {
             handle,
             auto_lock,
             last_activity: Instant::now(),
+            last_activity_wall: SystemTime::now(),
             results_tx,
             results_rx,
         }
@@ -1056,6 +1064,9 @@ impl AppVm {
     /// Record user activity (resets the auto-lock idle clock).
     pub fn note_activity(&mut self) {
         self.last_activity = Instant::now();
+        // P6-F006 item 5: the wall stamp too, so a suspend that elapses the
+        // limit is detected on the next tick (see `last_activity_wall`).
+        self.last_activity_wall = SystemTime::now();
         // Fable 022 item 4: a user action may mirror ANY screen section,
         // so it dirties all of them — the next `sync_all` refreshes every
         // global exactly as before. Result paths mark only what they
@@ -2328,6 +2339,32 @@ impl AppVm {
         }
     }
 
+    /// P6-F006 item 5: whether auto-lock should fire this tick, from the two
+    /// idle readings — `mono` (the monotonic clock, which pauses while the
+    /// machine suspends on Linux) and `wall` (the wall clock, which advances
+    /// through suspend). Either reaching `limit` means the wallet has been
+    /// idle long enough: the monotonic reading covers normal idle time, the
+    /// wall reading catches a machine that slept past the limit while the
+    /// monotonic one barely moved. `wall` is `ZERO` when the wall clock went
+    /// backwards (NTP), so the monotonic reading alone still governs.
+    #[must_use]
+    fn auto_lock_due(mono: Duration, wall: Duration, limit: Duration) -> bool {
+        mono.max(wall) >= limit
+    }
+
+    /// P6-F006 item 1: tighten `<data_dir>/gui.toml` to owner-only `0600`
+    /// (fix-on-load — whatever is on disk now gets fixed when the config is
+    /// handed to the VM). Best-effort: a permission failure is ignored.
+    /// Unix only; on Windows `%APPDATA%` is per-user already.
+    #[cfg(unix)]
+    fn tighten_gui_toml(data_dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = data_dir.join("gui.toml");
+        if path.is_file() {
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+
     /// One auto-lock tick (every `Theme.m-normal` = 200 ms): drain results,
     /// then, when the wallet is unlocked and idle past the limit, fire
     /// `Core::lock` (decision 3). A zero `auto_lock` disables the feature.
@@ -2347,7 +2384,15 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             return;
         }
-        if self.last_activity.elapsed() >= self.auto_lock {
+        // P6-F006 item 5: two idle readings. The monotonic elapsed pauses
+        // during suspend on Linux; the wall-clock elapsed does not. Lock if
+        // EITHER has reached the limit — the wall reading is what catches a
+        // machine that was suspended past the limit.
+        let mono = self.last_activity.elapsed();
+        let wall = SystemTime::now()
+            .duration_since(self.last_activity_wall)
+            .unwrap_or(Duration::ZERO);
+        if Self::auto_lock_due(mono, wall, self.auto_lock) {
             self.note_activity(); // the lock screen counts as activity
             let tx = self.results_tx.clone();
             match &self.handle {
@@ -2766,6 +2811,11 @@ impl AppVm {
     /// The loaded `gui.toml` handed over by `main` (the screens seed their
     /// fields from it; the settings saves write it back).
     pub fn apply_gui_config(&mut self, cfg: GuiConfig) {
+        // P6-F006 item 1: fix-on-load — tighten gui.toml to 0600 (it holds
+        // the SOCKS5/Electrum settings and is otherwise created 0644 minus
+        // umask). Best-effort.
+        #[cfg(unix)]
+        Self::tighten_gui_toml(&cfg.data_dir);
         self.settings.apply_gui_config(cfg);
         if self.route() == Screen::Settings {
             self.sync_settings();
@@ -5005,6 +5055,45 @@ mod tests {
             t.message,
             "Instant and ChainLock checks are unavailable for now; payments still arrive."
         );
+    }
+
+    /// P6-F006 item 5: the auto-lock decision from the two idle readings.
+    /// A wall-clock jump (the machine suspended past the limit while the
+    /// monotonic clock barely moved) must lock on the next tick; a normal
+    /// idle run locks on the monotonic reading; neither reading alone locks
+    /// before the limit; and a wall-clock rollback (NTP) falls back to the
+    /// monotonic reading.
+    #[test]
+    fn auto_lock_due_from_the_clock_pair() {
+        let limit = Duration::from_secs(300); // the 5-minute idle limit
+
+        // Suspend case: monotonic barely advanced (1 s) but the wall clock
+        // jumped a full day (86400 s) while the laptop was closed. The wall
+        // reading alone trips the lock — this is the bug the fix addresses.
+        assert!(AppVm::auto_lock_due(
+            Duration::from_secs(1),
+            Duration::from_secs(86_400),
+            limit
+        ));
+
+        // Normal idle: the wall and monotonic clocks advance together; the
+        // monotonic reading alone reaches the limit.
+        assert!(AppVm::auto_lock_due(limit, limit, limit));
+
+        // Not yet idle: both readings are under the limit — no lock.
+        assert!(!AppVm::auto_lock_due(
+            Duration::from_secs(120),
+            Duration::from_secs(120),
+            limit
+        ));
+
+        // Exactly the limit: a wallet idle for exactly `limit` locks.
+        assert!(AppVm::auto_lock_due(Duration::from_secs(0), limit, limit));
+
+        // Wall-clock rollback (NTP set the clock back): the wall reading is
+        // ZERO (duration_since None → ZERO) but the monotonic elapsed still
+        // reached the limit, so the lock still fires.
+        assert!(AppVm::auto_lock_due(limit, Duration::ZERO, limit));
     }
 
     #[test]

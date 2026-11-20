@@ -125,6 +125,14 @@ impl WalletDb {
 
         tx.execute(UPSERT_ROW, rusqlite::params![new_nonce, new_envelope])?;
         tx.commit()?;
+        // P6-F006 item 2: `secure_delete` zeroes freed pages in the main
+        // file, but the OLD ciphertext (encrypted under `old_password`) also
+        // lives in the WAL until a checkpoint. Truncate the WAL so the file
+        // on disk (main + WAL) holds no copy of the old-password envelope —
+        // a file copied after a password change must not let the old
+        // password keep working. The wallet DB is small; the checkpoint is
+        // cheap. Fails with `WalBusy` only while another connection writes.
+        self.checkpoint()?;
         Ok(())
     }
 }
