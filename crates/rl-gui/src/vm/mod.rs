@@ -644,6 +644,12 @@ pub struct AppVm {
     preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
+    /// An assets fetch is on the command thread (P6-FSHOTS-F1a).
+    assets_in_flight: bool,
+    /// A refresh was asked for while that fetch was in flight.
+    assets_stale: bool,
+    /// Assets refreshes asked for this run (see [`AppVm::assets_refreshes`]).
+    assets_refreshes: u64,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
     auto_lock: Duration,
     /// When the last user activity happened (button presses, typing, Escape).
@@ -814,6 +820,9 @@ impl AppVm {
             send_vm: None,
             preview_door: None,
             handle,
+            assets_in_flight: false,
+            assets_stale: false,
+            assets_refreshes: 0,
             auto_lock,
             last_activity: Instant::now(),
             last_activity_wall: SystemTime::now(),
@@ -1173,6 +1182,15 @@ impl AppVm {
             }
             if self.route() == Screen::SettingsNetwork {
                 self.sync_network();
+            }
+            // P6-FSHOTS-F1a: a wallet change (a tx or a balance) can add or
+            // move an asset. The Assets screens fetched on entry only, so a
+            // row booked while one was open never showed until the user
+            // left and came back: refetch while one of them is shown.
+            if (!flush.txs.is_empty() || flush.balances.is_some())
+                && matches!(self.route(), Screen::Assets | Screen::AssetDetail)
+            {
+                self.issue_assets();
             }
         }
     }
@@ -2132,10 +2150,12 @@ impl AppVm {
                 VmResult::Assets { balances, sources } => {
                     self.sections.assets.dirty = true;
                     self.apply_assets(balances, sources);
+                    self.assets_fetch_landed();
                 }
                 VmResult::AssetsError => {
                     self.sections.assets.dirty = true;
                     self.apply_assets_error();
+                    self.assets_fetch_landed();
                 }
                 VmResult::AssetDraft(res) => {
                     self.sections.assets.dirty = true;
@@ -4049,13 +4069,33 @@ impl AppVm {
         self.router.depth()
     }
 
+    /// An assets fetch landed, rows or error (P6-FSHOTS-F1a): the next one may
+    /// go out, and a refresh asked for meanwhile goes out now.
+    fn assets_fetch_landed(&mut self) {
+        self.assets_in_flight = false;
+        if std::mem::take(&mut self.assets_stale) {
+            self.issue_assets();
+        }
+    }
+
     /// Issue the assets fetch on the command thread; the result lands
     /// through [`VmResult::Assets`]. A `None` handle (node-less UI tests)
     /// issues nothing — those tests seed rows through [`Self::apply_assets`].
+    ///
+    /// One fetch at a time (P6-FSHOTS-F1a): a refresh asked for while one is
+    /// in flight only marks the rows stale, and [`Self::assets_fetch_landed`]
+    /// sends one more. A scan's flush stream on an open Assets screen never
+    /// queues fetches on the command thread.
     fn issue_assets(&mut self) {
+        self.assets_refreshes += 1;
         let Some(h) = self.handle.clone() else {
             return;
         };
+        if self.assets_in_flight {
+            self.assets_stale = true;
+            return;
+        }
+        self.assets_in_flight = true;
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| {
@@ -4369,6 +4409,13 @@ impl AppVm {
                 self.sync_asset_detail();
             }
         }
+    }
+
+    /// Assets refreshes asked for this run (P6-FSHOTS-F1a): screen entries
+    /// plus wallet flushes while an Assets screen is shown — a test hook.
+    #[must_use]
+    pub fn assets_refreshes(&self) -> u64 {
+        self.assets_refreshes
     }
 
     /// Snapshot of the per-section global-write counters (see
