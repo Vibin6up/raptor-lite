@@ -1,0 +1,10 @@
+# P6-SMALL1 — WIF length bound, Core's median index, Windows test import
+crates/rl-primitives/src/address.rs
+# (only `wif_parse`'s length bound + its doc, and one new unit test)
+crates/rl-spv/src/pow/verify.rs
+# (only `median_time_past`'s index + docs, the `TimeTooNew.max_allowed`
+# doc, and the even-length assertions in `median_time_past_matches_core_window`)
+crates/rl-store/tests/it/secrets_at_rest.rs
+# (only the `#[cfg(unix)]` on the PermissionsExt import)
+.cards/P6-SMALL1.*
+RETRY-NOTES-p6-small1.md

@@ -125,7 +125,7 @@ pub fn wall_time() -> i64 {
 /// Core's `GetMedianTimePast` (src/chain.h:282-293 @ 458a069), over the
 /// parent's window: the median of the up-to-11 preceding header times
 /// (the direct parent first, walking back; fewer at the chain start),
-/// sorted ascending, index `(len − 1) / 2`.
+/// sorted ascending, Core's index `len / 2` (chain.h:292).
 ///
 /// `None` when there is no parent (the header at genesis — Core runs
 /// the contextual check only against a `pindexPrev`).
@@ -141,7 +141,9 @@ pub fn median_time_past(prior: &[HeaderMeta]) -> Option<u64> {
     }
     let mut w = window;
     w.sort_unstable();
-    Some(w[(w.len() - 1) / 2])
+    // Core's index (chain.h:292: `pbegin[(pend - pbegin) / 2]`) — for even
+    // window lengths this is the upper of the two middle elements.
+    Some(w[w.len() / 2])
 }
 
 /// Core's timestamp rules from `ContextualCheckBlockHeader`
@@ -272,7 +274,9 @@ pub enum PolicyError {
         height: u64,
         /// The header's `nTime` (seconds).
         time: u32,
-        /// The largest allowed time: wall clock + [`MAX_FUTURE_BLOCK_TIME`].
+        /// The largest allowed time: wall clock plus [`MAX_FUTURE_BLOCK_TIME`]
+        /// plus [`DEFAULT_MAX_TIME_ADJUSTMENT`] — the 70-minute room for the
+        /// peers' clocks that Core's adjusted-time cap carries.
         max_allowed: u64,
     },
     /// Serializing the header to its 80-byte PoW preimage failed.
@@ -1133,7 +1137,8 @@ mod tests {
             median_time_past(std::slice::from_ref(last)),
             Some(u64::from(last.time))
         );
-        // Two preceding: index (2 − 1) / 2 = 0 → the smaller of the two.
+        // Two preceding: Core's index len / 2 = 1 → the LARGER of the two
+        // (chain.h:292 — the pre-P6-SMALL1 code took (len − 1) / 2 = 0).
         let two = [
             HeaderMeta {
                 height: 1,
@@ -1146,7 +1151,32 @@ mod tests {
                 bits: 0,
             },
         ];
-        assert_eq!(median_time_past(&two), Some(900));
+        assert_eq!(median_time_past(&two), Some(1_000));
+        // Four preceding: sorted [500, 700, 800, 1_000], index 4 / 2 = 2 →
+        // 800, the upper middle.
+        let four = [
+            HeaderMeta {
+                height: 1,
+                time: 800,
+                bits: 0,
+            },
+            HeaderMeta {
+                height: 2,
+                time: 500,
+                bits: 0,
+            },
+            HeaderMeta {
+                height: 3,
+                time: 1_000,
+                bits: 0,
+            },
+            HeaderMeta {
+                height: 4,
+                time: 700,
+                bits: 0,
+            },
+        ];
+        assert_eq!(median_time_past(&four), Some(800));
     }
 
     #[test]
