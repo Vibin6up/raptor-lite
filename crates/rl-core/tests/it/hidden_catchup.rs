@@ -369,7 +369,10 @@ impl FakeFetcher {
     fn calls(&self, hash: Hash256) -> u32 {
         *self.calls.lock().unwrap().get(&hash).unwrap_or(&0)
     }
-    /// P4-B1-F8: the batch sizes the runtime fed to `fetch_many`.
+    /// P4-B1-F8: the batch sizes the runtime fed to `fetch_many`
+    /// (P6-F014b: the whole plan arrives in ONE call — the 16-block
+    /// waves the fake sleeps through are the fetcher's internal group
+    /// size, emulated below so the deadline-cut tests keep their shape).
     fn batch_sizes(&self) -> Vec<usize> {
         self.batches.lock().unwrap().clone()
     }
@@ -396,24 +399,49 @@ impl HiddenBlockFetcher for FakeFetcher {
     /// P4-B1-F8: the default loop-over-`fetch` behaviour, counted — the
     /// batch path must produce the same results as one-by-one fetches.
     /// Since P4-B1-F10 it also honours the scripted per-batch pause.
-    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+    /// P6-F014b: honours the deadline the same way the fetcher does —
+    /// once it passes, the not-yet-served hashes fail and what arrived
+    /// is returned. The pause is applied per 16-block WAVE (the
+    /// fetcher's group size) so a cut lands between groups, as before.
+    fn fetch_many<'a>(
+        &'a self,
+        hashes: &'a [Hash256],
+        deadline: Option<Instant>,
+    ) -> HiddenBatchFetch<'a> {
         self.batches.lock().unwrap().push(hashes.len());
         // Clone the pause out so no guard lives across the await below.
         let pause = *self.pause.lock().unwrap();
         Box::pin(async move {
-            if let Some(p) = pause {
-                std::thread::sleep(p);
-            }
             let mut out = Vec::with_capacity(hashes.len());
-            for h in hashes {
-                *self.calls.lock().unwrap().entry(*h).or_insert(0) += 1;
-                out.push(match self.blocks.get(h).cloned() {
-                    Some(Ok(b)) => Ok(b),
-                    _ => Err(HiddenFetchError {
-                        endpoint: format!("fake:{h}"),
-                        reason: "the fake has no such block (silent peer)".into(),
-                    }),
-                });
+            for wave in hashes.chunks(16) {
+                // A wave that starts AFTER the deadline fails at once
+                // (the fetcher checks the deadline before its getdata);
+                // a wave that started before it serves all 16, even if
+                // the deadline falls mid-wave — the per-batch
+                // completion the cut tests pin.
+                let expired = matches!(deadline, Some(d) if Instant::now() >= d);
+                if expired {
+                    for _h in wave {
+                        out.push(Err(HiddenFetchError {
+                            endpoint: "<deadline>".to_string(),
+                            reason: "the sync deadline passed".into(),
+                        }));
+                    }
+                    continue;
+                }
+                if let Some(p) = pause {
+                    std::thread::sleep(p);
+                }
+                for h in wave {
+                    *self.calls.lock().unwrap().entry(*h).or_insert(0) += 1;
+                    out.push(match self.blocks.get(h).cloned() {
+                        Some(Ok(b)) => Ok(b),
+                        _ => Err(HiddenFetchError {
+                            endpoint: format!("fake:{h}"),
+                            reason: "the fake has no such block (silent peer)".into(),
+                        }),
+                    });
+                }
             }
             out
         })
@@ -1817,11 +1845,12 @@ fn the_batch_path_books_the_same_events_as_the_one_by_one_path() {
     let fetched_b = block_on(fetch_hidden_blocks(&*fake_b, &plan_b.heights));
     let confirmed_b = rt_b.apply_hidden_catchup(&fetched_b).unwrap();
 
-    // The runtime chunked the 19 heights into batches of 16 + 3.
+    // P6-F014b: the runtime hands the WHOLE plan to one fetch_many call
+    // (the fetcher groups internally).
     assert_eq!(
         fake_b.batch_sizes(),
-        vec![16, 3],
-        "one fetch_many per 16-block chunk"
+        vec![19],
+        "one fetch_many for all 19 heights"
     );
 
     assert_eq!(confirmed_a, confirmed_b, "the same confirmations");
@@ -1982,13 +2011,13 @@ fn a_deadline_after_batch_two_of_five_leaves_batches_one_and_two_booked() {
     );
     assert_eq!(
         fake.batch_sizes(),
-        vec![16, 16],
-        "batch 3 was never fetched"
+        vec![80],
+        "one fetch_many; the cut happened inside it (heights past 32 unserved)"
     );
     assert_eq!(
         fake.calls(hashes[32]),
         1,
-        "the last height of batch 2 was fetched and booked"
+        "the last height of wave 2 was fetched and booked"
     );
     for h in [33u64, 41, 56, 72, 80] {
         assert_eq!(
@@ -2092,8 +2121,8 @@ fn an_own_hidden_tx_in_batch_two_is_mined_after_the_cut_short_pass() {
     assert_eq!(confirmed, 1, "exactly the one own tx, booked from batch 2");
     assert_eq!(
         fake.batch_sizes(),
-        vec![16, 16],
-        "cut short after batch 2 — batches 3-5 never fetched"
+        vec![80],
+        "one fetch_many; cut short inside it — heights past 32 unserved"
     );
 
     // Mined at the STORED height and hash the moment its block landed —

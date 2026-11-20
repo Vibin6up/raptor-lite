@@ -241,7 +241,7 @@ async fn a_dead_first_endpoint_does_not_poison_the_batch() {
         ],
         None,
     );
-    let res = fetcher.fetch_many(&hashes_of(&pairs)).await;
+    let res = fetcher.fetch_many(&hashes_of(&pairs), None).await;
     assert_eq!(res.len(), 16, "one result per requested hash");
     let errs: Vec<String> = res
         .iter()
@@ -291,7 +291,7 @@ async fn every_dead_endpoint_reports_the_last_endpoint_error_per_hash() {
         ],
         None,
     );
-    let res = fetcher.fetch_many(&hashes_of(&pairs)).await;
+    let res = fetcher.fetch_many(&hashes_of(&pairs), None).await;
     assert_eq!(res.len(), 16, "one result per requested hash");
     for (i, r) in res.iter().enumerate() {
         let err = r

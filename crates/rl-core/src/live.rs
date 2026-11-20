@@ -784,58 +784,82 @@ impl HiddenBlockFetcher for TcpHiddenFetcher {
         })
     }
 
-    /// P4-B1-F8 decision 3: the whole batch over as few connections as
-    /// possible. Each endpoint serves the hashes still missing through
-    /// `fetch_full_blocks` (ONE connect + handshake per call, unlike
-    /// `fetch`'s one connection per hash) — P4-B1-F11 decision 3: a hash
-    /// an endpoint FAILED stays in the batch for the next endpoint (only
-    /// a served hash leaves it), so a dead first endpoint cannot poison
-    /// the whole batch; the last endpoint's error is the one reported
-    /// per hash, and a hash no endpoint could serve stays unfetched for
-    /// the next pass — the same contract as `fetch`.
-    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+    /// P6-F014b: the whole batch CONCURRENTLY — every wired peer gets a
+    /// lane at once (the 16-block chunks spread across them, one
+    /// kept-open connection per peer for its consecutive chunks). A hash
+    /// a peer failed is retried on another peer inside the fetcher, and
+    /// the last peer's error is the one reported per hash (P4-B1-F11
+    /// decision 3, now enforced in `fetch_full_blocks` itself). `deadline`
+    /// (the sync's own, P4-B1-F10 decision 3) is enforced inside the
+    /// fetcher: once it passes, the not-yet-served hashes fail and what
+    /// already arrived is returned — the caller books the partial result
+    /// and replans the rest.
+    fn fetch_many<'a>(
+        &'a self,
+        hashes: &'a [Hash256],
+        deadline: Option<Instant>,
+    ) -> HiddenBatchFetch<'a> {
         Box::pin(async move {
-            let mut results: Vec<Option<Result<Block, HiddenFetchError>>> =
-                (0..hashes.len()).map(|_| None).collect();
-            let mut pending: Vec<usize> = (0..hashes.len()).collect();
-            for ep in &self.endpoints {
-                if pending.is_empty() {
-                    break;
-                }
-                let still: Vec<Hash256> = pending.iter().map(|&i| hashes[i]).collect();
-                for (j, result) in self
-                    .inner
-                    .fetch_full_blocks(ep, &still)
-                    .await
-                    .into_iter()
-                    .enumerate()
-                {
-                    let i = pending[j];
-                    results[i] = Some(match result {
-                        Ok(block) => Ok(block),
-                        Err(e) => Err(HiddenFetchError {
-                            endpoint: format!("{}:{}", ep.host, ep.port),
-                            reason: e.to_string(),
-                        }),
-                    });
-                }
-                // P4-B1-F11 decision 3: keep the hashes an endpoint
-                // FAILED for the next endpoint — only a served hash
-                // leaves the batch. The last endpoint's error overwrites
-                // earlier ones, so it is what gets reported per hash.
-                pending.retain(|&i| !matches!(results[i], Some(Ok(_))));
-            }
-            results
+            self.inner
+                .fetch_full_blocks(&self.endpoints, hashes, deadline)
+                .await
                 .into_iter()
-                .map(|r| {
-                    r.unwrap_or_else(|| {
-                        Err(HiddenFetchError {
-                            endpoint: "<no endpoints>".to_string(),
-                            reason: "no endpoints wired".to_string(),
-                        })
-                    })
+                .map(|r| match r {
+                    Ok(block) => Ok(block),
+                    // P4-B1-F11 decision 3: per-hash attribution — the
+                    // fetcher names the LAST peer tried in the reason
+                    // ("connect host:port: …", "host:port: …"); recover
+                    // it into the endpoint field, the collective name
+                    // only when no peer produced the error (deadline,
+                    // nothing wired).
+                    Err(e) => {
+                        let reason = e.to_string();
+                        let endpoint =
+                            ep_from_reason(&reason).unwrap_or_else(|| "<wired peers>".to_string());
+                        Err(HiddenFetchError { endpoint, reason })
+                    }
                 })
                 .collect()
         })
     }
+}
+
+/// P6-F014b: the last peer a per-hash error names, recovered from the
+/// reason string for the `HiddenFetchError.endpoint` field (P4-B1-F11
+/// decision 3). The fetcher spells it as "connect host:port: …",
+/// "handshake with host:port: …" or "host:port: …" (possibly behind the
+/// `fetch block <hash>:` display prefix); anything else (the deadline,
+/// nothing wired) has no peer.
+fn ep_from_reason(reason: &str) -> Option<String> {
+    if let Some(ep) = ep_at_front(reason) {
+        return Some(ep);
+    }
+    ["connect ", "handshake with ", "getheaders from "]
+        .iter()
+        .filter_map(|m| {
+            let i = reason.find(m)?;
+            ep_at_front(&reason[i + m.len()..])
+        })
+        .next()
+}
+
+/// "host:port" at the front of `s` (a digit-only port), if so. The host
+/// may carry dots, dashes and alphanumerics (an IPv4 address) but no
+/// spaces — a `fetch block <hash>:` prefix therefore never matches.
+fn ep_at_front(s: &str) -> Option<String> {
+    let host_end = s.find(':')?;
+    let host = &s[..host_end];
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    let rest = &s[host_end + 1..];
+    let port_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if port_len == 0 {
+        return None;
+    }
+    Some(format!("{host}:{}", &rest[..port_len]))
 }

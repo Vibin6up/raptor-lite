@@ -1,0 +1,24 @@
+# P6-F014b — full blocks fetched concurrently, and honest progress text
+crates/rl-spv/src/sync/fetch.rs
+crates/rl-core/src/spv.rs
+# production fetcher impl of the hidden-catch-up-fetch trait (one method:
+# TcpHiddenFetcher::fetch_many delegates to the new concurrent
+# fetch_full_blocks) — disclosed in the card thread
+crates/rl-core/src/live.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-spv/tests/it/full_block_batch.rs
+crates/rl-spv/tests/it/main.rs
+# probe bin: call site of the new 3-arg fetch_full_blocks signature
+crates/rl-spv/src/bin/full_block_probe.rs
+crates/rl-core/tests/it/hidden_catchup.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-core/tests/it/mainnet_shape.rs
+# fake fetch_many had to follow the trait's new deadline parameter
+crates/rl-core/tests/it/fetch_many_endpoints.rs
+.cards/P6-F014b.owns
+RETRY-NOTES-p6f-014b-blocks.md

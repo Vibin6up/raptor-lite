@@ -19,7 +19,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
 use rl_p2p::discovery::{GetHeaders, Inv, InvType};
@@ -392,52 +393,240 @@ impl TcpSegmentFetcher {
     /// decoded header does not hash to a requested hash is refused (ignored),
     /// a `notfound` fails only the hash it names, a `ping` is answered with a
     /// `pong`, and every other frame is skipped whole. Each served block gets
-    /// the same checks as [`Self::fetch_full_block`] (full `Block` decode,
-    /// header hashes to the requested hash). If the connection drops (or the
-    /// peer goes silent past the read timeout, or sends a `reject`), ONLY
-    /// the hashes not yet received fail — the ones already served stay `Ok`.
+    /// P6-F014b (finding 014, items 3-4): fetch a list of full blocks
+    /// CONCURRENTLY across the given peers. The input is grouped into
+    /// chunks of `FULL_BLOCK_BATCH` (16 — still one `getdata` per chunk);
+    /// chunk `c` of round `r` goes to peer `(c + r) mod live_peers`, and
+    /// every peer's lane runs at the same time. Each lane keeps ONE
+    /// connection open and reuses it across its consecutive chunks
+    /// (re-opening only after the connection dies) — the per-chunk
+    /// handshake cost of the old serial fetch is gone.
     ///
-    /// More than `FULL_BLOCK_BATCH` (16) hashes costs one connection per 16
-    /// (the caller chunks; the batch itself never exceeds one getdata).
-    /// Result order matches input order.
+    /// Every served block went through the same checks as
+    /// [`Self::fetch_full_block`] (full `Block` decode, header hashes to
+    /// the requested hash): a block a peer cannot produce is refused and
+    /// the hash is retried against another peer in the next round, and a
+    /// failure reason names the peer that produced it. Each hash is tried
+    /// at most once per peer, so the fetch always ends.
+    ///
+    /// `deadline` (the sync's own, P4-B1-F10 decision 3) is enforced
+    /// here: checked before each round and before each chunk's `getdata`,
+    /// with read timeouts clamped to what remains. Once it passes, the
+    /// not-yet-served hashes fail and the fetch returns what it already
+    /// served — the caller books the partial result and replans the rest.
+    /// Result order matches input order; an empty `endpoints` or `hashes`
+    /// opens no connection.
     pub async fn fetch_full_blocks(
         &self,
-        ep: &Endpoint,
+        endpoints: &[Endpoint],
         hashes: &[BlockHash],
+        deadline: Option<Instant>,
     ) -> Vec<Result<Block, SyncError>> {
-        let mut out = Vec::with_capacity(hashes.len());
-        for chunk in hashes.chunks(FULL_BLOCK_BATCH) {
-            out.extend(self.fetch_full_block_batch(ep, chunk).await);
+        let n = hashes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        if endpoints.is_empty() {
+            return (0..n)
+                .map(|i| Err(Self::fetch_err(&hashes[i], "no endpoints wired")))
+                .collect();
+        }
+        let mut settled: Vec<Option<Result<Block, SyncError>>> = (0..n).map(|_| None).collect();
+        // Per hash: which peer tried it last, and with what detail.
+        let mut last_ep: Vec<Option<String>> = vec![None; n];
+        let mut last_detail: Vec<Option<String>> = vec![None; n];
+        let mut alive: Vec<bool> = vec![true; endpoints.len()];
+        let mut pending: Vec<usize> = (0..n).collect();
+        let mut round: usize = 0;
+
+        loop {
+            if pending.is_empty() || alive.iter().all(|a| !*a) || round >= endpoints.len()
+            // every hash already tried every peer
+            {
+                break;
+            }
+            if matches!(deadline, Some(d) if Instant::now() >= d) {
+                break;
+            }
+            // Chunk the STILL-pending hashes and rotate the lane offset by
+            // the round, so a chunk a peer just failed lands elsewhere.
+            let live: Vec<usize> = (0..endpoints.len()).filter(|i| alive[*i]).collect();
+            let mut lane_share: Vec<Vec<usize>> = vec![Vec::new(); endpoints.len()];
+            for (c, chunk) in pending.chunks(FULL_BLOCK_BATCH).enumerate() {
+                let li = live[(c + round) % live.len()];
+                lane_share[li].extend_from_slice(chunk);
+            }
+            let mut futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + '_>>> = Vec::new();
+            let mut lane_of: Vec<usize> = Vec::new();
+            for (li, idxs) in lane_share.iter().enumerate() {
+                if idxs.is_empty() {
+                    continue;
+                }
+                let chunks: Vec<Vec<usize>> =
+                    idxs.chunks(FULL_BLOCK_BATCH).map(|c| c.to_vec()).collect();
+                lane_of.push(li);
+                futs.push(Box::pin(self.lane(
+                    &endpoints[li],
+                    chunks,
+                    hashes,
+                    deadline,
+                )));
+            }
+            let results = PeerJoin::new(futs, lane_of).await;
+            for (li, (opened_any, results)) in results {
+                if !opened_any {
+                    alive[li] = false; // the peer never answered a connect
+                }
+                let ep_s = Self::ep_str(&endpoints[li]);
+                for (i, r) in results {
+                    match r {
+                        Ok(b) => settled[i] = Some(Ok(b)),
+                        Err(e) => {
+                            let detail = match e {
+                                SyncError::FetchBlock { reason, .. } => reason,
+                                other => other.to_string(),
+                            };
+                            last_ep[i] = Some(ep_s.clone());
+                            last_detail[i] = Some(detail);
+                        }
+                    }
+                }
+            }
+            pending.retain(|i| settled[*i].is_none());
+            round += 1;
+        }
+
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            if let Some(r) = settled[i].take() {
+                out.push(r);
+                continue;
+            }
+            let hash = hashes[i];
+            let reason = match (last_ep[i].clone(), last_detail[i].clone()) {
+                (Some(ep), Some(detail)) => {
+                    if detail.contains(&ep) {
+                        detail
+                    } else {
+                        format!("{ep}: {detail}")
+                    }
+                }
+                (_, Some(detail)) => detail,
+                _ => {
+                    if deadline.is_some() {
+                        "the sync deadline passed".to_string()
+                    } else {
+                        "no endpoints wired".to_string()
+                    }
+                }
+            };
+            out.push(Err(Self::fetch_err(&hash, &reason)));
         }
         out
     }
+
+    /// One `getdata`-style error for a single hash (the display form of the
+    /// hash, as the wire and the old serial fetch spelled it).
+    fn fetch_err(hash: &BlockHash, reason: &str) -> SyncError {
+        SyncError::FetchBlock {
+            hash: format!("{hash}"),
+            reason: reason.to_string(),
+        }
+    }
 }
 
-/// P4-B1-F8: how many full blocks ONE `getdata` / ONE connection carries —
-/// the batch size [`TcpSegmentFetcher::fetch_full_blocks`] chunks its input
-/// into (Core's `MaxBlockSize`-sized replies make 16 a safe single-flight
-/// batch; see the card's mainnet measurement in `full_block_probe`).
+/// P4-B1-F8: how many full blocks ONE `getdata` carries — the group size
+/// [`TcpSegmentFetcher::fetch_full_blocks`] splits its input into.
+/// P6-F014b: groups are no longer serial on one connection — group `c` of
+/// round `r` goes to a different peer's lane, all lanes running
+/// concurrently, each keeping its connection open across its consecutive
+/// groups. (Core's `MaxBlockSize`-sized replies make 16 a safe
+/// single-flight group; see the card's mainnet measurement in
+/// `full_block_probe`.)
 pub const FULL_BLOCK_BATCH: usize = 16;
 
 impl TcpSegmentFetcher {
-    /// One batch: one connection, one `getdata`, then a read loop until
-    /// every hash is resolved (served, `notfound`, or failed) or the
-    /// connection ends. Per-hash results keep the input order.
-    async fn fetch_full_block_batch(
+    /// One peer lane for one round: that peer's share of the round's
+    /// chunks, in order. ONE connection serves all of them — it is kept
+    /// open between the lane's consecutive chunks and re-opened only
+    /// after a death (the per-chunk handshake cost the old serial fetch
+    /// paid is gone). Each chunk is one `getdata` + a read loop
+    /// ([`Self::read_chunk`]). Returns `(opened_any, per-hash results)`;
+    /// `opened_any` is false when the lane never even connected (the
+    /// coordinator stops sending work to that peer).
+    async fn lane(
         &self,
         ep: &Endpoint,
+        chunks: Vec<Vec<usize>>,
         hashes: &[BlockHash],
-    ) -> Vec<Result<Block, SyncError>> {
+        deadline: Option<Instant>,
+    ) -> LaneResults {
+        let mut opened_any = false;
+        let mut results: Vec<(usize, Result<Block, SyncError>)> = Vec::new();
+        let mut conn: Option<Transport> = None;
+        for chunk in chunks {
+            // Deadline before this chunk's `getdata` (P4-B1-F10 d3).
+            if matches!(deadline, Some(d) if Instant::now() >= d) {
+                for &i in &chunk {
+                    results.push((
+                        i,
+                        Err(Self::fetch_err(&hashes[i], "the sync deadline passed")),
+                    ));
+                }
+                continue;
+            }
+            // (Re)establish a connection only when we don't have one —
+            // the kept-open one is reused across consecutive chunks.
+            let mut need_open = conn.is_none();
+            loop {
+                if !need_open {
+                    break;
+                }
+                match self.open(ep).await {
+                    Ok(t) => {
+                        opened_any = true;
+                        conn = Some(t);
+                        need_open = false;
+                    }
+                    Err(e) => {
+                        let detail = e.to_string();
+                        for &i in &chunk {
+                            results.push((i, Err(Self::fetch_err(&hashes[i], &detail))));
+                        }
+                        break; // this chunk fails; the next re-tries the open
+                    }
+                }
+            }
+            let Some(mut t) = conn.take() else {
+                continue; // the open above already reported this chunk
+            };
+            let ch: Vec<BlockHash> = chunk.iter().map(|&i| hashes[i]).collect();
+            let (chunk_res, alive) = self.read_chunk(&mut t, &ch, deadline).await;
+            for (&i, r) in chunk.iter().zip(chunk_res) {
+                results.push((i, r));
+            }
+            conn = if alive { Some(t) } else { None };
+        }
+        (opened_any, results)
+    }
+
+    /// One chunk over one live connection: one `getdata` for the whole
+    /// chunk (≤ `FULL_BLOCK_BATCH`), then a read loop until every hash is
+    /// resolved (served, `notfound`, or failed) or the connection ends.
+    /// Read timeouts are clamped to what the `deadline` leaves
+    /// (P4-B1-F10 d3). Returns the per-hash results in chunk order, plus
+    /// whether the connection survived for reuse on the next chunk.
+    async fn read_chunk(
+        &self,
+        t: &mut Transport,
+        hashes: &[BlockHash],
+        deadline: Option<Instant>,
+    ) -> (Vec<Result<Block, SyncError>>, bool) {
         let n = hashes.len();
         let mut got: Vec<Option<Block>> = vec![None; n];
         let mut failed: Vec<Option<SyncError>> = (0..n).map(|_| None).collect();
 
-        let mut t = match self.open(ep).await {
-            Ok(t) => t,
-            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("open: {e}")),
-        };
-
-        // One getdata for the whole batch (same wire form as
+        // One getdata for the whole chunk (same wire form as
         // `fetch_raw_block`, several invs).
         let invs: Vec<Inv> = hashes
             .iter()
@@ -448,30 +637,49 @@ impl TcpSegmentFetcher {
             .collect();
         let mut enc = Encoder::new();
         if let Err(e) = Payload::GetData(invs).encode(&mut enc) {
-            return settle_batch(
-                hashes,
-                &mut got,
-                &mut failed,
-                format!("encode getdata: {e}"),
+            return (
+                settle_batch(
+                    hashes,
+                    &mut got,
+                    &mut failed,
+                    format!("encode getdata: {e}"),
+                ),
+                false,
             );
         }
         let payload = enc.finish();
         let cmd = match Command::new(names::GETDATA) {
             Ok(c) => c,
-            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("command: {e}")),
+            Err(e) => {
+                return (
+                    settle_batch(hashes, &mut got, &mut failed, format!("command: {e}")),
+                    false,
+                );
+            }
         };
         let frame = match Frame::new(self.magic, cmd, payload.clone()) {
             Ok(f) => f,
-            Err(e) => return settle_batch(hashes, &mut got, &mut failed, format!("frame: {e}")),
+            Err(e) => {
+                return (
+                    settle_batch(hashes, &mut got, &mut failed, format!("frame: {e}")),
+                    false,
+                );
+            }
         };
         self.note(4 + cmd.as_str().len() + payload.len());
         match tokio::time::timeout(self.read_timeout, t.write_frame(&frame)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                return settle_batch(hashes, &mut got, &mut failed, format!("write: {e}"));
+                return (
+                    settle_batch(hashes, &mut got, &mut failed, format!("write: {e}")),
+                    false,
+                );
             }
             Err(_) => {
-                return settle_batch(hashes, &mut got, &mut failed, "write timeout".to_string());
+                return (
+                    settle_batch(hashes, &mut got, &mut failed, "write timeout".to_string()),
+                    false,
+                );
             }
         }
 
@@ -483,17 +691,27 @@ impl TcpSegmentFetcher {
             {
                 break;
             }
-            match tokio::time::timeout(self.read_timeout, t.read_frame()).await {
+            // Read timeout clamped to the remaining deadline (P4-B1-F10 d3).
+            let budget = match deadline {
+                Some(d) => self
+                    .read_timeout
+                    .min(d.saturating_duration_since(Instant::now())),
+                None => self.read_timeout,
+            };
+            match tokio::time::timeout(budget, t.read_frame()).await {
                 Ok(Ok(raw)) => {
                     self.note(raw.len());
                     let f = match Frame::decode(&raw) {
                         Ok(f) => f,
                         Err(e) => {
-                            return settle_batch(
-                                hashes,
-                                &mut got,
-                                &mut failed,
-                                format!("frame decode: {e}"),
+                            return (
+                                settle_batch(
+                                    hashes,
+                                    &mut got,
+                                    &mut failed,
+                                    format!("frame decode: {e}"),
+                                ),
+                                false,
                             );
                         }
                     };
@@ -563,25 +781,31 @@ impl TcpSegmentFetcher {
                                 match t.write_frame(&pong).await {
                                     Ok(()) => {}
                                     Err(e) => {
-                                        return settle_batch(
-                                            hashes,
-                                            &mut got,
-                                            &mut failed,
-                                            format!("write pong: {e}"),
+                                        return (
+                                            settle_batch(
+                                                hashes,
+                                                &mut got,
+                                                &mut failed,
+                                                format!("write pong: {e}"),
+                                            ),
+                                            false,
                                         );
                                     }
                                 }
                             }
                         }
-                        // A reject of the batch is not a per-hash answer —
+                        // A reject of the chunk is not a per-hash answer —
                         // the peer refuses to serve; the remaining hashes
                         // fail (the caller retries them elsewhere).
                         names::REJECT => {
-                            return settle_batch(
-                                hashes,
-                                &mut got,
-                                &mut failed,
-                                "peer sent reject".to_string(),
+                            return (
+                                settle_batch(
+                                    hashes,
+                                    &mut got,
+                                    &mut failed,
+                                    "peer sent reject".to_string(),
+                                ),
+                                false,
                             );
                         }
                         // addr / spork / LLMQ traffic: skip whole.
@@ -589,20 +813,105 @@ impl TcpSegmentFetcher {
                     }
                 }
                 Ok(Err(e)) => {
-                    return settle_batch(hashes, &mut got, &mut failed, format!("read: {e}"));
+                    return (
+                        settle_batch(hashes, &mut got, &mut failed, format!("read: {e}")),
+                        false,
+                    );
                 }
                 Err(_) => {
-                    return settle_batch(hashes, &mut got, &mut failed, "read timeout".to_string());
+                    // Timeout: either the peer went silent, or the
+                    // deadline lapped us while we waited.
+                    let reason = match deadline {
+                        Some(d) if Instant::now() >= d => "the sync deadline passed".to_string(),
+                        _ => "read timeout".to_string(),
+                    };
+                    return (settle_batch(hashes, &mut got, &mut failed, reason), false);
                 }
             }
         }
         // Everything resolved: `reason` is never used on this path.
-        settle_batch(
-            hashes,
-            &mut got,
-            &mut failed,
-            "block not received (unreachable)".to_string(),
+        (
+            settle_batch(
+                hashes,
+                &mut got,
+                &mut failed,
+                "block not received (unreachable)".to_string(),
+            ),
+            true,
         )
+    }
+}
+
+/// One peer lane's per-round results: whether the lane ever managed to
+/// open the peer, and its per-hash results `(input index, result)`.
+type LaneResults = (bool, Vec<(usize, Result<Block, SyncError>)>);
+/// A finished lane: which peer it was, whether it ever connected, and its
+/// per-hash results.
+type DoneLane = (usize, LaneResults);
+
+/// P6-F014b: join a dynamic set of peer lanes built per round inside the
+/// current task — P6-F014a's lane-join pattern (the dependency allowlist
+/// is closed, so no `futures` crate): one pass per poll walks the lanes,
+/// polls each not-yet-ready lane once, and suspends the coordinator while
+/// ALL of them are in flight — the chunks overlap in time. Lanes yield in
+/// completion order, re-indexed by their lane position.
+pub struct PeerJoin<'a> {
+    futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + 'a>>>,
+    lane_of: Vec<usize>,
+    out: Vec<Option<LaneResults>>,
+}
+
+impl<'a> PeerJoin<'a> {
+    fn new(
+        futs: Vec<Pin<Box<dyn Future<Output = LaneResults> + Send + 'a>>>,
+        lane_of: Vec<usize>,
+    ) -> Self {
+        let len = futs.len();
+        Self {
+            futs,
+            lane_of,
+            out: (0..len).map(|_| None).collect(),
+        }
+    }
+}
+
+impl<'a> Future for PeerJoin<'a> {
+    type Output = Vec<DoneLane>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut any_pending = false;
+        let mut ready: Vec<(usize, LaneResults)> = Vec::new();
+        for i in 0..self.futs.len() {
+            if self.out[i].is_some() {
+                continue;
+            }
+            match self.futs[i].as_mut().poll(cx) {
+                Poll::Ready(o) => ready.push((i, o)),
+                Poll::Pending => any_pending = true,
+            }
+        }
+        for (i, o) in ready {
+            self.out[i] = Some(o);
+        }
+        if self.out.iter().all(|s| s.is_some()) {
+            let len = self.out.len();
+            let mut done: Vec<DoneLane> = Vec::with_capacity(len);
+            for i in 0..len {
+                // Unreachable in practice — the check above guarantees
+                // every slot is full. If it ever happened, dropping the
+                // lane lets the coordinator retry its hashes.
+                let Some((opened, results)) = self.out[i].take() else {
+                    continue;
+                };
+                done.push((self.lane_of[i], (opened, results)));
+            }
+            Poll::Ready(done)
+        } else if any_pending {
+            Poll::Pending
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
     }
 }
 

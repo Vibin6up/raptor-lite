@@ -108,15 +108,6 @@ const FIRST_SIGHT_MARGIN_SECS: u64 = 15 * 60;
 /// faster — so the window comes back to 720 (a day of 10-minute blocks).
 const CATCHUP_FULL_BLOCKS: u64 = 720;
 
-/// P4-B1-F8 decision 3: how many heights the catch-up fetches per
-/// `fetch_many` call — the same 16 full blocks one `getdata` / one
-/// connection carries in `rl_spv`'s fetcher (its `FULL_BLOCK_BATCH`, in
-/// the crate-private `sync::fetch` module, hence the local copy). One
-/// connection per batch instead of one per block is what makes the
-/// 720-block window affordable again: F6E measured 719 s for 720 blocks
-/// because every block paid ~1 s of connect + version handshake.
-const HIDDEN_FETCH_BATCH: usize = 16;
-
 /// P3-B4-7 item 4: the scan's gap-growth loop rescans from the same start
 /// while the wallet's watch set grows (a delivered payment to a new own
 /// address extends the window). Bounded — a wallet whose window grows on
@@ -255,17 +246,34 @@ pub trait HiddenBlockFetcher: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Block, HiddenFetchError>> + Send + 'a>>;
 
     /// P4-B1-F8 decision 3: fetch a batch of full blocks. The default
-    /// implementation loops `fetch` one by one, so a provider (or a
-    /// test fake) that implements only `fetch` keeps working unchanged.
-    /// Production (`TcpHiddenFetcher`, [`crate::live`]) overrides it:
-    /// one connection per batch, endpoints tried in order for the hashes
-    /// still missing. Result order matches `hashes`; an `Err` means this
-    /// provider could not serve that hash (the height stays unfetched for
-    /// the next pass).
-    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+    /// implementation loops `fetch` one by one (checking `deadline`
+    /// before each element), so a provider (or a test fake) that
+    /// implements only `fetch` keeps working unchanged. Production
+    /// (`TcpHiddenFetcher`, [`crate::live`]) overrides it: P6-F014b —
+    /// all wired peers fetch CONCURRENTLY (the chunks of 16 spread
+    /// across them, one kept-open connection per peer); a hash a peer
+    /// failed is retried on another peer inside the fetcher, and once
+    /// `deadline` passes the not-yet-served hashes fail while what
+    /// arrived is returned. Result order matches `hashes`; an `Err`
+    /// means this provider could not serve that hash (the height stays
+    /// unfetched for the next pass).
+    fn fetch_many<'a>(
+        &'a self,
+        hashes: &'a [Hash256],
+        deadline: Option<Instant>,
+    ) -> HiddenBatchFetch<'a> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(hashes.len());
             for h in hashes {
+                if let Some(d) = deadline
+                    && Instant::now() >= d
+                {
+                    out.push(Err(HiddenFetchError {
+                        endpoint: "<deadline>".to_string(),
+                        reason: "the sync deadline passed".to_string(),
+                    }));
+                    continue;
+                }
                 out.push(self.fetch(*h).await);
             }
             out
@@ -294,6 +302,57 @@ fn hidden_fetcher_slot() -> Option<Arc<dyn HiddenBlockFetcher>> {
         Ok(g) => g.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     }
+}
+
+/// P6-F014b (finding 014 item 5): the SPV side's current long-step
+/// label — what the scan line should show while a full-block pass runs
+/// ("checking 1,720 withheld transactions", "verifying the last 720
+/// blocks") instead of a finished-looking `scanning N/N eta 0s`. The
+/// CLI and GUI read it when they build their lines; the passes
+/// set/clear it around their fetch. A process-global slot like
+/// [`HIDDEN_FETCHER`]: one SPV pass runs at a time (the driver's plain
+/// thread / the sync loop), so a plain Mutex is enough.
+static SYNC_STEP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+/// The current long-step label, if a pass is mid-fetch (P6-F014b), for
+/// the progress displays (CLI `sync` line, GUI sync pill).
+pub fn spv_sync_step() -> Option<String> {
+    let slot = SYNC_STEP.get_or_init(|| Mutex::new(None));
+    match slot.lock() {
+        Ok(g) => g.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+fn set_sync_step(step: Option<String>) {
+    let slot = SYNC_STEP.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = step;
+}
+
+/// P6-F014b: re-emit the cached `SyncProgress` (unchanged) so the UI
+/// refreshes mid-pass and picks up the step slot — nothing about the
+/// numbers moves. Best-effort: with no runtime in the slot there is
+/// nothing to publish to, same as `set_retry_report`.
+fn nudge_sync_progress() {
+    let _ = crate::core::with_runtime(|rt| {
+        let s = rt.events.snapshot().sync;
+        rt.events.emit(Event::Sync(s));
+        Ok(())
+    });
+}
+
+/// P6-F014b: thousands separators for the step labels ("1,720", per the
+/// finding's example) — rust's format strings have no grouping flag.
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
@@ -4414,24 +4473,36 @@ impl SpvRuntime {
         // the same shape as the catch-up pass' `block_on`.
         let rt = crate::driver::small_runtime()
             .map_err(|e| CoreError::Other(format!("scan-resolve: {e}")))?;
+        // P6-F014b: the whole plan in ONE fetch — `fetch_full_blocks`
+        // spreads the 16-block chunks across the wired peers
+        // concurrently (one kept-open connection per peer), so the
+        // scan-resolve pass no longer pays one handshake per chunk. The
+        // step slot keeps the scan line honest while it runs
+        // (finding 014 item 5).
+        let step = format!(
+            "checking {} withheld transactions",
+            group_digits(withheld.len() as u64)
+        );
+        set_sync_step(Some(step));
+        nudge_sync_progress();
         let fetched: Vec<(u64, Hash256, Option<Block>)> = rt.block_on(async {
+            let hashes: Vec<Hash256> = plan.iter().map(|(_, h)| *h).collect();
+            let results = fetcher.fetch_many(&hashes, None).await;
             let mut out = Vec::with_capacity(plan.len());
-            for chunk in plan.chunks(HIDDEN_FETCH_BATCH) {
-                let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
-                let results = fetcher.fetch_many(&hashes).await;
-                for ((height, hash), result) in chunk.iter().zip(results) {
-                    match result {
-                        Ok(block) => out.push((*height, *hash, Some(block))),
-                        Err(e) => {
-                            // endpoint + height only (rule 8): the height
-                            // stays unresolved — the cap stands for it.
-                            eprintln!("scan-resolve: {e} (height {height})");
-                        }
+            for ((height, hash), result) in plan.iter().zip(results) {
+                match result {
+                    Ok(block) => out.push((*height, *hash, Some(block))),
+                    Err(e) => {
+                        // endpoint + height only (rule 8): the height
+                        // stays unresolved — the cap stands for it.
+                        eprintln!("scan-resolve: {e} (height {height})");
                     }
                 }
             }
             out
         });
+        set_sync_step(None);
+        nudge_sync_progress();
         let mut survivors: Vec<(Hash256, u64)> = Vec::new();
         let mut dropped = 0usize;
         let mut booked = 0usize;
@@ -6041,8 +6112,9 @@ fn row_heights(value: &str) -> Vec<u64> {
 }
 
 /// P4-B1-F8 decision 3: fetch `heights` through the fetcher's
-/// [`HiddenBlockFetcher::fetch_many`] in batches of `HIDDEN_FETCH_BATCH` (16)
-/// (one connection per batch instead of one per block; the default trait
+/// [`HiddenBlockFetcher::fetch_many`] — P6-F014b: the whole plan in ONE
+/// call (the fetcher spreads the 16-block chunks across the wired peers
+/// concurrently, one kept-open connection per peer; the default trait
 /// implementation degrades to one-by-one fetches). Every height still
 /// goes through [`SpvRuntime::apply_hidden_catchup`] — the
 /// `verify_full_block` proof against the STORED header's root: a failed
@@ -6053,17 +6125,19 @@ pub async fn fetch_hidden_blocks(
     heights: &[(u64, Hash256)],
 ) -> Vec<(u64, Hash256, Option<Block>)> {
     let mut fetched = Vec::with_capacity(heights.len());
-    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
-        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
-        let results = fetcher.fetch_many(&hashes).await;
-        for ((height, hash), result) in chunk.iter().zip(results) {
-            match result {
-                Ok(block) => fetched.push((*height, *hash, Some(block))),
-                Err(e) => {
-                    // endpoint + height only (rule 8): the height stays
-                    // unfetched, the next pass retries it elsewhere.
-                    eprintln!("hidden-catchup: {e} (height {height})");
-                }
+    if heights.is_empty() {
+        return fetched;
+    }
+    // P6-F014b: the whole plan in ONE fetch (see `run_hidden_catchup`).
+    let hashes: Vec<Hash256> = heights.iter().map(|(_, h)| *h).collect();
+    let results = fetcher.fetch_many(&hashes, None).await;
+    for ((height, hash), result) in heights.iter().zip(results) {
+        match result {
+            Ok(block) => fetched.push((*height, *hash, Some(block))),
+            Err(e) => {
+                // endpoint + height only (rule 8): the height stays
+                // unfetched, the next pass retries it elsewhere.
+                eprintln!("hidden-catchup: {e} (height {height})");
             }
         }
     }
@@ -6076,12 +6150,14 @@ pub async fn fetch_hidden_blocks(
 ///
 /// Plans the unfetched heights ([`SpvRuntime::plan_hidden_catchup`] — the
 /// waiting txs' ranges plus, since P4-B1-F6, the full-block catch-up
-/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch in
-/// batches of `HIDDEN_FETCH_BATCH` (one connection per batch, P4-B1-F8),
-/// prove every block against the STORED header's root (`verify_full_block`,
-/// F4) and book each batch as soon as it verifies
-/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what it
-/// proved, and an own tx is booked the moment its block lands (P4-B1-F10
+/// tail of the scan range), then runs [`run_hidden_catchup`]: fetch the
+/// whole plan in ONE call (P6-F014b — `fetch_full_blocks` spreads the
+/// the 16-block chunks across the wired peers concurrently, one
+/// kept-open connection per peer; the default trait implementation
+/// degrades to one-by-one fetches), prove every block against the
+/// STORED header's root (`verify_full_block`, F4) and book the result
+/// ([`SpvRuntime::apply_hidden_catchup`]) — a pass cut short keeps what
+/// it proved, and an own tx is booked the moment its block lands (P4-B1-F10
 /// decision 2). A failed check or a silent peer leaves that height
 /// unfetched — the next pass retries it on another endpoint; the pass
 /// never aborts sync. `deadline` (P4-B1-F10 decision 3) bounds the whole
@@ -6104,6 +6180,19 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
     let Some(fetcher) = fetcher else {
         return Ok(0);
     };
+    // P6-F014b (finding 014 item 5): while the full-block pass runs, the
+    // scan line names what is happening ("verifying the last 720
+    // blocks") instead of a finished-looking `scanning N/N eta 0s`.
+    // The step lives in a process slot the CLI and GUI read; the nudge
+    // re-emits the progress so both refresh it mid-pass.
+    let has_work = !heights.is_empty();
+    if has_work {
+        set_sync_step(Some(format!(
+            "verifying the last {} blocks",
+            group_digits(heights.len() as u64)
+        )));
+        nudge_sync_progress();
+    }
     let confirmed = run_hidden_catchup(&*fetcher, &heights, deadline, |fetched| {
         crate::core::with_runtime(|rt| {
             let spv = rt
@@ -6114,6 +6203,10 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
         })
     })
     .await?;
+    if has_work {
+        set_sync_step(None);
+        nudge_sync_progress();
+    }
     // P4-B1-F11 decision 2: persist what the pass left unfetched after
     // the pass (the per-batch writes already track it; this covers a pass
     // whose batches all failed and never applied). An empty plan fetched
@@ -6130,14 +6223,16 @@ pub async fn spv_catch_up_hidden(deadline: Option<Instant>) -> Result<usize, Cor
 }
 
 /// P4-B1-F10 decisions 2+3: the catch-up pass body over one fetcher —
-/// testable without the process slot. Fetches `heights` in batches of
-/// `HIDDEN_FETCH_BATCH` (one connection per batch), booking each batch
-/// as soon as it verifies: `apply` (production wires
-/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on every
-/// batch — not at the end — so a pass cut short by the `deadline` keeps
-/// what it proved, and an own tx is booked the moment its block lands.
+/// testable without the process slot. Fetches ALL `heights` in one call
+/// (P6-F014b: the 16-block chunks spread across the wired
+/// peers concurrently, one kept-open connection per peer — the default
+/// trait implementation degrades to one-by-one), booking the result as
+/// soon as it verifies: `apply` (production wires
+/// [`SpvRuntime::apply_hidden_catchup`] through the slot) runs on the
+/// fetched batch — so a pass cut short by the `deadline` keeps what it
+/// proved, and an own tx is booked the moment its block lands.
 /// Once the `deadline` passes
-/// the pass stops fetching and returns what earlier batches confirmed;
+/// the pass stops fetching and returns what the partial fetch confirmed;
 /// `None` fetches the whole plan as before. A failed check or a silent
 /// peer leaves that height unfetched for the next pass (rule 8: only the
 /// endpoint and height log).
@@ -6147,36 +6242,45 @@ pub async fn run_hidden_catchup(
     deadline: Option<Instant>,
     mut apply: impl FnMut(&[(u64, Hash256, Option<Block>)]) -> Result<usize, CoreError>,
 ) -> Result<usize, CoreError> {
-    let mut confirmed = 0usize;
-    for chunk in heights.chunks(HIDDEN_FETCH_BATCH) {
-        // Decision 3: the sync's deadline bounds the WHOLE sync, including
-        // the catch-up — stop before a batch once it passes (what booked
-        // stays booked); the sync exits on its own check as before.
-        if let Some(d) = deadline
-            && Instant::now() >= d
-        {
-            return Ok(confirmed);
-        }
-        let hashes: Vec<Hash256> = chunk.iter().map(|(_, h)| *h).collect();
-        let results = fetcher.fetch_many(&hashes).await;
-        let mut fetched = Vec::with_capacity(chunk.len());
-        for ((height, hash), result) in chunk.iter().zip(results) {
-            match result {
-                Ok(block) => fetched.push((*height, *hash, Some(block))),
-                Err(e) => {
-                    // endpoint + height only (rule 8): the height stays
-                    // unfetched, the next pass retries it elsewhere.
-                    eprintln!("hidden-catchup: {e} (height {height})");
-                }
+    if heights.is_empty() {
+        return Ok(0);
+    }
+    // Decision 3: the sync's deadline bounds the WHOLE sync, including
+    // the catch-up — stop before any fetch once it has already passed
+    // (what booked stays booked); the sync exits on its own check as
+    // before. P6-F014b: the deadline is ALSO enforced inside the fetch
+    // (`fetch_many`'s `deadline` param) — a pass cut short mid-batch
+    // returns what arrived, which books below, and the rest replans on
+    // the next pass.
+    if let Some(d) = deadline
+        && Instant::now() >= d
+    {
+        return Ok(0);
+    }
+    // P6-F014b: ONE fetch call — the 16-block chunks spread
+    // across the wired peers concurrently (one kept-open connection per
+    // peer), replacing the one-handshake-per-batch serial loop.
+    let hashes: Vec<Hash256> = heights.iter().map(|(_, h)| *h).collect();
+    let results = fetcher.fetch_many(&hashes, deadline).await;
+    let mut fetched = Vec::with_capacity(heights.len());
+    for ((height, hash), result) in heights.iter().zip(results) {
+        match result {
+            Ok(block) => fetched.push((*height, *hash, Some(block))),
+            Err(e) => {
+                // endpoint + height only (rule 8): the height stays
+                // unfetched, the next pass retries it elsewhere.
+                eprintln!("hidden-catchup: {e} (height {height})");
             }
         }
-        // Decision 2: book each batch as it verifies — never held back
-        // for the end of the pass.
-        if !fetched.is_empty() {
-            confirmed += apply(&fetched)?;
-        }
     }
-    Ok(confirmed)
+    if !fetched.is_empty() {
+        // Decision 2: book what verifies — never held back for the end
+        // of the pass (there is no longer one: the whole plan is a
+        // single fetch, and a deadline-cut fetch books its partial
+        // result right here).
+        return apply(&fetched);
+    }
+    Ok(0)
 }
 
 /// Mark an address used: extend the gap window and hand the grown watch
