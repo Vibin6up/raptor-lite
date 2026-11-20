@@ -559,6 +559,19 @@ pub fn book_has_label(b: &rl_gui::AddressBook, label: &str) -> bool {
 /// local vault work still succeeds).
 const DEAD_ENDPOINT: (&str, u16) = ("127.0.0.1", 10226);
 
+/// The asset-row wait (secs): how long the issuance scenes pump for the row to
+/// appear. The condition wait exits the moment the row is present, so a healthy
+/// run pays nothing extra. The budget exists for the cold-start case: on a fresh
+/// env the harness pre-mines ~630 DKG blocks before the asset scenes, so the
+/// wallet's scan has a ~659-block backlog to work through after the DKG batch;
+/// the asset UTXO books only once the scan reaches that block. The scan is
+/// cadence-gated by the wallet's live rounds (observed: ~14–15 min to chew the
+/// backlog — P6-FSHOTS run 4 booked the SHOTS row at scanned_height=833, seconds
+/// after a 900 s window had closed), so the budget sits well past that. The
+/// first asset scene pays the catch-up; later scenes find their rows within the
+/// same budget because the scan is already near the tip.
+const ASSET_ROW_WAIT_SECS: u64 = 1500;
+
 /// How a [`World`]'s Core reaches the network.
 #[derive(Clone)]
 enum WorldKind {
@@ -584,6 +597,15 @@ struct World {
     unlocked: bool,
     /// The wallet's receive address (product-local; the RT scenes fund it).
     self_address: String,
+    /// Per-run suffix for the harness-issued asset names (see `asset_name`).
+    asset_suffix: String,
+    /// This run's harness asset issuances: `(name, step, create_txid)` where
+    /// `step` is 1 = created, 2 = minted, 3 = sent to our receive address. A
+    /// scene re-render (each size/theme re-runs `render`) resumes where the
+    /// previous render left off instead of re-running a step — re-creating
+    /// collides on the asset name ("already in use") and re-minting an NFT is
+    /// refused by the node.
+    issued_assets: Vec<(String, u8, String)>,
 }
 
 /// The shared shot world: the offline mainnet world, the live regtest world (only when
@@ -1343,6 +1365,29 @@ impl ShotCtx {
         self.require_regtest()?.rt_future_build(blocks)
     }
 
+    /// This run's name for a harness-issued asset (`base` + the per-run suffix;
+    /// the shared long-lived env keeps earlier runs' assets, so fixed names
+    /// collide — see [`World::asset_name`]).
+    pub fn asset_name(&mut self, base: &str) -> Result<String, ShotError> {
+        Ok(self.require_regtest()?.asset_name(base))
+    }
+
+    /// True when an Assets row matching `name` is already on screen (the scene
+    /// idempotency guard on a reused env — see [`World::asset_row_present`]).
+    pub fn asset_row_present(&mut self, name: &str) -> Result<bool, ShotError> {
+        Ok(self.require_regtest()?.asset_row_present(name))
+    }
+
+    /// The number of rows on the Assets screen (scene list-length guards).
+    pub fn asset_row_count(&mut self) -> Result<usize, ShotError> {
+        Ok(self.require_regtest()?.asset_row_count())
+    }
+
+    /// The number of rows on the Activity screen (scene list-length guards).
+    pub fn activity_row_count(&mut self) -> Result<usize, ShotError> {
+        Ok(self.require_regtest()?.asset_row_count_activity())
+    }
+
     /// Issues a plain asset through the harness (create + mint + send to our receive
     /// address) and waits for the Assets screen to show the row. The asset resolves
     /// as Verified from its on-chain NewAsset payload, so the product allows sending
@@ -1468,6 +1513,22 @@ fn parse_port_list(v: &str) -> Vec<(String, u16)> {
         .collect()
 }
 
+/// The per-run asset-name suffix: four uppercase letters/digits derived from
+/// the process id and boot time (stable for the life of this process, unique
+/// across runs sharing a long-lived env — see [`World::asset_name`]).
+fn asset_name_suffix() -> String {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let pid = u64::from(std::process::id());
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let x = pid.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(t);
+    (0..4)
+        .map(|i| ABC[((x >> (8 * i)) % ABC.len() as u64) as usize] as char)
+        .collect()
+}
+
 impl World {
     fn new(kind: WorldKind, dir: PathBuf) -> Self {
         Self {
@@ -1477,7 +1538,70 @@ impl World {
             created: false,
             unlocked: false,
             self_address: String::new(),
+            asset_suffix: asset_name_suffix(),
+            issued_assets: Vec::new(),
         }
+    }
+
+    /// A harness-issued asset's name for this run: the `base` plus the per-run
+    /// suffix. The regtest env outlives a single ui-shots run (it is shared and
+    /// long-lived), and asset names are unique per chain — a fixed name from an
+    /// earlier run makes the next run's `createasset` fail ("asset already
+    /// exists", P6-FSHOTS). The suffix is derived from the process id + boot
+    /// time, so it is unique per run yet STABLE across the run's scenes (they
+    /// must target the same asset).
+    pub fn asset_name(&self, base: &str) -> String {
+        format!("{base}{}", self.asset_suffix)
+    }
+
+    /// This run's progress on `name`'s issuance: `(step, create_txid)` or None
+    /// (see `issued_assets`).
+    fn issued_entry(&self, name: &str) -> Option<(u8, &str)> {
+        self.issued_assets
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, step, id)| (*step, id.as_str()))
+    }
+
+    /// Record `name`'s issuance progress (`step` >= the stored one).
+    fn set_issued(&mut self, name: &str, step: u8, id: &str) {
+        match self.issued_assets.iter_mut().find(|(n, _, _)| n == name) {
+            Some(e) if e.1 < step => {
+                e.1 = step;
+                e.2 = id.to_string();
+            }
+            Some(_) => {}
+            None => self
+                .issued_assets
+                .push((name.to_string(), step, id.to_string())),
+        }
+    }
+
+    /// True when a row matching `name` (by metadata name or asset id) is
+    /// already on the Assets screen — the idempotency guard for the issuance
+    /// scenes on a reused env (earlier runs' assets may already be rows).
+    fn asset_row_present(&self, name: &str) -> bool {
+        self.app().is_ok_and(|app| {
+            let rows = app.global::<rl_gui::Assets>().get_rows();
+            (0..rows.row_count()).any(|i| {
+                rows.row_data(i)
+                    .is_some_and(|r| r.name == name || r.asset_id == name)
+            })
+        })
+    }
+
+    /// The number of rows on the Assets screen (0 when no world/app yet).
+    fn asset_row_count(&self) -> usize {
+        self.app()
+            .map(|app| app.global::<rl_gui::Assets>().get_rows().row_count())
+            .unwrap_or(0)
+    }
+
+    /// The number of rows on the Activity screen (0 when no world/app yet).
+    fn asset_row_count_activity(&self) -> usize {
+        self.app()
+            .map(|app| app.global::<rl_gui::Activity>().get_rows().row_count())
+            .unwrap_or(0)
     }
 
     /// The Core config for this world: the product defaults on our temp dir, with the
@@ -1485,6 +1609,14 @@ impl World {
     /// mainnet default + one dead endpoint; the regtest world dials the harness).
     fn cfg(&self) -> GuiConfig {
         let mut cfg = GuiConfig::defaults(self.dir.clone());
+        // Auto-lock disabled for every shot world (P6-FSHOTS): the issuance
+        // scenes pump for up to ASSET_ROW_WAIT_SECS with no user action while
+        // the wallet's scan works through the DKG-batch backlog — the product's
+        // 10-minute idle auto-lock (AppVm::on_auto_lock_tick) would lock the
+        // wallet mid-run and the next scene that spends would die with "The
+        // wallet is locked" (run 4's send-review SCENE-FAIL). Zero disables it
+        // in the product (auto_lock.is_zero() short-circuits the tick).
+        cfg.auto_lock_minutes = 0;
         match &self.kind {
             WorldKind::MainnetDead => {
                 cfg.connect = vec![(DEAD_ENDPOINT.0.to_string(), DEAD_ENDPOINT.1)];
@@ -1809,14 +1941,26 @@ impl World {
             .output()
             .map_err(|e| format!("regtest {label}: spawn cargo: {e}"))?;
         if !out.status.success() {
-            let tail = String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .take(8)
-                .collect::<Vec<_>>()
-                .join("\n");
+            // rl_env.py prints its diagnostics (the `ERROR:` line included) to
+            // STDOUT, so a failed harness call must carry the stdout tail too —
+            // stderr alone is just xtask's `exited with code` wrapper (P6-FSHOTS).
+            let stdout_lines = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr_lines = String::from_utf8_lossy(&out.stderr).into_owned();
+            let out_tail: Vec<&str> = stdout_lines.lines().rev().take(12).collect();
+            let err_tail: Vec<&str> = stderr_lines.lines().take(8).collect();
+            let mut shown: Vec<&str> = Vec::new();
+            for line in err_tail.iter().chain(out_tail.iter().rev()) {
+                if !line.trim().is_empty() && !shown.contains(line) {
+                    shown.push(line);
+                }
+                if shown.len() >= 12 {
+                    break;
+                }
+            }
             return Err(format!(
-                "regtest {label} failed (exit {:?}):\n{tail}",
-                out.status.code()
+                "regtest {label} failed (exit {:?}):\n{}",
+                out.status.code(),
+                shown.join("\n")
             )
             .into());
         }
@@ -1888,8 +2032,15 @@ impl World {
 
     /// A real plain send through the product's send form (address + amount +
     /// label → Next → the draft sheet opens). Leaves the sheet open. A no-op when
-    /// a sheet is already open (a re-render of the same scene). `preset` 0 economy ·
-    /// 1 normal (default) · 2 priority · 3 custom.
+    /// an OPEN draft sheet is already on screen without a txid (a re-render of the
+    /// same scene mid-flow). A COMPLETED sheet (a confirmed txid — the product
+    /// keeps it open as the receipt; `can_confirm` needs `txid.is_none()`, so it
+    /// can never re-enable there) is closed first through the product's own
+    /// `cancel-pressed` path (the draft is dropped and the route returns to the
+    /// Send form), which is what lets a later scene start a fresh send (P6-FSHOTS:
+    /// `activity-long`'s second send used to no-op against the `activity`
+    /// scene's completed sheet). `preset` 0 economy · 1 normal (default) ·
+    /// 2 priority · 3 custom.
     fn rt_plain_send(
         &mut self,
         to: &str,
@@ -1897,8 +2048,17 @@ impl World {
         label: &str,
         preset: u32,
     ) -> Result<(), ShotError> {
-        if self.app()?.global::<rl_gui::SendReview>().get_sheet_open() {
-            return Ok(());
+        let app = self.app()?;
+        let s = app.global::<rl_gui::SendReview>();
+        if s.get_sheet_open() {
+            if s.get_txid().is_empty() {
+                return Ok(());
+            }
+            // The slint global wrapper is not Clone: re-fetch it for the probe
+            // (each `global` call returns a fresh handle to the same state).
+            let probe = app.global::<rl_gui::SendReview>();
+            s.invoke_cancel_pressed();
+            self.pump("stale sheet closed", 30, |_| !probe.get_sheet_open())?;
         }
         self.rt_fill_form(to, rtm, label, preset)?;
         let app = self.app()?;
@@ -1988,8 +2148,49 @@ impl World {
         self.pump("confirm ready", 60, |_| s.get_confirm_enabled())?;
         s.set_password(VAULT_PASSWORD.into());
         s.invoke_confirm_pressed();
-        self.pump("broadcast txid", 90, |_| !s.get_txid().is_empty())?;
-        Ok(s.get_txid().to_string())
+        // While waiting for the txid, sample the sheet's own confirm-error line
+        // and the toast and log each change with an elapsed timestamp; the
+        // timeout error carries the last seen state, so a rejected send (e.g.
+        // the node's "tx-txlock-conflict") shows up in the shot log instead of
+        // a blank 90 s (P6-FSHOTS-F2).
+        let started = Instant::now();
+        let mut last_err = String::new();
+        let mut last_toast = String::new();
+        let deadline = started + Duration::from_secs(90);
+        loop {
+            self.tick_once();
+            let t = s.get_txid();
+            if !t.is_empty() {
+                println!(
+                    "ui-shots: confirm txid reached after {} s",
+                    started.elapsed().as_secs()
+                );
+                return Ok(t.to_string());
+            }
+            let e = s.get_confirm_error().to_string();
+            if e != last_err {
+                last_err = e.clone();
+                println!(
+                    "ui-shots: confirm sheet error at +{} s: {last_err}",
+                    started.elapsed().as_secs()
+                );
+            }
+            let to = app.get_toast_message().to_string();
+            if to != last_toast && !to.is_empty() {
+                last_toast = to.clone();
+                println!(
+                    "ui-shots: confirm toast at +{} s: {last_toast}",
+                    started.elapsed().as_secs()
+                );
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "broadcast txid: state not reached within 90s (sheet confirm-error: {last_err}, last toast: {last_toast})"
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Converts the open plain draft into a future draft (`blocks` lock) and waits
@@ -2014,41 +2215,103 @@ impl World {
     /// as Verified from its on-chain NewAsset payload, so the product allows sending
     /// it.
     fn rt_assets(&mut self) -> Result<(), ShotError> {
-        if self
-            .app()?
-            .global::<rl_gui::Assets>()
-            .get_rows()
-            .row_count()
-            >= 1
-        {
+        // This run's SHOTS asset (the per-run suffix keeps a reused env from
+        // colliding with an earlier run's fixed-name asset). Idempotent per
+        // scene re-render: skip the issuance when the row is already present.
+        let name = self.asset_name("SHOTS");
+        if self.asset_row_present(&name) {
             return self.rail(Screen::Assets);
         }
-        self.rt_asset_issue("SHOTS", "10")
+        self.rt_asset_issue(&name, "10")
     }
 
-    /// The harness asset sequence behind [`Self::rt_assets`]: create a plain asset
-    /// with `name`, mint `amount` of it, send that amount to the world's receive
-    /// address, then wait for the Assets screen to show a row. Reusable by
-    /// `assets-long` (a SECOND issuance with a long uppercase root-asset name — the
-    /// row's clipping check; the row's symbol is the name verbatim, the display
-    /// shows `name/NAME`).
-    fn rt_asset_issue(&mut self, name: &str, amount: &str) -> Result<(), ShotError> {
+    /// The harness issuance steps shared by the plain and NFT asset scenes:
+    /// create (with `--nft` when `nft`), mint, send `amount` to our receive
+    /// address — RESUMABLE across this run's scene re-renders (see
+    /// `issued_assets`): each completed step is recorded by name, so a later
+    /// render of the same scene skips what the earlier one finished instead of
+    /// re-running it (re-creating collides on the asset name and re-minting an
+    /// NFT is refused by the node). Returns the asset id (the create txid).
+    fn rt_asset_steps(&mut self, name: &str, amount: &str, nft: bool) -> Result<String, ShotError> {
         let addr = self.self_address.clone();
         if addr.is_empty() {
             return Err("no receive address yet (rt_receive_address first)"
                 .to_string()
                 .into());
         }
-        let out = self.harness(&["create-asset", name])?;
-        let id = parse_hex_after(&out, "txid=")?;
-        self.harness(&["mint-asset", &id])?;
-        self.harness(&["send-asset", &id, amount, &addr])?;
+        let mut step = self.issued_entry(name).map(|e| e.0).unwrap_or(0);
+        let mut id = self
+            .issued_entry(name)
+            .map(|e| e.1.to_string())
+            .unwrap_or_default();
+        if step < 1 {
+            let mut args: Vec<&str> = vec!["create-asset", name];
+            if nft {
+                args.push("--nft");
+            }
+            let out = self.harness(&args)?;
+            id = parse_hex_after(&out, "txid=")?;
+            step = 1;
+            self.set_issued(name, step, &id);
+        }
+        if step < 2 {
+            self.harness(&["mint-asset", &id])?;
+            step = 2;
+            self.set_issued(name, step, &id);
+        }
+        if step < 3 {
+            self.harness(&["send-asset", &id, amount, &addr])?;
+            step = 3;
+            self.set_issued(name, step, &id);
+        }
+        Ok(id)
+    }
+
+    /// The harness asset sequence behind [`Self::rt_assets`]: create a plain asset
+    /// with `name`, mint `amount` of it, send that amount to the world's receive
+    /// address, then wait for the Assets screen to show the row. Reusable by
+    /// `assets-long` (a SECOND issuance with a long uppercase root-asset name — the
+    /// row's clipping check; the row's symbol is the name verbatim, the display
+    /// shows `name/NAME`).
+    fn rt_asset_issue(&mut self, name: &str, amount: &str) -> Result<(), ShotError> {
+        let id = self.rt_asset_steps(name, amount, false)?;
         self.rail(Screen::Assets)?;
-        let a = self.app()?.global::<rl_gui::Assets>();
-        let target = a.get_rows().row_count() + 1;
-        self.pump("asset row", 180, move |_| {
-            a.get_rows().row_count() >= target
-        })
+        // Wait for THIS issuance's row by name (or asset id when the metadata
+        // has not resolved to one yet) — not a row-count delta, which a reused
+        // env's earlier-run rows would satisfy without our asset. The harness
+        // side already waited for maturity (the create tx mined AND in the
+        // node's metadata index); here the wallet's scan must catch up. The
+        // slint global wrapper is not Clone, so each handle is re-fetched from
+        // the app (same underlying state).
+        let app = self.app()?;
+        let probe = app.global::<rl_gui::Assets>();
+        let diag = app.global::<rl_gui::Assets>();
+        let target_id = id.clone();
+        let target_name = name.to_string();
+        let res = self.pump("asset row", ASSET_ROW_WAIT_SECS, move |_| {
+            (0..probe.get_rows().row_count()).any(|i| {
+                probe
+                    .get_rows()
+                    .row_data(i)
+                    .is_some_and(|r| r.asset_id == target_id || r.name == target_name)
+            })
+        });
+        if let Err(e) = res {
+            // The timeout message carries the rows the screen actually held —
+            // a missing row with the wallet still scanning says something very
+            // different from a row in the wrong status.
+            let rows: Vec<String> = (0..diag.get_rows().row_count())
+                .filter_map(|i| diag.get_rows().row_data(i))
+                .map(|r| {
+                    format!(
+                        "{}/{}/amt={}/verified={}",
+                        r.name, r.asset_id, r.amount, !r.unverified
+                    )
+                })
+                .collect();
+            return Err(format!("{e} (rows now: [{}])", rows.join(" | ")).into());
+        }
+        Ok(())
     }
 
     /// Selects the plain asset row (the detail form opens) and waits for it. A
@@ -2059,10 +2322,21 @@ impl World {
         }
         let app = self.app()?;
         let a = app.global::<rl_gui::Assets>();
-        let row = a
-            .get_rows()
-            .row_data(0)
-            .ok_or_else(|| Box::<dyn std::error::Error>::from("no asset row 0 after issuance"))?;
+        // Prefer THIS run's SHOTS row: a reused env can hold earlier runs'
+        // assets, which may sort above ours — clicking row 0 unconditionally
+        // would open the wrong asset's detail. Fall back to row 0 only when
+        // ours is absent (a plain env where it is row 0).
+        let rows = a.get_rows();
+        let want = self.asset_name("SHOTS");
+        let idx = (0..rows.row_count()).find(|i| {
+            rows.row_data(*i)
+                .is_some_and(|r| r.name == want || r.asset_id == want)
+        });
+        let row = match idx {
+            Some(i) => rows.row_data(i),
+            None => rows.row_data(0),
+        };
+        let row = row.ok_or("no asset row after issuance")?;
         let id = row.asset_id.clone();
         a.invoke_row_clicked(id);
         self.pump("asset detail", 60, |_| {
@@ -2156,26 +2430,39 @@ impl World {
     /// send-ready (returns the filled id). When it can't, returns `Ok(None)` with a
     /// reason on stdout (the card allows the empty asset state with an explanation).
     fn rt_asset_nft(&mut self) -> Result<Option<String>, ShotError> {
-        let addr = self.self_address.clone();
-        if addr.is_empty() {
-            return Err("no receive address yet (rt_receive_address first)"
-                .to_string()
-                .into());
-        }
-        let out = self.harness(&["create-asset", "SHOTNFT", "--nft"])?;
-        let id = parse_hex_after(&out, "txid=")?;
-        self.harness(&["mint-asset", &id])?;
-        if let Err(e) = self.harness(&["send-asset", &id, "1", &addr]) {
-            println!(
-                "asset-review-sheet-unique: the harness cannot send the NFT unit ({e}); \
-                 the scene keeps the empty asset state"
-            );
-            return Ok(None);
-        }
+        let nft_name = self.asset_name("SHOTNFT");
+        let id = match self.rt_asset_steps(&nft_name, "1", true) {
+            Ok(id) => id,
+            // Only a SEND the harness cannot make leaves the empty asset state
+            // (the scene still renders the list); create/mint failures stay
+            // hard errors. The resumable steps mean a re-render after such a
+            // failure retries the send without re-creating or re-minting.
+            Err(e) if e.to_string().contains("send-asset") => {
+                println!(
+                    "asset-review-sheet-unique: the harness cannot send the NFT unit ({e}); \
+                     the scene keeps the empty asset state"
+                );
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
         let app = self.app()?;
         let a = app.global::<rl_gui::Assets>();
+        // Wait for THIS issuance's row by name (a reused env's earlier-run rows
+        // make a count threshold meaningless), then select it by identity. The
+        // slint global wrapper is not Clone — re-fetch it for the probe.
+        let probe = app.global::<rl_gui::Assets>();
+        let target_id = id.clone();
+        let target_name = nft_name.clone();
         if self
-            .pump("nft row", 180, |_| a.get_rows().row_count() >= 2)
+            .pump("nft row", ASSET_ROW_WAIT_SECS, move |_| {
+                (0..probe.get_rows().row_count()).any(|i| {
+                    probe
+                        .get_rows()
+                        .row_data(i)
+                        .is_some_and(|r| r.asset_id == target_id || r.name == target_name)
+                })
+            })
             .is_err()
         {
             println!(
@@ -2184,10 +2471,10 @@ impl World {
             );
             return Ok(None);
         }
-        let row = a
-            .get_rows()
-            .row_data(1)
-            .ok_or_else(|| Box::<dyn std::error::Error>::from("no asset row 1 for the NFT"))?;
+        let row = (0..a.get_rows().row_count())
+            .filter_map(|i| a.get_rows().row_data(i))
+            .find(|r| r.asset_id == id)
+            .ok_or_else(|| Box::<dyn std::error::Error>::from("no asset row for the NFT"))?;
         let nid = row.asset_id.clone();
         a.invoke_row_clicked(nid);
         let d = app.global::<rl_gui::AssetDetail>();

@@ -1,0 +1,11 @@
+# P6-FSHOTS-F2 — activity-long's first send waits for what it needs
+# (worker-gpu0; on top of [P6-FSHOTS] + [P6-FSHOTS-T1]; the branch union —
+# the gate diffs the whole branch vs the merge base, so every predecessor's
+# files are declared here too)
+crates/rl-gui/src/shots/**
+tools/regtest/rl_env.py
+crates/rl-gui/tests/ui_send_live.rs
+.cards/P6-FSHOTS.*
+.cards/P6-FSHOTS-T1.*
+.cards/P6-FSHOTS-F2.*
+RETRY-NOTES-p6f-shots-assets.md

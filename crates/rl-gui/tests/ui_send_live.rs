@@ -9,8 +9,8 @@
 //! 2. A PLAIN send of 1 RTM to the faucet's address through the form
 //!    (address / amount / label → Next) and the review sheet (password →
 //!    Confirm and send). The harness sees the tx in node0's mempool; on the
-//!    Activity screen the row goes Pending → Confirmed 1 → Final (after
-//!    `settle`).
+//!    Activity screen the row goes Pending (or straight to Instant when the
+//!    IS lock lands first) → Confirmed 1 → Final (after `settle`).
 //! 3. A FUTURE send of 1 RTM to the wallet's own address with `Unlock after
 //!    (blocks)` = N: the sheet's "Make this a Future" expander rebuilds the
 //!    draft, confirm broadcasts; Home then shows the locked balance and the
@@ -291,15 +291,15 @@ fn activity_row(app: &rl_gui::App, txid: &str) -> Option<(rl_gui::BadgeStatus, S
     None
 }
 
-/// Wait until the activity row for `txid` shows `want` (the badge the
-/// screen renders — PLAN §6.3 wording).
+/// Wait until the activity row for `txid` shows one of `want` (the badge
+/// the screen renders — PLAN §6.3 wording).
 fn wait_activity_badge(
     app: &Rc<rl_gui::App>,
     vm: &Rc<Mutex<AppVm>>,
     pump: &Pumped,
     send_vm: Option<&Mutex<send::SendVm>>,
     txid: &str,
-    want: rl_gui::BadgeStatus,
+    want: &[rl_gui::BadgeStatus],
     deadline: Duration,
 ) -> String {
     let end = Instant::now() + deadline;
@@ -312,7 +312,7 @@ fn wait_activity_badge(
         match activity_row(app, txid) {
             Some((status, label, title)) => {
                 last = format!("{status:?} {label:?} {title:?}");
-                if status == want {
+                if want.contains(&status) {
                     mark(&format!("activity {txid}: {last}"));
                     return label;
                 }
@@ -529,7 +529,11 @@ fn send_phase(dir: &Path) {
     );
     mark(&format!("plain send confirmed: {txid1}"));
 
-    // The harness sees it (node0's mempool), then Activity: Pending.
+    // The harness sees it (node0's mempool), then Activity: unconfirmed.
+    // Pending, or already Instant: since P6-F002 the broadcast ends on the
+    // tx's own IS lock, and on a warm env the lock can land before this
+    // screen is open (P6-FSHOTS-T1; it failed this step twice on a run
+    // whose quorums were ready, "last: Instant").
     wait_mempool_contains(&txid1, "the plain send");
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Activity);
     wait_activity_badge(
@@ -538,7 +542,7 @@ fn send_phase(dir: &Path) {
         &pump,
         Some(&*send_vm),
         &txid1,
-        rl_gui::BadgeStatus::Pending,
+        &[rl_gui::BadgeStatus::Pending, rl_gui::BadgeStatus::Instant],
         Duration::from_secs(60),
     );
 
@@ -550,7 +554,7 @@ fn send_phase(dir: &Path) {
         &pump,
         Some(&*send_vm),
         &txid1,
-        rl_gui::BadgeStatus::Confirmed,
+        &[rl_gui::BadgeStatus::Confirmed],
         Duration::from_secs(120),
     );
     assert_eq!(label, "1", "the badge carries the confirmation count");
@@ -574,7 +578,7 @@ fn send_phase(dir: &Path) {
         &pump,
         Some(&*send_vm),
         &txid1,
-        rl_gui::BadgeStatus::Final,
+        &[rl_gui::BadgeStatus::Final],
         Duration::from_secs(120),
     );
 

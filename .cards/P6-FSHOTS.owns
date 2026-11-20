@@ -1,0 +1,4 @@
+crates/rl-gui/src/shots/**
+.cards/P6-FSHOTS.*
+tools/regtest/rl_env.py
+RETRY-NOTES-p6f-shots-assets.md
