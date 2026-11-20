@@ -62,7 +62,7 @@ use rl_spv::bloom::policy::{self, WatchSet};
 use rl_spv::electrumx::{ElectrumClient, scripthash_of_script};
 use rl_spv::scan::headers::HeaderProvider;
 use rl_spv::scan::peer::PeerError;
-use rl_spv::scan::scanner::{MAX_SCAN_PEERS, p2pkh_hash160};
+use rl_spv::scan::scanner::{MAX_SCAN_PEERS, ScanControl, p2pkh_hash160};
 use rl_spv::scan::tcp::TcpScanPeer;
 use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, ScanSink, Scanner};
 use rl_spv::sync::{SegmentFetcher, TcpSegmentFetcher};
@@ -1337,6 +1337,7 @@ fn run_inner() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         StdRng::seed_from_u64(RNG_SEED),
         clock,
         args.from,
+        ScanControl::default(),
     )?
     .attach_inbound(inbound);
     let t0 = Instant::now();

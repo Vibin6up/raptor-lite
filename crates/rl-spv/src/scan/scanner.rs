@@ -112,8 +112,10 @@ pub const OPEN_WALK_MAX: usize = 1024;
 // SHUTDOWN_FLAG — the driver's shutdown flag (P5-A0-3). rl-core's
 // `spv_startup_with_stop` publishes it before the sequence runs and clears
 // it on every exit path; header sync (rl-spv's live side) reads it between
-// rounds and the scanner reads it at each batch boundary. A stop is a
-// SHUTDOWN: startup and pump stop for the session (Fable 004 item a).
+// rounds, and each scan session copies it into its [`ScanControl`] at start
+// (P6-F017b — the scanner itself reads only its own control, never this).
+// A stop is a SHUTDOWN: startup and pump stop for the session (Fable 004
+// item a).
 //
 // PAUSE_FLAG — the driver's scan-pause token (P5-FX-004a, Michael's D5).
 // `cancel_scan` sets it: the wallet stays and the driver keeps running, but
@@ -128,6 +130,15 @@ pub const OPEN_WALK_MAX: usize = 1024;
 // thread from the startup sequence — a thread-local flag is invisible
 // there, so the pump's appeared scan ran to completion in one shot while
 // the user's cancel sat unobserved (Fable 004 item c).
+//
+// P6-F017b (finding 017 item 2): these statics are now ONLY the hand-over
+// point between rl-core and the live layer. The scanner reads its own
+// per-scanner [`ScanControl`] (the live layer builds one per session from
+// the published tokens via [`published_control`]) and never the statics,
+// so one test's stop or pause can no longer cancel another scan running in
+// the same process (the 7 `Cancelled` failures when rl-spv's scan suites
+// ran in parallel, and in the product a publisher clearing the flag on
+// exit cleared it for everyone).
 static SHUTDOWN_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
 static PAUSE_FLAG: Mutex<Option<Arc<AtomicBool>>> = const { Mutex::new(None) };
 
@@ -138,8 +149,9 @@ pub fn set_stop_flag(flag: Option<Arc<AtomicBool>>) {
 }
 
 /// Whether a published stop flag is set (a stop was requested mid-sequence).
-/// `false` when no flag is published. Checked at every batch boundary in the
-/// scanner's loop and between header rounds in the live side.
+/// `false` when no flag is published. Since P6-F017b the scanner reads its
+/// own [`ScanControl`]; this is checked between header rounds in the live
+/// side (and by other driver-level paths) only.
 pub fn stop_requested() -> bool {
     let flag = SHUTDOWN_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
@@ -158,11 +170,74 @@ pub fn set_scan_pause(flag: Option<Arc<AtomicBool>>) {
 /// keep their persisted resume point — and nothing scans until the token is
 /// cleared (`resume_scan`) or the driver is stopped. All scan paths honour
 /// it: the startup batch loop and the pump round check it at batch
-/// boundaries, and the scanner's own boundary check below covers the
-/// side-driven batch paths (the appeared-wallet rescan included).
+/// boundaries; since P6-F017b the scanner checks its own [`ScanControl`]
+/// (built from this token by the live layer) at its boundaries.
 pub fn scan_paused() -> bool {
     let flag = PAUSE_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst))
+}
+
+/// Per-scanner stop and pause control (P6-F017b, finding 017 item 2): the
+/// scanner reads ONLY these two tokens at its batch boundaries — never the
+/// process-wide statics above — so a stop or pause set on one scanner's
+/// control can no longer cancel another scanner in the same process (the 7
+/// `Cancelled` failures when rl-spv's scan suites ran in parallel). The
+/// live layer builds one per session from the driver's published tokens
+/// (via `published_control`); tests build their own — a [`Default`] control
+/// never stops or pauses.
+#[derive(Clone, Debug)]
+pub struct ScanControl {
+    /// The stop token: when set, the scanner ends at its next batch
+    /// boundary with [`ScanError::Cancelled`] and does not resume.
+    pub stop: Arc<AtomicBool>,
+    /// The pause token: when set, the scanner ends at its next batch
+    /// boundary with [`ScanError::Cancelled`] and resumes once it is
+    /// cleared (a pause is not a shutdown).
+    pub pause: Arc<AtomicBool>,
+}
+
+impl Default for ScanControl {
+    /// A control whose tokens never trip: the scanner runs to completion.
+    fn default() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl ScanControl {
+    /// A stop was requested on this control (its stop token is set).
+    #[inline]
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// A pause was requested on this control (its pause token is set).
+    #[inline]
+    pub fn paused(&self) -> bool {
+        self.pause.load(Ordering::SeqCst)
+    }
+}
+
+/// Snapshot the tokens rl-core has published for the current scan window
+/// into a [`ScanControl`] — the hand-over point the live layer calls when
+/// it starts a session (P6-F017b). A token not yet published becomes a
+/// fresh never-set flag. The control holds ARC CLONES of the published
+/// tokens, so a driver that sets them later (a cancel pressed mid-scan)
+/// is still observed by the running session — same underlying atomics.
+pub(crate) fn published_control() -> ScanControl {
+    let stop = SHUTDOWN_FLAG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let pause = PAUSE_FLAG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    ScanControl { stop, pause }
 }
 
 /// P3-A4-11 repro trace: `eprintln!` gated on the `RL_SCAN_TRACE` env var.
@@ -382,6 +457,9 @@ pub struct Scanner<H: HeaderProvider, R: RandomSource> {
     rng: R,
     /// Unix-time source for ban expiry.
     clock: Box<dyn Fn() -> u32>,
+    /// This scan's stop/pause control (P6-F017b): read at every batch
+    /// boundary, never the process-wide statics — see [`ScanControl`].
+    control: ScanControl,
     /// First height scanned (inclusive).
     start: u64,
     /// Last height scanned (inclusive) — the store tip at construction.
@@ -646,13 +724,16 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Build a scanner over `headers`, scanning `[start ..= tip]` (the
     /// store's tip) with `peers` (2–4), the wallet's `watch` set, the
     /// per-wallet `partition_key` (P4-A2-3 — the stable HMAC split; see
-    /// [`policy::PartitionKey`]), the policy `rng`, and `clock` (unix
-    /// seconds; ban expiry).
+    /// [`policy::PartitionKey`]), the policy `rng`, `clock` (unix
+    /// seconds; ban expiry), and `control` (P6-F017b — this scan's stop
+    /// and pause tokens; a [`ScanControl::default`] never stops or
+    /// pauses).
     ///
     /// Loads the initial filter partition onto every peer (stable element
     /// split under the key, fresh random `nTweak`, decoys per
     /// [`policy::load`]) and requests the first
     /// [`MAX_INFLIGHT_BATCHES`] batches from each.
+    #[allow(clippy::too_many_arguments)] // 8 params — the scan's full context (P6-F017b added control)
     pub fn new(
         headers: H,
         peers: Vec<Box<dyn ScanPeer>>,
@@ -661,6 +742,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
         rng: R,
         clock: Box<dyn Fn() -> u32>,
         start: u64,
+        control: ScanControl,
     ) -> Result<Self, ScanError> {
         let n = peers.len();
         if n < policy::MIN_SCAN_PEERS {
@@ -697,6 +779,7 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
             partition_key,
             rng,
             clock,
+            control,
             start,
             tip,
             nbatches,
@@ -1779,13 +1862,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
     /// Request batch `b` from peer `p`, registering it as in flight and
     /// recording the confirmation requirement for its heights.
     fn request_batch(&mut self, p: usize, b: usize) -> Result<(), ScanError> {
-        // P5-A0-3 + P5-FX-004a: batch boundary — a new batch is about to
-        // be requested (the initial load, a top-up after a finished
-        // batch, or a new pass). A stop request OR a scan pause ends the
-        // scan here: finished batches keep their confirmations, so nothing
-        // is half-written and the mark stays at a boundary the caller can
-        // resume from (a pause resumes; a stop does not).
-        if stop_requested() || scan_paused() {
+        // P5-A0-3 + P5-FX-004a + P6-F017b: batch boundary — a new batch is
+        // about to be requested (the initial load, a top-up after a
+        // finished batch, or a new pass). A stop request OR a scan pause
+        // on THIS scanner's control ends the scan here: finished batches
+        // keep their confirmations, so nothing is half-written and the
+        // mark stays at a boundary the caller can resume from (a pause
+        // resumes; a stop does not).
+        if self.control.stopped() || self.control.paused() {
             return Err(ScanError::Cancelled);
         }
         // P4F-15 (finding 032): build each batch ONCE — a cache hit
@@ -2962,13 +3046,14 @@ impl<H: HeaderProvider, R: RandomSource> Scanner<H, R> {
                 if !self.batch_complete(front.idx) {
                     break;
                 }
-                // P5-A0-3 + P5-FX-004a: batch boundary — batch `front.idx`
-                // just became globally complete. A stop request OR a scan
-                // pause ends the scan here (within one batch of the
-                // request): finished batches keep their confirmations, so
-                // the mark stays at a boundary and the caller resumes from
-                // there (a pause resumes; a stop does not).
-                if stop_requested() || scan_paused() {
+                // P5-A0-3 + P5-FX-004a + P6-F017b: batch boundary — batch
+                // `front.idx` just became globally complete. A stop
+                // request OR a scan pause on THIS scanner's control ends
+                // the scan here (within one batch of the request):
+                // finished batches keep their confirmations, so the mark
+                // stays at a boundary and the caller resumes from there
+                // (a pause resumes; a stop does not).
+                if self.control.stopped() || self.control.paused() {
                     return Err(ScanError::Cancelled);
                 }
                 self.inflight[p].pop_front();
