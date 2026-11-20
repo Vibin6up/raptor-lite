@@ -35,6 +35,7 @@ mod header_prune_cover;
 mod header_times;
 mod hidden_catchup;
 mod live_scan;
+mod mainnet_shape;
 mod queries;
 mod restore_coverage;
 mod runtime;

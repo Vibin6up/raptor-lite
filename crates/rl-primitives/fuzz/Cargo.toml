@@ -25,6 +25,18 @@ name = "pmt"
 path = "fuzz_targets/pmt.rs"
 
 [[bin]]
+name = "pmt_raw"
+path = "fuzz_targets/pmt_raw.rs"
+
+[[bin]]
+name = "block"
+path = "fuzz_targets/block.rs"
+
+[[bin]]
+name = "script"
+path = "fuzz_targets/script.rs"
+
+[[bin]]
 name = "tx"
 path = "fuzz_targets/tx.rs"
 

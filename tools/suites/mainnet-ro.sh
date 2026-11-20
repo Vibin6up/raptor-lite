@@ -1932,16 +1932,34 @@ section_p2p_restore() {
     printf '%s: p2p_restore: rl-cli sync until steady (hang guard %s s; the time is recorded, not enforced)\n' \
         "$SUITE" "$PR_SYNC_TIMEOUT_S"
     PR_T0=$(date +%s%N)
-    RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
-        --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_BASE/sync.err"
+    # Phase trace (finding 017 item 4): RL_SCAN_TRACE=1 + a FIFO reader
+    # that timestamps every stderr line (the new_wallet pattern) — where
+    # the restore's scan time went.
+    PR_FIFO="$PR_DIR/sync.fifo"
+    mkfifo "$PR_FIFO"
+    (
+        while IFS= read -r line; do
+            T=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
+            printf '[%s.%03d] %s\n' "$(( T / 1000 ))" "$(( T % 1000 ))" "$line"
+        done > "$PR_DIR/sync.trace"
+    ) < "$PR_FIFO" &
+    PR_READER=$!
+    RL_SCAN_TRACE=1 RL_VAULT_PASSWORD="$PR_PW" timeout "$PR_SYNC_TIMEOUT_S" "$BIN_RLCLI_RELEASE" sync \
+        --data-dir "$PR_DIR" --json > "$PR_BASE/sync.out" 2> "$PR_FIFO"
     PR_ST=$?
     PR_MS=$(( ( $(date +%s%N) - PR_T0 ) / 1000000 ))
+    wait "$PR_READER" 2>/dev/null
+
+    # The phase table (every non-TRACE stderr line, timestamped): where the
+    # wall went — handshakes, header batches, the coverage gate, the scan,
+    # mempool settle, exit.
+    grep -v 'TRACE ' "$PR_DIR/sync.trace" 2>/dev/null | sed 's/^/  /'
     if [ "$PR_ST" -ne 0 ] || ! jq -e . "$PR_BASE/sync.out" >/dev/null 2>&1; then
         if [ "$PR_ST" -eq 124 ]; then
             printf '%s: p2p_restore: FAIL — sync outer timeout (%s s), not synced in time\n' "$SUITE" "$PR_SYNC_TIMEOUT_S" >&2
         else
             printf '%s: p2p_restore: FAIL — sync hard error (exit %s), no valid JSON\n' "$SUITE" "$PR_ST" >&2
-            err_tail "$PR_BASE/sync.err" 10
+            err_tail "$PR_DIR/sync.trace" 10
         fi
         section_summary "p2p_restore" "FAIL" "\"birthday\":\"$PR_BDAY\",\"fail\":\"sync exit ${PR_ST}\",\"restore_ms\":${PR_RMS},\"sync_ms\":${PR_MS}"
         return 1
@@ -1984,7 +2002,7 @@ section_p2p_restore() {
     # the header store's base logs this line and silently skips the range
     # below it. With the coverage gate (P5-FX-016b) the store extends down
     # before any scan runs, so the line must never appear in either process.
-    PR_CLAMP=$(grep -h "predates the stored chain" "$PR_BASE/restore.err" "$PR_BASE/sync.err" 2>/dev/null)
+    PR_CLAMP=$(grep -h "predates the stored chain" "$PR_BASE/restore.err" "$PR_DIR/sync.trace" 2>/dev/null)
     PR_CLAMPED=false
     [ -n "$PR_CLAMP" ] && PR_CLAMPED=true
 
