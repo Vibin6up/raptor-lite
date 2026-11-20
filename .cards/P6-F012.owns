@@ -1,0 +1,6 @@
+# P6-F012 — the header prune is not undone in the same process
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/header_prune_cover.rs
+.cards/P6-F012.owns
+RETRY-NOTES-p6f-012-cover.md

@@ -3450,6 +3450,22 @@ impl SpvRuntime {
             }
         }
         let prev_tip = self.tip.height;
+        // P6-F012 (finding 012): the round's header pass (the live side's
+        // step 1) re-resolves the side's PERSISTENT cover target — the
+        // atomic the startup phases set is never cleared by a landed
+        // extension. After a restore + post-scan prune the deep
+        // birthday's cover still stands, so without this refresh the
+        // first steady round re-fetches the headers the prune just
+        // dropped (the store's base sits above the resolved cover again).
+        // Refresh the cover to the wallet's current need BEFORE the pass
+        // — the resume point (`scanned_height + 1`, past the tip: the
+        // pass then extends nothing) or a later DEEPER birthday's
+        // checkpoint (the pass extends down to it) — so the cover
+        // follows the wallet instead of freezing at whatever it was
+        // last asked for.
+        if let Some(cover) = self.cover_height() {
+            self.side.cover_from(cover);
+        }
         // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
         // the side runs — its scan step persists the resume point as it
         // goes, so a read after the round would miss the range this very
