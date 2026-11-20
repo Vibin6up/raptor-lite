@@ -1,0 +1,12 @@
+# P6-F010 — header acceptance: Core's time-too-old and time-too-new
+crates/rl-spv/src/pow/verify.rs
+# header_chain.rs: not needed — the median window lives in verify.rs'
+# SyncContext.prior (the card lists it "only if the window lives there").
+# Their tests: the gate's unit tests are verify.rs' own mod tests (P6-F010's
+# new cases) + the policy matrix integration file, which gained the two
+# unreachable timestamp arms in batch_gate_matches_sequential_including_bad_headers
+# (its synthetic past-monotonic times cannot trip the new rules).
+crates/rl-spv/tests/it/pow_policy.rs
+docs/spec/ERRATA.md
+.cards/P6-F010.owns
+RETRY-NOTES-p6f-010-time.md

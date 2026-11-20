@@ -10,6 +10,38 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 use crate::migrations;
 
+/// P6-F006 item 1: tighten a wallet database file (and its `-wal` / `-shm`
+/// siblings, when present) to owner-only `0600`. Returns `true` when the
+/// main file was group- or other-readable before the fix — the "fix-on-open"
+/// case the caller logs exactly once. Best-effort: a permission failure (a
+/// filesystem without Unix modes, or a path we do not own) leaves the wallet
+/// usable; the mode simply is not tightened. Unix only — on Windows
+/// `%APPDATA%` is per-user already, so no change.
+#[cfg(unix)]
+fn tighten_wallet_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let fixed = match std::fs::metadata(path) {
+        Ok(md) if md.is_file() => {
+            let was_readable = md.permissions().mode() & 0o044 != 0;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            was_readable
+        }
+        _ => false,
+    };
+    // The WAL/SHM siblings carry the same secret material until the next
+    // checkpoint; tighten them too when they exist.
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        for suffix in ["-wal", "-shm"] {
+            let mut sib = path.to_path_buf();
+            sib.set_file_name(format!("{name}{suffix}"));
+            if sib.is_file() {
+                let _ = std::fs::set_permissions(&sib, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    fixed
+}
+
 /// A wallet database: `wallet.sqlite` (PLAN §4.6 `wallets/<name>.sqlite`).
 /// `Debug` prints only the path — never secret material (the vault blob
 /// lives in a row, not on this handle).
@@ -26,6 +58,12 @@ impl WalletDb {
         let path = path.as_ref().to_path_buf();
         let conn = Connection::open(&path)?;
         Self::prepare(&conn)?;
+        // P6-F006 item 1: a fresh `wallet.sqlite` must be owner-only 0600.
+        // With the usual umask 022 SQLite creates it 0644 (group/other
+        // readable), so tighten it (and any -wal/-shm siblings) right after
+        // create. Best-effort: a mode failure does not fail creation.
+        #[cfg(unix)]
+        tighten_wallet_file(&path);
         Ok(Self { conn, path })
     }
 
@@ -42,6 +80,17 @@ impl WalletDb {
         }
         let conn = Connection::open(path)?;
         Self::prepare(&conn)?;
+        // P6-F006 item 1: on open, if the wallet file is group/other
+        // readable (a host that ran with a permissive umask, or an install
+        // predating this rule), tighten it to 0600 and log one line.
+        // Best-effort; the wallet stays usable on a mode failure.
+        #[cfg(unix)]
+        if tighten_wallet_file(path) {
+            eprintln!(
+                "raptor-lite: wallet database {} was group/other-readable; set to 0600",
+                path.display()
+            );
+        }
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -50,12 +99,19 @@ impl WalletDb {
 
     /// WAL journal mode (PLAN §6.2), foreign keys, NORMAL synchronous
     /// (the standard WAL pairing), then forward migrations.
+    ///
+    /// P6-F006 item 2: `secure_delete = ON` so that freed pages (e.g. the
+    /// old vault row's ciphertext after a `change_password`) are zeroed
+    /// rather than left for a file copy to recover — a user who rotates a
+    /// weak password expects the old one to stop working on this file.
     fn prepare(conn: &Connection) -> Result<(), StoreError> {
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));
         }
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+        )?;
         migrations::apply(conn)?;
         Ok(())
     }

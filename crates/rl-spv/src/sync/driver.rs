@@ -1145,18 +1145,33 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                 }
                                 Err(e) => {
                                     // Corrupt/gated batch: ban the serving
-                                    // peer and refetch from a different one.
-                                    // Nothing bad landed in the store.
-                                    let reason = if matches!(&e, SyncError::Gate { reason: r, .. } if r.contains("PoW"))
-                                    {
-                                        BadData::InvalidPowTipWindow
-                                    } else {
-                                        BadData::MalformedMessage
-                                    };
-                                    self.bans.add(PendingBan {
-                                        endpoint: ep.clone(),
-                                        reason,
-                                    });
+                                    // peer and refetch from a different
+                                    // one. Nothing bad landed in the store.
+                                    // P6-F010-F1: time-too-new is Core's
+                                    // `state.Invalid(false)` (DoS 0) — a
+                                    // clock mismatch, not bad peer data.
+                                    // The peer stays usable (no ban); the
+                                    // stall count below still bounds the
+                                    // re-request loop, so the round ends
+                                    // at the last good batch and a later
+                                    // round asks again.
+                                    let time_too_new = matches!(
+                                        &e,
+                                        SyncError::Gate { reason: r, .. }
+                                            if r.contains("time-too-new")
+                                    );
+                                    if !time_too_new {
+                                        let reason = if matches!(&e, SyncError::Gate { reason: r, .. } if r.contains("PoW"))
+                                        {
+                                            BadData::InvalidPowTipWindow
+                                        } else {
+                                            BadData::MalformedMessage
+                                        };
+                                        self.bans.add(PendingBan {
+                                            endpoint: ep.clone(),
+                                            reason,
+                                        });
+                                    }
                                     // The bad batch's peer serves no further
                                     // batches this run — re-request it from
                                     // the next peer (P4-G-F3 decision 1:

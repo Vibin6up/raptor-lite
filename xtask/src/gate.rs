@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use crate::checks;
 use crate::dispatch;
@@ -44,14 +45,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn step(name: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let t0 = Instant::now();
     print!("  [{name}] ");
     match f() {
         Ok(()) => {
-            println!("ok");
+            // Finding 017 item 5: the duration goes on the same line — a
+            // slow green step is visible where a bare `ok` was invisible.
+            println!("ok ({:.1}s)", t0.elapsed().as_secs_f64());
             Ok(())
         }
         Err(e) => {
-            println!("FAIL");
+            println!("FAIL ({:.1}s)", t0.elapsed().as_secs_f64());
             eprintln!("{e}");
             Err(format!("{name}: {e}"))
         }
@@ -422,8 +426,10 @@ fn pump(stream: impl std::io::Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, t
 /// run: a non-zero exit, or any E2E-SKIP marker in the captured output, is
 /// an error. The G1 `tests` step and — P5-T1-F1 — the final `rl-cli e2e
 /// (live harness)` step share this, so neither can pass on a skipped live
-/// e2e (P5-T1-R note N1).
-fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
+/// e2e (P5-T1-R note N1). Finding 017 item 5: on success the combined
+/// output (stdout then stderr) is returned so the caller can report the
+/// phase's test count (`count_passed`).
+fn cargo_test_result(mut child: Child, what: &str) -> Result<String, String> {
     let (so, se) = match (child.stdout.take(), child.stderr.take()) {
         (Some(a), Some(b)) => (a, b),
         _ => return Err(format!("{what}: missing piped streams")),
@@ -451,11 +457,16 @@ fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
     }
     // Scan both buffers (stdout first, then stderr).
     let mut skipped = Vec::new();
+    let mut out_text = String::new();
     if let Ok(b) = out_buf.lock() {
-        skipped.extend(scan_e2e_skips(&String::from_utf8_lossy(&b)));
+        let t = String::from_utf8_lossy(&b);
+        out_text.push_str(&t);
+        skipped.extend(scan_e2e_skips(&t));
     }
     if let Ok(b) = err_buf.lock() {
-        skipped.extend(scan_e2e_skips(&String::from_utf8_lossy(&b)));
+        let t = String::from_utf8_lossy(&b);
+        out_text.push_str(&t);
+        skipped.extend(scan_e2e_skips(&t));
     }
     if !skipped.is_empty() {
         return Err(format!(
@@ -464,7 +475,38 @@ fn cargo_test_result(mut child: Child, what: &str) -> Result<(), String> {
             skipped.join("\n")
         ));
     }
-    Ok(())
+    Ok(out_text)
+}
+
+/// Finding 017 item 5: the tests a phase ran — the sum of the `N passed`
+/// counts over every `test result:` line (a phase runs one or more test
+/// binaries, each ending with its own `test result:` line).
+fn count_passed(text: &str) -> usize {
+    let mut total = 0usize;
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("test result:") else {
+            continue;
+        };
+        let toks: Vec<&str> = rest.split_whitespace().collect();
+        // Shape: "ok. 42 passed; 0 failed; ..." — the number sits
+        // immediately before the `passed` token, which always carries
+        // its trailing semicolon (`passed;`); strip it before matching.
+        let Some(pos) = toks
+            .iter()
+            .position(|&t| t.strip_suffix(';') == Some("passed"))
+        else {
+            continue;
+        };
+        // `pos > 0` via `checked_sub`: a summary never starts with a count.
+        let Some(n) = pos
+            .checked_sub(1)
+            .and_then(|i| toks[i].parse::<usize>().ok())
+        else {
+            continue;
+        };
+        total += n;
+    }
+    total
 }
 
 /// P6-E3: the crates G1 keeps fully serial — every test binary of the crate
@@ -726,6 +768,7 @@ fn live_workspace_tests(root: &Path) -> Result<(), String> {
             phases.len(),
             p.args.join(" ")
         );
+        let t0 = Instant::now();
         let child = Command::new("cargo")
             .current_dir(root)
             .args(&p.args)
@@ -733,10 +776,19 @@ fn live_workspace_tests(root: &Path) -> Result<(), String> {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("failed to run cargo: {e}"))?;
-        cargo_test_result(
+        let out = cargo_test_result(
             child,
             &format!("G1 tests phase {}/{} ({})", i + 1, phases.len(), p.label),
         )?;
+        // Finding 017 item 5: one line per phase with the test count and
+        // duration — which phase ate the wall time was invisible before.
+        println!(
+            "    phase {}/{} done: {} test(s) in {:.1}s",
+            i + 1,
+            phases.len(),
+            count_passed(&out),
+            t0.elapsed().as_secs_f64()
+        );
     }
     Ok(())
 }
@@ -947,9 +999,9 @@ fn cli_e2e_regtest(root: &Path) -> Result<(), String> {
     // and a green one must not leave it running at all (N1).
     let down_res = dispatch::regtest(&["down".to_string()]);
     match (tests_res, down_res) {
-        (Ok(()), Ok(())) => Ok(()),
+        (Ok(_), Ok(())) => Ok(()),
         (Err(e), Ok(())) => Err(e),
-        (Ok(()), Err(e)) => Err(e),
+        (Ok(_), Err(e)) => Err(e),
         (Err(e1), Err(e2)) => Err(format!("{e1}; also regtest down failed: {e2}")),
     }
 }
@@ -1142,8 +1194,10 @@ fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), Stri
     // shells out to git (PLAN Appendix D) and needs none either.
     let existing = std::env::var_os("RL_SPEND_CLI").map(|v| v.to_string_lossy().into_owned());
     if existing.is_none() {
+        // `--locked` (P6-F008): the release binary the suites run builds from
+        // the committed Cargo.lock exactly.
         step("build rl-cli (release)", || {
-            cargo(&root, &["build", "--release", "-p", "rl-cli"])
+            cargo(&root, &["build", "--release", "--locked", "-p", "rl-cli"])
         })?;
     }
     let spend_cli = spend_cli_env(&crate::target_dir(&root)?, existing.as_deref());
@@ -1958,6 +2012,30 @@ test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
                 "--test-threads=1",
                 "--nocapture"
             ]
+        );
+    }
+
+    /// Finding 017 item 5: the per-phase line counts tests from the real
+    /// cargo summary shape — `test result:` lines end every test binary
+    /// and the `passed` token always carries its semicolon.
+    #[test]
+    fn count_passed_sums_the_test_result_lines() {
+        let out = "\
+running 10 tests
+test a::b ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.5s
+
+running 3 tests
+test c::d ... ok
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.2s
+";
+        assert_eq!(count_passed(out), 12);
+        assert_eq!(count_passed("no summaries here"), 0);
+        assert_eq!(
+            count_passed(
+                "test result: ok. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s"
+            ),
+            0
         );
     }
 }

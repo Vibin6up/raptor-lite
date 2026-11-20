@@ -105,6 +105,24 @@ pub fn set_broadcaster(
     Ok(())
 }
 
+/// P6-F006 item 1: on Unix, set the app data dir, the per-chain dir and the
+/// `wallets/` dir to owner-only `0700` (best-effort — a permission failure is
+/// ignored so startup never fails on a mode call). Windows needs no change
+/// (`%APPDATA%` is per-user already).
+#[cfg(unix)]
+fn tighten_data_dirs(
+    data_dir: &std::path::Path,
+    chain_dir: &std::path::Path,
+    wallets_dir: &std::path::Path,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in [data_dir, chain_dir, wallets_dir] {
+        if dir.is_dir() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 /// Start the runtime (api.rs row 482): derive the chain params and data
 /// dir (PLAN §4.6), open exactly the one existing wallet database (B1,
 /// WAL-migrated on open), and publish the first sync state. A fresh data
@@ -121,6 +139,13 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
     let wallets_dir = chain_dir.join("wallets");
     std::fs::create_dir_all(&wallets_dir)
         .map_err(|e| CoreError::Io(format!("failed to create {}: {e}", wallets_dir.display())))?;
+    // P6-F006 item 1: the data dir, per-chain dir and wallets/ must be
+    // owner-only 0700. A plain `create_dir_all` leaves them 0755 minus umask
+    // (world-readable), so on a host with world-readable home dirs every
+    // local user can read the wallet sqlite (xpub, history, vault blob).
+    // Best-effort: a permission failure does not fail startup.
+    #[cfg(unix)]
+    tighten_data_dirs(&cfg.data_dir, &chain_dir, &wallets_dir);
 
     // At most one wallet per data dir in v0 (PLAN §6.1).
     let mut found: Vec<std::path::PathBuf> = Vec::new();
@@ -235,6 +260,33 @@ pub(crate) fn map_import(e: rl_wallet::import::ImportError) -> CoreError {
 pub(crate) fn test_reset() {
     let mut slot = slot();
     *slot = None;
+}
+
+#[cfg(all(test, unix))]
+mod p6_f006_dir_mode_tests {
+    use super::tighten_data_dirs;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// P6-F006 item 1 (P6-F006-R note 2): the data dir, the chain dir and
+    /// `wallets/` end owner-only 0700, even when they were created
+    /// world-readable (a plain `create_dir_all` under umask 022 gives 0755).
+    #[test]
+    fn data_dirs_end_owner_only() {
+        let base = std::env::temp_dir().join(format!("rl-core-f006-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let chain = base.join("regtest");
+        let wallets = chain.join("wallets");
+        std::fs::create_dir_all(&wallets).expect("create the dirs");
+        for d in [&base, &chain, &wallets] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        }
+        tighten_data_dirs(&base, &chain, &wallets);
+        for d in [&base, &chain, &wallets] {
+            let mode = std::fs::metadata(d).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{} is {mode:o}, want 700", d.display());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,22 @@
+[package]
+name = "rl-spv-fuzz"
+version = "0.0.0"
+private = true
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rl-spv = { path = ".." }
+
+# This crate is not part of the workspace (see the empty [workspace] table):
+# it only builds under `cargo +nightly fuzz` run from crates/rl-spv.
+[workspace]
+
+[[bin]]
+name = "sml"
+path = "fuzz_targets/sml.rs"
+harness = false

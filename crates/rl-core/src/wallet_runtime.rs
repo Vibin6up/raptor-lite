@@ -448,9 +448,10 @@ impl CoreRuntime {
     /// `VaultSecrets` zeroizes its mnemonic / passphrase / WIF payloads on
     /// drop; `Keychain` erases its stored master scalar in place
     /// (`non_secure_erase` in its `Drop` — secp256k1's `SecretKey` does not
-    /// zeroize on drop); every `ImportedKey` scalar — **and** the map-key
-    /// copies of the same bytes in `ImportedAccount` — is erased the same
-    /// way. Transient copies handed out by other entry points (e.g.
+    /// zeroize on drop); every `ImportedKey` scalar is erased in place when
+    /// the account drops (`wipe_all` through `values_mut`: the only copy of
+    /// each scalar). The map's keys are public Hash160s, so no secret sits
+    /// there (P6-F006 item 3). Transient copies handed out by other entry points (e.g.
     /// `export_words` results) are `Zeroizing` and wipe on their own drop.
     /// Public material (the xpub-derived watch-only cache, gap counters,
     /// the DB handle) survives by design — it is rebuildable from the xpub

@@ -1,0 +1,23 @@
+[package]
+name = "rl-gui-fuzz"
+version = "0.0.0"
+private = true
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rl-gui = { path = ".." }
+rl-primitives = { path = "../../rl-primitives" }
+
+# This crate is not part of the workspace (see the empty [workspace] table):
+# it only builds under `cargo +nightly fuzz` run from crates/rl-gui.
+[workspace]
+
+[[bin]]
+name = "uri"
+path = "fuzz_targets/uri.rs"
+harness = false
