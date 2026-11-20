@@ -8,6 +8,7 @@
 //! The permission tests are Unix-only (`PermissionsExt`); the
 //! `change_password` file-scan test runs everywhere.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use rl_store::testing;

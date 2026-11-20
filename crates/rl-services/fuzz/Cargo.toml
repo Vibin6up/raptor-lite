@@ -1,0 +1,27 @@
+[package]
+name = "rl-services-fuzz"
+version = "0.0.0"
+private = true
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rl-services = { path = ".." }
+
+# This crate is not part of the workspace (see the empty [workspace] table):
+# it only builds under `cargo +nightly fuzz` run from crates/rl-services.
+[workspace]
+
+[[bin]]
+name = "image"
+path = "fuzz_targets/image.rs"
+harness = false
+
+[[bin]]
+name = "cid"
+path = "fuzz_targets/cid.rs"
+harness = false

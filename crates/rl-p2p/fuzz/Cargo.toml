@@ -23,3 +23,8 @@ harness = false
 name = "mnlistdiff"
 path = "fuzz_targets/mnlistdiff.rs"
 harness = false
+
+[[bin]]
+name = "frame_raw"
+path = "fuzz_targets/frame_raw.rs"
+harness = false

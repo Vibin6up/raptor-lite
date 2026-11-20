@@ -1,0 +1,7 @@
+# P6-F017a — gates: mainnet-shaped profile, real fuzz inputs
+crates/rl-core/tests/it/**
+crates/*/fuzz/**
+tools/suites/mainnet-ro.sh
+xtask/src/gate.rs
+.cards/P6-F017a.owns
+RETRY-NOTES-p6f-017a-gates.md
