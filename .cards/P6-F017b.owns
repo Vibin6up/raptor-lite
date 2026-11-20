@@ -1,0 +1,10 @@
+# P6-F017b — each scanner gets its own stop and pause control
+crates/rl-spv/src/scan/scanner.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/spv.rs
+crates/rl-spv/tests/it/scan_core.rs
+crates/rl-spv/tests/it/scan_hardening.rs
+crates/rl-spv/tests/scan_regtest.rs
+crates/rl-spv/src/bin/scan_probe.rs
+.cards/P6-F017b.owns
+RETRY-NOTES-p6f-017b-flags.md

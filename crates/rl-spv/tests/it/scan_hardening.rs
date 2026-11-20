@@ -44,6 +44,7 @@ use rl_primitives::{Decodable, Encodable};
 use rl_spv::bloom::BLOOM_UPDATE_NONE;
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, WatchSet};
+use rl_spv::scan::scanner::ScanControl;
 use rl_spv::scan::{ScanEvent, ScanMessage, ScanPeer, VecSink};
 // P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
 // work; the tests exercise stability of the split, not secrecy of the key.
@@ -501,6 +502,7 @@ fn run_disagreement(seed: u64) -> (usize, bool, usize) {
         StdRng::seed_from_u64(seed),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -592,6 +594,7 @@ fn disagreement_warns_and_triggers_extra_pass() {
         StdRng::seed_from_u64(seed),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -777,6 +780,7 @@ fn audit_catches_a_withhold_outside_the_defence_window() {
         StdRng::seed_from_u64(SEED),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -927,6 +931,7 @@ fn audit_catch_fires(seed: u64) -> bool {
         StdRng::seed_from_u64(seed),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -995,6 +1000,7 @@ fn defence_no_single_filter_holds_the_whole_watch_set() {
         StdRng::seed_from_u64(SEED),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -1144,6 +1150,7 @@ fn defence_false_positive_is_counted_not_warned() {
         StdRng::seed_from_u64(SEED),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -1237,6 +1244,7 @@ fn growth_filteradd_and_rescan() {
         StdRng::seed_from_u64(11),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1341,6 +1349,7 @@ fn reload_cadence_every_500_blocks() {
         StdRng::seed_from_u64(13),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 

@@ -111,7 +111,7 @@ use crate::pow::verify::{PeerBanHook, PolicyEngine, PowPolicy, SyncBatchItem, Sy
 use crate::scan::headers::HeaderProvider;
 use crate::scan::peer::{MempoolPeer, PeerError, ScanMessage, ScanPeer};
 use crate::scan::scanner::{
-    MAX_SCAN_PEERS, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
+    MAX_SCAN_PEERS, ScanControl, ScanError, ScanEvent, ScanSink, Scanner, stop_requested,
 };
 use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{
@@ -3702,11 +3702,18 @@ impl LiveNet {
         watch: &WatchSet,
         start: u64,
     ) -> Result<(LiveScanBatch, Option<ScanSession>), LiveError> {
+        // P6-F017b: build the session's per-scanner control from the
+        // tokens rl-core published for this scan window (the driver's
+        // shutdown flag and scan-pause token — the hand-over point). The
+        // scanner reads ONLY this control, so a cancel pressed mid-scan
+        // is still observed (the control holds clones of the same
+        // atomics) while no other scanner in the process can be affected.
+        let control: ScanControl = crate::scan::scanner::published_control();
         // P5-A0-3: a stop requested before the scan even starts
         // (pressed during an earlier phase) is honoured before dialing a
         // peer — no handshake round is spent on a restore that is being
         // cancelled.
-        if stop_requested() {
+        if control.stopped() {
             return Err(LiveError::Cancelled);
         }
         // P4F-15 (finding 031): the session's store comes from the
@@ -3863,6 +3870,7 @@ impl LiveNet {
             rng,
             clock,
             from,
+            control,
         )
         .map_err(|e| LiveError::Scan(e.to_string()))?
         // P6-F013: the session's quiet rounds block on the shared inbox
@@ -6459,16 +6467,6 @@ mod tests {
         }
     }
 
-    /// P6-A2d: clear the process-wide stop flag on every exit path —
-    /// the flag is a static (scanner.rs), so a leak would cancel
-    /// another unit test's scan.
-    struct StopFlagGuard;
-    impl Drop for StopFlagGuard {
-        fn drop(&mut self) {
-            crate::scan::scanner::set_stop_flag(None);
-        }
-    }
-
     /// A unique temp dir for a repro scan store (the existing tests use
     /// pid + nanos in the name; this keeps the three P6-A2d tests
     /// uniform).
@@ -6527,6 +6525,7 @@ mod tests {
             StdRng::seed_from_u64(1),
             Box::new(|| 1_700_000_000),
             1,
+            ScanControl::default(),
         )
         .unwrap();
         let net = LiveNet::new(
@@ -6634,6 +6633,10 @@ mod tests {
             StdRng::seed_from_u64(1),
             Box::new(|| 1_700_000_000),
             1,
+            ScanControl {
+                stop: Arc::clone(&flag),
+                pause: Arc::new(AtomicBool::new(false)),
+            },
         )
         .unwrap();
         let net = LiveNet::new(
@@ -6660,8 +6663,6 @@ mod tests {
             bans_persisted: std::collections::BTreeSet::new(),
         };
 
-        crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
-        let _guard = StopFlagGuard;
         // Batch 1: the first 500 fully-scanned blocks close and persist.
         let b1 = net.drive_batch(&mut sess).unwrap();
         assert!(!b1.done);
@@ -6790,6 +6791,7 @@ mod tests {
                     StdRng::seed_from_u64(1),
                     Box::new(|| 1_700_000_000),
                     start,
+                    ScanControl::default(),
                 )
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
@@ -6843,6 +6845,10 @@ mod tests {
                 StdRng::seed_from_u64(1),
                 Box::new(|| 1_700_000_000),
                 1,
+                ScanControl {
+                    stop: Arc::clone(&flag),
+                    pause: Arc::new(AtomicBool::new(false)),
+                },
             )
             .unwrap();
             let mut cut_sess = ScanSession {
@@ -6858,8 +6864,6 @@ mod tests {
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
             };
-            crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
-            let _guard = StopFlagGuard; // drops at scope end: clear BEFORE resume
 
             // Batch 1: the first 500 fully-scanned blocks close and persist.
             let b1 = net.drive_batch(&mut cut_sess).unwrap();
@@ -7001,6 +7005,7 @@ mod tests {
                     StdRng::seed_from_u64(1),
                     Box::new(|| 1_700_000_000),
                     start,
+                    ScanControl::default(),
                 )
                 .unwrap(),
                 bans_persisted: std::collections::BTreeSet::new(),
@@ -7052,6 +7057,10 @@ mod tests {
                 StdRng::seed_from_u64(1),
                 Box::new(|| 1_700_000_000),
                 1,
+                ScanControl {
+                    stop: Arc::clone(&flag),
+                    pause: Arc::new(AtomicBool::new(false)),
+                },
             )
             .unwrap();
             let mut cut_sess = ScanSession {
@@ -7067,8 +7076,6 @@ mod tests {
                 scanner,
                 bans_persisted: std::collections::BTreeSet::new(),
             };
-            crate::scan::scanner::set_stop_flag(Some(Arc::clone(&flag)));
-            let _guard = StopFlagGuard; // drops at scope end: clear BEFORE resume
 
             // Batch 1: the first 500 fully-scanned blocks close and
             // persist — BELOW the gap.
