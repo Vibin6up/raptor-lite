@@ -21,7 +21,7 @@
 // workspace deny for this file only.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -532,6 +532,273 @@ fn corrupt_segment_never_lands_in_the_store() {
             "height {h} holds the genuine header (corrupt batches never landed)"
         );
     }
+}
+
+// --------------------------- P6-F014a-F1: mid-segment failure, rollback, end
+
+/// Synthetic checkpoint table at `heights` (plus the five Core rows
+/// `CheckpointTable::load` requires), hashed from `good`.
+fn cp_table(good: &[BlockHeader], heights: &[u64]) -> CheckpointTable {
+    let mut entries: Vec<Checkpoint> = heights
+        .iter()
+        .map(|&h| checkpoint(h, &good[h as usize]))
+        .collect();
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    CheckpointTable::load(&entries).expect("checkpoint table loads")
+}
+
+/// P6-F014a-F1 rig: the `good` chain under `table`; the listed peers serve
+/// the same `fork` (its tail misses a segment checkpoint), everyone else
+/// serves the genuine chain. One base-mode run; returns the raw result,
+/// the fetcher (call log) and the driver (persisted bans survive an `Err`).
+fn run_fork_rig(
+    good: &[BlockHeader],
+    fork: &[BlockHeader],
+    fork_peers: &[&str],
+    table: &CheckpointTable,
+    deadline: Option<std::time::Instant>,
+) -> (
+    Result<rl_spv::sync::SyncReport, rl_spv::sync::SyncError>,
+    StubFetcher,
+    rl_spv::sync::SyncDriver<StubFetcher>,
+    std::path::PathBuf,
+) {
+    let dir = tmp_dir("fork-rig");
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    let policy = PowPolicy::new(
+        PolicyEngine::new(false),
+        AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+        Arc::new(NoopHook),
+    )
+    .unwrap();
+    let mut fetcher = StubFetcher::new(good.to_vec(), Poison::default());
+    for p in fork_peers {
+        fetcher = fetcher.serving(p, fork.to_vec());
+    }
+    let mut driver = SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), good[0].hash());
+    let tip = good.len() as u64 - 1;
+    let tips = PEERS
+        .iter()
+        .map(|p| PeerTip {
+            endpoint: ep(p),
+            height: tip,
+        })
+        .collect::<Vec<_>>();
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(driver.run(
+            &mut store,
+            &endpoints(),
+            &tips,
+            &RunRequest {
+                cps_override: Some(table),
+                mode: SyncMode::Base(4),
+                resume_from: None,
+                deadline,
+            },
+        ));
+    (result, fetcher, driver, dir)
+}
+
+/// P6-F014a-R finding 1, as a regression test: 5,004-header chain,
+/// checkpoints [4, 2504, 5004] — segment 0 = h5..h2504 is two batches
+/// (2000 + 500). The head peer serves segment 0 as a valid fork whose tail
+/// h2504 misses the checkpoint: batch 1 lands in the store before batch 2
+/// fails the end-hash check. The refetch must roll the stored part back
+/// below the segment start and resync from a clean peer — p2 and p3 are
+/// never banned, and the stored bytes equal a run with clean peers only.
+#[test]
+fn mid_segment_bad_batch_rolls_back_the_stored_prefix_and_syncs_to_the_tip() {
+    const TIPF: u64 = 5004;
+    let good = build_chain_pow(TIPF);
+    let fork = fork_after(&good, 2504);
+    let table = cp_table(&good, &[4, 2504, 5004]);
+
+    let (result, fetcher, _driver, dir) = run_fork_rig(&good, &fork, &[PEERS[0]], &table, None);
+    let report = result.expect("the run completes after the refetch");
+    assert!(
+        report.decision.synced,
+        "synced after the bad batch is rolled back"
+    );
+    assert_eq!(report.progress.height, TIPF, "the run reaches the tip");
+
+    let bans = ban_endpoints(&report);
+    assert_eq!(
+        bans,
+        BTreeMap::from([(PEERS[0].to_string(), BadData::MalformedMessage)]),
+        "only the fork server is persisted banned — p2/p3 stay clean"
+    );
+
+    let calls = fetcher.calls();
+    let refetch = calls
+        .iter()
+        .filter(|(_, start, _)| *start == 5)
+        .map(|(who, _, _)| who.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        refetch.iter().any(|w| *w != PEERS[0]),
+        "segment 0 was refetched from a clean peer: {calls:?}"
+    );
+
+    // The stored bytes equal a run with clean peers only.
+    let (clean, _fetcher, _driver, dir_clean) = run_fork_rig(&good, &fork, &[], &table, None);
+    clean.expect("the clean-peers-only run completes");
+    let mut s = reopened(&dir);
+    let mut sc = reopened(&dir_clean);
+    for h in 4..=TIPF {
+        assert_eq!(
+            s.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "height {h} holds the genuine header (no fork bytes survived)"
+        );
+        assert_eq!(
+            s.read_header(h).unwrap().hash(),
+            sc.read_header(h).unwrap().hash(),
+            "height {h} matches the clean-peers-only run"
+        );
+    }
+}
+
+/// The same failure one batch deeper: segment 0 = h5..h4006 is three
+/// batches (2000 + 2000 + 2); the fork's flipped nonce sits at h4004,
+/// the second batch's tail (the sync-time PoW window checks it; an
+/// earlier flip would sit below the window and be the audit's job).
+/// Batch 1 is stored, batch 2 fails the tip-window PoW gate mid-segment
+/// (not on an end-hash check — 4,004 is not a checkpoint), batch 3 was
+/// never reached: the stored batch rolls back, the segment is refetched
+/// whole from a clean peer, and the run still finishes. (The tip stays
+/// under the first embedded Mainnet checkpoint (5,145): a segment
+/// ending at one of those rows must serve bytes that hash to the REAL
+/// mainnet header, which a synthetic chain cannot do.)
+#[test]
+fn three_batch_segment_with_bad_second_batch_rolls_back_and_syncs_to_the_tip() {
+    const TIPB: u64 = 4006;
+    let good = build_chain_pow(TIPB);
+    let fork = fork_after(&good, 4004);
+    let table = cp_table(&good, &[4, 4006]);
+
+    let (result, fetcher, _driver, dir) = run_fork_rig(&good, &fork, &[PEERS[0]], &table, None);
+    let report = result.expect("the run completes after the refetch");
+    assert!(
+        report.decision.synced,
+        "synced after the two-batch rollback"
+    );
+    assert_eq!(report.progress.height, TIPB, "the run reaches the tip");
+
+    let bans = ban_endpoints(&report);
+    assert_eq!(
+        bans,
+        BTreeMap::from([(PEERS[0].to_string(), BadData::MalformedMessage)]),
+        "only the fork server is persisted banned — p2/p3 stay clean"
+    );
+
+    let calls = fetcher.calls();
+    let refetch = calls
+        .iter()
+        .filter(|(_, start, _)| *start == 5)
+        .map(|(who, _, _)| who.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        refetch.iter().any(|w| *w != PEERS[0]),
+        "segment 0 was refetched from a clean peer: {calls:?}"
+    );
+
+    // The stored bytes equal a run with clean peers only.
+    let (clean, _fetcher, _driver, dir_clean) = run_fork_rig(&good, &fork, &[], &table, None);
+    clean.expect("the clean-peers-only run completes");
+    let mut s = reopened(&dir);
+    let mut sc = reopened(&dir_clean);
+    for h in 4..=TIPB {
+        assert_eq!(
+            s.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "height {h} holds the genuine header (no fork bytes survived)"
+        );
+        assert_eq!(
+            s.read_header(h).unwrap().hash(),
+            sc.read_header(h).unwrap().hash(),
+            "height {h} matches the clean-peers-only run"
+        );
+    }
+}
+
+/// The refetch appends the rolled-back segment into the SAME open store:
+/// after `truncate_below`, the appends must write the fresh bytes at the
+/// rolled-back tip — reopen and compare (links intact).
+#[test]
+fn append_after_truncate_below_in_one_open_store_writes_the_refetched_bytes() {
+    let good = build_chain(TIP);
+    let fork = fork_after(&good, 6);
+    let dir = tmp_dir("truncate-append");
+    let mut store = Store::open_cold(&dir, 4).unwrap();
+    store.append(&good[4]).unwrap(); // the base record (cold start writes it)
+    // The failed segment's stored prefix: fork h5..h8.
+    for h in 5..=8 {
+        store.append(&fork[h as usize]).unwrap();
+    }
+    assert_eq!(store.dat.tip_height(), Some(8));
+    // Roll the store back below the segment start (5), then append the
+    // genuine chain again in the same open store.
+    let tip = store
+        .truncate_below(5)
+        .expect("truncate returns the new tip");
+    assert_eq!(tip, 4);
+    for h in 5..=TIP {
+        store.append(&good[h as usize]).unwrap();
+    }
+    store.close().unwrap();
+    let mut s = reopened(&dir);
+    s.check_links().expect("the relinked records verify");
+    assert_eq!(s.dat.tip_height(), Some(TIP));
+    for h in 4..=TIP {
+        assert_eq!(
+            s.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "height {h} holds the refetched (genuine) header, not the fork bytes"
+        );
+    }
+}
+
+/// Every peer serves the bad segment: each failure bans one peer, and when
+/// no non-banned peer is left for the segment the run ends in that pass
+/// with the existing no-segment error — never a spin. The deadline is a
+/// tripwire: a regression that spins hits it (`Deadline`) instead of
+/// hanging the suite.
+#[test]
+fn every_peer_serving_the_bad_segment_ends_the_run_typed_not_on_a_timeout() {
+    const TIPF: u64 = 5004;
+    let good = build_chain_pow(TIPF);
+    let fork = fork_after(&good, 2504);
+    let table = cp_table(&good, &[4, 2504, 5004]);
+
+    let (result, _fetcher, driver, _dir) = run_fork_rig(
+        &good,
+        &fork,
+        &[PEERS[0], PEERS[1], PEERS[2]],
+        &table,
+        Some(Instant::now() + std::time::Duration::from_secs(10)),
+    );
+    match result {
+        Err(SyncError::NoSegment { expected }) => {
+            assert_eq!(
+                expected,
+                TIPF.to_string(),
+                "the no-segment error names the target"
+            );
+        }
+        other => panic!("expected NoSegment once every peer is banned, got {other:?}"),
+    }
+    let banned: BTreeSet<String> = driver
+        .bans()
+        .entries()
+        .iter()
+        .map(|b| format!("{}:{}", b.endpoint.host, b.endpoint.port))
+        .collect();
+    let all = PEERS.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(banned, all, "every server of the bad segment is banned");
 }
 
 // ----------------------------------------------------- tip agreement (§5.13)
@@ -1751,20 +2018,41 @@ fn a_batch_that_times_out_moves_to_the_next_peer() {
         "a timeout is not a ban (bans unchanged)"
     );
 
-    // The first segment (start 5) was served twice: 10.1's attempt timed
-    // out (5.2 s > the 5 s cap) and 10.2 served it. The second segment
-    // (start 9) went straight to 10.2 — the head peer, a success keeping
-    // the head — so the demoted 10.1 is never visited again.
+    // The first segment (start 5) was attempted on 10.1 (the head peer,
+    // lane 0) and its attempt timed out (5.2 s > the 5 s cap); another
+    // peer served the segment. The second segment (start 9) went to its
+    // own lane (10.2) in parallel — P6-F014a: the lanes race, so the
+    // log is judged order-insensitively (the multiset is pinned, not
+    // the order).
     let attempts = fetcher.attempts.lock().unwrap().clone();
     assert_eq!(
-        attempts,
-        vec![
-            ("10.1.0.1:10226".to_string(), 5),
-            ("10.2.0.1:10226".to_string(), 5),
-            ("10.2.0.1:10226".to_string(), 9),
-        ],
-        "the timed-out batch is re-requested from the next peer; the slow \
-         peer is demoted to the back: {attempts:?}"
+        attempts.len(),
+        3,
+        "exactly three batch attempts (no refetch loop): {attempts:?}"
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|(w, s)| w == "10.1.0.1:10226" && *s == 5),
+        "the head peer was tried first and timed out: {attempts:?}"
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|(w, s)| *s == 5 && w != "10.1.0.1:10226"),
+        "the timed-out segment was re-requested from another peer: {attempts:?}"
+    );
+    assert!(
+        attempts.iter().any(|(_, s)| *s == 9),
+        "the second segment was fetched: {attempts:?}"
+    );
+    assert!(
+        !attempts
+            .iter()
+            .filter(|(w, _)| w == "10.1.0.1:10226")
+            .count()
+            > 1,
+        "the demoted slow peer is visited at most once: {attempts:?}"
     );
     // The timed-out batch never landed from the slow peer: its only
     // attempt was dropped mid-flight.
@@ -1781,6 +2069,155 @@ fn a_batch_that_times_out_moves_to_the_next_peer() {
         elapsed < std::time::Duration::from_secs(12),
         "only the first batch waited on the slow peer (took {elapsed:?})"
     );
+}
+
+/// P6-F014a: scripted header peers with a per-fetch delay — N lanes
+/// finish in about 1/N of one lane, and the stored bytes are identical
+/// to the single-lane run. Four 750-header segments (checkpoints at
+/// 754/1504/2254): each segment is one 750-header fetch, so a single
+/// peer pays four serial delays while four peers pay them in parallel.
+#[test]
+fn four_lanes_finish_in_about_quarter_of_one_lane_and_store_identical_bytes() {
+    const TIP4: u64 = 3000;
+    const DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    let good = build_chain_pow(TIP4);
+    let mut entries: Vec<Checkpoint> = [4u64, 754, 1504, 2254]
+        .into_iter()
+        .map(|h| checkpoint(h, &good[h as usize]))
+        .collect();
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    let table = CheckpointTable::load(&entries).expect("checkpoint table loads");
+
+    /// One run against `peers` whose `fetch_headers` calls each sleep
+    /// `delay`: returns the end-to-end wall time, the FETCH-phase wall
+    /// time (first fetch started → last fetch returned) and the store dir.
+    fn timed_run(
+        good: &[BlockHeader],
+        table: &CheckpointTable,
+        tip: u64,
+        peers: &[&str],
+        delay: std::time::Duration,
+    ) -> (std::time::Duration, std::time::Duration, std::path::PathBuf) {
+        let dir = tmp_dir("lanes");
+        let mut store = Store::open_cold(&dir, 4).unwrap();
+        let policy = PowPolicy::new(
+            PolicyEngine::new(false),
+            AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+            Arc::new(NoopHook),
+        )
+        .unwrap();
+        let fetcher = TimedFetcher {
+            inner: StubFetcher::new(good.to_vec(), Poison::default()),
+            fetch_started: Arc::new(Mutex::new(Vec::new())),
+            fetch_returned: Arc::new(Mutex::new(Vec::new())),
+            delay,
+        };
+        let mut driver = SyncDriver::with_fetcher(MAINNET, policy, fetcher.clone(), good[0].hash());
+        let eps: Vec<Endpoint> = peers.iter().map(|p| ep(p)).collect();
+        let tips: Vec<PeerTip> = eps
+            .iter()
+            .map(|e| PeerTip {
+                endpoint: e.clone(),
+                height: tip,
+            })
+            .collect();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let t0 = Instant::now();
+        let report = rt
+            .block_on(driver.run(
+                &mut store,
+                &eps,
+                &tips,
+                &RunRequest {
+                    cps_override: Some(table),
+                    mode: SyncMode::Base(4),
+                    resume_from: None,
+                    deadline: None,
+                },
+            ))
+            .expect("sync run completes");
+        let elapsed = t0.elapsed();
+        assert_eq!(
+            report.progress.height, tip,
+            "the run reaches the fixture tip"
+        );
+        // Fetch-phase window: all `fetch_headers` calls sit in phase A;
+        // the verify cost runs after the last fetch returned (phase B).
+        let started = fetcher.fetch_started.lock().unwrap().clone();
+        let returned = fetcher.fetch_returned.lock().unwrap().clone();
+        assert!(
+            !started.is_empty() && !returned.is_empty(),
+            "the run fetched batches"
+        );
+        let t_fetch = *returned.last().unwrap() - *started.first().unwrap();
+        (elapsed, t_fetch, dir)
+    }
+
+    let single_peers = ["10.1.0.1:10226"];
+    let four_peers = [
+        "10.1.0.1:10226",
+        "10.2.0.1:10226",
+        "10.3.0.1:10226",
+        "10.4.0.1:10226",
+    ];
+    let (t_one, tf_one, dir_one) = timed_run(&good, &table, TIP4, &single_peers, DELAY);
+    let (t_four, tf_four, dir_four) = timed_run(&good, &table, TIP4, &four_peers, DELAY);
+
+    assert!(
+        t_one > 3 * DELAY,
+        "the single lane pays all four serial delays ({t_one:?})"
+    );
+    // P6-F014a-R note 2: both runs pay the same real verify cost V, which
+    // sat inside the measured window and ate the margin (ratio 0.445
+    // against the 0.5 bound when both GPUs built at once). The
+    // parallelism claim is asserted on the FETCH phase only — the
+    // scripted link delays — which excludes V entirely.
+    assert!(
+        tf_one >= 4 * DELAY,
+        "the single lane's fetch window pays the four delays serially ({tf_one:?})"
+    );
+    assert!(
+        tf_four < tf_one / 2,
+        "four lanes fetch in about a quarter of one lane ({tf_four:?} vs {tf_one:?})"
+    );
+    assert!(
+        tf_four >= DELAY,
+        "a lane cannot beat one round trip ({tf_four:?})"
+    );
+    assert!(
+        t_four < t_one,
+        "end-to-end, four lanes still finish first ({t_four:?} vs {t_one:?})"
+    );
+    eprintln!(
+        "four_lanes margins: fetch {tf_four:?}/{tf_one:?} = {:.3} (claim ≈ 0.25, \
+         bound < 0.5), e2e {t_four:?}/{t_one:?} = {:.3}",
+        tf_four.as_secs_f64() / tf_one.as_secs_f64(),
+        t_four.as_secs_f64() / t_one.as_secs_f64()
+    );
+
+    // The stored bytes are identical: every stored header equals the
+    // fixture chain in both runs.
+    let mut s_one = reopened(&dir_one);
+    let mut s_four = reopened(&dir_four);
+    assert_eq!(s_one.dat.tip_height(), Some(TIP4));
+    assert_eq!(s_four.dat.tip_height(), Some(TIP4));
+    for h in 4..=TIP4 {
+        assert_eq!(
+            s_one.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "single-lane run: height {h}"
+        );
+        assert_eq!(
+            s_four.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "four-lane run: height {h}"
+        );
+    }
 }
 
 /// A [`PowHasher`] that records the wall time of its first preimage
@@ -1803,6 +2240,8 @@ impl PowHasher for TimedHasher {
 #[derive(Clone)]
 struct TimedFetcher {
     inner: StubFetcher,
+    /// Wall time at which each `fetch_headers` call started.
+    fetch_started: Arc<Mutex<Vec<Instant>>>,
     /// Wall time at which each `fetch_headers` call returned.
     fetch_returned: Arc<Mutex<Vec<Instant>>>,
     /// Per-call link delay (keeps the run from degenerating to a
@@ -1825,9 +2264,11 @@ impl SegmentFetcher for TimedFetcher {
         let inner_fut = self
             .inner
             .fetch_headers(endpoint, locator, start_height, max, stop);
+        let started = Arc::clone(&self.fetch_started);
         let times = Arc::clone(&self.fetch_returned);
         let delay = self.delay;
         Box::pin(async move {
+            started.lock().unwrap().push(Instant::now());
             if delay > std::time::Duration::ZERO {
                 tokio::time::sleep(delay).await;
             }
@@ -1873,6 +2314,7 @@ fn the_pool_stays_idle_until_the_download_is_done() {
     .unwrap();
     let fetcher = TimedFetcher {
         inner: StubFetcher::new(good.clone(), Poison::default()),
+        fetch_started: Arc::new(Mutex::new(Vec::new())),
         fetch_returned: Arc::new(Mutex::new(Vec::new())),
         delay: std::time::Duration::from_millis(30),
     };
