@@ -1,0 +1,13 @@
+# P6-F016 — one derived-address index instead of re-deriving on every use
+crates/rl-core/src/spv.rs
+# (only `watch_set` and `RuntimeWatch::mark_paid` + a watch-set equivalence
+# test in the file's existing `mod tests`)
+crates/rl-core/src/send.rs
+# (only `keymap`)
+crates/rl-wallet/src/keys/watch_only.rs
+# the new `AddrIndex` type + `WatchOnly`'s lazy index cache + their tests
+crates/rl-wallet/src/keys/derivation.rs
+crates/rl-wallet/src/keys/gap.rs
+# (unchanged — declared for the card's scope; no edits expected)
+.cards/P6-F016.*
+RETRY-NOTES-p6f-016-addr.md

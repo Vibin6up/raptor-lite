@@ -1553,15 +1553,27 @@ fn keymap(
     };
     let mut map: HashMap<String, KeySource> = HashMap::new();
     if let Some(kc) = keychain {
+        // P6-F016: when the watch-only xpub is loaded, read the
+        // scan-window addresses from the shared derived-address index
+        // (one-step extends + base58 encode) — the same xpub the
+        // keychain exports, so byte-identical strings; the pre-P6-F016
+        // path ran a fresh five-step derivation with a new context per
+        // address per draft.
+        let via_index = rt.watch_only.as_ref();
         for internal in [false, true] {
             let chain: i64 = if internal { 1 } else { 0 };
             let m = max_idx(chain)?;
             // Empty chain (m == -1): scan 0..SCAN_GAP; else 0..=stored max + gap.
             let top = (if m < 0 { 0 } else { m + 1 }) as u64 + SCAN_GAP as u64;
             for idx in 0..top {
-                let addr = kc
-                    .address(ACCOUNT, internal, idx as u32, &rt.params)
-                    .map_err(|e| CoreError::Other(e.to_string()))?;
+                let addr = match via_index {
+                    Some(wo) => wo
+                        .address(internal, idx as u32, &rt.params)
+                        .map_err(|e| CoreError::Other(e.to_string()))?,
+                    None => kc
+                        .address(ACCOUNT, internal, idx as u32, &rt.params)
+                        .map_err(|e| CoreError::Other(e.to_string()))?,
+                };
                 let kp = rl_wallet::builder::KeyPath {
                     account: ACCOUNT,
                     internal,
