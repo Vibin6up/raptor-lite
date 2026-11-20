@@ -77,6 +77,18 @@ EXIT CODES
   4  import parse error (restore/import source is malformed)
   5  sync timed out before reaching steady state";
 
+/// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
+/// GUI form's limit. A `--fee-rate` above it is a usage error (exit 1)
+/// before Core starts; Core refuses the rate at draft time and
+/// `set_settings` validates the stored row with the same rule.
+const MAX_FEE_RATE_SAT_PER_VB: u32 = 1_000;
+
+/// P6-F005 (finding 005): the miner-fee sanity bound — 1 RTM (100 000 000
+/// sat). A draft whose miner fee is above it is refused (exit 1, before
+/// confirm, nothing broadcast) unless the command carries
+/// `--allow-high-fee`.
+const MAX_MINER_FEE_SATS: u64 = 100_000_000;
+
 // ---------------------------------------------------------------------------
 // command model
 
@@ -447,10 +459,15 @@ pub struct SendArgs {
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Custom fee rate (satoshi/vB); default: the wallet's setting or the
-    /// NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
+    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
+    /// the NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
+    /// sanity bound (finding 005).
+    #[arg(long)]
+    pub allow_high_fee: bool,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
     /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
@@ -511,10 +528,15 @@ pub struct AssetSendArgs {
     /// A unique id to send (repeatable; unique assets only).
     #[arg(long, value_name = "N")]
     pub unique_id: Vec<u64>,
-    /// Custom fee rate (satoshi/vB); default: the wallet's setting or the
-    /// NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
+    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
+    /// the NORMAL preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
+    /// sanity bound (finding 005).
+    #[arg(long)]
+    pub allow_high_fee: bool,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
     /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
@@ -559,6 +581,11 @@ pub struct SweepArgs {
     /// (receive) address.
     #[arg(long)]
     pub to_internal: bool,
+    /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
+    /// sanity bound (finding 005): many imported inputs at the max rate
+    /// can push the fee past it.
+    #[arg(long)]
+    pub allow_high_fee: bool,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
     /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
@@ -634,11 +661,16 @@ pub struct FutureSendArgs {
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Custom fee rate (satoshi/vB) for the MINER fee; default: the
+    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
+    /// priority 5 — Normal is 2 sat/vB) for the MINER fee; default: the
     /// wallet's setting or the NORMAL preset. The special future fee is
     /// fixed by spork 22 and cannot be overridden.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
+    /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
+    /// sanity bound (finding 005).
+    #[arg(long)]
+    pub allow_high_fee: bool,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
     /// is removed. Keeps the secret off the command line (`--password`
     /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
@@ -1286,6 +1318,32 @@ fn report_error(msg: &str, json: bool, code: i32) -> i32 {
         eprintln!("error: {msg}");
     }
     code
+}
+
+/// P6-F005 (finding 005): `--fee-rate` above the ceiling — the refusal
+/// text. The caller reports it with `EXIT_USAGE` (exit 1) before Core
+/// starts, so nothing is drafted or broadcast.
+fn fee_rate_refusal(rate: u32) -> String {
+    format!(
+        "fee rate {rate} sat/vB is above the max of 1,000 sat/vB (the presets are economy 1, \
+         normal 2, priority 5 — Normal is 2); lower --fee-rate"
+    )
+}
+
+/// P6-F005 (finding 005): the miner-fee sanity bound. `Ok` when the
+/// draft's miner fee is within 1 RTM (`MAX_MINER_FEE_SATS`) or the
+/// command carries `--allow-high-fee`; otherwise the refusal text, which
+/// the caller reports with `EXIT_USAGE` (nothing is confirmed or
+/// broadcast).
+fn check_miner_fee(draft: &Draft, allow_high_fee: bool) -> Result<(), String> {
+    if allow_high_fee || draft.miner_fee_sats <= MAX_MINER_FEE_SATS {
+        return Ok(());
+    }
+    Err(format!(
+        "miner fee {} sat exceeds the 1 RTM ({} sat) sanity bound; rerun with \
+         --allow-high-fee to accept it",
+        draft.miner_fee_sats, MAX_MINER_FEE_SATS
+    ))
 }
 
 /// The one create/restore/import result, both modes.
@@ -3014,6 +3072,12 @@ fn drain_warning_messages(
 }
 
 fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
+    // P6-F005 (finding 005): a custom rate above the ceiling is a usage
+    // error (exit 1) before Core starts — nothing is drafted or
+    // broadcast.
+    if let Some(rate) = a.fee_rate.filter(|&v| v > MAX_FEE_RATE_SAT_PER_VB) {
+        return report_error(&fee_rate_refusal(rate), a.json, EXIT_USAGE);
+    }
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
@@ -3070,6 +3134,10 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         Ok(d) => d,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
+    // P6-F005 (finding 005): the miner-fee sanity bound, before confirm.
+    if let Err(m) = check_miner_fee(&draft, a.allow_high_fee) {
+        return report_error(&m, a.json, EXIT_USAGE);
+    }
     if !a.json {
         print_draft_human(&draft, &params);
     }
@@ -3168,6 +3236,10 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         Ok(d) => d,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
+    // P6-F005 (finding 005): the miner-fee sanity bound, before confirm.
+    if let Err(m) = check_miner_fee(&draft, a.allow_high_fee) {
+        return report_error(&m, a.json, EXIT_USAGE);
+    }
     if !a.json {
         print_draft_human(&draft, &params);
     }
@@ -3225,6 +3297,12 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
 /// (PLAN §6.8), then coin selection and the RTM-only fee — print the
 /// draft, confirm (`--yes` or at the prompt) and broadcast like `send`.
 fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
+    // P6-F005 (finding 005): a custom rate above the ceiling is a usage
+    // error (exit 1) before Core starts — nothing is drafted or
+    // broadcast.
+    if let Some(rate) = a.fee_rate.filter(|&v| v > MAX_FEE_RATE_SAT_PER_VB) {
+        return report_error(&fee_rate_refusal(rate), a.json, EXIT_USAGE);
+    }
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
@@ -3311,6 +3389,10 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         Ok(d) => d,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
+    // P6-F005 (finding 005): the miner-fee sanity bound, before confirm.
+    if let Err(m) = check_miner_fee(&draft, a.allow_high_fee) {
+        return report_error(&m, a.json, EXIT_USAGE);
+    }
     if !a.json {
         match &asset_info {
             Some(ab) => {
@@ -3476,6 +3558,12 @@ fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
 /// sporks phase hasn't run), the draft shows it on top of the miner fee,
 /// and the unlock rule is printed above the draft.
 fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
+    // P6-F005 (finding 005): a custom rate above the ceiling is a usage
+    // error (exit 1) before Core starts — nothing is drafted or
+    // broadcast.
+    if let Some(rate) = a.fee_rate.filter(|&v| v > MAX_FEE_RATE_SAT_PER_VB) {
+        return report_error(&fee_rate_refusal(rate), a.json, EXIT_USAGE);
+    }
     let data_dir = match resolve_data_dir(&cli.data_dir) {
         Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
@@ -4801,5 +4889,48 @@ mod tests {
             ]
         );
         assert!(drain_warning_messages(&mut rx).is_empty(), "drained");
+    }
+
+    /// P6-F005 (finding 005): the miner-fee sanity bound — a draft above
+    /// 1 RTM is refused unless the command carries `--allow-high-fee`;
+    /// the bound itself (100 000 000 sat) passes.
+    #[test]
+    fn miner_fee_sanity_bound_uses_the_allow_high_fee_override() {
+        let draft = |miner_fee: u64| Draft {
+            id: DraftId(1),
+            inputs: vec![],
+            outputs: vec![],
+            miner_fee_sats: miner_fee,
+            special_fee_sats: None,
+            size_bytes: 0,
+            warnings: vec![],
+            change_index: None,
+            asset_change_index: None,
+        };
+
+        // 1.5 RTM without the flag: refused, naming the bound and the
+        // flag that lifts it.
+        let e = check_miner_fee(&draft(150_000_000), false).unwrap_err();
+        assert!(e.contains("150000000"), "{e}");
+        assert!(e.contains("100000000"), "{e}");
+        assert!(e.contains("--allow-high-fee"), "{e}");
+
+        // ...and allowed WITH the flag (the explicit override).
+        assert!(check_miner_fee(&draft(150_000_000), true).is_ok());
+
+        // The bound itself passes; one sat over does not.
+        assert!(check_miner_fee(&draft(100_000_000), false).is_ok());
+        assert!(check_miner_fee(&draft(100_000_001), false).is_err());
+    }
+
+    /// P6-F005 (finding 005): the `--fee-rate` refusal text names the
+    /// limit and the unit ("1,000 sat/vB") and the presets' units.
+    #[test]
+    fn fee_rate_refusal_names_the_limit_and_unit() {
+        let msg = fee_rate_refusal(2_000);
+        assert!(msg.contains("2000"), "{msg}");
+        assert!(msg.contains("1,000 sat/vB"), "{msg}");
+        assert!(msg.contains("Normal is 2"), "{msg}");
+        assert_eq!(MAX_FEE_RATE_SAT_PER_VB, 1_000);
     }
 }

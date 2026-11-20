@@ -1117,6 +1117,11 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
 /// wallet always has a complete `ServicesSettings`).
 pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
+    // P6-F005 (finding 005): the stored rate obeys the same rule as every
+    // draft — 0 is below the min relay, above 1,000 sat/vB is above the
+    // ceiling — validated BEFORE anything is written, so a bad value can
+    // never tax a later send (the GUI form already caps at 1,000).
+    crate::send::fee_rate_from_sats_per_vb(s.fee_rate_sats_per_vb)?;
     let fee = s
         .fee_rate_sats_per_vb
         .map(|v| v.to_string())
