@@ -166,6 +166,15 @@ At rest, the mnemonic, passphrase and imported WIFs sit in the
 `wallet.sqlite` vault blob: Argon2id (m = 64 MiB, t = 3, p = 1; ADR-0005)
 derives a 32-byte key that encrypts them with XChaCha20-Poly1305 under a
 fresh 24-byte nonce per write (PLAN §6.2; `crates/rl-store/src/vault/`).
+On disk the wallet is also protected from **other local users on the same
+host** (PLAN §8.1 scopes host malware; another unprivileged user is a
+weaker attacker that file modes cover): on Unix the data dir, the per-chain
+dir and `wallets/` are created `0700`, and `wallet.sqlite` and `gui.toml`
+are `0600` — tightened right after create, and `wallet.sqlite` is
+re-checked on open (a too-permissive file is fixed and one line is logged)
+(P6-F006 item 1; `crates/rl-core/src/core.rs`, `crates/rl-store/src/db.rs`,
+`crates/rl-gui/src/vm/mod.rs`). On Windows `%APPDATA%` is per-user already,
+so no change.
 In memory, secret types are `Zeroizing`/`SecretString` with no `Debug` or
 `Display` (PLAN §6.2); card P6-W1 extended zeroization past the vault
 boundary (mnemonic words/seed, dumpwallet buffers — Fable P3 finding F3).

@@ -1,0 +1,11 @@
+# P6-F006 — secrets at rest and in memory
+crates/rl-core/src/core.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-store/src/db.rs
+crates/rl-store/src/vault/store.rs
+crates/rl-store/tests/it/main.rs
+crates/rl-store/tests/it/secrets_at_rest.rs
+crates/rl-wallet/src/keys/imported.rs
+crates/rl-wallet/src/keys/mnemonic.rs
+docs/THREAT-MODEL.md
+.cards/P6-F006.owns
