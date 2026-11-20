@@ -16,6 +16,9 @@
 // `list-row.slint` is not this card's file, so the fix lives in the screen.
 
 import { Theme } from "../theme.slint";
+// The empty-state "Send a future" link opens Send through the rail's pick
+// (Nav.item-selected; Screen::Send = 9 — src/vm/router.rs).
+import { Nav } from "../components/nav-rail.slint";
 
 /// One lock row (the VM formats: the amount, the recipient (outgoing rows
 /// only — short form, full on hover), the unlock rule in words, the
@@ -119,8 +122,10 @@ component LockRow inherits Rectangle {
             }
             count-w := Text {
                 text: root.countdown;
-                // P5-V-F6 (F5): "Spendable" is Theme.success; the countdowns
-                // ("in 5 blocks", "waiting for confirmation") stay the accent.
+                // P5-V-F6 (F5) / P6-UI1: "Spendable" is Theme.success; the
+                // other countdowns ("in 5 blocks", "waiting for confirmation")
+                // are Theme.text (ui-design-pass part 2: text, success only
+                // for "Spendable").
                 color: root.countdown == "Spendable" ? Theme.success : Theme.text;
                 font-size: Theme.t-body;
                 font-weight: 600;
@@ -248,19 +253,55 @@ export component FuturesScreen inherits Rectangle {
             incoming-h := Text {
                 text: "Incoming";
                 color: Theme.text;
-                font-size: Theme.t-body;
+                // ui-design-pass part 2: section headings use the subtitle
+                // size (they were the body size).
+                font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Incoming locks";
             }
 
+            // Empty state (ui-design-pass part 2): one line of t-body muted
+            // plus a "Send a future" text link to Send. The kit has no link
+            // button variant — accent Text + TouchArea (the TouchArea is a
+            // pure gesture item in 1.18.1, sized to its wrapper; the wrapper
+            // is content-sized so only the text itself is clickable).
             if Futures.incoming.length == 0:
-            incoming-empty-t := Text {
-                text: "No incoming locks";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "No incoming locks";
+            incoming-empty := VerticalLayout {
+                spacing: Theme.s1;
+
+                incoming-empty-t := Text {
+                    text: "No incoming locks";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "No incoming locks";
+                }
+
+                incoming-link := Rectangle {
+                    width: incoming-link-t.width;
+                    height: incoming-link-t.preferred-height;
+
+                    incoming-link-touch := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: "Send a future";
+                        clicked => {
+                            Nav.item-selected(9);
+                        }
+                    }
+
+                    incoming-link-t := Text {
+                        x: 0;
+                        y: 0;
+                        text: "Send a future";
+                        color: Theme.accent-text;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                        accessible-role: none;
+                    }
+                }
             }
 
             for row in Futures.incoming:
@@ -277,19 +318,51 @@ export component FuturesScreen inherits Rectangle {
             outgoing-h := Text {
                 text: "Outgoing";
                 color: Theme.text;
-                font-size: Theme.t-body;
+                // ui-design-pass part 2: the section heading size.
+                font-size: Theme.t-subtitle;
                 font-weight: 600;
                 accessible-role: AccessibleRole.text;
                 accessible-label: "Outgoing locks";
             }
 
+            // Empty state (ui-design-pass part 2): the same shape as the
+            // incoming one — the link opens Send (the rail's pick).
             if Futures.outgoing.length == 0:
-            outgoing-empty-t := Text {
-                text: "No outgoing locks";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "No outgoing locks";
+            outgoing-empty := VerticalLayout {
+                spacing: Theme.s1;
+
+                outgoing-empty-t := Text {
+                    text: "No outgoing locks";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "No outgoing locks";
+                }
+
+                outgoing-link := Rectangle {
+                    width: outgoing-link-t.width;
+                    height: outgoing-link-t.preferred-height;
+
+                    outgoing-link-touch := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: "Send a future";
+                        clicked => {
+                            Nav.item-selected(9);
+                        }
+                    }
+
+                    outgoing-link-t := Text {
+                        x: 0;
+                        y: 0;
+                        text: "Send a future";
+                        color: Theme.accent-text;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                        accessible-role: none;
+                    }
+                }
             }
 
             for row in Futures.outgoing:

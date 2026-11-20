@@ -27,6 +27,7 @@ use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
+use slint::platform::PointerEventButton;
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -431,6 +432,48 @@ fn empty_wallet_shows_empty_sections() {
 
     assert!(section(&app, false).is_empty(), "no incoming rows");
     assert!(section(&app, true).is_empty(), "no outgoing rows");
+}
+
+// ── P6-UI2d: the empty state's "Send a future" link opens Send ─────────────
+
+/// One layout pass (the send-form UI tests' flush).
+fn flush() {
+    slint::platform::update_timers_and_animations();
+}
+
+/// P6-UI2d (ui-design-pass part 2): each empty state is one line of muted
+/// text plus a "Send a future" text link, and the link opens Send (the
+/// rail's pick — `Screen::Send = 9`, src/vm/router.rs). The test clicks the
+/// link through the pointer (`mock_single_click` — the gate's click-rule
+/// step). Element-id lookup (P5-A2-3): the label would also match the inert
+/// `Text` declared earlier in the traversal; the id addresses the
+/// `TouchArea` directly.
+#[test]
+fn empty_state_link_opens_send() {
+    let (app, vm) = app_on_futures();
+
+    // An empty wallet: both empty states render, each with its link.
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(105));
+    vm.lock().expect("vm lock").apply_futures(Vec::new(), 105);
+    assert!(
+        ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::outgoing-link-touch")
+            .next()
+            .is_some(),
+        "the outgoing empty state's link is on screen"
+    );
+
+    let link =
+        ElementHandle::find_by_element_id(app.as_ref(), "FuturesScreen::incoming-link-touch")
+            .next()
+            .unwrap_or_else(|| panic!("the incoming empty state's link is on screen"));
+    link.mock_single_click(PointerEventButton::Left);
+    flush();
+
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "the link opened Send (the rail's pick, Screen::Send = 9)"
+    );
 }
 
 // ── P5-V-F6 (F3): at 480×360 every row grows to its narrow stack ───────────
