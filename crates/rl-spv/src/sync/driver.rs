@@ -13,24 +13,30 @@
 //!    `getdata`; it becomes record 0 at `base_height`. A non-empty store
 //!    resumes from `resume_from`.
 //! 2. **Segmented download** — each segment runs from the current local tip
-//!    to the next embedded checkpoint (or the agreed target). Batches of
-//!    ≤ [`super::fetch::MAX_HEADERS_RESULTS`] (2000) headers per `getheaders`
-//!    reply come from the fastest-handshaking peer first (`getheaders`
-//!    locator = segment start / current cursor hash): the caller hands the
-//!    driver its peers pre-sorted by measured handshake time (P4-G-F3
-//!    decision 1), the run serves batches from the head of that list, a
-//!    batch not complete in [`BATCH_FETCH_TIMEOUT`] (5 s) is re-requested
-//!    from the next peer with the slow peer moved to the back for the rest
-//!    of the run, and an empty reply / fetch error / corrupt batch rotates
-//!    to a different peer. Every batch verifies in full **before** anything
-//!    is appended — linkage, then the A4 gate (pre-checkpoint: linkage+DGW;
+//!    to the next embedded checkpoint (or the agreed target), and
+//!    P6-F014a splits the segments across the handshaken peers: up to
+//!    [`LANE_CAP`] parallel lanes (one per peer, round-robin over the
+//!    segments) fetch them at once. Batches of ≤
+//!    [`super::fetch::MAX_HEADERS_RESULTS`] (2000) headers per `getheaders`
+//!    reply use the `getheaders` locator = segment start / current cursor
+//!    hash: the caller hands the driver its peers pre-sorted by measured
+//!    handshake time (P4-G-F3 decision 1) and each lane starts at its slot
+//!    in that order; within a lane a batch not complete in
+//!    [`BATCH_FETCH_TIMEOUT`] (5 s) demotes that peer (to the back of the
+//!    lane's own order), an empty reply / fetch error / failed batch moves
+//!    the segment's remainder to another peer, and a full rotation of empty
+//!    replies at a cursor lowers the target to the network tip (P4F-10
+//!    decision 2, generalized: the effective tip may sit above the
+//!    pre-download local tip). The buffered segments verify **before**
+//!    anything is appended, in segment order — linkage against the previous
+//!    segment's tail, then the A4 gate (pre-checkpoint: linkage+DGW;
 //!    post-checkpoint per policy; the batch's TipWindow headers get full
 //!    GhostRider PoW synchronously — parallel on at most four threads,
 //!    ADR-0002 — others are queued to the background pool) — so a corrupt
 //!    segment never lands in the store. A segment that completes must end
-//!    exactly at the next checkpoint hash; otherwise the batch is discarded,
-//!    the serving peer is banned, and the segment is refetched from a
-//!    different peer.
+//!    exactly at the next checkpoint hash; otherwise the serving peer is
+//!    banned and the segment is refetched whole from the next non-banned
+//!    peer.
 //! 3. **Audit drain** — the background audits queued this run are released
 //!    to the pool only once the download is done (the tip window has passed
 //!    its synchronous gate — P4-G-F3 decision 2), then collected: the
@@ -67,9 +73,12 @@
 //! than three quarters of the connected peers announce it. The local
 //! store's tip is never passed to the policy.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use rl_p2p::peer::manager::BadData;
@@ -276,6 +285,12 @@ fn ep_str(ep: &Endpoint) -> String {
 /// peer; the slow peer moves to the back of the run's peer order.
 const BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// P6-F014a: how many peers fetch header segments at once (finding 014
+/// item 1: "split the checkpoint segments across the handshaken peers
+/// (4-8 lanes)"). More lanes than peers never helps, so the lane count is
+/// the peer count capped here.
+const LANE_CAP: usize = 8;
+
 /// A batch that timed out on the head peer moves that peer to the back of
 /// the run's peer order (fastest handshake first; the relative order of the
 /// rest is kept) and the pick stays put, so the *next* batch goes to the
@@ -315,6 +330,85 @@ fn demote_tipped(order: &mut Vec<Endpoint>, head: &mut usize, demoted: &[Endpoin
             }
         }
         order.push(d.clone());
+    }
+}
+
+/// One checkpoint-anchored piece of the run's download (P6-F014a):
+/// `[start..=end]`. Every segment but the last ends at an embedded
+/// checkpoint (`end_hash` is its row's hash — checked when the segment
+/// completes); the last runs to the agreed target (`end_hash` zero — no
+/// anchor: linkage + policy + tip agreement cover it). The parent hash of
+/// the first header is always known: the pre-download store tip (first
+/// segment) or a checkpoint row.
+#[derive(Clone, Copy)]
+struct Segment {
+    start: u64,
+    end: u64,
+    end_hash: BlockHash,
+}
+
+/// Download state of one segment (P6-F014a): fetched-but-unverified
+/// (`Downloaded` — verified + appended in segment order before it can
+/// advance the store), verified + appended (`Done`), or still to fetch
+/// (initial / re-fetch after a failed batch).
+#[derive(Clone, Debug)]
+enum SegState {
+    Pending,
+    Downloaded(Vec<(Endpoint, Vec<BlockHeader>)>),
+    Done,
+}
+
+/// What one parallel header lane reports to the coordinator (P6-F014a).
+#[derive(Default)]
+struct LaneReport {
+    /// Batches the lane served, in fetch order: `(segment index, serving
+    /// peer, headers)`. Verification happens in the coordinator — segments
+    /// in order, batches in fetch order — so the difficulty window advances
+    /// exactly as the serial pass did.
+    served: Vec<(usize, Endpoint, Vec<BlockHeader>)>,
+    /// A full rotation of empty replies happened at this cursor (no peer
+    /// has that height): the network tip is `cursor - 1`.
+    empty_cursor: Option<u64>,
+    /// The deadline passed or the stall cap was reached — the run fails.
+    fail: Option<SyncError>,
+}
+
+/// Joins a dynamic number of lane futures in the current task. The
+/// dependency allowlist is closed (no `futures` crate), so this polls each
+/// not-yet-ready lane once per outer poll — the lanes overlap while the
+/// coordinator awaits the last one.
+struct LaneJoin<'f> {
+    futs: Vec<Pin<Box<dyn Future<Output = LaneReport> + Send + 'f>>>,
+    out: Vec<Option<LaneReport>>,
+}
+
+impl<'f> LaneJoin<'f> {
+    fn new(futs: Vec<Pin<Box<dyn Future<Output = LaneReport> + Send + 'f>>>) -> Self {
+        let mut out: Vec<Option<LaneReport>> = Vec::with_capacity(futs.len());
+        out.resize_with(futs.len(), || None);
+        Self { futs, out }
+    }
+}
+
+impl<'f> Future for LaneJoin<'f> {
+    type Output = Vec<LaneReport>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let mut pending = false;
+        for (fut, slot) in this.futs.iter_mut().zip(this.out.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(r) => *slot = Some(r),
+                Poll::Pending => pending = true,
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(this.out.drain(..).map(|s| s.unwrap_or_default()).collect())
+        }
     }
 }
 
@@ -746,9 +840,10 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         // first — the caller measures it each pass). The run serves fetches
         // from the head of that list; a fetch not complete in
         // `BATCH_FETCH_TIMEOUT` is re-requested from the next peer and the
-        // slow peer moves to the back for the rest of the run. The same
-        // `order`/`head` drive the segmented download below (a successful
-        // fetch keeps the head — the fastest healthy peer does the work).
+        // slow peer moves to the back for the rest of the run (a successful
+        // fetch keeps the head — the fastest healthy peer does the base).
+        // The segmented download below (P6-F014a) starts each of its lanes
+        // at its slot in this same order.
         let mut order: Vec<Endpoint> = peers.to_vec();
         let mut head = 0usize;
         if cold {
@@ -982,213 +1077,29 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         let local_before_download = local;
         if local < target {
             progress.transition_to(SyncPhase::HeaderSync);
-            let dl_started = Instant::now();
-            let mut downloaded = 0u64;
-            let mut stalls = 0u32;
-            let stall_cap = order.len() as u32 * 2;
-            // P4F-10 (Fable F015): peers that answered **empty** at the
-            // current cursor. Cleared on any served batch; a full rotation
-            // of them means the network is at the tip (see below).
-            let mut empty_peers: BTreeSet<String> = BTreeSet::new();
-
-            while local < target {
-                self.check_deadline(*deadline)?;
-                let boundary = cps.iter().find(|c| c.height > local && c.height <= target);
-                let seg_end = boundary.map(|c| c.height).unwrap_or(target);
-                let seg_end_hash = boundary.map(|c| c.hash).unwrap_or(BlockHash::ZERO);
-
-                while local < seg_end {
-                    let remaining = seg_end - local;
-                    let max = (remaining as usize).min(MAX_HEADERS_RESULTS);
-                    let cursor = Self::tip_hash(store, local)?;
-                    let ep = order[head].clone();
-                    let t0 = Instant::now();
-                    match tokio::time::timeout(
-                        BATCH_FETCH_TIMEOUT,
-                        self.fetcher
-                            .fetch_headers(&ep, cursor, local + 1, max, seg_end_hash),
-                    )
-                    .await
-                    {
-                        // The batch was not complete in time: re-request it
-                        // from the next peer; the slow one moves to the back
-                        // for the rest of the run (P4-G-F3 decision 1).
-                        Err(_) => {
-                            eprintln!(
-                                "batch: {ep} headers=0 bytes=0 ms={} (timed out — \
-                                 {ep} moved to the back)",
-                                t0.elapsed().as_millis()
-                            );
-                            demote(&mut order, &mut head);
-                            stalls += 1;
-                            if stalls >= stall_cap {
-                                return Err(SyncError::NoSegment {
-                                    expected: target.to_string(),
-                                });
-                            }
-                        }
-                        Ok(Ok(batch)) if batch.is_empty() => {
-                            // Peer is behind our cursor (or silent): rotate.
-                            eprintln!(
-                                "batch: {ep} headers=0 bytes=0 ms={} (empty — peer behind \
-                                 the cursor; next peer)",
-                                t0.elapsed().as_millis()
-                            );
-                            rotate(&mut head, order.len());
-                            stalls += 1;
-                            // P4F-10 (decision 2): a full rotation of empty
-                            // replies at the same cursor (no batch served in
-                            // between) means the network is AT the tip —
-                            // every peer has nothing beyond the local one,
-                            // so the announced target above it was inflated
-                            // (unauthenticated `starting_height`). Lower the
-                            // target to the local tip and finish the pass
-                            // normally instead of burning stalls into
-                            // NoSegment.
-                            if empty_peers.insert(ep_str(&ep)) && empty_peers.len() == order.len() {
-                                eprintln!(
-                                    "sync: full rotation of empty replies at height {local} — \
-                                     every peer is at its tip; lowering the target to the \
-                                     local tip"
-                                );
-                                target = local;
-                                progress.set_target(target);
-                                break;
-                            }
-                            if stalls >= stall_cap {
-                                return Err(SyncError::NoSegment {
-                                    expected: target.to_string(),
-                                });
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            // Fetch failure: rotate to the next peer.
-                            eprintln!(
-                                "batch: {ep} headers=0 bytes=0 ms={} (fetch failed: {e} — \
-                                 next peer)",
-                                t0.elapsed().as_millis()
-                            );
-                            rotate(&mut head, order.len());
-                            stalls += 1;
-                            if stalls >= stall_cap {
-                                return Err(e);
-                            }
-                        }
-                        Ok(Ok(mut batch)) => {
-                            // A peer may overshoot the segment boundary
-                            // (it stops at its own tip); truncate to the
-                            // segment so the end-hash check still applies.
-                            let take = batch.len().min(remaining as usize);
-                            batch.truncate(take);
-                            eprintln!(
-                                "batch: {ep} headers={} bytes={} ms={}",
-                                batch.len(),
-                                batch.len() * 80,
-                                t0.elapsed().as_millis()
-                            );
-                            // The end-hash check only has an anchor when the
-                            // segment ends at a real checkpoint; a batch
-                            // reaching the plain target has no expected hash
-                            // (linkage + policy + tip agreement cover it).
-                            let mut audit_queue: Vec<AuditItem> = Vec::new();
-                            let vctx = BatchContext {
-                                cursor,
-                                end_hash: seg_end_hash,
-                                completes: local + batch.len() as u64 == seg_end
-                                    && seg_end_hash != BlockHash::ZERO,
-                                tip_height: ctx_tip,
-                            };
-                            match self.validate_batch(
-                                &batch,
-                                local,
-                                &vctx,
-                                &ep_str(&ep),
-                                &mut window,
-                                &mut audit_queue,
-                            ) {
-                                Ok(()) => {
-                                    // Enqueue post-checkpoint audits, append,
-                                    // advance. A verified batch resets the
-                                    // stall count (bad batches accumulate
-                                    // against the cap instead — a peer that
-                                    // keeps serving corrupt data cannot hold
-                                    // the run hostage in a refetch loop) and
-                                    // the at-tip rotation (the cursor moved —
-                                    // the empty replies were for the old one).
-                                    stalls = 0;
-                                    empty_peers.clear();
-                                    audit_queued += audit_queue.len() as u64;
-                                    // P4-G-F3 decision 2: the batch's
-                                    // Audit-class headers stay queued here
-                                    // and are released once, after the
-                                    // download (step 4b) — the pool stays
-                                    // idle during the run, so it no longer
-                                    // slows the synchronous tip-window gate
-                                    // (ADR-0002).
-                                    deferred.extend(audit_queue);
-                                    for h in &batch {
-                                        store
-                                            .append(h)
-                                            .map_err(|e| SyncError::Store(e.to_string()))?;
-                                    }
-                                    served.insert(ep_str(&ep));
-                                    local += batch.len() as u64;
-                                    downloaded += batch.len() as u64;
-                                    progress.advance(local);
-                                    let secs = dl_started.elapsed().as_secs_f64().max(1e-6);
-                                    let rate = downloaded as f64 / secs;
-                                    if rate > 0.0 {
-                                        // `SyncProgress::update_eta` expects the *rate*
-                                        // (headers/second) and derives the seconds itself.
-                                        progress.update_eta(rate);
-                                    }
-                                }
-                                Err(e) => {
-                                    // Corrupt/gated batch: ban the serving
-                                    // peer and refetch from a different
-                                    // one. Nothing bad landed in the store.
-                                    // P6-F010-F1: time-too-new is Core's
-                                    // `state.Invalid(false)` (DoS 0) — a
-                                    // clock mismatch, not bad peer data.
-                                    // The peer stays usable (no ban); the
-                                    // stall count below still bounds the
-                                    // re-request loop, so the round ends
-                                    // at the last good batch and a later
-                                    // round asks again.
-                                    let time_too_new = matches!(
-                                        &e,
-                                        SyncError::Gate { reason: r, .. }
-                                            if r.contains("time-too-new")
-                                    );
-                                    if !time_too_new {
-                                        let reason = if matches!(&e, SyncError::Gate { reason: r, .. } if r.contains("PoW"))
-                                        {
-                                            BadData::InvalidPowTipWindow
-                                        } else {
-                                            BadData::MalformedMessage
-                                        };
-                                        self.bans.add(PendingBan {
-                                            endpoint: ep.clone(),
-                                            reason,
-                                        });
-                                    }
-                                    // The bad batch's peer serves no further
-                                    // batches this run — re-request it from
-                                    // the next peer (P4-G-F3 decision 1:
-                                    // rotation was already the F2 behaviour;
-                                    // explicit now that there is no shared
-                                    // round-robin counter).
-                                    rotate(&mut head, order.len());
-                                    stalls += 1;
-                                    if stalls >= stall_cap {
-                                        return Err(e);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            // P6-F014a: the segments go across the handshaken peers — up
+            // to LANE_CAP lanes fetch them at once; they verify and append
+            // in order, so the difficulty window advances exactly as the
+            // old serial pass did. `order`/`head` stay untouched: each
+            // lane keeps its own copy of the order (per-lane demotion),
+            // and step 6's extra fetches walk the original order.
+            let (new_local, _downloaded) = self
+                .download_segments(
+                    store,
+                    &order,
+                    &cps,
+                    local,
+                    &mut target,
+                    &mut window,
+                    ctx_tip,
+                    &mut progress,
+                    &mut deferred,
+                    &mut audit_queued,
+                    &mut served,
+                    *deadline,
+                )
+                .await?;
+            local = new_local;
         }
 
         // ---- 4b. release the background audits (P4-G-F3 decision 2) ---
@@ -1428,6 +1339,484 @@ impl<F: SegmentFetcher> SyncDriver<F> {
             pow_audited_through: mark,
             duration: started.elapsed(),
         })
+    }
+
+    /// P6-F014a: one parallel header lane as a boxed future. The lane
+    /// serves its assigned segments from its own peer — the run's order
+    /// (fastest handshake first) with the lane's slot as starting point,
+    /// or the coordinator's chosen re-fetch peer after a failed batch.
+    /// Per batch: a timeout demotes the peer within this lane, an empty
+    /// reply or fetch error rotates to the next peer (the segment's
+    /// remainder moves to another peer), and a full rotation of empty
+    /// replies at a cursor lowers the shared target to the network tip
+    /// (P4F-10 decision 2, generalized: the effective tip may sit above
+    /// the pre-download local tip).
+    #[allow(clippy::too_many_arguments)]
+    fn make_lane<'a>(
+        this: &'a Self,
+        order: &'a [Endpoint],
+        segs: &'a [Segment],
+        seg_locators: &'a [BlockHash],
+        assignments: &'a [(usize, Option<usize>)],
+        stalls: &'a AtomicU32,
+        stall_cap: u32,
+        empty_peers: &'a Mutex<BTreeSet<String>>,
+        abort: &'a AtomicBool,
+        target: &'a Mutex<u64>,
+        deadline: Option<Instant>,
+        target_expected: &'a str,
+    ) -> Pin<Box<dyn Future<Output = LaneReport> + Send + 'a>> {
+        Box::pin(async move {
+            let mut report = LaneReport::default();
+            // Per-lane serve order: a copy of the run's order; the lane
+            // demotes/rotates within its own copy (a slow peer drops out
+            // of this lane; a globally slow peer drops out of every lane
+            // that meets it).
+            let mut local_order: Vec<Endpoint> = order.to_vec();
+            let mut head: usize;
+            for &(seg_idx, from_peer) in assignments {
+                if abort.load(Ordering::Relaxed) || report.fail.is_some() {
+                    break;
+                }
+                let seg = &segs[seg_idx];
+                let tgt0 = *target.lock().unwrap_or_else(PoisonError::into_inner);
+                if seg.start > tgt0 {
+                    break; // the target lowered below this segment
+                }
+                head = from_peer.unwrap_or(seg_idx % local_order.len());
+                let mut locator = seg_locators[seg_idx];
+                let mut cursor = seg.start;
+                let mut seg_batches: Vec<(Endpoint, Vec<BlockHeader>)> = Vec::new();
+                loop {
+                    let tgt = *target.lock().unwrap_or_else(PoisonError::into_inner);
+                    if abort.load(Ordering::Relaxed) || cursor > seg.end || cursor > tgt {
+                        break;
+                    }
+                    if this.check_deadline(deadline).is_err() {
+                        report.fail = Some(SyncError::Deadline);
+                        break;
+                    }
+                    let ep = local_order[head].clone();
+                    let max = ((seg.end.min(tgt) - cursor + 1) as usize).min(MAX_HEADERS_RESULTS);
+                    let t0 = Instant::now();
+                    match tokio::time::timeout(
+                        BATCH_FETCH_TIMEOUT,
+                        this.fetcher
+                            .fetch_headers(&ep, locator, cursor, max, seg.end_hash),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (timed out — \
+                                 {ep} moved to the back of this lane)",
+                                t0.elapsed().as_millis()
+                            );
+                            demote(&mut local_order, &mut head);
+                            if stalls.fetch_add(1, Ordering::SeqCst) + 1 >= stall_cap {
+                                report.fail = Some(SyncError::NoSegment {
+                                    expected: target_expected.to_string(),
+                                });
+                            }
+                        }
+                        Ok(Ok(batch)) if batch.is_empty() => {
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (empty — peer behind \
+                                 the cursor; next peer)",
+                                t0.elapsed().as_millis()
+                            );
+                            rotate(&mut head, local_order.len());
+                            if stalls.fetch_add(1, Ordering::SeqCst) + 1 >= stall_cap {
+                                report.fail = Some(SyncError::NoSegment {
+                                    expected: target_expected.to_string(),
+                                });
+                            }
+                            // A full rotation of empty replies at the same
+                            // cursor (no batch served in between) means
+                            // the network is AT the tip: every peer has
+                            // nothing beyond it, so lower the target (the
+                            // serial pass lowered it to the local tip;
+                            // here the cursor may already be past it).
+                            let full_rotation = {
+                                let mut set =
+                                    empty_peers.lock().unwrap_or_else(PoisonError::into_inner);
+                                set.insert(ep_str(&ep)) && set.len() == local_order.len()
+                            };
+                            if full_rotation {
+                                eprintln!(
+                                    "sync: full rotation of empty replies at height {cursor} \
+                                     — every peer is at its tip; lowering the target to the \
+                                     network tip"
+                                );
+                                let lowered = cursor.saturating_sub(1);
+                                let mut t = target.lock().unwrap_or_else(PoisonError::into_inner);
+                                *t = (*t).min(lowered);
+                                report.empty_cursor = Some(cursor);
+                                abort.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            eprintln!(
+                                "batch: {ep} headers=0 bytes=0 ms={} (fetch failed: {e} — \
+                                 next peer)",
+                                t0.elapsed().as_millis()
+                            );
+                            rotate(&mut head, local_order.len());
+                            if stalls.fetch_add(1, Ordering::SeqCst) + 1 >= stall_cap {
+                                report.fail = Some(e);
+                            }
+                        }
+                        Ok(Ok(mut batch)) => {
+                            // A peer may overshoot the segment boundary
+                            // (or the lowered target): drop the excess so
+                            // the end-hash check still applies.
+                            let take = batch.len().min((seg.end.min(tgt) - cursor + 1) as usize);
+                            batch.truncate(take);
+                            if batch.is_empty() {
+                                break; // the target moved below the cursor
+                            }
+                            eprintln!(
+                                "batch: {ep} headers={} bytes={} ms={}",
+                                batch.len(),
+                                batch.len() * 80,
+                                t0.elapsed().as_millis()
+                            );
+                            // A served batch resets the shared stall count
+                            // and the at-tip rotation (the cursor moved).
+                            stalls.store(0, Ordering::SeqCst);
+                            empty_peers
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .clear();
+                            locator = batch.last().map(|h| h.hash()).unwrap_or(locator);
+                            seg_batches.push((ep.clone(), batch));
+                            cursor += seg_batches.last().map(|(_, b)| b.len() as u64).unwrap_or(0);
+                        }
+                    }
+                }
+                for (peer, batch) in seg_batches {
+                    report.served.push((seg_idx, peer, batch));
+                }
+            }
+            report
+        })
+    }
+
+    /// P6-F014a: the segmented download across the handshaken peers.
+    ///
+    /// Segments (checkpoint-anchored, see [`Segment`]) are split over up
+    /// to [`LANE_CAP`] parallel lanes — one per peer (the run's order,
+    /// fastest handshake first), round-robin over the segment indices.
+    /// Phase A fetches all pending segments at once (each lane serves its
+    /// segments from its own peer; a slow or failed lane's segment moves
+    /// to another peer); phase B then verifies the buffered segments in
+    /// segment order and appends them to the store — the difficulty
+    /// `window` advances exactly as the old serial pass did (linkage
+    /// against the previous segment's tail, the A4 gate per batch, the
+    /// end-hash check at every checkpoint). A segment whose batch fails
+    /// verification is banned (its serving peer) and refetched whole from
+    /// the next non-banned peer (P4-G-F3 decision 1, multi-peer form);
+    /// the stall cap and the full-rotation-of-empty target lowering are
+    /// the serial pass's (P4F-10 decision 2, generalized).
+    ///
+    /// Returns `(new local tip, header count downloaded)`.
+    #[allow(clippy::too_many_arguments)]
+    async fn download_segments(
+        &mut self,
+        store: &mut Store,
+        order: &[Endpoint],
+        cps: &[Checkpoint],
+        start_local: u64,
+        target: &mut u64,
+        window: &mut Vec<HeaderMeta>,
+        ctx_tip: u64,
+        progress: &mut SyncProgress,
+        deferred: &mut Vec<AuditItem>,
+        audit_queued: &mut u64,
+        served: &mut BTreeSet<String>,
+        deadline: Option<Instant>,
+    ) -> Result<(u64, u64), SyncError> {
+        let stall_cap = order.len() as u32 * 2;
+        let target_expected = format!("{target}");
+
+        // Segments at the checkpoint boundaries (the serial pass computed
+        // the same boundary per batch; here they are all at once).
+        let mut segs: Vec<Segment> = Vec::new();
+        {
+            let mut cur = start_local;
+            for cp in cps
+                .iter()
+                .filter(|c| c.height > start_local && c.height <= *target)
+            {
+                segs.push(Segment {
+                    start: cur + 1,
+                    end: cp.height,
+                    end_hash: cp.hash,
+                });
+                cur = cp.height;
+            }
+            if cur < *target {
+                segs.push(Segment {
+                    start: cur + 1,
+                    end: *target,
+                    end_hash: BlockHash::ZERO,
+                });
+            }
+        }
+        if segs.is_empty() {
+            return Ok((start_local, 0));
+        }
+
+        // The parent hash each segment's first header links to: the
+        // pre-download store tip for the first segment, the checkpoint
+        // row for the rest (always known — nothing is fetched for it).
+        let mut seg_locators: Vec<BlockHash> = Vec::with_capacity(segs.len());
+        for seg in &segs {
+            seg_locators.push(if seg.start - 1 == start_local {
+                Self::tip_hash(store, start_local)?
+            } else {
+                cp_row_hash(cps, seg.start - 1).ok_or_else(|| {
+                    SyncError::Store(format!(
+                        "no checkpoint row at {} (segment {}..{})",
+                        seg.start - 1,
+                        seg.start,
+                        seg.end
+                    ))
+                })?
+            });
+        }
+
+        let n = segs.len();
+        let lane_count = order.len().min(LANE_CAP);
+        let mut states: Vec<SegState> = vec![SegState::Pending; n];
+        let mut refetch_from: Vec<Option<usize>> = vec![None; n];
+        let stalls = Arc::new(AtomicU32::new(0));
+        let empty_peers = Arc::new(Mutex::new(BTreeSet::new()));
+        let abort = Arc::new(AtomicBool::new(false));
+        let shared_target = Arc::new(Mutex::new(*target));
+        // Peers banned by an earlier pass (this run adds to `banned` as
+        // batches fail — a re-fetch never goes to a banned peer).
+        let mut banned: BTreeSet<String> = self
+            .bans
+            .entries()
+            .iter()
+            .map(|b| ep_str(&b.endpoint))
+            .collect();
+        let mut local = start_local;
+        let mut downloaded = 0u64;
+        let dl_started = Instant::now();
+
+        loop {
+            self.check_deadline(deadline)?;
+
+            // ---- phase A: fetch the pending segments, lanes in parallel --
+            let tgt = *shared_target.lock().unwrap_or_else(PoisonError::into_inner);
+            let pending: Vec<usize> = (0..n)
+                .filter(|&i| matches!(states[i], SegState::Pending))
+                .filter(|&i| segs[i].start <= tgt)
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            // Round-robin over the lanes; a re-fetch keeps the coordinator's
+            // chosen starting peer (the next non-banned after the failing
+            // one — P4-G-F3 decision 1, multi-peer form).
+            let mut lanes: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); lane_count];
+            for &i in &pending {
+                lanes[i % lane_count].push((i, refetch_from[i]));
+            }
+            let mut futs: Vec<Pin<Box<dyn Future<Output = LaneReport> + Send>>> =
+                Vec::with_capacity(lanes.len());
+            for (_, assignments) in lanes.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
+                futs.push(Self::make_lane(
+                    self,
+                    order,
+                    &segs,
+                    &seg_locators,
+                    assignments,
+                    &stalls,
+                    stall_cap,
+                    &empty_peers,
+                    &abort,
+                    &shared_target,
+                    deadline,
+                    &target_expected,
+                ));
+            }
+            let mut fetched_any = false;
+            for rep in LaneJoin::new(futs).await {
+                if let Some(c) = rep.empty_cursor {
+                    *target = (*target).min(c.saturating_sub(1));
+                    progress.set_target(*target);
+                }
+                if let Some(e) = rep.fail {
+                    return Err(e);
+                }
+                for (_seg_idx, peer, _batch) in &rep.served {
+                    served.insert(ep_str(peer));
+                }
+                let mut by_seg: BTreeMap<usize, Vec<(Endpoint, Vec<BlockHeader>)>> =
+                    BTreeMap::new();
+                for (seg_idx, peer, batch) in rep.served {
+                    by_seg.entry(seg_idx).or_default().push((peer, batch));
+                }
+                if !by_seg.is_empty() {
+                    fetched_any = true;
+                }
+                for (seg_idx, batches) in by_seg {
+                    states[seg_idx] = SegState::Downloaded(batches);
+                }
+            }
+
+            // ---- phase B: verify + append, in segment order --------------
+            let mut appended_any = false;
+            for i in 0..n {
+                match &states[i] {
+                    SegState::Done => {}
+                    SegState::Pending => {
+                        break; // later segments wait on this one's window
+                    }
+                    SegState::Downloaded(batches) => {
+                        let tgt = *shared_target.lock().unwrap_or_else(PoisonError::into_inner);
+                        if segs[i].start > tgt {
+                            // The target lowered below this segment: drop
+                            // it (nothing past the network tip exists).
+                            states[i] = SegState::Done;
+                            continue;
+                        }
+                        let mut ok = true;
+                        let mut batch_base = segs[i].start;
+                        let mut cursor_hash = seg_locators[i];
+                        for (peer, batch) in batches {
+                            // A lane may have fetched ahead of a target
+                            // lowered by another lane: append only what
+                            // sits at or below the lowered target.
+                            let take = batch.len().min((tgt - batch_base + 1) as usize);
+                            if take == 0 {
+                                break; // the target moved into/below this batch
+                            }
+                            let batch = &batch[..take];
+                            let vctx = BatchContext {
+                                cursor: cursor_hash,
+                                end_hash: segs[i].end_hash,
+                                completes: local + batch.len() as u64 == segs[i].end
+                                    && segs[i].end_hash != BlockHash::ZERO,
+                                tip_height: ctx_tip,
+                            };
+                            let mut audit_queue: Vec<AuditItem> = Vec::new();
+                            match self.validate_batch(
+                                batch,
+                                batch_base - 1,
+                                &vctx,
+                                &ep_str(peer),
+                                window,
+                                &mut audit_queue,
+                            ) {
+                                Ok(()) => {
+                                    // Enqueue post-checkpoint audits,
+                                    // append, advance. A verified batch
+                                    // resets the stall count and the
+                                    // at-tip rotation (same as the serial
+                                    // pass).
+                                    stalls.store(0, Ordering::SeqCst);
+                                    empty_peers
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .clear();
+                                    *audit_queued += audit_queue.len() as u64;
+                                    deferred.extend(audit_queue);
+                                    for h in batch {
+                                        store
+                                            .append(h)
+                                            .map_err(|e| SyncError::Store(e.to_string()))?;
+                                    }
+                                    cursor_hash =
+                                        batch.last().map(|h| h.hash()).unwrap_or(cursor_hash);
+                                    batch_base += batch.len() as u64;
+                                    local += batch.len() as u64;
+                                    downloaded += batch.len() as u64;
+                                    appended_any = true;
+                                    progress.advance(local);
+                                    let secs = dl_started.elapsed().as_secs_f64().max(1e-6);
+                                    let rate = downloaded as f64 / secs;
+                                    if rate > 0.0 {
+                                        progress.update_eta(rate);
+                                    }
+                                }
+                                Err(e) => {
+                                    // Corrupt/gated batch: ban the serving
+                                    // peer and refetch the whole segment
+                                    // from a different one. Nothing bad
+                                    // landed in the store.
+                                    // P6-F010-F1: time-too-new is Core's
+                                    // `state.Invalid(false)` (DoS 0) — a
+                                    // clock mismatch, not bad peer data;
+                                    // the peer stays usable (no ban).
+                                    let time_too_new = matches!(
+                                        &e,
+                                        SyncError::Gate { reason: r, .. }
+                                            if r.contains("time-too-new")
+                                    );
+                                    if !time_too_new {
+                                        let reason = if matches!(&e, SyncError::Gate { reason: r, .. } if r.contains("PoW"))
+                                        {
+                                            BadData::InvalidPowTipWindow
+                                        } else {
+                                            BadData::MalformedMessage
+                                        };
+                                        self.bans.add(PendingBan {
+                                            endpoint: peer.clone(),
+                                            reason,
+                                        });
+                                        banned.insert(ep_str(peer));
+                                    }
+                                    // The bad batch's peer serves no further
+                                    // batches this run: refetch the segment
+                                    // from the next non-banned peer in the
+                                    // run order (P4-G-F3 decision 1).
+                                    if stalls.fetch_add(1, Ordering::SeqCst) + 1 >= stall_cap {
+                                        return Err(e);
+                                    }
+                                    let pos = order
+                                        .iter()
+                                        .position(|o| ep_str(o) == ep_str(peer))
+                                        .unwrap_or(0);
+                                    let mut j = (pos + 1) % order.len();
+                                    let mut spins = 0;
+                                    while banned.contains(&ep_str(&order[j])) && spins < order.len()
+                                    {
+                                        j = (j + 1) % order.len();
+                                        spins += 1;
+                                    }
+                                    refetch_from[i] = Some(j);
+                                    states[i] = SegState::Pending;
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok {
+                            states[i] = SegState::Done;
+                        } else {
+                            // A segment failed verification: later segments
+                            // wait on its tail — stop this pass's phase B
+                            // (the outer loop refetches the failed segment
+                            // and restarts phase B from the front).
+                            break;
+                        }
+                    }
+                }
+            }
+            if !fetched_any && !appended_any {
+                // Nothing fetched, nothing appended: no peer can advance
+                // any segment. (Bounded — the lanes' stall caps already
+                // fail most of these.)
+                return Err(SyncError::NoSegment {
+                    expected: target_expected,
+                });
+            }
+        }
+        Ok((local, downloaded))
     }
 }
 

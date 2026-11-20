@@ -1,0 +1,5 @@
+# P6-F014a — headers fetched over several peers at once
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/it/sync_segments.rs
+.cards/P6-F014a.owns
+RETRY-NOTES-p6f-014a-hdr.md

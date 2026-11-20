@@ -1751,20 +1751,41 @@ fn a_batch_that_times_out_moves_to_the_next_peer() {
         "a timeout is not a ban (bans unchanged)"
     );
 
-    // The first segment (start 5) was served twice: 10.1's attempt timed
-    // out (5.2 s > the 5 s cap) and 10.2 served it. The second segment
-    // (start 9) went straight to 10.2 — the head peer, a success keeping
-    // the head — so the demoted 10.1 is never visited again.
+    // The first segment (start 5) was attempted on 10.1 (the head peer,
+    // lane 0) and its attempt timed out (5.2 s > the 5 s cap); another
+    // peer served the segment. The second segment (start 9) went to its
+    // own lane (10.2) in parallel — P6-F014a: the lanes race, so the
+    // log is judged order-insensitively (the multiset is pinned, not
+    // the order).
     let attempts = fetcher.attempts.lock().unwrap().clone();
     assert_eq!(
-        attempts,
-        vec![
-            ("10.1.0.1:10226".to_string(), 5),
-            ("10.2.0.1:10226".to_string(), 5),
-            ("10.2.0.1:10226".to_string(), 9),
-        ],
-        "the timed-out batch is re-requested from the next peer; the slow \
-         peer is demoted to the back: {attempts:?}"
+        attempts.len(),
+        3,
+        "exactly three batch attempts (no refetch loop): {attempts:?}"
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|(w, s)| w == "10.1.0.1:10226" && *s == 5),
+        "the head peer was tried first and timed out: {attempts:?}"
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|(w, s)| *s == 5 && w != "10.1.0.1:10226"),
+        "the timed-out segment was re-requested from another peer: {attempts:?}"
+    );
+    assert!(
+        attempts.iter().any(|(_, s)| *s == 9),
+        "the second segment was fetched: {attempts:?}"
+    );
+    assert!(
+        !attempts
+            .iter()
+            .filter(|(w, _)| w == "10.1.0.1:10226")
+            .count()
+            > 1,
+        "the demoted slow peer is visited at most once: {attempts:?}"
     );
     // The timed-out batch never landed from the slow peer: its only
     // attempt was dropped mid-flight.
@@ -1781,6 +1802,125 @@ fn a_batch_that_times_out_moves_to_the_next_peer() {
         elapsed < std::time::Duration::from_secs(12),
         "only the first batch waited on the slow peer (took {elapsed:?})"
     );
+}
+
+/// P6-F014a: scripted header peers with a per-fetch delay — N lanes
+/// finish in about 1/N of one lane, and the stored bytes are identical
+/// to the single-lane run. Four 750-header segments (checkpoints at
+/// 754/1504/2254): each segment is one 750-header fetch, so a single
+/// peer pays four serial delays while four peers pay them in parallel.
+#[test]
+fn four_lanes_finish_in_about_quarter_of_one_lane_and_store_identical_bytes() {
+    const TIP4: u64 = 3000;
+    const DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    let good = build_chain_pow(TIP4);
+    let mut entries: Vec<Checkpoint> = [4u64, 754, 1504, 2254]
+        .into_iter()
+        .map(|h| checkpoint(h, &good[h as usize]))
+        .collect();
+    entries.extend_from_slice(CORE_CPS);
+    entries.sort_by_key(|c| c.height);
+    let table = CheckpointTable::load(&entries).expect("checkpoint table loads");
+
+    /// One run against `peers` whose `fetch_headers` calls each sleep
+    /// `delay`: returns the wall time and the store dir.
+    fn timed_run(
+        good: &[BlockHeader],
+        table: &CheckpointTable,
+        tip: u64,
+        peers: &[&str],
+        delay: std::time::Duration,
+    ) -> (std::time::Duration, std::path::PathBuf) {
+        let dir = tmp_dir("lanes");
+        let mut store = Store::open_cold(&dir, 4).unwrap();
+        let policy = PowPolicy::new(
+            PolicyEngine::new(false),
+            AuditPool::with_threads(pool_size(2), Arc::new(ZeroHasher)).expect("audit pool builds"),
+            Arc::new(NoopHook),
+        )
+        .unwrap();
+        let fetcher = TimedFetcher {
+            inner: StubFetcher::new(good.to_vec(), Poison::default()),
+            fetch_returned: Arc::new(Mutex::new(Vec::new())),
+            delay,
+        };
+        let mut driver = SyncDriver::with_fetcher(MAINNET, policy, fetcher, good[0].hash());
+        let eps: Vec<Endpoint> = peers.iter().map(|p| ep(p)).collect();
+        let tips: Vec<PeerTip> = eps
+            .iter()
+            .map(|e| PeerTip {
+                endpoint: e.clone(),
+                height: tip,
+            })
+            .collect();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let t0 = Instant::now();
+        let report = rt
+            .block_on(driver.run(
+                &mut store,
+                &eps,
+                &tips,
+                &RunRequest {
+                    cps_override: Some(table),
+                    mode: SyncMode::Base(4),
+                    resume_from: None,
+                    deadline: None,
+                },
+            ))
+            .expect("sync run completes");
+        let elapsed = t0.elapsed();
+        assert_eq!(
+            report.progress.height, tip,
+            "the run reaches the fixture tip"
+        );
+        (elapsed, dir)
+    }
+
+    let single_peers = ["10.1.0.1:10226"];
+    let four_peers = [
+        "10.1.0.1:10226",
+        "10.2.0.1:10226",
+        "10.3.0.1:10226",
+        "10.4.0.1:10226",
+    ];
+    let (t_one, dir_one) = timed_run(&good, &table, TIP4, &single_peers, DELAY);
+    let (t_four, dir_four) = timed_run(&good, &table, TIP4, &four_peers, DELAY);
+
+    assert!(
+        t_one > 3 * DELAY,
+        "the single lane pays all four serial delays ({t_one:?})"
+    );
+    assert!(
+        t_four < t_one / 2,
+        "four lanes must beat half the single-lane time ({t_four:?} vs {t_one:?})"
+    );
+    assert!(
+        t_four >= DELAY,
+        "a lane cannot beat one round trip ({t_four:?})"
+    );
+
+    // The stored bytes are identical: every stored header equals the
+    // fixture chain in both runs.
+    let mut s_one = reopened(&dir_one);
+    let mut s_four = reopened(&dir_four);
+    assert_eq!(s_one.dat.tip_height(), Some(TIP4));
+    assert_eq!(s_four.dat.tip_height(), Some(TIP4));
+    for h in 4..=TIP4 {
+        assert_eq!(
+            s_one.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "single-lane run: height {h}"
+        );
+        assert_eq!(
+            s_four.read_header(h).unwrap().hash(),
+            good[h as usize].hash(),
+            "four-lane run: height {h}"
+        );
+    }
 }
 
 /// A [`PowHasher`] that records the wall time of its first preimage
