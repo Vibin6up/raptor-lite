@@ -161,9 +161,25 @@ pub fn wif_encode(key: &[u8], compressed: bool, params: &Params) -> String {
 }
 
 /// Parse a WIF private key for `params`; returns the raw key bytes and the
-/// compression flag. Rejects wrong prefix and bad checksum.
+/// compression flag. Rejects wrong prefix, bad checksum, and any input
+/// longer than a WIF can be (over 52 characters).
 /// Frozen shape; P1-B2 implements.
 pub fn wif_parse(s: &str, params: &Params) -> Result<(Vec<u8>, bool), DecodeError> {
+    // Bound the input BEFORE any decode (Fable 004): b58_decode is
+    // quadratic in the length, so a huge paste would cost a quadratic
+    // base58 decode. A WIF is base58Check of a 33-byte (uncompressed) or
+    // 34-byte (compressed) payload — 37/38 bytes with the 4-byte checksum —
+    // whose base58 encoding never exceeds 52 characters: a k-leading-zero
+    // byte 38-byte value encodes to at most floor((8·(38−k))/log₂58) + 1 +
+    // k digits, which peaks at 52 for k ∈ {0,1,2} (and the 37-byte form is
+    // shorter still). Anything longer can never be a WIF, so refuse before
+    // the decode with the same error kind a malformed WIF gets.
+    let chars = s.chars().count();
+    if chars > 52 {
+        return Err(DecodeError::Invalid(format!(
+            "WIF is {chars} characters; the maximum is 52"
+        )));
+    }
     // Core key_io.cpp `DecodeSecret`: prefix ‖ 32-byte key ‖ (0x01 if
     // compressed) — a 33-byte payload is uncompressed, a 34-byte payload
     // must end in 0x01, and the prefix must equal the chain's WIF prefix.
@@ -1053,6 +1069,28 @@ mod tests {
             assert!(Address::parse("3QJmnh", params).is_err());
             assert!(wif_parse("3QJmnh", params).is_err());
         }
+    }
+
+    #[test]
+    fn wif_length_bound_rejects_huge_paste_at_once() {
+        // P6-SMALL1 (P6-FIN-R): the bound fires BEFORE the quadratic
+        // base58 decode — a 10,000-character paste is refused at once,
+        // with the same error kind a malformed WIF gets (DecodeError::Invalid).
+        let huge = "K".repeat(10_000);
+        for params in [&Params::MAINNET, &Params::REGTEST] {
+            let err = wif_parse(&huge, params).unwrap_err();
+            assert!(
+                matches!(&err, DecodeError::Invalid(msg) if msg.contains("maximum is 52")),
+                "huge paste must hit the length bound: {err:?}"
+            );
+        }
+        // 52 is the bound, not 51: the mainnet fixture's compressed WIF is
+        // exactly 52 characters and still parses, as does the regtest one.
+        let main_wif = &json_string_fields(&read_vector("mainnet.json"), "wif")[0];
+        let reg_wif = &json_string_fields(&read_vector("regtest.json"), "wif")[0];
+        assert_eq!(main_wif.chars().count(), 52);
+        assert!(wif_parse(main_wif, &Params::MAINNET).is_ok());
+        assert!(wif_parse(reg_wif, &Params::REGTEST).is_ok());
     }
 
     #[test]
