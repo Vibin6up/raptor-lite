@@ -5345,15 +5345,46 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
 /// — written at restore and re-written by every unlock, so the set is the
 /// same locked or unlocked), plus every unspent outpoint in the ledger
 /// (PLAN §5.8). While the vault is unlocked, `rt.imported` adds the same
-/// imported hash160s too — `push` dedups by hash160.
+/// imported hash160s too — de-dup is by hash160.
+///
+/// P6-F016: the derived part extends the shared derived-address index to
+/// the current windows and reads the per-chain vectors — no per-address
+/// derivation, no base58 round-trips, O(1) de-dup (the pre-P6-F016 path
+/// derived every address from scratch and de-duplicated with
+/// `Vec::contains`).
 pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     use rl_primitives::address::Address;
 
     let mut ws = WatchSet::default();
-    let mut push = |addr: &str| -> Result<(), SpvError> {
+    let mut seen: HashSet<Hash160> = HashSet::new();
+    let mut push = |h: Hash160| {
+        if seen.insert(h) {
+            ws.hash160s.push(h);
+        }
+    };
+
+    if let Some(wo) = &rt.watch_only {
+        // Both chains to their current gap windows (no-ops when the
+        // shared index already covers them), then read the vectors in
+        // the old order: external ascending, then internal ascending.
+        for internal in [false, true] {
+            let win = rt.gap.window(internal);
+            wo.extend_window(internal, win.end)
+                .map_err(|e| SpvError::Watch(e.to_string()))?;
+        }
+        for h in wo.window_hashes(false) {
+            push(h);
+        }
+        for h in wo.window_hashes(true) {
+            push(h);
+        }
+    }
+
+    // String-address pusher: parses, then de-dups through the same set.
+    let mut push_addr = |addr: &str| -> Result<(), SpvError> {
         match Address::parse(addr, &rt.params) {
             Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => {
-                if !ws.hash160s.contains(&h) {
+                if seen.insert(h) {
                     ws.hash160s.push(h);
                 }
                 Ok(())
@@ -5365,22 +5396,12 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         }
     };
 
-    if let Some(wo) = &rt.watch_only {
-        for internal in [false, true] {
-            for idx in rt.gap.window(internal) {
-                let addr = wo
-                    .address(internal, idx, &rt.params)
-                    .map_err(|e| SpvError::Watch(e.to_string()))?;
-                push(&addr)?;
-            }
-        }
-    }
     if let Some(acc) = &rt.imported {
         for addr in acc
             .addresses(&rt.params)
             .map_err(|e| SpvError::Watch(e.to_string()))?
         {
-            push(&addr)?;
+            push_addr(&addr)?;
         }
     }
 
@@ -5398,18 +5419,21 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
             .map_err(|e| SpvError::Watch(e.to_string()))?;
         for row in rows {
             let s = row.map_err(|e| SpvError::Watch(e.to_string()))?;
-            push(&s)?;
+            push_addr(&s)?;
         }
         match Ledger::open(db.path(), rt.params) {
             Ok(l) => {
                 let utxos = l.utxos().map_err(|e| SpvError::Watch(e.to_string()))?;
+                // P6-F016: O(1) outpoint de-dup (the old `Vec::contains`
+                // was quadratic in the unspent count).
+                let mut seen_ops: HashSet<OutPoint> = HashSet::new();
                 for u in utxos {
                     if u.spent_by.is_none() {
                         let op = OutPoint {
                             txid: u.txid,
                             vout: u.vout,
                         };
-                        if !ws.outpoints.contains(&op) {
+                        if seen_ops.insert(op) {
                             ws.outpoints.push(op);
                         }
                     }
@@ -6258,51 +6282,52 @@ impl WalletWatch for RuntimeWatch {
         // Resolve the paid hash160 to (chain, index) within the current
         // gap window and mark it used — that is what grows the window.
         // Imported addresses are outside the gap policy: nothing to grow.
-        use rl_primitives::address::Address;
+        // P6-F016: one lookup on the shared derived-address index — the
+        // pre-P6-F016 path derived every window address from scratch
+        // until one matched (once per watched output of every scanned
+        // transaction). The index is extended to the current windows
+        // first, so coverage is identical.
         crate::core::with_runtime(|rt| {
             let Some(wo) = rt.watch_only.as_ref() else {
                 return Ok(());
             };
             for internal in [false, true] {
-                for idx in rt.gap.window(internal) {
-                    let addr = wo
-                        .address(internal, idx, &rt.params)
-                        .map_err(|e| CoreError::Other(e.to_string()))?;
-                    let matches = match Address::parse(&addr, &rt.params) {
-                        Ok(Address::P2pkh(h)) | Ok(Address::P2sh(h)) => h == *hash,
-                        _ => false,
-                    };
-                    if matches {
-                        rt.gap.mark_used(internal, idx);
-                        // P3-B4-11 item 4: a restored wallet discovers a paid
-                        // address only through this callback — but
-                        // `upsert_mined_utxos` records a coin only for an
-                        // `addresses` row it has. Persist the row (idempotent
-                        // under `UNIQUE(address)`) before returning, so the
-                        // scan pass that follows can keep the coin.
-                        if let Some(db) = rt.db.as_ref() {
-                            let chain = if internal {
-                                crate::wallet_runtime::CHAIN_INTERNAL
-                            } else {
-                                crate::wallet_runtime::CHAIN_EXTERNAL
-                            };
-                            db.conn()
-                                .execute(
-                                    "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
-                                    rusqlite::params![
-                                        crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
-                                        chain,
-                                        idx as i64,
-                                        addr
-                                    ],
-                                )
-                                .map_err(|e| {
-                                    CoreError::Other(format!("persist paid address: {e}"))
-                                })?;
-                        }
-                        return Ok(());
-                    }
-                }
+                let win = rt.gap.window(internal);
+                wo.extend_window(internal, win.end)
+                    .map_err(|e| CoreError::Other(e.to_string()))?;
+            }
+            let Some((internal, idx)) = wo.lookup(hash) else {
+                return Ok(());
+            };
+            rt.gap.mark_used(internal, idx);
+            let addr = wo
+                .address(internal, idx, &rt.params)
+                .map_err(|e| CoreError::Other(e.to_string()))?;
+            // P3-B4-11 item 4: a restored wallet discovers a paid
+            // address only through this callback — but
+            // `upsert_mined_utxos` records a coin only for an
+            // `addresses` row it has. Persist the row (idempotent
+            // under `UNIQUE(address)`) before returning, so the
+            // scan pass that follows can keep the coin.
+            if let Some(db) = rt.db.as_ref() {
+                let chain = if internal {
+                    crate::wallet_runtime::CHAIN_INTERNAL
+                } else {
+                    crate::wallet_runtime::CHAIN_EXTERNAL
+                };
+                db.conn()
+                    .execute(
+                        "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![
+                            crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
+                            chain,
+                            idx as i64,
+                            addr
+                        ],
+                    )
+                    .map_err(|e| {
+                        CoreError::Other(format!("persist paid address: {e}"))
+                    })?;
             }
             Ok(())
         })
@@ -6398,6 +6423,76 @@ impl Broadcaster for RecordingBroadcaster {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// P6-F016 (card check): the watch set of a 500-address wallet (both
+    /// gap windows 0..250 — max_used 200 + gap 50 per chain) is identical
+    /// to a from-scratch derivation — same hashes, same order (external
+    /// ascending, then internal ascending), no outpoints without a db.
+    #[test]
+    fn p6_f016_watch_set_matches_scratch_for_500_address_wallet() {
+        let dir = std::env::temp_dir().join(format!("p6f016-rt-{}", std::process::id()));
+        let wallets_dir = dir.join("wallets");
+        let cfg = crate::api::CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            paranoid: false,
+        };
+        let rt = crate::wallet_runtime::CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir,
+            wallets_dir,
+            None,
+            None,
+            Arc::new(EventBus::new(64)),
+        )
+        .expect("runtime assembles without a wallet");
+        let mut rt = rt;
+        let kc =
+            rl_wallet::keys::Keychain::from_seed(&[0u8; 64], &Params::REGTEST).expect("keychain");
+        rt.watch_only = Some(
+            rl_wallet::keys::WatchOnly::from_xpub(
+                &kc.xpub_for_account(0).expect("xpub").to_string(),
+                0,
+                &Params::REGTEST,
+            )
+            .expect("import"),
+        );
+        // max_used 200 on each chain → next_address_index = 200 + 50 =
+        // 250 per chain: a 500-address wallet (both gap windows 0..250).
+        for i in 0..201u32 {
+            rt.gap.mark_used(false, i);
+            rt.gap.mark_used(true, i);
+        }
+        assert_eq!(rt.gap.window(false), 0..250u32);
+        assert_eq!(rt.gap.window(true), 0..250u32);
+        let ws = watch_set(&rt).expect("watch_set");
+        let wo = rt.watch_only.as_ref().expect("watch-only cache");
+        // The pre-P6-F016 algorithm: derive every window address from
+        // scratch, in the same order.
+        let mut want: Vec<Hash160> = Vec::with_capacity(500);
+        for internal in [false, true] {
+            for i in rt.gap.window(internal) {
+                let pk = wo.derive_pub_key(internal, i).expect("scratch").public_key;
+                want.push(Hash160::from_stored(rl_primitives::hash::hash160(
+                    &pk.serialize(),
+                )));
+            }
+        }
+        assert_eq!(
+            ws.hash160s, want,
+            "watch set must equal from-scratch, in order"
+        );
+        assert!(ws.outpoints.is_empty(), "no db → no outpoints");
+
+        // A second call reads the already-built index: identical result.
+        let ws2 = watch_set(&rt).expect("watch_set again");
+        assert_eq!(ws2.hash160s, want, "second read must be identical");
+    }
 
     #[test]
     fn own_txs_drop_after_48h_but_not_before() {
