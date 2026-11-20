@@ -131,15 +131,23 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // parallel (a) loses its InstantSend lock window (the test
             // file itself says to run single-threaded). Serial unit tests
             // cost a couple of minutes at the gate; correctness wins.
-            // P6-E2: `--crate xtask` takes a different path — xtask has no
-            // live tests, so an `E2E-SKIP:` marker in its own test output
-            // is a leak, and the step captures both streams and scans them
-            // (xtask_card_tests). Every other crate keeps the plain run.
+            // P6-E7: every crate except xtask runs with `--nocapture` so
+            // libtest does not swallow a passing live test's `E2E-SKIP:`
+            // line (P6-F005: rl-cli's G0 passed all four e2e binaries in 0 s
+            // and the log showed nothing); the step tees both streams,
+            // scans them, and shows the skips it found — a skip never fails
+            // G0 (G1 already fails on any skip). P6-E2: `--crate xtask`
+            // takes a different path — xtask has no live tests, so an
+            // `E2E-SKIP:` marker in its own test output is a leak, and the
+            // step captures both streams and scans them
+            // (xtask_card_tests), still failing on any marker.
+            let mut live_skipped = 0usize;
             step("tests", || {
                 if c == "xtask" {
                     xtask_card_tests(&root)
                 } else {
-                    cargo(&root, &["test", "-p", &c, "--", "--test-threads=1"])
+                    live_skipped = crate_card_tests(&root, &c)?;
+                    Ok(())
                 }
             })?;
             // Same doc gate as G1's workspace-wide `doc -D warnings`, scoped
@@ -174,7 +182,10 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                 step("ui click-rule", || checks::rl_gui_click_rule(&root))?;
             }
             step("owned files", || checks::owned_check(&card))?;
-            println!("G0 PASS ({c} @ {card})");
+            // P6-E7: the final line carries the live-skip count (0 for a
+            // crate whose tests print no marker, or for xtask, where any
+            // marker already failed the tests step).
+            println!("{}", g0_pass_line(&c, &card, live_skipped));
         }
         None => {
             // Tools-only card (P0-03, P0-05): fmt/shellcheck/py-syntax over
@@ -319,12 +330,15 @@ fn accept_card(root: &Path, card: &str) -> Result<(), String> {
 /// (`E2E-SKIP: <test name>: <reason>`). G1 collects every marker line from
 /// the tests step and fails on any of them: with the harness brought up by
 /// the gate, a live e2e test that still skipped means it did not run, and a
-/// skipped e2e must never let G1 pass (PLAN §9.5). Card gates (G0) keep
-/// today's behaviour — a skip is allowed there; the marker is printed
-/// either way so a human reading the log sees it too. Exception (P6-E2):
-/// with `--crate xtask`, xtask has no live tests, so a marker in its own
-/// test output is a leak (the P5-T1-F1 shape) and the xtask card's `tests`
-/// step scans its two streams and fails G0 on any hit.
+/// skipped e2e must never let G1 pass (PLAN §9.5). Card gates (G0) never
+/// fail on a skip — but P6-E7 makes them show it: every crate except xtask
+/// runs its tests with `--nocapture` so libtest does not swallow a passing
+/// live test's marker line (P6-F005), the step scans both streams and ends
+/// with `live tests skipped: N` plus each marker line, and the gate's final
+/// line carries the count (`G0 PASS (rl-cli @ P6-X; live tests skipped: 4)`).
+/// Exception (P6-E2): with `--crate xtask`, xtask has no live tests, so a
+/// marker in its own test output is a leak (the P5-T1-F1 shape) and the
+/// xtask card's `tests` step scans its two streams and fails G0 on any hit.
 const E2E_SKIP_MARKER: &str = "E2E-SKIP:";
 
 /// Every `E2E-SKIP:` skip in a captured test run, in order (P5-T1).
@@ -872,6 +886,88 @@ fn xtask_tests_skip_decision(what: &str, stdout: &str, stderr: &str) -> Result<(
         skipped.len(),
         skipped.join("\n")
     ))
+}
+
+/// P6-E7: the card gate's final line for a crate card — the count of live
+/// tests that skipped (no harness up) rides on it, so the skip is visible
+/// on the last line a reader sees: `G0 PASS (rl-cli @ P6-E7; live tests
+/// skipped: 4)`.
+fn g0_pass_line(crate_name: &str, card: &str, skipped: usize) -> String {
+    format!("G0 PASS ({crate_name} @ {card}; live tests skipped: {skipped})")
+}
+
+/// P6-E7: the decision behind a non-xtask card's `tests` step, on its
+/// captured output. A live test that skipped (no harness up) never fails
+/// G0 — G1 already fails on any skip — but every `E2E-SKIP:` marker line is
+/// returned so the step can show it. The two streams are scanned separately
+/// (P5-FX-027: a merged stream hides a marker mid-line) with the shared G1
+/// line-start scanner (`scan_e2e_skips`).
+fn crate_tests_skip_decision(stdout: &str, stderr: &str) -> Vec<String> {
+    let mut skipped = scan_e2e_skips(stdout);
+    skipped.extend(scan_e2e_skips(stderr));
+    skipped
+}
+
+/// P6-E7: the card gate's `tests` step for every crate except xtask —
+/// `cargo test -p <crate> -- --test-threads=1 --nocapture` (the G1 tests-
+/// step shape, scoped to one crate). `--nocapture` keeps a passing live
+/// test's `E2E-SKIP:` line out of libtest's swallowed output (P6-F005: rl-
+/// cli's G0 passed all four e2e binaries in 0 s and the log showed
+/// nothing). Both streams are teed live into the gate output (the existing
+/// `pump`) and scanned; a skip never fails G0 — the step shows each marker
+/// line and ends with `live tests skipped: N` (0 when none) — and returns N
+/// so the gate's final line can carry the count. xtask keeps its own path
+/// (`xtask_card_tests`), which still fails on a marker.
+fn crate_card_tests(root: &Path, c: &str) -> Result<usize, String> {
+    let mut child = Command::new("cargo")
+        .current_dir(root)
+        .args(["test", "-p", c, "--", "--test-threads=1", "--nocapture"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run cargo: {e}"))?;
+    let (so, se) = match (child.stdout.take(), child.stderr.take()) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(format!("{c} tests: missing piped streams")),
+    };
+    // Same separate-buffer rule as `cargo_test_result` (P5-FX-027): a
+    // merged stream let a stderr marker ride mid-line and hide.
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let t_out = {
+        let b = Arc::clone(&out_buf);
+        thread::spawn(move || pump(so, b, true))
+    };
+    let t_err = {
+        let b = Arc::clone(&err_buf);
+        thread::spawn(move || pump(se, b, false))
+    };
+    let status = child.wait().map_err(|e| format!("{c} tests wait: {e}"))?;
+    let _ = t_out.join();
+    let _ = t_err.join();
+    if !status.success() {
+        return Err(format!("cargo test -p {c} exited {status}"));
+    }
+    // Fail closed (this file's rule) on a poisoned buffer: dropping the scan
+    // would lose markers.
+    let out = {
+        let b = out_buf
+            .lock()
+            .map_err(|e| format!("{c} tests: stdout buffer poisoned: {e}"))?;
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    let err = {
+        let b = err_buf
+            .lock()
+            .map_err(|e| format!("{c} tests: stderr buffer poisoned: {e}"))?;
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    let skipped = crate_tests_skip_decision(&out, &err);
+    for line in &skipped {
+        println!("{line}");
+    }
+    println!("live tests skipped: {}", skipped.len());
+    Ok(skipped.len())
 }
 
 pub fn workspace_gate() -> Result<(), String> {
@@ -1767,6 +1863,41 @@ test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
         assert!(
             xtask_tests_skip_decision("cargo test -p xtask", out, "").is_ok(),
             "a clean xtask run must pass"
+        );
+    }
+
+    // P6-E7: G0 shows the live tests it skipped — a captured run with one
+    // marker on stdout (Fable 027 shape: right after libtest's serial
+    // prefix) and one on stderr (line start) counts both, and the final
+    // line carries the count. Pure text, no live harness; the fixture
+    // strings are never printed on a passing run, so they cannot trip the
+    // gate's own scan.
+
+    #[test]
+    fn g0_shows_skips_from_both_streams_on_the_final_line() {
+        let out = "\
+Compiling rl-cli v0.1.0
+test e2e_assets::live ... \
+E2E-SKIP: e2e_assets: no harness up
+";
+        let err = "E2E-SKIP: e2e_regtest: no harness up\n";
+        let skipped = crate_tests_skip_decision(out, err);
+        assert_eq!(skipped.len(), 2, "one marker per stream must be counted");
+        assert_eq!(
+            g0_pass_line("rl-cli", "P6-E7", skipped.len()),
+            "G0 PASS (rl-cli @ P6-E7; live tests skipped: 2)"
+        );
+    }
+
+    #[test]
+    fn g0_shows_zero_when_a_crate_prints_no_marker() {
+        let out = "\
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;
+";
+        assert!(crate_tests_skip_decision(out, "").is_empty());
+        assert_eq!(
+            g0_pass_line("rl-gui", "P6-E7", 0),
+            "G0 PASS (rl-gui @ P6-E7; live tests skipped: 0)"
         );
     }
 

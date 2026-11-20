@@ -1,0 +1,7 @@
+# P6-E7 — G0 shows the live tests it skipped: the card gate's `tests` step
+# for every crate except xtask runs with --nocapture, tees both streams,
+# scans them for E2E-SKIP markers, shows `live tests skipped: N` (never
+# fails on a skip), and the final line carries the count.
+xtask/src/gate.rs
+.cards/P6-E7.*
+RETRY-NOTES-p6-e7-g0-skips.md
