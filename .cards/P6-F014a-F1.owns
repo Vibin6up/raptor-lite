@@ -1,0 +1,7 @@
+# P6-F014a-F1 — a segment that fails after part of it was stored rolls back
+# and is refetched; the run always ends
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/tests/it/sync_segments.rs
+.cards/P6-F014a.owns
+.cards/P6-F014a-F1.owns
+RETRY-NOTES-p6f-014a-hdr.md

@@ -1590,6 +1590,13 @@ impl<F: SegmentFetcher> SyncDriver<F> {
         let lane_count = order.len().min(LANE_CAP);
         let mut states: Vec<SegState> = vec![SegState::Pending; n];
         let mut refetch_from: Vec<Option<usize>> = vec![None; n];
+        // P6-F014a-F1: verification failures per segment. A served batch
+        // (for ANY segment) must not reset this bound — it is incremented
+        // only by the segment's own failed batches, so `stall_cap` failures
+        // on one segment reach the error even while other lanes keep
+        // fetching (the shared lane counter below still bounds the
+        // no-one-serves-anything case).
+        let mut seg_fail: Vec<u32> = vec![0; n];
         let stalls = Arc::new(AtomicU32::new(0));
         let empty_peers = Arc::new(Mutex::new(BTreeSet::new()));
         let abort = Arc::new(AtomicBool::new(false));
@@ -1684,6 +1691,15 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                             states[i] = SegState::Done;
                             continue;
                         }
+                        // P6-F014a-F1: rollback snapshot — when a batch of
+                        // this segment fails, the segment's stored part
+                        // comes back out of the store, and these three
+                        // revert to exactly this point (no header of a
+                        // failed segment survives in the store, the audit
+                        // queue or the difficulty window).
+                        let deferred_len = deferred.len();
+                        let audit_queued_before = *audit_queued;
+                        let window_len = window.len();
                         let mut ok = true;
                         let mut batch_base = segs[i].start;
                         let mut cursor_hash = seg_locators[i];
@@ -1746,8 +1762,7 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                 Err(e) => {
                                     // Corrupt/gated batch: ban the serving
                                     // peer and refetch the whole segment
-                                    // from a different one. Nothing bad
-                                    // landed in the store.
+                                    // from a different one.
                                     // P6-F010-F1: time-too-new is Core's
                                     // `state.Invalid(false)` (DoS 0) — a
                                     // clock mismatch, not bad peer data;
@@ -1770,13 +1785,48 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                         });
                                         banned.insert(ep_str(peer));
                                     }
-                                    // The bad batch's peer serves no further
-                                    // batches this run: refetch the segment
-                                    // from the next non-banned peer in the
-                                    // run order (P4-G-F3 decision 1).
-                                    if stalls.fetch_add(1, Ordering::SeqCst) + 1 >= stall_cap {
+                                    // P6-F014a-F1: earlier batches of this
+                                    // segment may already be in the store
+                                    // (a bad batch landing mid-segment is
+                                    // the routine case — the widest
+                                    // mainnet gap holds ~479 batches).
+                                    // Roll the stored part back below the
+                                    // segment start before the refetch:
+                                    // the re-append would otherwise write
+                                    // the fresh headers at the old tip,
+                                    // break the link, and ban the clean
+                                    // peer for it. `local`, the queued
+                                    // audit items and the difficulty
+                                    // window revert with the store (the
+                                    // monotonic progress keeps its
+                                    // high-water mark by design — the
+                                    // refetch lands it at the true tip).
+                                    let new_tip = store
+                                        .truncate_below(segs[i].start)
+                                        .unwrap_or_else(|| store.dat.base_height());
+                                    local = new_tip;
+                                    deferred.truncate(deferred_len);
+                                    *audit_queued = audit_queued_before;
+                                    window.truncate(window_len);
+                                    // The run always ends: the failure is
+                                    // counted per segment and is never
+                                    // reset by a batch served for another
+                                    // segment, so `stall_cap` failures on
+                                    // one segment reach the error even
+                                    // while other lanes keep fetching.
+                                    // (A ban failure ends sooner: each one
+                                    // bans a new peer, and the exhaustion
+                                    // below fails the run when no
+                                    // non-banned peer is left.)
+                                    seg_fail[i] += 1;
+                                    if seg_fail[i] >= stall_cap {
                                         return Err(e);
                                     }
+                                    // The bad batch's peer serves no
+                                    // further batches this run: refetch
+                                    // the segment from the next non-banned
+                                    // peer in the run order (P4-G-F3
+                                    // decision 1) — never a banned peer.
                                     let pos = order
                                         .iter()
                                         .position(|o| ep_str(o) == ep_str(peer))
@@ -1787,6 +1837,16 @@ impl<F: SegmentFetcher> SyncDriver<F> {
                                     {
                                         j = (j + 1) % order.len();
                                         spins += 1;
+                                    }
+                                    if spins == order.len() {
+                                        // Every peer is banned: no
+                                        // non-banned peer can produce this
+                                        // segment — end the run in this
+                                        // pass with the existing no-segment
+                                        // error (never spin).
+                                        return Err(SyncError::NoSegment {
+                                            expected: target_expected.to_string(),
+                                        });
                                     }
                                     refetch_from[i] = Some(j);
                                     states[i] = SegState::Pending;
