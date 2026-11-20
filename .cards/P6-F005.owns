@@ -1,0 +1,9 @@
+# P6-F005 — a fee ceiling in Core and the CLI (finding 005)
+crates/rl-core/src/send.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/fee_ceiling.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-cli/src/cli.rs
+# the owns file itself (P0-01 precedent):
+.cards/P6-F005.owns
+RETRY-NOTES-p6f-005-fee.md

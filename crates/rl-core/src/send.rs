@@ -331,21 +331,13 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // (`Pending`) and `Instant` (quorum-verified lock) stay selectable.
     let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
 
-    // 2. Fee rate (sat/vB): request > settings > NORMAL preset.
+    // 2. Fee rate (sat/vB): request > settings > NORMAL preset. The
+    //    floor/ceiling both live in `fee_rate_from_sats_per_vb` (P6-F005).
     let sat_vb = match req.fee_rate_sats_per_vb {
         Some(v) => Some(v),
         None => settings_fee(db)?,
     };
-    let rate = match sat_vb {
-        Some(0) => {
-            return Err(CoreError::Other(
-                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-            ));
-        }
-        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
-            .map_err(|e| CoreError::Other(e.to_string()))?,
-        None => FeeRate::NORMAL,
-    };
+    let rate = fee_rate_from_sats_per_vb(sat_vb)?;
 
     // 3. Selection (B2): the caller's next internal index becomes the
     //    change index when a change output is warranted.
@@ -644,21 +636,12 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     }
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset — the same
-    //    ladder as `draft_send`.
+    //    ladder as `draft_send` (floor/ceiling in one helper, P6-F005).
     let sat_vb = match req.fee_rate_sats_per_vb {
         Some(v) => Some(v),
         None => settings_fee(db)?,
     };
-    let rate = match sat_vb {
-        Some(0) => {
-            return Err(CoreError::Other(
-                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-            ));
-        }
-        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
-            .map_err(|e| CoreError::Other(e.to_string()))?,
-        None => FeeRate::NORMAL,
-    };
+    let rate = fee_rate_from_sats_per_vb(sat_vb)?;
 
     // 3. Inputs: every (spendable) coin, matched to its derived or imported
     //    key — the same keymap `draft_send` uses (scan window + imported
@@ -925,21 +908,12 @@ pub(crate) fn draft_asset_send(
         .collect();
 
     // 3. Fee rate (sat/vB): request > settings > NORMAL preset (same
-    //    priority as `draft_send`).
+    //    priority as `draft_send`; floor/ceiling in one helper, P6-F005).
     let sat_vb = match req.fee_rate_sats_per_vb {
         Some(v) => Some(v),
         None => settings_fee(db)?,
     };
-    let rate = match sat_vb {
-        Some(0) => {
-            return Err(CoreError::Other(
-                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-            ));
-        }
-        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
-            .map_err(|e| CoreError::Other(e.to_string()))?,
-        None => FeeRate::NORMAL,
-    };
+    let rate = fee_rate_from_sats_per_vb(sat_vb)?;
 
     // 4. Change index: the FIRST unused internal index, reserved per
     //    draft in memory (Fable F13). Shared by the asset change output
@@ -1480,6 +1454,36 @@ fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
     }
 }
 
+/// P6-F005 (finding 005): the ceiling for a custom fee rate in sat/vB —
+/// the GUI form's limit (`rl-gui` caps a custom rate at 1..=1,000
+/// sat/vB). Core enforces it too: a request rate, the stored settings
+/// row and every frontend pay at most this rate. The presets (1 / 2 /
+/// 5 sat/vB) sit far below it.
+pub(crate) const MAX_FEE_RATE_SAT_PER_VB: u32 = 1_000;
+
+/// P6-F005 (finding 005): the ONE rate→[`FeeRate`] conversion on the send
+/// path — `draft_send`, `draft_send_max`, `draft_asset_send` and
+/// `sweep_imported` each used to repeat the same match verbatim. `0` is
+/// below the min relay (the pre-existing refusal), above
+/// [`MAX_FEE_RATE_SAT_PER_VB`] is a typed error naming the limit and the
+/// unit, `None` falls back to the NORMAL preset. The ×1,000
+/// sat/vB→sat/kB boundary happens here and only here. `set_settings`
+/// validates the stored rate through the same rule.
+pub(crate) fn fee_rate_from_sats_per_vb(sat_vb: Option<u32>) -> Result<FeeRate, CoreError> {
+    match sat_vb {
+        Some(0) => Err(CoreError::Other(
+            "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
+        )),
+        Some(v) if v > MAX_FEE_RATE_SAT_PER_VB => Err(CoreError::Other(format!(
+            "fee rate {v} sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); \
+             the presets are economy 1, normal 2, priority 5 sat/vB"
+        ))),
+        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
+            .map_err(|e| CoreError::Other(e.to_string())),
+        None => Ok(FeeRate::NORMAL),
+    }
+}
+
 fn core_err(e: rl_store::StoreError) -> CoreError {
     use crate::core::map_store;
     map_store(e)
@@ -1831,17 +1835,9 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         )));
     }
 
-    // 3. Fee rate (sat/vB): settings > NORMAL preset (no request here).
-    let rate = match settings_fee(db)? {
-        Some(0) => {
-            return Err(CoreError::Other(
-                "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-            ));
-        }
-        Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
-            .map_err(|e| CoreError::Other(e.to_string()))?,
-        None => FeeRate::NORMAL,
-    };
+    // 3. Fee rate (sat/vB): settings > NORMAL preset (no request here);
+    //    the ceiling applies to a stored rate too (P6-F005).
+    let rate = fee_rate_from_sats_per_vb(settings_fee(db)?)?;
 
     // 4. Size/fee/target: one payment output, no change. Inputs are sized
     //    per key form (P4F-4): a compressed key pushes a 33-byte pubkey
