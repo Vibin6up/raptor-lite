@@ -224,15 +224,22 @@ pub fn islock_request_id(inputs: &[IsdLockInput]) -> [u8; 32] {
 }
 
 /// Append a Bitcoin-style compact size to `out` (vector length prefix).
+/// Total over `u64`: values above `u32::MAX` use the `0xff` form (8-byte
+/// little-endian body), byte-for-byte what Core's `WriteCompactSize` (and
+/// rl-primitives' `write_csize`) writes (P6-SMALL2: the missing branch
+/// truncated such values to their low 32 bits).
 fn push_compact_size(out: &mut Vec<u8>, value: u64) {
     if value < 0xfd {
         out.push(value as u8);
     } else if value <= u16::MAX as u64 {
         out.push(0xfd);
         out.extend_from_slice(&(value as u16).to_le_bytes());
-    } else {
+    } else if value <= u32::MAX as u64 {
         out.push(0xfe);
         out.extend_from_slice(&(value as u32).to_le_bytes());
+    } else {
+        out.push(0xff);
+        out.extend_from_slice(&value.to_le_bytes());
     }
 }
 
@@ -958,5 +965,32 @@ mod vectors {
             "selected quorum must be the verifying quorum (height {})",
             sel.activation_height
         );
+    }
+
+    /// P6-SMALL2: `push_compact_size` is total over `u64`. At each form
+    /// boundary the bytes are exactly what Core's `WriteCompactSize`
+    /// writes (rl-primitives' `write_csize` is bound to it) — hard-coded
+    /// here so the check needs no cross-crate dependency: `0xfc` and
+    /// `0xfd`/`0xffff` in the 1/2-byte forms, `0x1_0000` and `u32::MAX` in
+    /// the 4-byte form, and `u32::MAX + 1` in the 8-byte `0xff` form (the
+    /// branch the old code lacked, which truncated to the low 32 bits).
+    #[test]
+    fn push_compact_size_matches_core_csize_at_every_boundary() {
+        let cases: [(u64, &[u8]); 6] = [
+            (0xfc, &[0xfc]),
+            (0xfd, &[0xfd, 0xfd, 0x00]),
+            (0xffff, &[0xfd, 0xff, 0xff]),
+            (0x1_0000, &[0xfe, 0x00, 0x00, 0x01, 0x00]),
+            (u32::MAX as u64, &[0xfe, 0xff, 0xff, 0xff, 0xff]),
+            (
+                u32::MAX as u64 + 1,
+                &[0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+            ),
+        ];
+        for (value, want) in cases {
+            let mut out = Vec::new();
+            push_compact_size(&mut out, value);
+            assert_eq!(out.as_slice(), want, "compact size of {value:#x}");
+        }
     }
 }

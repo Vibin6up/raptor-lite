@@ -87,9 +87,20 @@ fn xtask(args: &[&str], cwd: &Path) -> std::process::ExitStatus {
     // reds every full G1 (once from the fixture run, once from the step's
     // FAIL summary). The prefix keeps every echoed line from starting with
     // the marker, while a failing test still shows its output.
+    //
+    // P6-SMALL2: give the fixture its OWN build dir. Scratch fixture crates
+    // share the inherited (GPU-wide) CARGO_TARGET_DIR, and same-named
+    // fixtures in different temp dirs land in the same artifact slot — with
+    // same-second mtimes cargo reads the earlier build's fingerprint as
+    // fresh, so the last build wins and one fixture runs ANOTHER fixture's
+    // test binary (e.g. the p5t1f1 pair, both named rl-cli because
+    // cli_e2e_regtest hardcodes `-p rl-cli`, so unique names are impossible
+    // there). A per-fixture dir gives every fixture a distinct slot; the
+    // fixtures carry no dependencies, so nothing is rebuilt per fixture.
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
         .current_dir(cwd)
+        .env("CARGO_TARGET_DIR", cwd.join("target"))
         .output()
         .unwrap_or_else(|e| panic!("failed to run xtask {args:?}: {e}"));
     for line in String::from_utf8_lossy(&output.stdout).lines() {

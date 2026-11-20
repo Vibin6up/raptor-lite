@@ -78,9 +78,15 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn xtask(args: &[&str], cwd: &Path) -> std::process::ExitStatus {
+    // P6-SMALL2: per-fixture build dir — see gate_enforcement.rs's `xtask`
+    // for why (same-named fixture crates in the shared CARGO_TARGET_DIR
+    // collide on one artifact slot; last build wins, one fixture runs
+    // another's binary). Fixtures have no dependencies, so the private dir
+    // costs nothing.
     Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
         .current_dir(cwd)
+        .env("CARGO_TARGET_DIR", cwd.join("target"))
         .status()
         .unwrap_or_else(|e| panic!("failed to run xtask {args:?}: {e}"))
 }

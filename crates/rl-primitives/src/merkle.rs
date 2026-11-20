@@ -326,11 +326,22 @@ impl Decodable for PartialMerkleTree {
     fn decode(d: &mut Decoder) -> Result<Self, DecodeError> {
         let n_transactions = d.u32()?;
         let n_hashes = read_varint(d)? as usize;
-        let mut v_hash = Vec::with_capacity(n_hashes);
+        // A hostile peer may announce a maximal hash count with no hashes
+        // present, so the pre-allocation is capped at what the remaining
+        // bytes can hold (rl-p2p's `bounded_capacity` rule, min element 32
+        // = a Hash256): the loop below still runs `n_hashes` times and
+        // fails with Truncated when the frame runs dry. Decode results are
+        // unchanged (P6-SMALL2: the pmt_raw fuzz regression panicked here
+        // on a capacity overflow).
+        let cap = d.remaining() / 32;
+        let mut v_hash = Vec::with_capacity(n_hashes.min(cap));
         for _ in 0..n_hashes {
             v_hash.push(Hash256::decode(d)?);
         }
         let n_flag_bytes = read_varint(d)? as usize;
+        // The flag-byte copy allocates at most what is left: `bytes`
+        // refuses a count larger than the remaining bytes (Truncated), so
+        // its result is always bounded by the input length.
         let v_bits = d.bytes(n_flag_bytes)?.to_vec();
         let n_bits = v_bits.len() * 8;
         Ok(Self {
@@ -818,6 +829,31 @@ mod tests {
 
         // Truncated wire (not even a full u32) is a decode error.
         assert!(PartialMerkleTree::decode(&mut Decoder::new(&[1, 2])).is_err());
+    }
+
+    /// P6-SMALL2: the `pmt_raw` fuzzer's regression input —
+    /// `fuzz/regressions/pmt_raw/crash-fb896ad766d4662df58c5688921b366310e27784`
+    /// (13 bytes): `u32 0xffffffff | csize 0xff form` with a u64 hash count
+    /// of ~5.4e18. The declared count cannot be an allocation, so decode
+    /// must return the decoder's error (Truncated on the first hash read),
+    /// never a capacity-overflow panic.
+    #[test]
+    fn pmt_decode_huge_hash_count_is_an_error_not_a_panic() {
+        let crash: [u8; 13] = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x3b, 0x0a, 0x30,
+        ];
+        assert!(PartialMerkleTree::decode(&mut Decoder::new(&crash)).is_err());
+    }
+
+    /// P6-SMALL2: same rule on the flag-byte count — a canonical csize that
+    /// names more flag bytes than remain is a decode error (the copy then
+    /// allocates at most what is left; the count itself stays full for the
+    /// `bytes` check so the rejection is unchanged).
+    #[test]
+    fn pmt_decode_huge_flag_count_is_an_error_not_a_panic() {
+        // u32 0 | csize 0 hashes | csize 0xfe form, value 0x1_0000_0000.
+        let big_flags: [u8; 10] = [0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0x00, 0x00, 0x00, 0x01];
+        assert!(PartialMerkleTree::decode(&mut Decoder::new(&big_flags)).is_err());
     }
 
     #[test]

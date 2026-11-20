@@ -1,0 +1,13 @@
+# P6-SMALL2 — PMT decode bound, xtask fixture slots, 0xFF compact size
+crates/rl-primitives/src/merkle.rs
+# (only `PartialMerkleTree::decode`'s bounded reserves + two decode
+# regression tests)
+crates/rl-bls/src/lib.rs
+# (only `push_compact_size`'s 0xff branch + one boundary test)
+xtask/tests/gate_enforcement.rs
+# (only the `xtask()` helper's per-fixture CARGO_TARGET_DIR)
+xtask/tests/gate_harden.rs
+# (only the `xtask()` helper's per-fixture CARGO_TARGET_DIR)
+xtask/tests/gate_regtest_env.rs
+# (only the `xtask()`/`xtask_out()` helpers' per-fixture CARGO_TARGET_DIR)
+.cards/P6-SMALL2.*
