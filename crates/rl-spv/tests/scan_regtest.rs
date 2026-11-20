@@ -63,7 +63,7 @@ use rl_primitives::network::Params;
 
 use rl_spv::bloom::policy::WatchSet;
 use rl_spv::scan::headers::MemoryHeaders;
-use rl_spv::scan::scanner::p2pkh_hash160;
+use rl_spv::scan::scanner::{ScanControl, p2pkh_hash160};
 use rl_spv::scan::tcp::{HeightIndex, TcpScanPeer};
 use rl_spv::scan::{ScanEvent, Scanner, VecSink};
 // P4-A2-3 (Fable F24): fixed partition key for this suite — any 32 bytes
@@ -634,6 +634,7 @@ fn run_scan(nodes: &[Node], scenario: &Scenario) -> Result<ScanOutcome, String> 
         StdRng::seed_from_u64(7),
         Box::new(unix_secs),
         0,
+        ScanControl::default(),
     )
     .map_err(|e| format!("scanner: {e}"))?;
 
@@ -904,6 +905,7 @@ fn scan_session_shares_one_inbound_channel() {
         StdRng::seed_from_u64(7),
         Box::new(unix_secs),
         0,
+        ScanControl::default(),
     )
     .expect("scanner")
     .attach_inbound(inbound);

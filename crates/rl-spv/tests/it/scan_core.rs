@@ -25,6 +25,7 @@ use rl_primitives::{Decodable, Encodable};
 
 use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::WatchSet;
+use rl_spv::scan::scanner::ScanControl;
 use rl_spv::scan::{
     BAN_DURATION_SECS, BATCH_SIZE, ScanEvent, ScanMessage, ScanPeer, ScanSink, VecSink,
 };
@@ -397,6 +398,7 @@ fn happy_path_two_peers() {
         StdRng::seed_from_u64(1),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -495,6 +497,7 @@ fn load_trace_records_wire_bytes_and_delivered_peer() {
         StdRng::seed_from_u64(1),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -601,6 +604,7 @@ fn forged_pmt_bans_peer_and_refetches() {
         StdRng::seed_from_u64(2),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -734,6 +738,7 @@ fn forged_pmt_ban_carries_its_reason() {
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -795,6 +800,7 @@ fn withheld_tx_is_rerequested() {
         StdRng::seed_from_u64(3),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -851,6 +857,7 @@ fn double_withhold_is_recorded() {
         StdRng::seed_from_u64(4),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -903,6 +910,7 @@ fn scan_resumes_from_height() {
         StdRng::seed_from_u64(5),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink1 = VecSink::default();
@@ -932,6 +940,7 @@ fn scan_resumes_from_height() {
         StdRng::seed_from_u64(6),
         Box::new(|| NOW),
         5,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink2 = VecSink::default();
@@ -981,6 +990,7 @@ fn dead_peer_repartitions_across_two_survivors() {
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1049,6 +1059,7 @@ fn dead_peer_of_two_returns_typed_error() {
         StdRng::seed_from_u64(8),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1118,6 +1129,7 @@ fn unsolicited_tx_is_dropped_not_banned() {
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1150,6 +1162,7 @@ fn constructor_edges() {
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
+            ScanControl::default(),
         ),
         Err(rl_spv::scan::ScanError::TooFewPeers { have: 1, min: 2 })
     ));
@@ -1174,6 +1187,7 @@ fn constructor_edges() {
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
+            ScanControl::default(),
         ),
         Err(rl_spv::scan::ScanError::TooManyPeers { have: 5, max: 4 })
     ));
@@ -1192,6 +1206,7 @@ fn constructor_edges() {
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
+            ScanControl::default(),
         ),
         Err(rl_spv::scan::ScanError::EmptyWatchSet)
     ));
@@ -1207,6 +1222,7 @@ fn constructor_edges() {
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             10,
+            ScanControl::default(),
         ),
         Err(rl_spv::scan::ScanError::NoHeaders { start: 10 })
     ));
@@ -1222,6 +1238,7 @@ fn constructor_edges() {
             StdRng::seed_from_u64(1),
             Box::new(|| NOW),
             0,
+            ScanControl::default(),
         ),
         Err(rl_spv::scan::ScanError::NoHeaders { start: 0 })
     ));
@@ -1423,6 +1440,7 @@ fn second_pass_finds_spend_missed_by_filter_timing() {
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -1606,6 +1624,7 @@ fn no_minted_outpoints_no_second_pass() {
         StdRng::seed_from_u64(9),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -1743,6 +1762,7 @@ fn stalled_peer_loses_range_after_ten_seconds() {
         StdRng::seed_from_u64(7),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1807,6 +1827,7 @@ fn stalled_peer_loses_range_after_ten_seconds() {
         StdRng::seed_from_u64(8),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut control_sink = VecSink::default();
@@ -1868,6 +1889,7 @@ fn stalled_peer_kept_at_min_peers() {
         StdRng::seed_from_u64(9),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -1946,6 +1968,7 @@ fn peer_advancing_every_nine_seconds_keeps_its_range() {
         StdRng::seed_from_u64(10),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -2055,6 +2078,7 @@ fn dribbling_peer_retired_when_the_group_is_ahead() {
         StdRng::seed_from_u64(7),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -2140,6 +2164,7 @@ fn evenly_slow_group_retires_nobody() {
         StdRng::seed_from_u64(9),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -2239,6 +2264,7 @@ fn min_scan_peers_live_protects_a_lagging_peer() {
         StdRng::seed_from_u64(11),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
 
@@ -2271,19 +2297,6 @@ fn min_scan_peers_live_protects_a_lagging_peer() {
 // --------------------------------------------------------------------
 // P5-A0-3: the stop flag cancels a scan at its batch boundaries
 // --------------------------------------------------------------------
-
-/// Publish `stop` on this thread for the duration of the test (the
-/// scanner reads the thread-local on every batch boundary).
-struct StopGuard;
-impl Drop for StopGuard {
-    fn drop(&mut self) {
-        rl_spv::scan::scanner::set_stop_flag(None);
-    }
-}
-fn publish_stop(stop: Arc<AtomicBool>) -> StopGuard {
-    rl_spv::scan::scanner::set_stop_flag(Some(stop));
-    StopGuard
-}
 
 /// One `step`, advancing the test clock 1 s (a peer advancing every
 /// step never trips the 10 s stall retirement).
@@ -2328,7 +2341,13 @@ fn stop_flag_cancels_at_the_next_batch_boundary() {
     let time = Arc::new(AtomicU32::new(NOW));
     let t = time.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    let _guard = publish_stop(Arc::clone(&stop));
+    // P6-F017b: this test's OWN control — the scanner reads only these
+    // tokens, so this test's stop leaks into no other scan running in
+    // the binary (and no other test's stop reaches this scan).
+    let control = ScanControl {
+        stop: Arc::clone(&stop),
+        pause: Arc::new(AtomicBool::new(false)),
+    };
 
     let mut scanner = TestScanner::new(
         mem_headers(&blocks),
@@ -2338,6 +2357,7 @@ fn stop_flag_cancels_at_the_next_batch_boundary() {
         StdRng::seed_from_u64(11),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        control,
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -2426,7 +2446,12 @@ fn stop_flag_set_before_construction_cancels_the_initial_load() {
     let time = Arc::new(AtomicU32::new(NOW));
     let t = time.clone();
     let stop = Arc::new(AtomicBool::new(true)); // already set
-    let _guard = publish_stop(Arc::clone(&stop));
+    // P6-F017b: the pre-set stop lives in this test's OWN control — no
+    // process-wide static, so a parallel scan never sees it.
+    let control = ScanControl {
+        stop: Arc::clone(&stop),
+        pause: Arc::new(AtomicBool::new(false)),
+    };
 
     let res = TestScanner::new(
         mem_headers(&blocks),
@@ -2436,6 +2461,7 @@ fn stop_flag_set_before_construction_cancels_the_initial_load() {
         StdRng::seed_from_u64(12),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        control,
     );
     let err = match res {
         Err(e) => e,
@@ -2472,6 +2498,7 @@ fn lag_walk_runs_at_most_once_per_clock_second() {
         StdRng::seed_from_u64(11),
         Box::new(move || t.load(Ordering::Relaxed)),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -2638,6 +2665,7 @@ fn full_scale_quiet_rounds_do_not_walk_heights() {
         StdRng::seed_from_u64(42),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap()
     .attach_inbound(Arc::clone(&inbox));
@@ -2702,6 +2730,7 @@ fn inbox_feed_event_multiset_matches_eager_peers() {
         StdRng::seed_from_u64(42),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap();
     let mut sink = VecSink::default();
@@ -2726,6 +2755,7 @@ fn inbox_feed_event_multiset_matches_eager_peers() {
         StdRng::seed_from_u64(42),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap()
     .attach_inbound(Arc::clone(&inbox));
@@ -2767,6 +2797,7 @@ fn quiet_round_wakes_on_an_inbound_message() {
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap()
     .attach_inbound(Arc::clone(&inbox));
@@ -2859,6 +2890,7 @@ fn inbox_drain_stops_at_the_staging_bound() {
         StdRng::seed_from_u64(7),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap()
     .attach_inbound(Arc::clone(&inbox));
@@ -2913,6 +2945,7 @@ fn banned_peer_inbox_messages_are_dropped() {
         StdRng::seed_from_u64(8),
         Box::new(|| NOW),
         0,
+        ScanControl::default(),
     )
     .unwrap()
     .attach_inbound(Arc::clone(&inbox));
