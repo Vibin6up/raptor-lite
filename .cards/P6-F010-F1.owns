@@ -1,0 +1,18 @@
+# P6-F010-F1 — header time rules: no ban for time-too-new, room for clock
+# skew, no short median
+crates/rl-spv/src/pow/verify.rs
+# The two ban-decision sites that turn a gate error into a peer ban
+# (the card's "the code that turns these two errors into a ban"): the
+# sync driver's validate_batch (src/sync/driver.rs) and the
+# header-extension core extend_headers (src/live/mod.rs) — those
+# decisions only.
+crates/rl-spv/src/sync/driver.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/it/pow_policy.rs
+docs/spec/ERRATA.md
+.cards/P6-F010-F1.owns
+# Predecessor P6-F010 is unmerged on this same branch — its created
+# .owns file shows in the owned-check's merge-base(main, HEAD) diff
+# (P3-H5-F1 precedent).
+.cards/P6-F010.owns
+RETRY-NOTES-p6f-010-time.md
