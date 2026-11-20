@@ -1,0 +1,14 @@
+# P6-F006-F1 — the lock() doc says what is true; the 0700 dir modes are tested
+# (Claude, on top of [P6-F006]; the branch union plus wallet_runtime.rs)
+crates/rl-core/src/core.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-store/src/db.rs
+crates/rl-store/src/vault/store.rs
+crates/rl-store/tests/it/main.rs
+crates/rl-store/tests/it/secrets_at_rest.rs
+crates/rl-wallet/src/keys/imported.rs
+crates/rl-wallet/src/keys/mnemonic.rs
+docs/THREAT-MODEL.md
+.cards/P6-F006.owns
+crates/rl-core/src/wallet_runtime.rs
+.cards/P6-F006-F1.owns
