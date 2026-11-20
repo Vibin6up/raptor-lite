@@ -1,0 +1,6 @@
+# P6-FSHOTS-F1 — the asset scenes render (assets-long too), after P6-F014b
+# (worker-gpu0; new tree from main @ 296f3f23)
+crates/rl-gui/src/shots/**
+tools/regtest/rl_env.py
+.cards/P6-FSHOTS-F1.*
+RETRY-NOTES-p6f-shots-assets2.md
