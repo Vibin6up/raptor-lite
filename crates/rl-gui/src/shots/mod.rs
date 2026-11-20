@@ -2148,8 +2148,49 @@ impl World {
         self.pump("confirm ready", 60, |_| s.get_confirm_enabled())?;
         s.set_password(VAULT_PASSWORD.into());
         s.invoke_confirm_pressed();
-        self.pump("broadcast txid", 90, |_| !s.get_txid().is_empty())?;
-        Ok(s.get_txid().to_string())
+        // While waiting for the txid, sample the sheet's own confirm-error line
+        // and the toast and log each change with an elapsed timestamp; the
+        // timeout error carries the last seen state, so a rejected send (e.g.
+        // the node's "tx-txlock-conflict") shows up in the shot log instead of
+        // a blank 90 s (P6-FSHOTS-F2).
+        let started = Instant::now();
+        let mut last_err = String::new();
+        let mut last_toast = String::new();
+        let deadline = started + Duration::from_secs(90);
+        loop {
+            self.tick_once();
+            let t = s.get_txid();
+            if !t.is_empty() {
+                println!(
+                    "ui-shots: confirm txid reached after {} s",
+                    started.elapsed().as_secs()
+                );
+                return Ok(t.to_string());
+            }
+            let e = s.get_confirm_error().to_string();
+            if e != last_err {
+                last_err = e.clone();
+                println!(
+                    "ui-shots: confirm sheet error at +{} s: {last_err}",
+                    started.elapsed().as_secs()
+                );
+            }
+            let to = app.get_toast_message().to_string();
+            if to != last_toast && !to.is_empty() {
+                last_toast = to.clone();
+                println!(
+                    "ui-shots: confirm toast at +{} s: {last_toast}",
+                    started.elapsed().as_secs()
+                );
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "broadcast txid: state not reached within 90s (sheet confirm-error: {last_err}, last toast: {last_toast})"
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Converts the open plain draft into a future draft (`blocks` lock) and waits
