@@ -276,7 +276,7 @@ async fn run(args: &Args, seeds: &[Endpoint]) -> Result<(), String> {
             let ep = &seeds[(start + k) % seeds.len()];
             let hashes: Vec<BlockHash> = still.iter().map(|&j| chunk[j].hash()).collect();
             for (pos, res) in fetcher
-                .fetch_full_blocks(ep, &hashes)
+                .fetch_full_blocks(std::slice::from_ref(ep), &hashes, None)
                 .await
                 .into_iter()
                 .enumerate()

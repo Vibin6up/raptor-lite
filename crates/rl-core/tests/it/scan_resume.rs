@@ -64,7 +64,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreError, CoreWarning, Event};
 use rl_core::spv::{
@@ -344,10 +344,21 @@ impl HiddenBlockFetcher for FakeFetcher {
         })
     }
 
-    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+    fn fetch_many<'a>(
+        &'a self,
+        hashes: &'a [Hash256],
+        deadline: Option<Instant>,
+    ) -> HiddenBatchFetch<'a> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(hashes.len());
             for h in hashes {
+                if matches!(deadline, Some(d) if Instant::now() >= d) {
+                    out.push(Err(HiddenFetchError {
+                        endpoint: "<deadline>".to_string(),
+                        reason: "the sync deadline passed".into(),
+                    }));
+                    continue;
+                }
                 *self.calls.lock().unwrap().entry(*h).or_insert(0) += 1;
                 out.push(match self.blocks.get(h).cloned() {
                     Some(b) => Ok(b),

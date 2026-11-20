@@ -2086,7 +2086,11 @@ fn drive_to_steady(
     // steady round takes the time left). No timeout (also `restore
     // --fast`) → no deadline: the catch-up fetches as before.
     let deadline = timeout.map(|t| started + t);
-    let mut last: Option<(SyncPhase, u32, u32, u32, Option<u64>)> = None;
+    // P6-F014b: the dedupe key for the sync line — it rides the running
+    // step ("verifying the last 720 blocks") so a step change repaints
+    // even when the numbers don't move.
+    type SyncLine = (SyncPhase, u32, u32, u32, Option<u64>, Option<String>);
+    let mut last: Option<SyncLine> = None;
 
     // The driver owns the startup thread: attempt `spv_startup` now,
     // retry a failed phase every 5 s, stop on the flag (its stop flag —
@@ -2134,26 +2138,36 @@ fn drive_to_steady(
         let incomplete = snap.sync.uncovered_below;
         let synced = snap.sync.phase == SyncPhase::SteadyState && incomplete.is_none();
         if !json {
+            // P6-F014b: the honest step — while a hidden-catch-up or
+            // withheld-resolution fetch runs, the runtime's step slot
+            // says what is happening ("verifying the last 720 blocks")
+            // instead of the line reading a finished "scanning N/N eta
+            // 0s". It rides the dedupe key, so the line updates as the
+            // step appears and clears.
+            let step = rl_core::spv::spv_sync_step();
             let key = (
                 snap.sync.phase,
                 snap.sync.height,
                 snap.sync.target_height,
                 snap.sync.peers,
                 incomplete,
+                step.clone(),
             );
-            if last != Some(key) {
+            if last.is_none() || Some(key.clone()) != last {
                 let eta = snap
                     .sync
                     .eta_secs
                     .map(|s| format!(" eta {s}s"))
                     .unwrap_or_default();
+                let step_suffix = step.as_deref().map_or(String::new(), |s| format!(" — {s}"));
                 println!(
-                    "sync: {} {}/{} peers {}{}",
+                    "sync: {} {}/{} peers {}{}{}",
                     phase_name(snap.sync.phase),
                     snap.sync.height,
                     snap.sync.target_height,
                     snap.sync.peers,
-                    eta
+                    eta,
+                    step_suffix
                 );
                 // Fable 016 (D3): the incomplete line — one line, same
                 // wording as the GUI's sync pill.

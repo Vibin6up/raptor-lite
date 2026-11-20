@@ -135,7 +135,17 @@ pub fn sync_text(
 ///   — nothing reports synced while it is set.
 /// - otherwise the phase text from [`sync_text`] (`"Synced · #h"` /
 ///   `"Syncing 62 %"`, the real percentage from height / target).
+///
+/// P6-F014b (finding 014 item 5): `step` is the runtime's honest step
+/// (read from `rl_core::spv::spv_sync_step`) — while the hidden
+/// catch-up or the withheld-resolution full-block fetch runs, the pill
+/// shows WHAT IS HAPPENING (`"Verifying the last 720 blocks"`,
+/// `"Checking 1,720 withheld transactions"`) instead of a
+/// finished-looking percentage (`"Syncing 100 %"` while the blocks are
+/// still being fetched). It beats the plain phase text but never the
+/// paused / retry states (no work runs in those).
 #[must_use]
+#[allow(clippy::too_many_arguments)] // P6-F014b: the step suffix is the 8th
 pub fn sync_pill(
     phase: SyncPhase,
     height: u32,
@@ -144,6 +154,7 @@ pub fn sync_pill(
     last_error: Option<&str>,
     next_retry_secs: Option<u64>,
     scan_paused: bool,
+    step: Option<&str>,
 ) -> (String, bool, String) {
     if scan_paused {
         // Paused wins: nothing is progressing — a retry countdown cannot
@@ -163,6 +174,16 @@ pub fn sync_pill(
             true,
             last_error.unwrap_or_default().to_owned(),
         );
+    }
+    if let Some(step) = step {
+        // Work is running: name it (the leading letter capitalized —
+        // the slot's wording is sentence-style for the CLI line).
+        let mut chars = step.chars();
+        let text = match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        };
+        return (text, true, String::new());
     }
     let (text, syncing) = sync_text(phase, height, target, uncovered_below);
     (text, syncing, String::new())
@@ -450,7 +471,8 @@ mod tests {
     /// Fable 020 item 4 (card test): the pill's four states — "Scan paused"
     /// (with the incomplete fact demoted to the detail line), the retry
     /// countdown (error on the detail line), the incomplete range, and the
-    /// plain phase text.
+    /// plain phase text. P6-F014b adds the fifth: the honest step while a
+    /// full-block pass runs.
     #[test]
     fn sync_pill_states() {
         // Paused wins over everything else…
@@ -463,6 +485,7 @@ mod tests {
                 Some("peers unreachable"),
                 Some(42),
                 true,
+                None,
             ),
             (
                 "Scan paused".to_owned(),
@@ -474,7 +497,16 @@ mod tests {
         // …and over a steady-state phase (a paused scan exits to
         // SteadyState — the pill must not read "Synced").
         assert_eq!(
-            sync_pill(SyncPhase::SteadyState, 500, 500, None, None, None, true),
+            sync_pill(
+                SyncPhase::SteadyState,
+                500,
+                500,
+                None,
+                None,
+                None,
+                true,
+                None
+            ),
             ("Scan paused".to_owned(), false, String::new()),
         );
         // A backoff counts down, the error on the detail line.
@@ -487,6 +519,7 @@ mod tests {
                 Some("peers unreachable"),
                 Some(42),
                 false,
+                None,
             ),
             (
                 "Retrying in 42 s".to_owned(),
@@ -504,7 +537,8 @@ mod tests {
                 Some(1_458_000),
                 None,
                 None,
-                false
+                false,
+                None
             ),
             (
                 "incomplete: history below 1458000 not scanned yet".to_owned(),
@@ -514,13 +548,123 @@ mod tests {
         );
         // Otherwise the phase text, no detail.
         assert_eq!(
-            sync_pill(SyncPhase::Scanning, 624, 1_000, None, None, None, false),
+            sync_pill(
+                SyncPhase::Scanning,
+                624,
+                1_000,
+                None,
+                None,
+                None,
+                false,
+                None
+            ),
             ("Syncing 62 %".to_owned(), true, String::new()),
             "624 of 1000 is a real 62 %"
         );
         assert_eq!(
-            sync_pill(SyncPhase::SteadyState, 500, 500, None, None, None, false),
+            sync_pill(
+                SyncPhase::SteadyState,
+                500,
+                500,
+                None,
+                None,
+                None,
+                false,
+                None
+            ),
             ("Synced · #500".to_owned(), false, String::new()),
+        );
+    }
+
+    /// P6-F014b (finding 014 item 5): while the full-block pass runs, the
+    /// pill names what is happening instead of the finished-looking
+    /// percentage — even at 100 % (the scan line read `scanning N/N eta
+    /// 0s` while the blocks were still being fetched). The step beats the
+    /// phase text but never the paused / retry states (no work runs in
+    /// those), and it capitalizes the slot's sentence-style wording.
+    #[test]
+    fn sync_pill_shows_the_running_step() {
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                800,
+                800,
+                None,
+                None,
+                None,
+                false,
+                Some("verifying the last 720 blocks")
+            ),
+            (
+                "Verifying the last 720 blocks".to_owned(),
+                true,
+                String::new(),
+            ),
+            "100 % while the blocks are still fetched shows the step"
+        );
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                1200,
+                2000,
+                None,
+                None,
+                None,
+                false,
+                Some("checking 1,720 withheld transactions")
+            ),
+            (
+                "Checking 1,720 withheld transactions".to_owned(),
+                true,
+                String::new(),
+            ),
+            "the withheld-resolution step names the count, grouped"
+        );
+        // The pause still wins over a step (nothing runs while paused).
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                1200,
+                2000,
+                None,
+                None,
+                None,
+                true,
+                Some("verifying the last 720 blocks")
+            ),
+            ("Scan paused".to_owned(), false, String::new()),
+        );
+        // …and the backoff countdown does.
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                1200,
+                2000,
+                None,
+                Some("peers unreachable"),
+                Some(7),
+                false,
+                Some("verifying the last 720 blocks")
+            ),
+            (
+                "Retrying in 7 s".to_owned(),
+                true,
+                "peers unreachable".to_owned(),
+            ),
+        );
+        // No step: the plain phase text as before.
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                1200,
+                2000,
+                None,
+                None,
+                None,
+                false,
+                None
+            ),
+            ("Syncing 60 %".to_owned(), true, String::new()),
         );
     }
 }
