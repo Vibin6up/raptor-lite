@@ -1,0 +1,5 @@
+# P6-M3 (Claude, by hand): legend line for 1-block spends (Michael 11-21 M3) + P6-G-F2 wording
+crates/rl-gui/src/vm/activity.rs
+docs/USER-GUIDE.md
+xtask/src/dist.rs
+.cards/P6-M3.*

@@ -1213,21 +1213,22 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 ///   network line on EVERY start — normal operation (the driver rotates to
 ///   the next peer and the sync completes), not a GUI failure. The scan
 ///   (`smoke_line_fails`) exempts exactly the p2p layer's per-peer shapes.
-/// - A clean early exit (code 0, no failing line) means the display
-///   platform closed the window before 10 s: the GUI never closes its own
-///   window — the close handler only runs on a platform close request — so
-///   the cause is the display (the WSLg session reset the reviewer saw).
-///   The smoke retries the full 10 s run once; any other early exit fails
-///   at once, and a second clean early exit still fails (with both
-///   attempts' stderr).
+/// - A clean early exit (code 0, no failing line) means someone closed the
+///   window before 10 s: the GUI never closes its own window (the close
+///   handler only runs on a close request). Under WSL the window appears
+///   on the Windows desktop, and the early exits P6-G-F1-R and P6-G-F2 saw
+///   were a stray human close click (Michael, 11-21), not a display fault.
+///   The smoke tolerates one such close and retries the full 10 s run once;
+///   any other early exit fails at once, and a second clean early exit
+///   still fails (with both attempts' stderr).
 fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
     let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
     let mut early_stderr: Option<String> = None;
     for attempt in 1..=2 {
         if attempt == 2 {
             println!(
-                "dist: smoke retry — the display platform closed the GUI window \
-                 before 10 s (clean exit, no error on stderr); rerunning the 10 s check"
+                "dist: smoke retry — the GUI window was closed before 10 s \
+                 (clean exit, no error on stderr); rerunning the 10 s check"
             );
         }
         let mut cmd = Command::new("timeout");

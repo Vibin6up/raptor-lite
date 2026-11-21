@@ -254,6 +254,9 @@ Each row carries a status word:
 - **Conflicted** — a double-spend of the same coins was seen.
 - **Dropped** — an unconfirmed send that never reached a block (48 h).
 
+Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
+allows, while the row still reads **Unconfirmed 1/6** and so on until six.
+
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
 lock icon beside the badge; the network produces no such locks on mainnet today, so you will
 not see the icon there. "Final" is not a word you will read — it is the wallet's internal name
