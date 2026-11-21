@@ -62,6 +62,12 @@ export global Onboarding {
     // Leave-confirmation overlay (decision 1): the wallet already exists.
     in property<bool> leave-ask: false;
     in property<bool> created: false;
+    // P6-UI2f test mirror (PLAN §7): the "Show the words again" button's
+    // rendered fill / label colour (the secondary look). The screen pushes
+    // them here on init and when they change (app.slint's theme-dark-sync
+    // pattern); the black defaults are never a real render.
+    in property<color> words-again-fill: #000000;
+    in property<color> words-again-label-color: #000000;
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives them).
     callback create-requested;
@@ -83,10 +89,41 @@ export component OnboardingCreateScreen inherits FocusScope {
     // Test mirror (PLAN §7): did focus land in the name field.
     out property<bool> name-focused: name-field.has-focus;
 
+    // P6-UI2f: the form column's width — capped at `content-max-sheet` so a
+    // wide window doesn't stretch the form across the whole screen (before,
+    // the column was the full width minus s8). The cap is centred as a block
+    // (the content layout's cross-axis centre); everything inside the column
+    // is left-aligned. At the minimum window (480 − s8 = 448 px) the cap
+    // never binds, so small screens render exactly as before.
+    out property<length> col-w: Math.min(root.width - Theme.s8, Theme.content-max-sheet);
+
     background := Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.bg;
+    }
+
+    // P6-UI2f test mirror (PLAN §7): the "Show the words again" button's
+    // rendered fill / label colour — read straight off the button (the
+    // kit_button host-test pattern), so a test can assert the secondary
+    // look (surface fill, text label) without walking the button's internals.
+    // Pushed into the Onboarding global on init and on change (app.slint's theme-dark-sync
+    // pattern: a local `in` bound to the source + a `changed` handler that
+    // writes the global). A plain `out` is not reachable from Rust here, and
+    // two-way bindings do not propagate an out-property update in 1.18.1.
+    in property<color> wa-fill-mirror: words-again-btn.fill;
+    changed wa-fill-mirror => {
+        Onboarding.words-again-fill = wa-fill-mirror;
+    }
+    in property<color> wa-label-mirror: words-again-btn.label-color;
+    changed wa-label-mirror => {
+        Onboarding.words-again-label-color = wa-label-mirror;
+    }
+    // `changed` does not fire for a property's initial value (1.18.1), so the
+    // first push happens here, from the button's own render.
+    init => {
+        Onboarding.words-again-fill = wa-fill-mirror;
+        Onboarding.words-again-label-color = wa-label-mirror;
     }
 
     // Return acts on the CURRENT step (pattern 15: the binding fires whenever
@@ -123,6 +160,7 @@ export component OnboardingCreateScreen inherits FocusScope {
             // Page titles use Theme.t-page (P5-V F1).
             font-size: Theme.t-page;
             font-weight: 600;
+            width: root.col-w;
             accessible-role: AccessibleRole.text;
             accessible-label: "Create a wallet";
         }
@@ -131,6 +169,7 @@ export component OnboardingCreateScreen inherits FocusScope {
             text: Onboarding.step-subtitle;
             color: Theme.muted;
             font-size: Theme.t-caption;
+            width: root.col-w;
         }
 
         // ── Step 0: name + password (twice) ──────────────────────────────────
@@ -140,17 +179,17 @@ export component OnboardingCreateScreen inherits FocusScope {
         // not — 1.18.1 keeps hidden items in the layout at full height, and
         // the phantom space pushes the active step off-window at small sizes.)
         step1 := Rectangle {
-            // Inset by s8 (the content layout's padding does not apply to
-            // explicitly-sized children in 1.18.1): one margin for the whole
-            // step, inherited by its full-width children.
-            width: parent.width - Theme.s8;
+            // P6-UI2f: the form column — capped at `content-max-sheet` (root.col-w),
+            // centred as a block, left-aligned inside. At the minimum window the
+            // cap doesn't bind, so the old s8 inset is unchanged there.
+            width: root.col-w;
             visible: Onboarding.step == 0;
             height: Onboarding.step == 0 ? self.preferred-height : 0;
 
             VerticalLayout {
                 width: parent.width;
                 spacing: Theme.s2;
-                cross-axis-alignment: center;
+                cross-axis-alignment: start;
 
                 name-field := KitField {
                     label: "Wallet name";
@@ -227,14 +266,14 @@ export component OnboardingCreateScreen inherits FocusScope {
 
         // ── Step 1: the words, shown once ────────────────────────────────────
         step2 := Rectangle {
-            width: parent.width - Theme.s8;
+            width: root.col-w;
             visible: Onboarding.step == 1;
             height: Onboarding.step == 1 ? self.preferred-height : 0;
 
             VerticalLayout {
                 width: parent.width;
                 spacing: Theme.s2;
-                cross-axis-alignment: center;
+                cross-axis-alignment: start;
 
                 note-t := Text {
                     // Fable 031 (B6): the line above the grid.
@@ -317,14 +356,14 @@ export component OnboardingCreateScreen inherits FocusScope {
 
         // ── Step 2: verify three words ───────────────────────────────────────
         step3 := Rectangle {
-            width: parent.width - Theme.s8;
+            width: root.col-w;
             visible: Onboarding.step == 2;
             height: Onboarding.step == 2 ? self.preferred-height : 0;
 
             VerticalLayout {
                 width: parent.width;
                 spacing: Theme.s2;
-                cross-axis-alignment: center;
+                cross-axis-alignment: start;
 
                 v0 := KitField {
                     label: Onboarding.verify-labels[0];
@@ -332,7 +371,10 @@ export component OnboardingCreateScreen inherits FocusScope {
                     // The wrong position is flagged IN its field (decision 3).
                     error: Onboarding.wrong-slot == 0 ? Onboarding.error : "";
                     placeholder: "Type the word";
-                    min-width: Theme.s8 * 5;
+                    // P6-UI2f: fill the capped, centred column (the step-0 name
+                    // field pattern). Before, the min-width let the field sit at
+                    // its ~235 px natural width inside the 560 px column.
+                    width: parent.width;
                 }
 
                 v1 := KitField {
@@ -340,7 +382,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                     value <=> Onboarding.verify-a1;
                     error: Onboarding.wrong-slot == 1 ? Onboarding.error : "";
                     placeholder: "Type the word";
-                    min-width: Theme.s8 * 5;
+                    width: parent.width;
                 }
 
                 v2 := KitField {
@@ -348,7 +390,7 @@ export component OnboardingCreateScreen inherits FocusScope {
                     value <=> Onboarding.verify-a2;
                     error: Onboarding.wrong-slot == 2 ? Onboarding.error : "";
                     placeholder: "Type the word";
-                    min-width: Theme.s8 * 5;
+                    width: parent.width;
                 }
 
                 verify-btn := KitButton {
@@ -361,6 +403,13 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                 words-again-btn := KitButton {
                     text: "Show the words again";
+                    // P6-UI2f: the secondary look (surface fill + border +
+                    // text label) — it re-opens a review of already-shown
+                    // words, so it must not read as the primary action next
+                    // to Verify. The wa-fill-mirror / wa-label-mirror
+                    // properties above track its fill / label colour into the
+                    // Onboarding global for the test's assertion.
+                    secondary: true;
                     disabled: !Onboarding.words-show-left;
                     clicked => {
                         Onboarding.show-words-again();
