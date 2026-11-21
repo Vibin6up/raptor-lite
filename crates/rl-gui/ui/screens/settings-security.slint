@@ -35,6 +35,13 @@ export global Security {
     // Live strength hint under the NEW field (the VM recomputes on every edit).
     in property<string> strength-hint: "";
     in property<bool> change-in-flight: false;
+    // Presentation state (P6-UI2e, ui-design-pass Part 2): the Change-password
+    // button is `secondary` until its three fields are filled, then primary —
+    // one primary per section. A pure expression over the VM-owned fields
+    // (no logic in the screen); the screen binds the button's `secondary` to
+    // its negation, and the tests read it through this global.
+    in property<bool> change-fields-filled:
+        old-password != "" && new-password != "" && confirm-password != "";
 
     // Auto-lock minutes, 1–60 (decision 3): a valid edit persists at once.
     in-out property<string> auto-lock: "";
@@ -58,7 +65,9 @@ export component SettingsSecurityScreen inherits Rectangle {
         height: parent.height;
         alignment: start;
         padding: Theme.s4;
-        spacing: Theme.s3;
+        // P6-UI2e: s2 — the tighter outer gap leaves the words grid its fit
+        // room at 1024x700.
+        spacing: Theme.s2;
 
         title-t := Text {
             text: "Security";
@@ -75,20 +84,40 @@ export component SettingsSecurityScreen inherits Rectangle {
             font-size: Theme.t-caption;
         }
 
+        // P6-UI2e (finding 019): the Flickable used to size itself to its
+        // content (~300 px) and the whole screen sat in a narrow left
+        // column. A `width: parent.width` on the content loops in a
+        // content-sized Flickable (P5-B3-1), so the width is explicit from
+        // the SCREEN root's width — never from the content — and the inner
+        // column stretches its children across it.
         form-flick := Flickable {
             vertical-stretch: 1;
+            width: parent.width - 2 * Theme.s4;
 
             form-col := VerticalLayout {
                 width: parent.width;
-                spacing: Theme.s3;
+                cross-axis-alignment: stretch;
+                // P6-UI2e: s2 within the form (the 1024x700 fit budget).
+                spacing: Theme.s2;
                 height: self.preferred-height;
 
-                // ── Auto-lock (decision 3) ────────────────────────────────
-                auto-lock-section := Text {
-                    text: "Auto-lock";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // ── Auto-lock ──────────────────────────────────────────────────
+                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
+                // the wrapper layout (`padding-top` is ignored on a plain
+                // item in 1.18.1 — layout elements only).
+                head-auto-lock := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    auto-lock-section := Text {
+                        text: "Auto-lock";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Auto-lock";
+                    }
                 }
 
                 auto-lock-note := Text {
@@ -122,37 +151,61 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
 
                 // ── Change password (decision 2) ──────────────────────────
-                change-section := Text {
-                    text: "Change password";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
-                }
+                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
+                // the wrapper layout (`padding-top` is ignored on a plain
+                // item in 1.18.1 — layout elements only).
+                head-change := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
 
-                old-pw-field := KitField {
-                    label: "Current password";
-                    password: true;
-                    value <=> Security.old-password;
-                    // P5-V F4: the error shows as the screen's own row — no
-                    // kit error line (supersedes P5-B3-F1's hand fit).
-                    show-error-line: false;
-                    changed value => {
-                        Security.old-password-edited();
+                    change-section := Text {
+                        text: "Change password";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Change password";
                     }
                 }
 
-                new-pw-field := KitField {
-                    label: "New password";
-                    password: true;
-                    value <=> Security.new-password;
-                    placeholder: "Choose a strong password";
-                    // P5-V F4: the strength hint is the screen's own row — no
-                    // kit error line (supersedes P5-B3-F1's hand fit).
-                    show-error-line: false;
-                    // Live strength hint (the VM computes it on every edit,
-                    // P5-A2-1's rule).
-                    changed value => {
-                        Security.new-password-edited(self.value);
+                // P6-UI2e (ui-design-pass Part 2): the current and new
+                // passwords share one row — the section's footprint shrinks
+                // enough for the words grid to fit 1024x700 without
+                // scrolling. Focus order is unchanged (current → new →
+                // repeat). Each field stretches to half the column.
+                pw-row := HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.s3;
+
+                    old-pw-field := KitField {
+                        label: "Current password";
+                        password: true;
+                        value <=> Security.old-password;
+                        // P5-V F4: the error shows as the screen's own row —
+                        // no kit error line (supersedes P5-B3-F1's hand fit).
+                        show-error-line: false;
+                        horizontal-stretch: 1;
+                        changed value => {
+                            Security.old-password-edited();
+                        }
+                    }
+
+                    new-pw-field := KitField {
+                        label: "New password";
+                        password: true;
+                        value <=> Security.new-password;
+                        placeholder: "Choose a strong password";
+                        // P5-V F4: the strength hint is the screen's own
+                        // row — no kit error line (supersedes P5-B3-F1's
+                        // hand fit).
+                        show-error-line: false;
+                        // Live strength hint (the VM computes it on every
+                        // edit, P5-A2-1's rule).
+                        horizontal-stretch: 1;
+                        changed value => {
+                            Security.new-password-edited(self.value);
+                        }
                     }
                 }
 
@@ -189,17 +242,32 @@ export component SettingsSecurityScreen inherits Rectangle {
                 change-btn := KitButton {
                     text: "Change password";
                     disabled: Security.change-in-flight;
+                    // P6-UI2e (ui-design-pass Part 2): secondary until the
+                    // three fields are filled, then primary — one primary per
+                    // section.
+                    secondary: !Security.change-fields-filled;
                     clicked => {
                         Security.change-requested();
                     }
                 }
 
                 // ── Show words — the backup (decision 1) ──────────────────
-                words-section := Text {
-                    text: "Show words (the backup)";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
+                // the wrapper layout (`padding-top` is ignored on a plain
+                // item in 1.18.1 — layout elements only).
+                head-words := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    words-section := Text {
+                        text: "Show words (the backup)";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Show words (the backup)";
+                    }
                 }
 
                 words-warn := Text {
@@ -211,110 +279,127 @@ export component SettingsSecurityScreen inherits Rectangle {
                     accessible-label: "words warning";
                 }
 
-                words-pw-field := KitField {
-                    label: "Your password";
-                    password: true;
-                    value <=> Security.words-password;
-                    // P5-V F4: the error shows as the words-err row — no kit
-                    // error line (supersedes P5-B3-F1's hand fit).
-                    show-error-line: false;
-                    changed value => {
-                        Security.words-password-edited(self.value);
-                    }
-                }
+                // The reveal controls — your password and Show words — are
+                // PRE-reveal: once the words are on screen, re-showing is a
+                // no-op, so the pair collapses (P5-A3-1: `visible: false`
+                // alone keeps the natural size, so the wrapper's height goes
+                // to 0 with it). That collapse is what leaves the numbered
+                // grid its fit room at 1024x700 (P6-UI2e).
+                words-reveal-ctl := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: !Security.has-words;
+                    height: Security.has-words ? 0 : self.preferred-height;
 
-                if Security.words-error != "": words-err := Text {
-                    text: Security.words-error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "words error";
-                }
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: Theme.s2;
 
-                show-btn := KitButton {
-                    text: "Show words";
-                    disabled: Security.show-in-flight;
-                    clicked => {
-                        Security.show-words-requested();
-                    }
-                }
-
-                // The revealed words scroll inside their bounded card (the
-                // onboarding grid's pattern — a std-widget ListView over the
-                // global's model; closed lane: read-only rows, no copy).
-                // No `width` binding on the card (a `parent.width` in a
-                // content-sized Flickable loops — P5-B3-1): the layout's
-                // default stretch fills the column, and the ListView binds
-                // to the card's stretched size (P5-B1-2).
-                if Security.has-words:
-                    words-card := Rectangle {
-                        height: Theme.s8 * 3;
-                        background: Theme.surface;
-                        border-radius: Theme.r-md;
-
-                        words-list := ListView {
-                            width: parent.width;
-                            height: parent.height;
-                            // P5-V N-a: the onboarding-restore treatment — the fluent
-                            // bar's thumb is unreadable in dark, so hide it and draw
-                            // words-scroll-thumb (below) from Theme.scrollbar-thumb.
-                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                            mouse-drag-pan-enabled: true;
-
-                            for w[i] in Security.words : cell := Rectangle {
-                                height: Theme.s5;
-                                accessible-role: AccessibleRole.content-info;
-                                accessible-label: "word \{i + 1}";
-
-                                HorizontalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    spacing: Theme.s2;
-                                    padding-left: Theme.s3;
-                                    cross-axis-alignment: center;
-
-                                    num-t := Text {
-                                        text: "\{i + 1}";
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                        width: Theme.s4;
-                                    }
-
-                                    word-t := Text {
-                                        text: w;
-                                        color: Theme.text;
-                                        font-size: Theme.t-body;
-                                        font-weight: 500;
-                                    }
-                                }
+                        words-pw-field := KitField {
+                            label: "Your password";
+                            password: true;
+                            value <=> Security.words-password;
+                            // P5-V F4: the error shows as the words-err row
+                            // — no kit error line (supersedes P5-B3-F1's
+                            // hand fit).
+                            show-error-line: false;
+                            changed value => {
+                                Security.words-password-edited(self.value);
                             }
                         }
 
-                        // P5-V N-a: the list's scrollbar indicator — a thumb in
-                        // Theme.scrollbar-thumb, geometry mirroring the fluent bar
-                        // (16 px track margins, 2 px wide, 16 px minimum thumb),
-                        // sized by the list's content metrics.
-                        words-scroll-thumb := Rectangle {
-                            accessible-role: none;
-                            visible: words-list.content-height > words-list.visible-height;
-                            width: Theme.s1 / 2;
-                            x: parent.width - Theme.s2 - self.width;
-                            height: min(
-                                max(
-                                    Theme.s4,
-                                    parent.height * (words-list.visible-height / words-list.content-height)
-                                ),
-                                parent.height - Theme.s8
-                            );
-                            y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
-                                min(
-                                    max(-words-list.content-y / (words-list.content-height - words-list.visible-height), 0.0),
-                                    1.0
-                                );
-                            border-radius: self.width / 2;
-                            background: Theme.scrollbar-thumb;
+                        if Security.words-error != "": words-err := Text {
+                            text: Security.words-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "words error";
+                        }
+
+                        show-btn := KitButton {
+                            text: "Show words";
+                            disabled: Security.show-in-flight;
+                            clicked => {
+                                Security.show-words-requested();
+                            }
                         }
                     }
+                }
+
+                // The revealed words as a NUMBERED GRID (P6-UI2e,
+                // ui-design-pass Part 2 — replaces the six-row scroll box;
+                // scrolling a six-row window while copying 24 words invites
+                // a missed word). The pattern mirrors onboarding-create's
+                // words grid (Fable 031): cells placed absolutely
+                // (`y = floor(i / cols) * pitch`), the grid's height is the
+                // row sum, no layout solver. The column count tracks the
+                // width — 4 columns (6 rows for 24 words, 3 for 12) when
+                // they fit, 2 (12 / 6 rows) at the narrow widths, where the
+                // PAGE scrolls instead (no inner scroll box). Closed lane:
+                // read-only Text cells — unselectable, no copy.
+                // P6-UI2e (finding 019): the grid fills the column (848 px
+                // at 1024 wide → 4 columns; 448 px at the 480 minimum → 2,
+                // where the page scrolls). The column's width is explicit
+                // from the screen root (the Flickable's own `width` binding
+                // above), so a child stretching to it stays acyclic — the
+                // P5-B3-1 loop only ran when the Flickable sized itself to
+                // this very content.
+                words-grid := Rectangle {
+                    horizontal-stretch: 1;
+                    out property<int> cols:
+                        // 4 columns need 4 * (s4 indent + 72px word budget +
+                        // s2 padding) + 3 * s1 gaps = 492px of width; 448px
+                        // (the 480 minimum minus the page margins) has room
+                        // for 2 columns (304px) only.
+                        self.width >= 4 * (2 * Theme.s3 + Theme.s4 + Theme.s2 + 72px) + 3 * Theme.s1 ? 4 : 2;
+                    out property<length> cell-w: (self.width - (self.cols - 1) * Theme.s1) / self.cols;
+                    // 4 columns is the FITTING mode — compact cells (the
+                    // onboarding 3-column formula, t-body × 1.25 ≈ the line
+                    // height) so all 24 words stay inside 1024x700 without
+                    // scrolling; 2 columns is the scrolling mode — roomier
+                    // cells.
+                    out property<length> cell-h: self.cols == 4 ? Theme.t-body * 1.25 : Theme.s5;
+                    // Ceiling division (the onboarding `Math.ceil(len/cols)`
+                    // form truncates for counts that don't divide evenly).
+                    out property<int> rows: (Security.words.length + self.cols - 1) / self.cols;
+                    // 0 words: 0 rows → 0 height (the `(rows - 1)` gap term
+                    // would be negative otherwise).
+                    height: self.rows > 0 ? self.rows * self.cell-h + (self.rows - 1) * Theme.s1 : 0;
+                    visible: Security.has-words;
+
+                    for w[i] in Security.words : word-cell := Rectangle {
+                        x: Math.mod(i, words-grid.cols) * (words-grid.cell-w + Theme.s1);
+                        y: Math.floor(i / words-grid.cols) * (words-grid.cell-h + Theme.s1);
+                        width: words-grid.cell-w;
+                        height: words-grid.cell-h;
+                        background: Theme.surface;
+                        border-radius: Theme.r-sm;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "word \{i + 1}: \{w}";
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: Theme.s2;
+                            padding-left: Theme.s3;
+                            cross-axis-alignment: center;
+
+                            num-t := Text {
+                                text: "\{i + 1}";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                width: Theme.s4;
+                            }
+
+                            word-t := Text {
+                                text: w;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 500;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
