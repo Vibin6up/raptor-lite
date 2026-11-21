@@ -3,7 +3,9 @@
 //   step 0  name + vault password (twice) + the 12/24 words (checked as
 //           typed through Core::check_words) + optional passphrase +
 //           birthday month + Private/Fast mode
-//   step 1  restoring: "Restoring… <phase>" from Sync events + Cancel
+//   step 1  restoring: the centred progress block (P6-UI2g) — phase title,
+//           bar, blocks / ETA / peers lines, close note — from Sync
+//           events + Cancel
 //   done    Home
 //
 // The words never leave the SecretString lane: they are read from this
@@ -37,6 +39,14 @@ export global OnboardingRestore {
     in property<bool> restore-in-flight: false;
     in property<string> error: "";
     in property<string> progress: "";
+    // P6-UI2g: the restoring step's lines (the VM fills them from each
+    // Sync + the runtime step; the title is also `progress`).
+    in property<string> progress-title: "";
+    in property<float> bar-fraction: 0.0;
+    in property<bool> bar-visible: false;
+    in property<string> blocks-line: "";
+    in property<string> eta-line: "";
+    in property<string> peers-line: "";
     in property<bool> created: false;
     callback words-edited(t: string);
     callback count-selected(n: int);
@@ -482,29 +492,114 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 restoring := Rectangle {
                     width: parent.width - Theme.s8;
                     visible: OnboardingRestore.step == 1;
-                    height: OnboardingRestore.step == 1 ? self.preferred-height : 0;
+                    // The COLUMN's preferred height (P6-UI2g): a plain
+                    // Rectangle's own `preferred-height` is 0, so anchoring on
+                    // it left the block zero-tall (the form above keeps its
+                    // own binding — its rows overflow-render from the top).
+                    height: OnboardingRestore.step == 1 ? restore-col.preferred-height : 0;
 
-                    VerticalLayout {
-                        width: parent.width;
+                    // P6-UI2g (fable-findings Part 2): the progress block — a
+                    // centred `content-max-sheet` column (the footer's pattern
+                    // below): the phase title, a bar (track + fill drawn here),
+                    // the blocks line, the ETA + peers lines, the close note
+                    // and Cancel. One group: `s4` between the rows.
+                    restore-col := VerticalLayout {
+                        width: Math.min(parent.width, Theme.content-max-sheet);
+                        height: self.preferred-height;
+                        x: (parent.width - self.width) / 2;
                         spacing: Theme.s4;
-                        cross-axis-alignment: center;
 
-                        progress-t := Text {
-                            text: OnboardingRestore.progress;
+                        restore-title-t := Text {
+                            text: OnboardingRestore.progress-title;
                             color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
+                            font-size: Theme.t-subtitle;
+                            font-weight: 600;
                             width: parent.width;
+                            accessible-role: AccessibleRole.text;
                             accessible-label: "Restore progress";
+                            accessible-value: self.text;
                         }
 
-                        cancel-btn := KitButton {
-                            text: "Cancel";
-                            // Non-primary action (P5-V F3): surface fill,
-                            // border outline, text label.
-                            secondary: true;
-                            clicked => {
-                                OnboardingRestore.cancel-requested();
+                        // The bar: a `border` track with an `accent` fill at
+                        // `bar-fraction` (the VM clamps height/target to
+                        // 0..=1). Down (zero height) while the target is
+                        // unknown — 1.18.1 keeps layout space for
+                        // visible:false items, so the height collapses too.
+                        restore-bar := Rectangle {
+                            width: parent.width;
+                            height: OnboardingRestore.bar-visible ? Theme.s2 : 0;
+                            background: Theme.border;
+                            border-radius: Theme.s2 / 2;
+                            visible: OnboardingRestore.bar-visible;
+                            accessible-role: AccessibleRole.progress-indicator;
+                            accessible-label: "Restore progress bar";
+
+                            restore-bar-fill := Rectangle {
+                                width: parent.width * OnboardingRestore.bar-fraction;
+                                height: parent.height;
+                                background: Theme.accent;
+                                border-radius: Theme.s2 / 2;
+                                accessible-role: none;
+                            }
+                        }
+
+                        restore-blocks-t := Text {
+                            text: OnboardingRestore.blocks-line;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Blocks line";
+                            accessible-value: self.text;
+                        }
+
+                        restore-eta-t := Text {
+                            text: OnboardingRestore.eta-line;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            width: parent.width;
+                            visible: OnboardingRestore.eta-line != "";
+                            height: OnboardingRestore.eta-line != "" ? self.preferred-height : 0;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "ETA line";
+                            accessible-value: self.text;
+                        }
+
+                        restore-peers-t := Text {
+                            text: OnboardingRestore.peers-line;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Peers line";
+                            accessible-value: self.text;
+                        }
+
+                        restore-close-note-t := Text {
+                            text: "You can close the window. The restore picks up where it left off when you open the wallet again.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Close window note";
+                            accessible-value: self.text;
+                        }
+
+                        // Cancel stays as it is (the row is centred, so the
+                        // button sits where it did before the block widened).
+                        cancel-row := HorizontalLayout {
+                            width: parent.width;
+                            cross-axis-alignment: center;
+
+                            cancel-btn := KitButton {
+                                text: "Cancel";
+                                // Non-primary action (P5-V F3): surface fill,
+                                // border outline, text label.
+                                secondary: true;
+                                clicked => {
+                                    OnboardingRestore.cancel-requested();
+                                }
                             }
                         }
                     }

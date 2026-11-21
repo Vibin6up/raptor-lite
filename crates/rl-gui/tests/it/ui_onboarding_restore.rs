@@ -55,10 +55,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::CoreConfig;
+use rl_core::api::{CoreConfig, SyncPhase, SyncProgress, WalletInfo};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
-use rl_gui::vm::onboarding_restore::{Mode, Step};
+use rl_gui::vm::onboarding_restore::{Mode, RestoreOutcome, Step};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
@@ -509,8 +509,8 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         let v = vm.lock().expect("vm lock");
         assert!(v.onboarding_restore().restore_in_flight());
         assert!(
-            v.onboarding_restore().progress().starts_with("Restoring…"),
-            "the progress line shows the phase"
+            !v.onboarding_restore().progress().is_empty(),
+            "the restoring title is up (phase or placeholder)"
         );
     }
     assert_eq!(
@@ -702,8 +702,8 @@ fn restore_flow_check_words_birthday_fast_cancel() {
         );
         assert_eq!(
             v.onboarding_restore().progress(),
-            "Restoring… starting",
-            "the progress placeholder before the first Sync lands"
+            "Starting",
+            "the placeholder title before the first Sync lands"
         );
     }
     ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
@@ -1061,4 +1061,163 @@ fn mode_cards_select_radio() {
     flush();
     assert_eq!(g().get_mode_sel(), 0, "picking back to the Private card");
     assert_eq!(priv_now.accessible_checked(), Some(true));
+}
+
+// ── (P6-UI2g) the restoring step's progress block ─────────────────────────────
+
+/// Seed a mid-restore state through the real VM path — words validated,
+/// submit, the vault result, one mid-scan `Sync` — then push the globals
+/// once (`start()` syncs every section).
+fn seed_restoring_mid_sync(vm: &Rc<Mutex<AppVm>>) {
+    let mut v = vm.lock().expect("vm lock");
+    let r = v.onboarding_restore_mut();
+    r.words_edited(GOOD_WORDS);
+    let generation = r.begin_check().expect("a full phrase is checkable");
+    r.apply_check_words(generation, Ok(()));
+    assert!(r.words_ok(), "the vector phrase is valid");
+    r.begin_restore("seed", "pw-12345", "pw-12345", "")
+        .expect("submit");
+    let info = WalletInfo {
+        name: "seed".to_string(),
+        created_at: 0,
+        words: None,
+        xpub: None,
+        warnings: Vec::new(),
+    };
+    assert_eq!(r.apply_restore(Ok(info)), RestoreOutcome::ScanRunning);
+    r.sync_progress(&SyncProgress {
+        phase: SyncPhase::Scanning,
+        height: 412_000,
+        target_height: 1_475_836,
+        peers: 6,
+        eta_secs: Some(4_200),
+        last_error: None,
+        next_retry_secs: None,
+        uncovered_below: None,
+    });
+    // Push the mirrors once (the pump would do it on the next tick).
+    v.start();
+}
+
+/// (P6-UI2g) The restoring step at one window size: the centred block
+/// shows the phase title, the bar (track + fill at height/target), the
+/// blocks line (grouped digits), the ETA + peers lines and the close
+/// note — and Cancel stays inside the window.
+fn assert_restoring_block(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: window_w,
+            height: window_h,
+        }));
+    flush();
+
+    // The title (the block keeps its "Restore progress" accessible label).
+    let title = ElementHandle::find_by_accessible_label(app.as_ref(), "Restore progress")
+        .next()
+        .expect("the restoring step's title");
+    assert_eq!(
+        title.accessible_value().as_deref(),
+        Some("Scanning blocks"),
+        "the phase title (seeded mid-scan)"
+    );
+
+    // The bar: the track spans the column (and the title's width) and sits
+    // centred in the window; the fill is between 0 and the track.
+    let bar =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::restore-bar")
+            .next()
+            .expect("the progress bar");
+    let bp = bar.absolute_position();
+    let bs = bar.size();
+    assert!(
+        (bs.width - title.size().width).abs() < 1.0,
+        "the bar spans the column (bar {:.1} vs title {:.1})",
+        bs.width,
+        title.size().width
+    );
+    assert!(
+        (bp.x - (window_w - bs.width) / 2.0).abs() < 1.0,
+        "the block is centred (bar x {:.1}, want {:.1})",
+        bp.x,
+        (window_w - bs.width) / 2.0
+    );
+    assert!(
+        bp.x >= -0.5 && bp.y >= -0.5,
+        "the bar starts off-window: {bp:?}"
+    );
+    assert!(
+        bp.x + bs.width <= window_w + 0.5 && bp.y + bs.height <= window_h + 0.5,
+        "the bar clips the window: {bp:?} {bs:?} at {window_w:.0}x{window_h:.0}"
+    );
+    let fill = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingRestoreScreen::restore-bar-fill",
+    )
+    .next()
+    .expect("the bar fill");
+    assert!(
+        fill.size().width > 0.5 && fill.size().width < bs.width,
+        "the fill sits between 0 and the track (got {:.1} of {:.1})",
+        fill.size().width,
+        bs.width
+    );
+
+    // The blocks line, grouped digits.
+    let blocks = ElementHandle::find_by_accessible_label(app.as_ref(), "Blocks line")
+        .next()
+        .expect("the blocks line");
+    assert_eq!(
+        blocks.accessible_value().as_deref(),
+        Some("Block 412,000 of 1,475,836")
+    );
+
+    // The ETA + peers lines.
+    let eta = ElementHandle::find_by_accessible_label(app.as_ref(), "ETA line")
+        .next()
+        .expect("the ETA line (eta_secs was seeded)");
+    assert_eq!(eta.accessible_value().as_deref(), Some("in 1 h 10 min"));
+    let peers = ElementHandle::find_by_accessible_label(app.as_ref(), "Peers line")
+        .next()
+        .expect("the peers line");
+    assert_eq!(peers.accessible_value().as_deref(), Some("6 peers"));
+
+    // The close note (true since P6-F015).
+    let note = ElementHandle::find_by_accessible_label(app.as_ref(), "Close window note")
+        .next()
+        .expect("the close note");
+    assert_eq!(
+        note.accessible_value().as_deref(),
+        Some(
+            "You can close the window. The restore picks up where it left off when you open the wallet again.",
+        )
+    );
+
+    // Cancel stays inside the window.
+    let cancel = ElementHandle::find_by_accessible_label(app.as_ref(), "Cancel")
+        .next()
+        .expect("the Cancel button on the restoring step");
+    let cp = cancel.absolute_position();
+    let cs = cancel.size();
+    assert!(
+        cp.x >= -0.5 && cp.y >= -0.5,
+        "Cancel off-window top-left: {cp:?}"
+    );
+    assert!(
+        cp.x + cs.width <= window_w + 0.5 && cp.y + cs.height <= window_h + 0.5,
+        "Cancel clips the window: {cp:?} {cs:?} at {window_w:.0}x{window_h:.0}"
+    );
+}
+
+#[test]
+fn restoring_progress_block_at_default_size() {
+    let (app, vm) = note_app();
+    seed_restoring_mid_sync(&vm);
+    assert_restoring_block(&app, 1024.0, 700.0);
+}
+
+#[test]
+fn restoring_progress_block_at_minimum_size() {
+    let (app, vm) = note_app();
+    seed_restoring_mid_sync(&vm);
+    assert_restoring_block(&app, 480.0, 360.0);
 }

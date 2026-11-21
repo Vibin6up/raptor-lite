@@ -4289,6 +4289,14 @@ impl AppVm {
             o.set_restore_in_flight(or_.restore_in_flight());
             o.set_error(or_.error().into());
             o.set_progress(or_.progress().into());
+            // P6-UI2g: the restoring step's lines (the title is also
+            // `progress` above; the rest fill the centred block).
+            o.set_progress_title(or_.progress_title().into());
+            o.set_bar_fraction(or_.bar_fraction() as f32);
+            o.set_bar_visible(or_.bar_visible());
+            o.set_blocks_line(or_.blocks_line().into());
+            o.set_eta_line(or_.eta_line().into());
+            o.set_peers_line(or_.peers_line().into());
             o.set_created(or_.created());
         }
         // Onboarding import (P5-A2-3): step + row state. Like restore, the
