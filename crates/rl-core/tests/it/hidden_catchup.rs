@@ -912,6 +912,119 @@ fn a_restart_finds_one_100_blocks_back() {
     );
 }
 
+/// P6-M5 (Michael's 11-21 Windows test): an own send with no change (it
+/// pays only someone else, so it creates no coin of ours) that an older
+/// build left Pending: its block was scanned after the spent outpoint had
+/// left the watch set, so no filtered block ever delivered it. After a
+/// restart the full-block pass fetches from its first sight and books it
+/// at its stored height; the spent coin stays spent.
+#[test]
+fn a_stuck_no_change_send_is_found_after_a_restart() {
+    let ours = Hash160::from_stored([9; 20]);
+    let theirs = Hash160::from_stored([4; 20]);
+    let funding = pay_tx(&ours, 1_000_000);
+    let send = RawTx {
+        version: 2,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: funding.txid(),
+                vout: 0,
+            },
+            script_sig: Vec::new(),
+            sequence: 0xffff_ffff,
+        }],
+        outputs: vec![TxOut {
+            script: p2pkh(&theirs),
+            value: 999_600,
+        }],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    let times: Vec<u32> = (0..=25).map(|i| T0 + i).collect();
+    let mut extra: Vec<Vec<RawTx>> = vec![Vec::new(); 26];
+    extra[2] = vec![funding.clone()];
+    extra[5] = vec![send.clone()];
+    let (dir, hashes, blocks) = make_chain("hc-nochange", 0, &times, &extra);
+
+    // Session A (an older build): the funding is booked at height 2, the
+    // send is broadcast at tip 4, and the session ends before any block
+    // delivers it, so the row persists as Pending.
+    let (path, ledger_a) = new_ledger("hc-nochange-w", &ours);
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&clock);
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let mut rt_a = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_a),
+    )
+    .with_chain_dir(dir.clone());
+    rt_a.on_event(SpvEvent::ScanTx {
+        tx: funding.clone(),
+        height: 2,
+        block_hash: hashes[2],
+    })
+    .unwrap();
+    rt_a.on_event(tip(4, hashes[4])).unwrap();
+    rt_a.register_own(&send).unwrap();
+    pin_first_seen(rt_a.ledger().unwrap(), &send.txid(), T0 as i64 + 4);
+    assert_eq!(
+        utxo_count(rt_a.ledger().unwrap(), &send.txid()),
+        0,
+        "no change: the send creates no coin of ours"
+    );
+    drop(rt_a);
+
+    // Session B: a fresh process over the same ledger and chain dir.
+    let ledger_b = Ledger::open(&path, Params::REGTEST).unwrap();
+    let (tx, _rx) = broadcast::channel::<Event>(16);
+    let c = Arc::clone(&clock);
+    let mut rt_b = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(Side),
+        None,
+        tx,
+        Box::new(move || c.load(Ordering::Relaxed)),
+        Some(ledger_b),
+    )
+    .with_chain_dir(dir.clone())
+    .with_hidden_fetcher(Some(Arc::new(FakeFetcher::new(
+        &blocks.iter().zip(hashes.iter()).collect::<Vec<_>>(),
+    ))));
+    rt_b.on_event(tip(25, hashes[25])).unwrap();
+
+    let plan = rt_b.plan_hidden_catchup().unwrap();
+    assert!(
+        plan.heights.iter().any(|(h, _)| *h == 5),
+        "the plan covers the stuck send's block (first sight less the margin)"
+    );
+    let fetched: Vec<(u64, Hash256, Option<Block>)> = plan
+        .heights
+        .iter()
+        .map(|(h, hash)| (*h, *hash, Some(blocks[*h as usize].clone())))
+        .collect();
+    let confirmed = rt_b.apply_hidden_catchup(&fetched).unwrap();
+    assert_eq!(confirmed, 1, "exactly the stuck send");
+
+    let l = rt_b.ledger().unwrap();
+    let (status, height, bh) = tx_row(l, &send.txid());
+    assert_eq!(status, TxStatus::Confirmed, "the stuck send is Mined");
+    assert_eq!(
+        (height, bh),
+        (Some(5), Some(hashes[5])),
+        "at its stored height and hash"
+    );
+    assert_eq!(
+        spent_by(l, &funding),
+        Some(send.txid()),
+        "the funding coin stays spent by the send"
+    );
+}
+
 #[test]
 fn a_normal_tx_makes_no_fetch() {
     let h160 = Hash160::from_stored([9; 20]);
