@@ -5059,9 +5059,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // the FULL txid to the clipboard (pattern 25; AppVm::copy_txid runs the
     // write on the command thread and toasts the outcome).
     let v = vm.clone();
-    app.global::<TxDetailGlobal>().on_copy_txid_requested(move || {
-        with_vm(&v, |vm| vm.copy_txid());
-    });
+    app.global::<TxDetailGlobal>()
+        .on_copy_txid_requested(move || {
+            with_vm(&v, |vm| vm.copy_txid());
+        });
     // Assets (P5-A4-1): a row tap opens the asset detail (the data is
     // already in the VM — no fetch). The detail's send form + send-requested
     // flow is wired by `vm::assets::wire_asset_send` (P5-A4-1b), which main

@@ -996,10 +996,7 @@ mod tests {
     #[test]
     fn short_id_middle_truncates_the_display_hex() {
         // 64 hex chars: first 8 + "…" + last 8 (the middle 48 dropped).
-        assert_eq!(
-            short_id(FIXTURE_TXID_DISPLAY),
-            "8f091a2d…14e4ba6e"
-        );
+        assert_eq!(short_id(FIXTURE_TXID_DISPLAY), "8f091a2d…14e4ba6e");
         // The boundary: 16 chars stay whole (truncating would keep only 8).
         assert_eq!(short_id("0123456789abcdef"), "0123456789abcdef");
         // 17 chars truncate (head 8 + tail 8 overlap by one char).
@@ -1018,8 +1015,7 @@ mod tests {
         assert!(v.loading);
         assert_eq!(v.txid, FIXTURE_TXID_DISPLAY, "the full display hex");
         assert_eq!(
-            v.txid_short,
-            "8f091a2d…14e4ba6e",
+            v.txid_short, "8f091a2d…14e4ba6e",
             "the row's middle-truncated form"
         );
         // With the detail (found): both forms stand.

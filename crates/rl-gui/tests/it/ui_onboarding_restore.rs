@@ -62,7 +62,7 @@ use rl_gui::vm::onboarding_restore::{Mode, Step};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallets (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
@@ -281,21 +281,9 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             height: 900.0,
         }));
     flush();
-    let bday_thumb = ElementHandle::find_by_element_id(
-        app.as_ref(),
-        "OnboardingRestoreScreen::bday-scroll-thumb",
-    )
-    .next()
-    .expect("the month list's scrollbar thumb");
-    let tsz = bday_thumb.size();
-    assert!(
-        tsz.width > 1.0 && tsz.width <= 2.5,
-        "a thin indicator: {tsz:?}"
-    );
-    assert!(
-        tsz.height >= 15.9 && tsz.height <= 64.1,
-        "the thumb in its track: {tsz:?}"
-    );
+    // P5-V N-a's scrollbar-thumb check moved into step 6 below: the month
+    // list now lives in a PopupWindow (P6-UI2f), so its thumb exists only
+    // while the popup is open.
 
     // 3. (a) A bad word names its position: the phrase is checked as typed
     //    through `Core::check_words` — a complete 12-word phrase fires one
@@ -362,10 +350,44 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
         .next()
         .expect("the full-history cost line is visible for the sel-0 pick");
+    // P6-UI2f: the month list is a PopupWindow over the select button.
+    // The button shows the current pick ("I don't know" = sel 0); pressing
+    // it opens the list.
+    let bday_sel = ElementHandle::find_by_accessible_label(app.as_ref(), "I don't know")
+        .next()
+        .expect("the birthday select showing \"I don't know\"");
+    bday_sel.mock_single_click(PointerEventButton::Left);
+    flush();
+    // P5-V N-a: the month list overflows the popup (genesis → now), so its
+    // own scrollbar indicator shows — Theme.scrollbar-thumb, 2 px wide,
+    // inside the popup's 66 px track (fluent bar's 8 %-alpha thumb unreadable
+    // in dark).
+    let bday_thumb = ElementHandle::find_by_element_id(
+        app.as_ref(),
+        "OnboardingRestoreScreen::bday-scroll-thumb",
+    )
+    .next()
+    .expect("the month list's scrollbar thumb (popup open)");
+    let tsz = bday_thumb.size();
+    assert!(
+        tsz.width > 1.0 && tsz.width <= 2.5,
+        "a thin indicator: {tsz:?}"
+    );
+    assert!(
+        tsz.height >= 15.9 && tsz.height <= 66.1,
+        "the thumb in its track: {tsz:?}"
+    );
     let month_row = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
         .next()
-        .expect("the current-month row (visible in the bounded list)");
+        .expect("the current-month row (visible in the opened list)");
     month_row.mock_single_click(PointerEventButton::Left);
+    // The pick closed the popup: the month left the tree (only the select
+    // button keeps its label).
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &first_month).count(),
+        1,
+        "the list closed after the pick (button label only)"
+    );
     let (year, month) = parse_month_label(&first_month);
     {
         let v = vm.lock().expect("vm lock");
@@ -387,6 +409,36 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             .is_none(),
         "the cost line hides once a month is picked"
     );
+
+    // P6-UI2f: Escape with the list OPEN closes the list only. The app's
+    // Escape binding pops the route, so the popup's focus scope must accept
+    // the key first — if it didn't, the screen would leave Restore.
+    let reopen = ElementHandle::find_by_accessible_label(app.as_ref(), &first_month)
+        .next()
+        .expect("the birthday select showing the picked month");
+    reopen.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &first_month).count(),
+        2,
+        "the list is open again (button label + first row)"
+    );
+    let sel_before = g().get_birthday_sel();
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "Escape with the list open stays on Restore (no route pop)"
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &first_month).count(),
+        1,
+        "the list closed on Escape"
+    );
+    assert_eq!(g().get_birthday_sel(), sel_before, "Escape commits no pick");
 
     // 7. (e) Fast: the mode row selects it, and the restart config flips
     //    Electrum on with the base (gui.toml) servers riding along.
@@ -752,11 +804,13 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
     );
     let p = note.absolute_position();
     let s = note.size();
-    // Full form width (the fast-note shape) — no horizontal clip.
+    // P6-UI2f: the note now sits inside the PRIVATE CARD (each mode card
+    // carries its own note), so it is at most half the form width — non-zero,
+    // never wider than the form, no horizontal clip.
     let fsz = form.size();
     assert!(
-        (s.width - fsz.width).abs() <= 1.0,
-        "full form width: note {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
+        s.width > 0.0 && s.width <= fsz.width + 1.0,
+        "the note inside the Private card: {s:?} vs form {fsz:?} at {window_w:.0}x{window_h:.0}"
     );
     assert!(
         p.x >= 0.0,
@@ -767,6 +821,37 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         "note right edge {:.1} clipped past the window edge ({window_w:.0}) at {window_w:.0}x{window_h:.0}",
         p.x + s.width
     );
+    // P6-UI2f-R F1: each mode note sits inside its card's CONTENT box, not
+    // just inside the window. The card's layout pads s3 (12 px) on each
+    // side; a note bound to the layout's full width wrapped into that
+    // padding, and at 1024x700 its last glyph touched the card border.
+    for (label, card_id) in [
+        (
+            "Private mode futures note",
+            "OnboardingRestoreScreen::private-card",
+        ),
+        (
+            "Fast mode privacy note",
+            "OnboardingRestoreScreen::fast-card",
+        ),
+    ] {
+        let n = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} renders"));
+        let card = ElementHandle::find_by_element_id(app.as_ref(), card_id)
+            .next()
+            .unwrap_or_else(|| panic!("{card_id} renders"));
+        let (np, ns) = (n.absolute_position(), n.size());
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let pad = 12.0; // Theme.s3, the card layout's padding
+        let (inner_l, inner_r) = (cp.x + pad, cp.x + cs.width - pad);
+        assert!(
+            np.x >= inner_l - 0.5 && np.x + ns.width <= inner_r + 0.5,
+            "the {label} spans {:.1}..{:.1}, outside its card's content box {inner_l:.1}..{inner_r:.1} at {window_w:.0}x{window_h:.0}",
+            np.x,
+            np.x + ns.width
+        );
+    }
     // Fully inside the scroll viewport: the note sits in the Flickable's
     // content (below the title) and nothing cuts it at the fold.
     let sp = scroll.absolute_position();
@@ -791,4 +876,189 @@ fn futures_note_unclipped_at_default_size() {
 fn futures_note_unclipped_at_minimum_size() {
     let (app, _vm) = note_app();
     assert_futures_note(&app, 480.0, 360.0);
+}
+
+// ── P6-UI2f: the fixed footer, the word-count chips, the mode cards ────────
+
+/// Scroll the form's Flickable until `label` is on screen (the form column is
+/// taller than the window's form viewport, so a bottom-of-form element is
+/// unfindable until scrolled up — the same recipe as assert_futures_note's
+/// scroll loop; negative delta scrolls down in 1.18).
+fn scroll_steps_to(app: &Rc<rl_gui::App>, label: &str) {
+    let scroll =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    for _ in 0..40 {
+        if ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .is_some()
+        {
+            return;
+        }
+        scroll.scroll(0.0, -500.0);
+        flush();
+    }
+    panic!("scroll_steps_to: {label} never came on screen");
+}
+
+/// (P6-UI2f) "Restore wallet" and "Cancel" sit in a fixed footer — inside
+/// the window at this size (019 item 4: the old button sat under the bottom
+/// edge at 1024×700; the form scrolls above the footer).
+fn footer_buttons_inside(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: window_w,
+            height: window_h,
+        }));
+    flush();
+    for label in ["Restore wallet", "Cancel"] {
+        let b = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} button in the footer"));
+        let p = b.absolute_position();
+        let s = b.size();
+        assert!(
+            p.x >= -0.5 && p.y >= -0.5,
+            "the {label} button starts off-window: {p:?} at {window_w:.0}x{window_h:.0}"
+        );
+        assert!(
+            p.x + s.width <= window_w + 0.5,
+            "the {label} button clips right ({:.1} > {window_w:.0}) at {window_w:.0}x{window_h:.0}",
+            p.x + s.width
+        );
+        assert!(
+            p.y + s.height <= window_h + 0.5,
+            "the {label} button clips below the bottom edge ({:.1} > {window_h:.0}) at {window_w:.0}x{window_h:.0}",
+            p.y + s.height
+        );
+    }
+}
+
+#[test]
+fn restore_footer_buttons_on_screen_at_default_size() {
+    let (app, _vm) = note_app();
+    footer_buttons_inside(&app, 1024.0, 700.0);
+}
+
+#[test]
+fn restore_footer_buttons_on_screen_at_minimum_size() {
+    let (app, _vm) = note_app();
+    footer_buttons_inside(&app, 480.0, 360.0);
+}
+
+/// (P6-UI2f) Word count is a two-chip KitChipRow ("12 words" / "24 words")
+/// instead of two switches: a pointer pick on either chip fires the same
+/// `count-selected` callback as before, and the VM stays authoritative.
+#[test]
+fn word_count_chips_pick_12_and_24() {
+    let (app, _vm) = note_app();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    flush();
+    let g = || app.global::<rl_gui::OnboardingRestore>();
+    assert_eq!(g().get_word_count_sel(), 12, "the default is 12 words");
+    scroll_steps_to(&app, "24 words");
+    let chip24 = ElementHandle::find_by_accessible_label(app.as_ref(), "24 words")
+        .next()
+        .expect("the 24-words chip");
+    assert_eq!(
+        chip24.accessible_role(),
+        Some(i_slint_backend_testing::AccessibleRole::Button)
+    );
+    chip24.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(g().get_word_count_sel(), 24, "picking the 24-words chip");
+    let chip12 = ElementHandle::find_by_accessible_label(app.as_ref(), "12 words")
+        .next()
+        .expect("the 12-words chip");
+    chip12.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(g().get_word_count_sel(), 12, "picking back to 12 words");
+}
+
+/// (P6-UI2f) The D3 cost hint ("I don't know" = full-history scan cost) sits
+/// in the birthday column under the select button and wraps inside it —
+/// before the rework it was a row sibling with `width: parent.width`, which
+/// placed it at the column's right edge running off the window (measured
+/// 976 px from x 1008 at 1024×700): the line was never actually visible.
+#[test]
+fn birthday_cost_hint_wraps_inside_the_column() {
+    let (app, _vm) = note_app();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    flush();
+    let e = ElementHandle::find_by_accessible_label(app.as_ref(), "Full history cost")
+        .next()
+        .expect("the D3 cost hint under the birthday select");
+    let p = e.absolute_position();
+    let s = e.size();
+    assert!(
+        p.x >= -0.5 && p.x + s.width <= 1024.0 + 0.5,
+        "the cost hint stays inside the window: pos {p:?}, size {s:?}"
+    );
+    // The birthday column at a 1024 px window: (1024 − 2×s4 − s2) / 2 = 492.
+    assert!(
+        s.width <= 492.5,
+        "the hint wraps inside the birthday column (492 px), not the full row: {s:?}"
+    );
+}
+
+/// (P6-UI2f) Private / Fast are two equal cards, each a radio-button with a
+/// mark: a pointer pick selects it (the VM's `mode-selected`), the
+/// accessible state tracks the selection, and the other card un-marks.
+#[test]
+fn mode_cards_select_radio() {
+    let (app, _vm) = note_app();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    flush();
+    let g = || app.global::<rl_gui::OnboardingRestore>();
+    assert_eq!(g().get_mode_sel(), 0, "the default is Private");
+    scroll_steps_to(&app, "Private");
+    let priv_card = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
+        .next()
+        .expect("the Private card");
+    assert_eq!(
+        priv_card.accessible_role(),
+        Some(i_slint_backend_testing::AccessibleRole::RadioButton)
+    );
+    assert_eq!(
+        priv_card.accessible_checked(),
+        Some(true),
+        "Private starts selected"
+    );
+
+    let fast_card = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast")
+        .next()
+        .expect("the Fast card");
+    assert_eq!(fast_card.accessible_checked(), Some(false));
+    fast_card.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(g().get_mode_sel(), 1, "picking the Fast card");
+    let fast_now = ElementHandle::find_by_accessible_label(app.as_ref(), "Fast")
+        .next()
+        .expect("the Fast card (re-found)");
+    assert_eq!(
+        fast_now.accessible_checked(),
+        Some(true),
+        "the mark moves to Fast"
+    );
+
+    let priv_now = ElementHandle::find_by_accessible_label(app.as_ref(), "Private")
+        .next()
+        .expect("the Private card (re-found)");
+    priv_now.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(g().get_mode_sel(), 0, "picking back to the Private card");
+    assert_eq!(priv_now.accessible_checked(), Some(true));
 }

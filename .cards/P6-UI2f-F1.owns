@@ -1,0 +1,10 @@
+# P6-UI2f-F1 — fix on the UI2f branch; owns = the branch union (UI2f + this card):
+# the restore mode notes take the card layout's content width + the content-box test guard.
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+RETRY-NOTES-p6-ui2f-onboard.md
+.cards/P6-UI2f.*
+.cards/P6-UI2f.*
+.cards/P6-UI2f-F1.*

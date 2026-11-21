@@ -370,8 +370,12 @@ fn back_on_the_detail_screens_lands_where_escape_lands() {
             instant_locked: false,
         }],
     );
-    by_label(app.as_ref(), "Open transaction details", AccessibleRole::Button)
-        .mock_single_click(PointerEventButton::Left);
+    by_label(
+        app.as_ref(),
+        "Open transaction details",
+        AccessibleRole::Button,
+    )
+    .mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(
         app.get_route_mirror(),
@@ -391,8 +395,12 @@ fn back_on_the_detail_screens_lands_where_escape_lands() {
     );
 
     // The same step via Escape lands identically.
-    by_label(app.as_ref(), "Open transaction details", AccessibleRole::Button)
-        .mock_single_click(PointerEventButton::Left);
+    by_label(
+        app.as_ref(),
+        "Open transaction details",
+        AccessibleRole::Button,
+    )
+    .mock_single_click(PointerEventButton::Left);
     pump();
     escape(&app);
     pump();
@@ -411,7 +419,11 @@ fn back_on_the_detail_screens_lands_where_escape_lands() {
         Screen::Assets.discriminant(),
         "the rail picks Assets"
     );
-    let id = "a1b2".chars().chain(std::iter::repeat('0')).take(64).collect::<String>();
+    let id = "a1b2"
+        .chars()
+        .chain(std::iter::repeat('0'))
+        .take(64)
+        .collect::<String>();
     vm.lock().expect("vm lock").apply_assets(
         vec![AssetBalance {
             asset_id: id.clone(),

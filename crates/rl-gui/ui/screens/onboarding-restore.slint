@@ -11,7 +11,7 @@
 // form on submit — same handling as the create screen (P5-A2-1). The only
 // word oracle is Core::check_words; rl-gui never parses BIP39 itself.
 import { Theme } from "../theme.slint";
-import { KitButton, KitField, KitListRow, KitToggle } from "../components/kit.slint";
+import { KitButton, KitChipRow, KitField } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
 /// The restore screen's view state (the VM writes; the form reads).
@@ -180,8 +180,10 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             }
                         }
 
-                        // Live counter line + the word-count choice. The error wins
-                        // over the counter (the VM clears the counter on an error).
+                        // Live counter line + the word-count choice (P6-UI2f): a
+                        // two-chip KitChipRow instead of two switches — one tab
+                        // stop, arrow keys move the selection, the VM stays
+                        // authoritative (`count-selected`, as before).
                         counter-row := HorizontalLayout {
                             width: parent.width;
                             spacing: Theme.s3;
@@ -196,19 +198,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 horizontal-stretch: 1;
                             }
 
-                            count-12 := KitToggle {
-                                label: "12 words";
-                                checked: OnboardingRestore.word-count-sel == 12;
-                                changed => {
-                                    OnboardingRestore.count-selected(12);
-                                }
-                            }
-
-                            count-24 := KitToggle {
-                                label: "24 words";
-                                checked: OnboardingRestore.word-count-sel == 24;
-                                changed => {
-                                    OnboardingRestore.count-selected(24);
+                            count-chips := KitChipRow {
+                                options: ["12 words", "24 words"];
+                                selected-index: OnboardingRestore.word-count-sel == 24 ? 1 : 0;
+                                changed(index) => {
+                                    OnboardingRestore.count-selected(index == 1 ? 24 : 12);
                                 }
                             }
                         }
@@ -238,178 +232,238 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     width: parent.width;
                                 }
 
-                                // Bounded card around the scrollable month list
-                                // (P5-B1-2: explicit size, list fills it — without
-                                // one the card collapses to ~0 px and clips rows).
-                                bday-card := Rectangle {
+                                // P6-UI2f: select-style control — a button showing the
+                                // chosen month; pressing it opens the month list in a
+                                // PopupWindow (bday-popup, below). The old three-row
+                                // scroll card left a half-clipped glyph row at the
+                                // bottom edge and took 112 px of form height; the
+                                // button is one line and the list only exists while
+                                // open. Array index out of bounds (the months not
+                                // filled yet) returns the default value — an empty
+                                // label — never a panic.
+                                bday-sel := KitButton {
+                                    text: OnboardingRestore.months[OnboardingRestore.birthday-sel];
+                                    secondary: true;
                                     width: parent.width;
-                                    // Exactly three full rows (3 × s6) — a shorter
-                            // card leaves a half-clipped glyph row at the
-                            // bottom edge and reads as broken; the list
-                            // still scrolls past the third (P5-B1-2 shape:
-                            // explicit size, the list fills it).
-                            height: Theme.s6 * 3;
-                                    background: Theme.surface;
-                                    border-radius: Theme.r-md;
-
-                                    bday-list := ListView {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        // P5-V N-a: the fluent scrollbar's thumb is an
-                                        // 8 %-alpha grey — unreadable on the dark surface —
-                                        // so the list hides it (always-off) and draws its
-                                        // own indicator from Theme.scrollbar-thumb
-                                        // (bday-scroll-thumb, below); scrolling stays
-                                        // possible by wheel and drag-pan.
-                                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                                        mouse-drag-pan-enabled: true;
-
-                                        for m[i] in OnboardingRestore.months : bday-row := Rectangle {
-                                            height: Theme.s6;
-                                            accessible-role: AccessibleRole.radio-button;
-                                            accessible-checkable: true;
-                                            accessible-checked: i == OnboardingRestore.birthday-sel;
-                                            accessible-label: m;
-
-                                            HorizontalLayout {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                spacing: Theme.s2;
-                                                padding-left: Theme.s3;
-                                                cross-axis-alignment: center;
-
-                                                sel-dot := Rectangle {
-                                                    visible: i == OnboardingRestore.birthday-sel;
-                                                    width: Theme.s2;
-                                                    height: Theme.s2;
-                                                    border-radius: Theme.s2 / 2;
-                                                    background: Theme.accent-text;
-                                                }
-
-                                                month-t := Text {
-                                                    text: m;
-                                                    color: i == OnboardingRestore.birthday-sel
-                                                          ? Theme.text : Theme.muted;
-                                                    font-size: Theme.t-body;
-                                                    font-weight: i == OnboardingRestore.birthday-sel ? 600 : 400;
-                                                }
-                                            }
-
-                                            bday-click := TouchArea {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                clicked => {
-                                                    OnboardingRestore.birthday-selected(i);
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // P5-V N-a: the list's scrollbar indicator — a thumb in
-                                    // Theme.scrollbar-thumb, geometry mirroring the fluent bar
-                                    // (16 px track margins, 2 px wide, 16 px minimum thumb),
-                                    // sized by the list's content metrics.
-                                    bday-scroll-thumb := Rectangle {
-                                        accessible-role: none;
-                                        visible: bday-list.content-height > bday-list.visible-height;
-                                        width: Theme.s1 / 2;
-                                        x: parent.width - Theme.s2 - self.width;
-                                        height: min(
-                                            max(
-                                                Theme.s4,
-                                                parent.height * (bday-list.visible-height / bday-list.content-height)
-                                            ),
-                                            parent.height - Theme.s8
-                                        );
-                                        y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
-                                            min(
-                                                max(-bday-list.content-y / (bday-list.content-height - bday-list.visible-height), 0.0),
-                                                1.0
-                                            );
-                                        border-radius: self.width / 2;
-                                        background: Theme.scrollbar-thumb;
+                                    clicked => {
+                                        bday-popup.show();
                                     }
                                 }
-                            }
 
-                            // The D3 cost hint (P5-FX-004b, Michael D3): while
-                            // "I don't know" is selected, say what a full-history
-                            // scan costs, so the choice is informed. Collapses to
-                            // 0 when hidden (1.18.1 keeps layout space for
-                            // `visible: false` items — same pattern as the
-                            // restoring step's height binding).
-                            bday-hint-t := Text {
-                                text: OnboardingRestore.birthday-hint;
-                                color: Theme.muted;
-                                font-size: Theme.t-caption;
-                                width: parent.width;
-                                wrap: word-wrap;
-                                visible: OnboardingRestore.birthday-sel == 0;
-                                height: OnboardingRestore.birthday-sel == 0 ? self.preferred-height : 0;
-                                accessible-role: AccessibleRole.text;
-                                accessible-label: "Full history cost";
+                                // The D3 cost hint (P5-FX-004b, Michael D3): while
+                                // "I don't know" is selected, say what a full-history
+                                // scan costs, so the choice is informed. Collapses to
+                                // 0 when hidden (1.18.1 keeps layout space for
+                                // `visible: false` items — same pattern as the
+                                // restoring step's height binding). P6-UI2f: inside
+                                // the column (below the button), not beside it — as a
+                                // row sibling with `width: parent.width` it started at
+                                // the column's right edge and ran off-window
+                                // (measured: 976 px from x 1008 at 1024×700), so the
+                                // D3 line was never actually visible.
+                                bday-hint-t := Text {
+                                    text: OnboardingRestore.birthday-hint;
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                    width: parent.width;
+                                    wrap: word-wrap;
+                                    visible: OnboardingRestore.birthday-sel == 0;
+                                    height: OnboardingRestore.birthday-sel == 0 ? self.preferred-height : 0;
+                                    accessible-role: AccessibleRole.text;
+                                    accessible-label: "Full history cost";
+                                }
                             }
                         }
 
-                        // Private / Fast (PLAN §7.2), one line of explanation each.
+                        // Private / Fast (PLAN §7.2) as two equal cards (P6-UI2f): each
+                        // carries a radio mark and its own note (the privacy note under
+                        // Fast, the futures note under Private — wording unchanged), and
+                        // the selection is a 2 px accent BORDER, not a fill (the old
+                        // filled row read as a solid block next to bare text).
+                        // `stretch` on the cross axis: both cards take the row's height
+                        // (the taller note wins), so the pair stays equal.
                         mode-row := HorizontalLayout {
                             width: parent.width;
                             spacing: Theme.s2;
-                            cross-axis-alignment: center;
+                            cross-axis-alignment: stretch;
 
-                            private-row := KitListRow {
-                                title: "Private";
-                                subtitle: "P2P only, slower";
-                                selected: OnboardingRestore.mode-sel == 0;
+                            private-card := Rectangle {
                                 width: (parent.width - Theme.s2) / 2;
-                                clicked => {
-                                    OnboardingRestore.mode-selected(0);
+                                background: Theme.surface;
+                                border-radius: Theme.r-md;
+                                border-color: OnboardingRestore.mode-sel == 0 ? Theme.accent : Theme.border;
+                                border-width: Theme.s1 / 2;
+
+                                VerticalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    padding: Theme.s3;
+                                    spacing: Theme.s2;
+                                    cross-axis-alignment: start;
+
+                                    private-header := HorizontalLayout {
+                                        spacing: Theme.s2;
+                                        cross-axis-alignment: center;
+
+                                        private-radio := Rectangle {
+                                            width: Theme.s3;
+                                            height: Theme.s3;
+                                            border-radius: Theme.s3 / 2;
+                                            border-width: Theme.s1 / 2;
+                                            border-color: OnboardingRestore.mode-sel == 0
+                                                ? Theme.accent : Theme.muted;
+                                            accessible-role: none;
+
+                                            private-radio-dot := Rectangle {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: Theme.s2;
+                                                height: Theme.s2;
+                                                border-radius: Theme.s2 / 2;
+                                                background: Theme.accent;
+                                                visible: OnboardingRestore.mode-sel == 0;
+                                                accessible-role: none;
+                                            }
+                                        }
+
+                                        private-title-t := Text {
+                                            accessible-role: none;
+                                            text: "Private";
+                                            color: Theme.text;
+                                            font-size: Theme.t-body;
+                                            font-weight: 600;
+                                        }
+                                    }
+
+                                    private-subtitle-t := Text {
+                                        accessible-role: none;
+                                        text: "P2P only, slower";
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                    }
+
+                                    // P5-FX-016i (Michael's 11-14 call, "A for now"): Core
+                                    // never puts tx types 6-10 (futures, asset txs) in
+                                    // filtered blocks, so a Private (P2P) restore catches
+                                    // them only through RL's full-block catch-up — anything
+                                    // older than about a day is missed, and a coin an old
+                                    // future spent still reads spendable. The note lives
+                                    // under the Private card (P6-UI2f: each card carries
+                                    // its own note) and points such wallets at Fast
+                                    // (Electrum, verified). word-wrap: the sentence
+                                    // outgrows the half-width card on one line.
+                                    futures-note := Text {
+                                        text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                        wrap: TextWrap.word-wrap;
+                                        // The card layout's CONTENT width: `parent.width`
+                                        // is the layout's full width, padding included
+                                        // (P6-UI2f-R F1: the text wrapped into the s3
+                                        // padding and touched the card border).
+                                        width: parent.width - 2 * Theme.s3;
+                                        accessible-role: AccessibleRole.text;
+                                        accessible-label: "Private mode futures note";
+                                        accessible-value: self.text;
+                                    }
+                                }
+
+                                private-click := TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    accessible-role: AccessibleRole.radio-button;
+                                    accessible-checkable: true;
+                                    accessible-checked: OnboardingRestore.mode-sel == 0;
+                                    accessible-label: "Private";
+                                    clicked => {
+                                        OnboardingRestore.mode-selected(0);
+                                    }
                                 }
                             }
 
-                            fast-row := KitListRow {
-                                title: "Fast";
-                                subtitle: "Electrum, verified";
-                                selected: OnboardingRestore.mode-sel == 1;
+                            fast-card := Rectangle {
                                 width: (parent.width - Theme.s2) / 2;
-                                clicked => {
-                                    OnboardingRestore.mode-selected(1);
+                                background: Theme.surface;
+                                border-radius: Theme.r-md;
+                                border-color: OnboardingRestore.mode-sel == 1 ? Theme.accent : Theme.border;
+                                border-width: Theme.s1 / 2;
+
+                                VerticalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    padding: Theme.s3;
+                                    spacing: Theme.s2;
+                                    cross-axis-alignment: start;
+
+                                    fast-header := HorizontalLayout {
+                                        spacing: Theme.s2;
+                                        cross-axis-alignment: center;
+
+                                        fast-radio := Rectangle {
+                                            width: Theme.s3;
+                                            height: Theme.s3;
+                                            border-radius: Theme.s3 / 2;
+                                            border-width: Theme.s1 / 2;
+                                            border-color: OnboardingRestore.mode-sel == 1
+                                                ? Theme.accent : Theme.muted;
+                                            accessible-role: none;
+
+                                            fast-radio-dot := Rectangle {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: Theme.s2;
+                                                height: Theme.s2;
+                                                border-radius: Theme.s2 / 2;
+                                                background: Theme.accent;
+                                                visible: OnboardingRestore.mode-sel == 1;
+                                                accessible-role: none;
+                                            }
+                                        }
+
+                                        fast-title-t := Text {
+                                            accessible-role: none;
+                                            text: "Fast";
+                                            color: Theme.text;
+                                            font-size: Theme.t-body;
+                                            font-weight: 600;
+                                        }
+                                    }
+
+                                    fast-subtitle-t := Text {
+                                        accessible-role: none;
+                                        text: "Electrum, verified";
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                    }
+
+                                    // Fable 031 (B3): the one-line privacy note under the
+                                    // Fast option (the same one the network screen gets
+                                    // under "Enable Electrum"): the server learns this
+                                    // wallet's addresses.
+                                    fast-note := Text {
+                                        text: "The Electrum server learns this wallet's addresses.";
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                        wrap: TextWrap.word-wrap;
+                                        // The content width, as the futures note's.
+                                        width: parent.width - 2 * Theme.s3;
+                                        accessible-role: AccessibleRole.text;
+                                        accessible-label: "Fast mode privacy note";
+                                    }
+                                }
+
+                                fast-click := TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    accessible-role: AccessibleRole.radio-button;
+                                    accessible-checkable: true;
+                                    accessible-checked: OnboardingRestore.mode-sel == 1;
+                                    accessible-label: "Fast";
+                                    clicked => {
+                                        OnboardingRestore.mode-selected(1);
+                                    }
                                 }
                             }
-                        }
-
-                        // Fable 031 (B3): the one-line privacy note under the
-                        // Fast option (the same one the network screen gets
-                        // under "Enable Electrum"): the server learns this
-                        // wallet's addresses.
-                        fast-note := Text {
-                            text: "The Electrum server learns this wallet's addresses.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Fast mode privacy note";
-                        }
-
-                        // P5-FX-016i (Michael's 11-14 call, "A for now"): Core
-                        // never puts tx types 6-10 (futures, asset txs) in
-                        // filtered blocks, so a Private (P2P) restore catches
-                        // them only through RL's full-block catch-up — anything
-                        // older than about a day is missed, and a coin an old
-                        // future spent still reads spendable. The note shows
-                        // under the rows for WHICHEVER mode is selected and
-                        // points such wallets at Fast (Electrum, verified).
-                        // word-wrap like `err-t`: the sentence outgrows the
-                        // 480 px form on one line.
-                        futures-note := Text {
-                            text: "Private can miss futures and asset transactions older than about a day. If this wallet used them, choose Fast.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Private mode futures note";
-                            accessible-value: self.text;
                         }
 
                         // Only present with an error — `if`, not `visible:`, so the
@@ -420,14 +474,6 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             font-size: Theme.t-caption;
                             wrap: TextWrap.word-wrap;
                             width: parent.width;
-                        }
-
-                        restore-btn := KitButton {
-                            text: "Restore wallet";
-                            disabled: OnboardingRestore.restore-in-flight;
-                            clicked => {
-                                OnboardingRestore.restore-requested();
-                            }
                         }
                     }
                 }
@@ -465,6 +511,183 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 }
             }
 
+        }
+
+        // ── P6-UI2f: the fixed footer (019 item 4: at 1024x700 the form ran past
+        // the bottom edge — a clipped column heading and "Restore wallet" under it).
+        // The buttons now pin the bottom of the screen, like the review sheet's
+        // footer (send-review.slint, P6-UI1): a hairline above, Cancel (the kit's
+        // secondary variant) and Restore wallet below; only the body scrolls.
+        // Present while the form is up (`step == 0`); while restoring, the
+        // progress step owns its own buttons, so the footer collapses to
+        // zero height. `visible:` + a 0 height (the form / restoring
+        // pattern on this screen), not `if`: the step 0 → 1 → 0 cycle must
+        // keep the buttons DECLARED, or a test's ElementHandle captured
+        // before the first submit goes stale across it.
+        footer-rule := Rectangle {
+            width: parent.width;
+            visible: OnboardingRestore.step == 0;
+            height: OnboardingRestore.step == 0 ? Theme.s1 / 4 : 0;
+            background: Theme.border;
+        }
+
+        footer := VerticalLayout {
+            // As wide as the form's content column (capped at
+            // `content-max-sheet`), centred, so the buttons sit under the
+            // words box, not under the window edge.
+            width: Math.min(parent.width, Theme.content-max-sheet);
+            visible: OnboardingRestore.step == 0;
+            height: OnboardingRestore.step == 0 ? self.preferred-height : 0;
+            padding-left: Theme.s4;
+            padding-right: Theme.s4;
+            padding-bottom: Theme.s4;
+            padding-top: Theme.s2;
+            spacing: Theme.s2;
+
+            actions := HorizontalLayout {
+                width: parent.width;
+                height: Theme.control-h;
+                cross-axis-alignment: center;
+                spacing: Theme.s3;
+
+                footer-cancel := KitButton {
+                    text: "Cancel";
+                    secondary: true;
+                    disabled: OnboardingRestore.restore-in-flight;
+                    clicked => {
+                        OnboardingRestore.cancel-requested();
+                    }
+                }
+
+                footer-restore := KitButton {
+                    text: "Restore wallet";
+                    disabled: OnboardingRestore.restore-in-flight;
+                    clicked => {
+                        OnboardingRestore.restore-requested();
+                    }
+                }
+            }
+        }
+    }
+
+    // P6-UI2f: the birthday month list, a PopupWindow opened from the select
+    // button. It is centred in the window (1.18.1 has no `absolute-position()`
+    // to anchor it below the button; centring is deterministic at 1024x700 and
+    // 480x360 alike). `close-on-click-outside`:
+    // a pick or an outside tap closes it; Escape and Return close it via the
+    // focus scope's key handler BELOW, which accepts the event FIRST — the
+    // core only auto-closes the top popup on Escape after the focus chain
+    // rejects the key (window.rs process_key_input), so accepting here is
+    // what keeps the app's Escape binding (Router::escape → the route pop)
+    // from firing while the list is open: the list closes, the screen
+    // stays. (The same accept also keeps the old "Return commits nothing"
+    // contract: selecting a month is a pick, never a keystroke.)
+    bday-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        forward-focus: bday-fs;
+        x: (root.width - self.width) / 2;
+        y: Math.max(Theme.s4, (root.height - self.height) / 2);
+        width: bday-sel.width;
+        height: Theme.s6 * 3 + Theme.s1 / 2;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.surface;
+            border-radius: Theme.r-md;
+
+            bday-fs := FocusScope {
+                width: parent.width;
+                height: parent.height;
+
+                key-pressed(event) => {
+                    if event.text == "Escape" || event.text == "Return" {
+                        bday-popup.close();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                bday-list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    // P5-V N-a: the fluent scrollbar's thumb is an
+                    // 8 %-alpha grey — unreadable on the dark surface —
+                    // so the list hides it (always-off) and draws its
+                    // own indicator from Theme.scrollbar-thumb
+                    // (bday-scroll-thumb, below); scrolling stays
+                    // possible by wheel and drag-pan.
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    mouse-drag-pan-enabled: true;
+
+                    for m[i] in OnboardingRestore.months : bday-row := Rectangle {
+                        height: Theme.s6;
+                        accessible-role: AccessibleRole.radio-button;
+                        accessible-checkable: true;
+                        accessible-checked: i == OnboardingRestore.birthday-sel;
+                        accessible-label: m;
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: Theme.s2;
+                            padding-left: Theme.s3;
+                            cross-axis-alignment: center;
+
+                            sel-dot := Rectangle {
+                                visible: i == OnboardingRestore.birthday-sel;
+                                width: Theme.s2;
+                                height: Theme.s2;
+                                border-radius: Theme.s2 / 2;
+                                background: Theme.accent-text;
+                            }
+
+                            month-t := Text {
+                                accessible-role: none;
+                                text: m;
+                                color: i == OnboardingRestore.birthday-sel
+                                      ? Theme.text : Theme.muted;
+                                font-size: Theme.t-body;
+                                font-weight: i == OnboardingRestore.birthday-sel ? 600 : 400;
+                            }
+                        }
+
+                        bday-click := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => {
+                                OnboardingRestore.birthday-selected(i);
+                                bday-popup.close();
+                            }
+                        }
+                    }
+                }
+
+                // P5-V N-a: the list's scrollbar indicator — a thumb in
+                // Theme.scrollbar-thumb, geometry mirroring the fluent bar
+                // (16 px track margins, 2 px wide, 16 px minimum thumb),
+                // sized by the list's content metrics.
+                bday-scroll-thumb := Rectangle {
+                    accessible-role: none;
+                    visible: bday-list.content-height > bday-list.visible-height;
+                    width: Theme.s1 / 2;
+                    x: parent.width - Theme.s2 - self.width;
+                    height: min(
+                        max(
+                            Theme.s4,
+                            parent.height * (bday-list.visible-height / bday-list.content-height)
+                        ),
+                        parent.height - Theme.s8
+                    );
+                    y: Theme.s4 + (parent.height - Theme.s8 - self.height) *
+                        min(
+                            max(-bday-list.content-y / (bday-list.content-height - bday-list.visible-height), 0.0),
+                            1.0
+                        );
+                    border-radius: self.width / 2;
+                    background: Theme.scrollbar-thumb;
+                }
+            }
         }
     }
 }
