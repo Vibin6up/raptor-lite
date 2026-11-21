@@ -62,7 +62,6 @@ invoke crates/rl-gui/tests/it/ui_security.rs auto_lock_minutes_validate_persist_
 invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip change_requested removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip show_words_requested removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_send_form.rs picked_contact_prefills_the_send_form use_clicked removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_send_review.rs over_a_year_without_the_ack_is_refused blocks_edited removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_send_review.rs over_a_year_without_the_ack_is_refused build_future_pressed removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_send_review.rs two_days_builds_a_172800_lock_time days_edited removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_send_review.rs wrong_password_keeps_the_sheet_open_with_the_error confirm_pressed removed-by P6-W6d
@@ -71,7 +70,6 @@ invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_paye
 invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread set_label_text removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_cookbook_event_loop.rs event_loop_patterns from_event_loop removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_cookbook_event_loop.rs event_loop_patterns show_toast removed-by P6-W6d
-invoke crates/rl-gui/tests/ui_send_live.rs send_phase blocks_edited removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_send_live.rs send_phase confirm_pressed removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_settings.rs a_failed_network_save_leaves_gui_toml_unchanged save_now removed-by P6-W6d
 invoke crates/rl-gui/tests/ui_settings.rs currency_picker_round_trips_and_theme_switches_at_once select_currency removed-by P6-W6d
