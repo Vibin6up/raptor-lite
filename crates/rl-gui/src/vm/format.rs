@@ -6,10 +6,107 @@
 //! state, no I/O — the view-models (src/vm/home.rs) call them and write the
 //! strings to the `Home` global (ui/screens/home.slint).
 
-use rl_core::api::{FiatPrice, FutureLock, SyncPhase};
+use rl_core::api::{FINALITY_DEPTH, FiatPrice, FutureLock, SyncPhase, TxStatus};
+
+use crate::BadgeStatus;
 
 /// Satoshis per whole RTM (8 decimals, PLAN §6.1).
 pub const SATS_PER_RTM: u64 = 100_000_000;
+
+/// Core's finality depth — six confirmations (PLAN §5.13 / §6.3; re-export of
+/// `rl_core::api::FINALITY_DEPTH`). "Confirmed" means six blocks (or one block
+/// for an InstantSend-locked payment), so this is the number in "n/6".
+pub const FINAL_DEPTH: u64 = FINALITY_DEPTH;
+
+/// The status word + badge the user reads (P6-BADGE-2 item 1). The ledger's
+/// internal states (Pending/Instant/Final) are gone from what the user sees:
+/// they read "Unconfirmed n/6" until six blocks, then "Confirmed"; an
+/// InstantSend-locked payment carries a lock icon and is "Confirmed" from its
+/// first block. `Unverified` / `Conflicted` / `Dropped` keep their words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusBadge {
+    /// The KitBadge colour variant (`badge-status`).
+    pub badge: BadgeStatus,
+    /// The full badge text ("Unconfirmed 0/6", "Unconfirmed 3/6", "Confirmed",
+    /// "Unverified", "Conflicted", "Dropped"); empty → the status word.
+    pub label: String,
+    /// A verified InstantSend lock: show the lock icon beside the badge.
+    pub instant_locked: bool,
+}
+
+/// The ONE status → user-word mapping (P6-BADGE-2 item 1), shared by the
+/// Activity, Home and tx-detail view models. `tip` is the last seen tip height
+/// (the confirmation-count reference); when it is unknown for a mined row the
+/// count cannot be computed, so the row reads "Unconfirmed" with no count.
+#[must_use]
+pub fn status_badge(
+    status: TxStatus,
+    height: Option<u32>,
+    tip: Option<u32>,
+    instant_locked: bool,
+) -> StatusBadge {
+    // An InstantSend-locked payment: the ledger's `instant_locked` fact, or the
+    // ledger's `Instant` state (IS-locked while unmined) — the two agree, so
+    // either signals the lock.
+    let locked = instant_locked || status == TxStatus::Instant;
+    // The contract-change states keep their words untouched (item 1).
+    match status {
+        TxStatus::Unverified => {
+            return StatusBadge {
+                badge: BadgeStatus::Unverified,
+                label: String::new(),
+                instant_locked: false,
+            };
+        }
+        TxStatus::Conflicted => {
+            return StatusBadge {
+                badge: BadgeStatus::Conflicted,
+                label: String::new(),
+                instant_locked: false,
+            };
+        }
+        TxStatus::Dropped => {
+            return StatusBadge {
+                badge: BadgeStatus::Dropped,
+                label: String::new(),
+                instant_locked: false,
+            };
+        }
+        // Unconfirmed / Instant / Confirmed / Final → "Unconfirmed n/6" or "Confirmed".
+        _ => {}
+    }
+    let confs: Option<u64> = match (height, tip) {
+        (Some(h), Some(t)) if t >= h => Some((t - h + 1) as u64),
+        _ => None,
+    };
+    let in_block = height.is_some();
+    // "Confirmed": six or more confirmations, the ledger's Final (ChainLock),
+    // or an InstantSend-locked payment once it is in a block.
+    let confirmed = status == TxStatus::Final
+        || confs.is_some_and(|c| c >= FINAL_DEPTH)
+        || (locked && in_block);
+    if confirmed {
+        return StatusBadge {
+            badge: BadgeStatus::Confirmed,
+            // The VM owns the word (the badge renders the label, falling back
+            // to the status word only when it is empty).
+            label: "Confirmed".to_string(),
+            instant_locked: locked,
+        };
+    }
+    // Not yet confirmed: "0/6" while unmined, "n/6" while mined under six, or
+    // just "Unconfirmed" when the count cannot be computed (no tip yet).
+    let label = match (in_block, confs) {
+        (false, _) => format!("Unconfirmed 0/{FINAL_DEPTH}"),
+        (true, Some(c)) => format!("Unconfirmed {c}/{FINAL_DEPTH}"),
+        (true, None) => "Unconfirmed".to_string(),
+    };
+    StatusBadge {
+        badge: BadgeStatus::Pending,
+        label,
+        instant_locked: locked,
+    }
+}
 
 /// Thousands-separate a non-negative integer: `1458817` → `"1,458,817"`.
 #[must_use]
@@ -431,6 +528,162 @@ pub fn row_title(label: &Option<String>, net_sats: i64, asset: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6-BADGE-2 item 1: the ONE status → user-word mapping, across every
+    /// state and the locked/unlocked split. A row at height `h` under `tip`
+    /// has `tip − h + 1` confirmations.
+    #[test]
+    fn status_badge_maps_every_state() {
+        // (status, height, tip, instant_locked, word, badge, lock)
+        let cases = [
+            // Not in a block → "0/6" (the user's word for the unconfirmed).
+            (
+                TxStatus::Unconfirmed,
+                None,
+                Some(1_000),
+                false,
+                "Unconfirmed 0/6",
+                BadgeStatus::Pending,
+                false,
+            ),
+            // In a block, under six → "n/6" (5 confs: 1000−996+1).
+            (
+                TxStatus::Confirmed,
+                Some(996),
+                Some(1_000),
+                false,
+                "Unconfirmed 5/6",
+                BadgeStatus::Pending,
+                false,
+            ),
+            (
+                TxStatus::Confirmed,
+                Some(998),
+                Some(1_000),
+                false,
+                "Unconfirmed 3/6",
+                BadgeStatus::Pending,
+                false,
+            ),
+            // Six or more → "Confirmed", no count (6 confs: 1000−995+1).
+            (
+                TxStatus::Confirmed,
+                Some(995),
+                Some(1_000),
+                false,
+                "Confirmed",
+                BadgeStatus::Confirmed,
+                false,
+            ),
+            // Past six (7 confs: 1000−994+1) is still "Confirmed".
+            (
+                TxStatus::Confirmed,
+                Some(994),
+                Some(1_000),
+                false,
+                "Confirmed",
+                BadgeStatus::Confirmed,
+                false,
+            ),
+            // The ledger's Final (ChainLock) → "Confirmed", no count.
+            (
+                TxStatus::Final,
+                Some(996),
+                Some(1_000),
+                false,
+                "Confirmed",
+                BadgeStatus::Confirmed,
+                false,
+            ),
+            // InstantSend-locked: unmined → "0/6" WITH the lock icon.
+            (
+                TxStatus::Instant,
+                None,
+                Some(1_000),
+                false,
+                "Unconfirmed 0/6",
+                BadgeStatus::Pending,
+                true,
+            ),
+            // Mined, one block deep, NOT locked: still counting —
+            // "Unconfirmed 1/6" (six blocks for an unlocked payment; the
+            // ledger's `Confirmed` state only says "mined").
+            (
+                TxStatus::Confirmed,
+                Some(1_000),
+                Some(1_000),
+                false,
+                "Unconfirmed 1/6",
+                BadgeStatus::Pending,
+                false,
+            ),
+            // Locked once in a block (1 conf: 1000−1000+1) → "Confirmed" WITH the lock.
+            (
+                TxStatus::Confirmed,
+                Some(1_000),
+                Some(1_000),
+                true,
+                "Confirmed",
+                BadgeStatus::Confirmed,
+                true,
+            ),
+            // Locked but still under six once mined → still "Confirmed" (the
+            // lock means one block is enough — item 1).
+            (
+                TxStatus::Confirmed,
+                Some(998),
+                Some(1_000),
+                true,
+                "Confirmed",
+                BadgeStatus::Confirmed,
+                true,
+            ),
+            // The contract-change states keep their words untouched.
+            (
+                TxStatus::Unverified,
+                None,
+                Some(1_000),
+                false,
+                "",
+                BadgeStatus::Unverified,
+                false,
+            ),
+            (
+                TxStatus::Conflicted,
+                None,
+                Some(1_000),
+                false,
+                "",
+                BadgeStatus::Conflicted,
+                false,
+            ),
+            (
+                TxStatus::Dropped,
+                None,
+                Some(1_000),
+                false,
+                "",
+                BadgeStatus::Dropped,
+                false,
+            ),
+            // A mined row with no tip cannot count → "Unconfirmed" (no count).
+            (
+                TxStatus::Confirmed,
+                Some(998),
+                None,
+                false,
+                "Unconfirmed",
+                BadgeStatus::Pending,
+                false,
+            ),
+        ];
+        for (status, height, tip, instant_locked, word, badge, lock) in cases.iter() {
+            let got = status_badge(*status, *height, *tip, *instant_locked);
+            assert_eq!(got.badge, *badge, "{status:?} h={height:?}: badge");
+            assert_eq!(&got.label, word, "{status:?} h={height:?}: word");
+            assert_eq!(got.instant_locked, *lock, "{status:?} h={height:?}: lock");
+        }
+    }
 
     #[test]
     fn direction_titles_by_sign() {

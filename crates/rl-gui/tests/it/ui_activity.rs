@@ -23,7 +23,7 @@ use rl_core::{AssetMeta, BlockHash, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -161,21 +161,22 @@ fn activity_empty_then_confirmed_count_badge() {
             .is_none(),
         "rows replace the empty state"
     );
-    // Newest first: t=400 leads.
+    // Newest first: t=400 leads. Mined under tip 2_000 at height 1_003 —
+    // hundreds of blocks deep, so the count already reached six: "Confirmed".
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Pending,
-        "unconfirmed → the Pending badge"
+        rl_gui::BadgeStatus::Confirmed,
+        "six-plus confs → the Confirmed badge"
     );
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_label.as_str(),
-        "",
-        "Pending carries no count"
+        "Confirmed",
+        "the bare word once confirmed"
     );
 
-    // A Confirmed tx at height 1_997 under tip 2_000 → the badge reads
-    // "Confirmed 4" (2000 − 1997 + 1 — Claude 11-10: the badge shows the
-    // COUNT; Home's empty label is NOT copied here).
+    // A mined tx at height 1_997 under tip 2_000: four confirmations —
+    // still counting toward six → "Unconfirmed 4/6" (P6-BADGE-2 folds the
+    // count into the badge word).
     vm.lock().expect("vm lock").apply_activity_page(
         None,
         &[tx_h(7, 1_997, 350, TxStatus::Confirmed, 100_000_000)],
@@ -185,13 +186,13 @@ fn activity_empty_then_confirmed_count_badge() {
     let confirmed = rows.row_data(1).expect("row 1").clone();
     assert_eq!(
         confirmed.badge_status,
-        rl_gui::BadgeStatus::Confirmed,
-        "a mined-but-unfinal tx → the Confirmed badge"
+        rl_gui::BadgeStatus::Pending,
+        "four of six → still counting"
     );
     assert_eq!(
         confirmed.badge_label.as_str(),
-        "4",
-        "the badge carries the confirmation count (2000 − 1997 + 1)"
+        "Unconfirmed 4/6",
+        "the badge carries the count (2000 − 1997 + 1)"
     );
 }
 
@@ -235,6 +236,8 @@ fn unlabelled_rows_are_titled_by_direction() {
 fn activity_tx_changed_updates_badge() {
     let (app, vm) = app_on_activity();
 
+    // A mined-but-unconfirmed row: no tip yet, so the count cannot be
+    // computed — the badge reads the bare word (P6-BADGE-2).
     vm.lock()
         .expect("vm lock")
         .apply_activity_page(None, &[tx(1, 100, TxStatus::Unconfirmed, 10)]);
@@ -244,34 +247,45 @@ fn activity_tx_changed_updates_badge() {
         rows.row_data(0).expect("row 0").badge_status,
         rl_gui::BadgeStatus::Pending
     );
+    assert_eq!(
+        rows.row_data(0).expect("row 0").badge_label.as_str(),
+        "Unconfirmed",
+        "in a block, no tip yet → the bare word"
+    );
 
-    // InstantSend fires for that tx: the SAME row flips to the Instant
-    // badge (PLAN §7.2). P5-FX-025: the legend under the title is the one
-    // first-sight explanation for both badges — the VM's LEGEND through the
-    // `legend-text` property (the dead per-status note path is gone).
+    // The tip arrives (five blocks deep) WITHOUT a new page: the count
+    // folds into the badge label (P6-BADGE-2 — 1_005 − 1_001 + 1).
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(1_005));
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 1, "the tip is not a new page");
+    assert_eq!(
+        rows.row_data(0).expect("row 0").badge_label.as_str(),
+        "Unconfirmed 5/6",
+        "the count folds into the badge"
+    );
+
+    // InstantSend fires for that tx: the SAME row flips to "Confirmed"
+    // (no count) WITH the lock icon — a locked payment confirms from its
+    // first block (P6-BADGE-2; the ledger's `Instant` state signals the
+    // lock).
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![tx(1, 100, TxStatus::Instant, 10)],
         ..Default::default()
     });
     let rows = activity(&app).get_rows();
     assert_eq!(rows.row_count(), 1, "the upsert replaces, it does not grow");
+    let r = rows.row_data(0).expect("row 0");
     assert_eq!(
-        rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Instant,
-        "the badge flips to Instant"
+        r.badge_status,
+        rl_gui::BadgeStatus::Confirmed,
+        "locked + in a block → Confirmed"
     );
-    assert_eq!(
-        activity(&app).get_legend_text().as_str(),
-        rl_gui::vm::activity::LEGEND,
-        "the legend carries the VM's LEGEND text"
-    );
+    assert_eq!(r.badge_label.as_str(), "Confirmed", "the word, no count");
+    assert!(r.instant_locked, "the lock icon rides the row");
 
-    // Then the block lands (height 2000): Confirmed — no tip yet, so the
-    // count is still empty.
-    vm.lock().expect("vm lock").handle_flush(&UiFlush {
-        txs: vec![tx_h(1, 2_000, 100, TxStatus::Confirmed, 10)],
-        ..Default::default()
-    });
+    // The tip keeps advancing: a confirmed row stays "Confirmed" — the
+    // count never appears after confirmation (P6-BADGE-2).
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_100));
     let rows = activity(&app).get_rows();
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
@@ -279,17 +293,160 @@ fn activity_tx_changed_updates_badge() {
     );
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_label.as_str(),
-        "",
-        "no tip yet → no count"
+        "Confirmed",
+        "the word stays; the count never appears after confirmation"
     );
-    // The tip arrives: the count appears without any new page.
-    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_100));
-    let rows = activity(&app).get_rows();
+}
+
+// ── P6-BADGE-2 item 2: the legend behind the info button ──────────────────
+
+/// One Escape keypress through the window (the testing backend has no
+/// real keyboard — `window().dispatch_event(KeyPressed)`).
+fn escape(app: &rl_gui::App) {
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+}
+
+/// The element with `label` and `role` (the rail rows share their labels
+/// with other texts, so the role picks the row).
+fn by_label_role(app: &rl_gui::App, label: &str, role: AccessibleRole) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
+}
+
+/// P6-BADGE-2-F1 (BADGE-2-R F1, the reviewer's probe): the legend is hidden
+/// by default on EVERY visit. Open it, leave Activity through the rail,
+/// come back: it is closed again, and the first Escape goes back instead of
+/// closing a legend nobody opened on this visit. (Every screen stays alive
+/// in app.slint — visibility only — so the Activity global outlives the
+/// route change unless the VM closes it.)
+#[test]
+fn legend_is_closed_again_on_the_next_visit() {
+    let (app, _vm) = app_on_activity();
+    // 1024 wide: above the 720 px breakpoint, the rail is in-flow.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    settle();
+    let legend_open = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Close the status legend")
+            .next()
+            .is_some()
+    };
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+        .next()
+        .expect("the info button renders")
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(legend_open(&app), "the info press opens the legend");
+
+    by_label_role(&app, "Home", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    settle();
     assert_eq!(
-        rows.row_data(0).expect("row 0").badge_label.as_str(),
-        "101",
-        "2100 − 2000 + 1 confirmations"
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "at Home"
     );
+    by_label_role(&app, "Activity", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Activity.discriminant(),
+        "back at Activity"
+    );
+
+    assert!(
+        !legend_open(&app),
+        "the legend is closed again on the new visit (hidden by default)"
+    );
+}
+
+/// P6-BADGE-2 item 2: the status legend is hidden by default; a press of
+/// the info button reveals it (the three VM lines + Close); a SECOND press
+/// or Escape hides it again — and that Escape does NOT pop the screen (the
+/// legend is an overlay on Activity, not a screen of its own).
+#[test]
+fn activity_legend_hidden_until_info_press() {
+    let (app, vm) = app_on_activity();
+    let route = Screen::Activity.discriminant();
+
+    // Hidden by default: no overlay, the info button alone renders.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Close the status legend")
+            .next()
+            .is_none(),
+        "the legend overlay is hidden until the info press"
+    );
+
+    // First press: it shows — the card title, the three legend lines and
+    // the Close button render.
+    let info = ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+        .next()
+        .unwrap_or_else(|| panic!("no info button renders"));
+    info.mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Close the status legend")
+            .next()
+            .is_some(),
+        "a press reveals the legend"
+    );
+    for line in rl_gui::vm::activity::LEGEND_LINES {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), line)
+                .next()
+                .is_some(),
+            "legend line renders: {line}"
+        );
+    }
+
+    // A second press hides it again (the toggle).
+    let info = ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+        .next()
+        .unwrap_or_else(|| panic!("info button gone"));
+    info.mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Close the status legend")
+            .next()
+            .is_none(),
+        "the second press hides the legend"
+    );
+
+    // Re-open, then Escape hides it — and the route STAYS on Activity
+    // (the legend is an overlay; only a legend-closed Escape pops).
+    let info = ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+        .next()
+        .unwrap_or_else(|| panic!("info button gone"));
+    info.mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Close the status legend")
+            .next()
+            .is_some(),
+        "re-opened for the Escape check"
+    );
+    escape(&app);
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Close the status legend")
+            .next()
+            .is_none(),
+        "Escape hides the legend"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        route,
+        "the legend-closing Escape does not pop the screen"
+    );
+    drop(vm);
 }
 
 // ── 3. the filter chips switch views ───────────────────────────────────────
@@ -636,22 +793,23 @@ fn activity_title_top_matches_the_page_titles() {
                     (field_c - title_c).abs() <= 1.0,
                     "search centre {field_c:.1} px vs title centre {title_c:.1} px — centred on the title's line"
                 );
-                // P5-V-F6 (F2): one explanation, not two — the legend
-                // renders, the dynamic per-status note line does not.
+                // P6-BADGE-2 item 2: the legend moved behind the header's
+                // info button — hidden by default, so only the "i" glyph
+                // renders (the overlay's card stays off until a press).
+                assert!(
+                    ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+                        .next()
+                        .is_some(),
+                    "the info button renders (the legend hides behind it)"
+                );
                 assert!(
                     ElementHandle::find_by_accessible_label(
                         app.as_ref(),
-                        "What Instant and Final mean"
+                        "Close the status legend"
                     )
                     .next()
-                    .is_some(),
-                    "the legend explains Instant/Final"
-                );
-                assert!(
-                    ElementHandle::find_by_accessible_label(app.as_ref(), "status explanation")
-                        .next()
-                        .is_none(),
-                    "the dynamic note line no longer renders"
+                    .is_none(),
+                    "the legend overlay is hidden by default"
                 );
             }
         }

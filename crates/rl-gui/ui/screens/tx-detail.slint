@@ -1,5 +1,6 @@
-// Transaction detail screen (P5-B1-3, PLAN §7.2): the status badge with the
-// "n of 6" progress toward Final, the net amount and time, the fee breakdown
+// Transaction detail screen (P5-B1-3, PLAN §7.2): the status word
+// ("Unconfirmed n/6" / "Confirmed", P6-BADGE-2) plus the InstantSend lock,
+// the net amount and time, the fee breakdown
 // (miner + special fee), the label (read-only — P5-B2-2 adds editing), the
 // inputs/outputs and the opt-in explorer link (gui.toml `explorer_links`).
 //
@@ -29,10 +30,14 @@ export global TxDetail {
     in property<bool> found: false;
     // The displayed txid (hex, natural order) — "" when none selected.
     in property<string> txid: "";
-    // The status badge (from `TxStatus` via `badge_of` — never recomputed).
+    // The status badge colour (from `TxStatus` via `format::status_badge`).
     in property<BadgeStatus> badge-status: unverified;
-    // "n of 6" confirmations toward Final ("" = not applicable).
-    in property<string> progress: "";
+    // The full status word ("Unconfirmed 0/6" / "Unconfirmed n/6" /
+    // "Confirmed") — the same mapping as Activity/Home (P6-BADGE-2 item 3); the
+    // count is folded in, so there is no separate "n of 6" line.
+    in property<string> badge-label: "";
+    // A verified InstantSend lock: the badge shows the lock icon.
+    in property<bool> instant-locked: false;
     // The net amount ("+0.5 RTM" / "-0.4 RTM").
     in property<string> amount: "";
     // The absolute time ("Jan 12, 2026, 14:30" UTC) or "—".
@@ -109,23 +114,16 @@ export component TxDetailScreen inherits Rectangle {
                 accessible-label: "Transaction detail";
             }
 
-            // The status line: the badge (from TxStatus) and the "n of 6"
-            // progress toward Final (Confirmed rows only — the Instant/Final
-            // badges carry the proof state, so v1 has no proof row).
+            // The status word — "Unconfirmed n/6" / "Confirmed" (P6-BADGE-2
+            // item 3): the count is folded into the badge, so there is no
+            // separate "n of 6" line. An InstantSend lock shows the icon.
             status-row := HorizontalLayout {
                 spacing: Theme.s3;
 
                 badge := KitBadge {
                     badge-status: TxDetail.badge-status;
-                }
-
-                if TxDetail.progress != "":
-                progress-t := Text {
-                    text: TxDetail.progress;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: TxDetail.progress;
+                    label: TxDetail.badge-label;
+                    instant-locked: TxDetail.instant-locked;
                 }
             }
 

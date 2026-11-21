@@ -9,14 +9,18 @@
 //! short labels. Every send goes through the full product flow (form → draft
 //! sheet → confirm → mined), so every row is a real broadcast tx.
 //!
-//! Each send is drafted only once every row on screen is Confirmed/Final
+//! Each send is drafted only once every row on screen is mined
 //! (P6-FSHOTS-F2): the node indexes every sent tx's IS lock by its inputs
 //! (Core `validation.cpp:638`, reject reason "tx-txlock-conflict") until the
 //! tx is mined and the confirmation height clears it, and a ledger that still
 //! shows an earlier send as Unverified/Pending/Instant can re-select a coin
 //! that lock still covers — the new spend is then rejected at broadcast and
 //! the sheet sits on the error past the 90 s pump. Waiting on the badge
-//! state keeps the scene deterministic on a cold env.
+//! state keeps the scene deterministic on a cold env. Since P6-BADGE-2 a row
+//! mined under six confirmations is Pending ("Unconfirmed n/6", n >= 1) and
+//! only "Unconfirmed 0/6" is unmined, so the guard reads the count
+//! (P6-BADGE-2-F1: waiting for "Confirmed" meant six blocks that this scene
+//! never mines, and it timed out).
 //!
 //! Idempotent per scene re-render: re-renders only top up while the list is
 //! below `TARGET_ROWS` (the funded payment + the `activity` scene's send give
@@ -37,9 +41,9 @@ const TARGET_ROWS: usize = 7;
 /// send form does not cap the label, so any length passes).
 const LONG_LABEL: &str = "long-activity-row-label-clipping-check-xxxxxxxxxxxxxxxxxxxxxxxxx";
 
-/// True once every activity row is booked mined (Confirmed n / Final) — no
-/// send is still Unverified/Pending/Instant, so the node's IS locks no longer
-/// cover a coin this scene could select next (see the module docs).
+/// True once every activity row is booked mined — no send is still
+/// Unverified or unmined, so the node's IS locks no longer cover a coin this
+/// scene could select next (see the module docs).
 fn all_rows_booked(ctx: &super::ShotCtx) -> bool {
     let rows = match ctx.app() {
         Ok(app) => app.global::<Activity>().get_rows(),
@@ -47,10 +51,21 @@ fn all_rows_booked(ctx: &super::ShotCtx) -> bool {
     };
     rows.row_count() > 0
         && (0..rows.row_count()).all(|i| {
-            rows.row_data(i).is_some_and(|r| {
-                matches!(r.badge_status, BadgeStatus::Confirmed | BadgeStatus::Final)
-            })
+            rows.row_data(i)
+                .is_some_and(|r| mined(r.badge_status, r.badge_label.as_str()))
         })
+}
+
+/// A row in a block: "Confirmed" (six or more, Final, or IS-locked in a
+/// block), or Pending with a mined count — format::status_badge writes
+/// "Unconfirmed n/6" for n >= 1, plain "Unconfirmed" in a block before the
+/// tip is known, and "Unconfirmed 0/6" only while unmined.
+fn mined(status: BadgeStatus, label: &str) -> bool {
+    match status {
+        BadgeStatus::Confirmed | BadgeStatus::Final => true,
+        BadgeStatus::Pending => label != "Unconfirmed 0/6",
+        _ => false,
+    }
 }
 
 /// Render the activity list with the long-labelled row at `(width, height)`

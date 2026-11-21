@@ -1,0 +1,28 @@
+# P6-BADGE-2 — status words: Unconfirmed n/6, Confirmed, InstantSend icon
+#
+# One status→word mapping in the VM (format::status_badge) with a lock icon;
+# the Activity legend moves behind an info icon-button; tx-detail folds the
+# count into the badge; rl-cli history uses the same words.
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-cli/src/cli.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/src/shots/activity_legend.rs
+crates/rl-gui/src/shots/mod.rs
+RETRY-NOTES-p6-badge-2.md
+.cards/P6-BADGE-2.owns

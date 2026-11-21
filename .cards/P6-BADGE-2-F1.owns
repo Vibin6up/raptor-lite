@@ -1,0 +1,28 @@
+# P6-BADGE-2-F1 — fix on the BADGE-2 branch; owns = the branch union (BADGE-2 + this card):
+# the legend closes when the route leaves Activity (vm/mod.rs sync_all) + its regression test.
+crates/rl-gui/ui/components/badge.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-cli/src/cli.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/src/shots/activity_legend.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/activity_long.rs
+RETRY-NOTES-p6-badge-2.md
+.cards/P6-BADGE-2.owns
+.cards/P6-BADGE-2.*
+.cards/P6-BADGE-2-F1.*

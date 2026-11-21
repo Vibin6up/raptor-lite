@@ -1,15 +1,15 @@
 //! Transaction detail screen (P5-B1-3, PLAN §7.2): amounts, fee breakdown,
-//! confirmations toward Final ("n of 6"), inputs/outputs, label and an opt-in
-//! explorer link.
+//! status word ("Unconfirmed n/6" → "Confirmed", P6-BADGE-2), inputs/outputs,
+//! label and an opt-in explorer link.
 //!
 //! The VM holds the selected txid plus the `Core::tx_detail` result (and the
-//! latest tip for the "n of 6" line) and renders it into the `TxDetail` global
+//! latest tip for the status word) and renders it into the `TxDetail` global
 //! via [`sync_to_global`]. Formatting is unit-tested here; no logic lives in
 //! `ui/screens/tx-detail.slint` (PLAN §7 rule 1).
 
-use crate::vm::{format, home, router::Screen};
+use crate::vm::{format, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
-use rl_core::api::{ScriptView, TxStatus, TxSummary};
+use rl_core::api::{ScriptView, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::ModelRc;
@@ -45,12 +45,14 @@ pub struct DetailView {
     pub loading: bool,
     /// The displayed txid (hex, natural order) — "" when none selected.
     pub txid: String,
-    /// The status badge (from `TxStatus` via `badge_of` — never recomputed).
+    /// The status badge colour variant ([`format::status_badge`]).
     pub badge: BadgeStatus,
-    /// "n of 6" confirmations toward Final ("" = not applicable — only
-    /// `Confirmed` rows count, and v1 has no proof row: the Instant/Final
-    /// badges carry the proof state, Michael's sign-off 17).
-    pub progress: String,
+    /// The full status word ("Unconfirmed 0/6", "Unconfirmed 1/6", "Confirmed")
+    /// — the same mapping as Activity/Home (P6-BADGE-2 item 3); the count is
+    /// folded in, so there is no separate "n of 6" line.
+    pub badge_label: String,
+    /// A verified InstantSend lock: the badge shows the lock icon.
+    pub instant_locked: bool,
     /// The net amount ("+0.5 RTM" / "-0.4 RTM").
     pub amount: String,
     /// The absolute time of the tx ("Jan 12, 2026, 14:30", UTC) or "—".
@@ -97,7 +99,7 @@ pub struct TxDetailVm {
     detail: Option<rl_core::api::TxDetail>,
     /// A fetch is in flight (between [`Self::open`] and [`Self::apply`]).
     loading: bool,
-    /// The latest tip height — the reference for the "n of 6" line.
+    /// The latest tip height — the reference for the status word.
     tip_height: Option<u32>,
     /// gui.toml `explorer_links` (default off → the link is hidden).
     explorer_links: bool,
@@ -121,20 +123,6 @@ impl Default for TxDetailVm {
             network: Chain::Mainnet,
             label_draft: None,
         }
-    }
-}
-
-/// "n of 6" confirmations toward Final (P5-B1-3 decision 1): n = tip − height +
-/// 1, capped at [`rl_core::api::FINALITY_DEPTH`]. Shown only while the status is
-/// `Confirmed` — the badge comes from `TxStatus`, never recomputed.
-#[must_use]
-pub fn progress_toward_final(status: TxStatus, height: Option<u32>, tip: Option<u32>) -> String {
-    match (status, height, tip) {
-        (TxStatus::Confirmed, Some(h), Some(t)) if t >= h => {
-            let n = (u64::from(t) - u64::from(h) + 1).min(rl_core::api::FINALITY_DEPTH);
-            format!("{n} of {}", rl_core::api::FINALITY_DEPTH)
-        }
-        _ => String::new(),
     }
 }
 
@@ -278,7 +266,7 @@ impl TxDetailVm {
         self.label_draft = None;
     }
 
-    /// A tip update (the "n of 6" reference).
+    /// A tip update (the status-word reference).
     pub fn set_tip(&mut self, height: u32) {
         self.tip_height = Some(height);
     }
@@ -294,7 +282,7 @@ impl TxDetailVm {
         }
     }
 
-    /// The formatted view (builds the model rows and the "n of 6" line).
+    /// The formatted view (builds the model rows and the status word).
     #[must_use]
     pub fn view(&self) -> DetailView {
         let txid = self.txid.map(|t| t.to_display_hex()).unwrap_or_default();
@@ -316,12 +304,17 @@ impl TxDetailVm {
         } else {
             special_fee
         };
+        // P6-BADGE-2 item 3: the status line uses the same words as Activity
+        // and Home ("Unconfirmed 1/6" / "Confirmed") — the count is folded
+        // into the badge, so there is no separate "n of 6" line.
+        let sb = format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
         DetailView {
             found: true,
             loading: self.loading,
             txid,
-            badge: home::badge_of(s.status),
-            progress: progress_toward_final(s.status, s.height, self.tip_height),
+            badge: sb.badge,
+            badge_label: sb.label,
+            instant_locked: sb.instant_locked,
             amount: format::net_amount(s.net_sats),
             time: format::absolute_time(s.timestamp),
             miner_fee,
@@ -452,7 +445,8 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_found(v.found);
     g.set_txid(SharedString::from(v.txid));
     g.set_badge_status(v.badge);
-    g.set_progress(SharedString::from(v.progress));
+    g.set_badge_label(SharedString::from(v.badge_label));
+    g.set_instant_locked(v.instant_locked);
     g.set_amount(SharedString::from(v.amount));
     g.set_time(SharedString::from(v.time));
     g.set_miner_fee(SharedString::from(v.miner_fee));
@@ -494,6 +488,7 @@ mod tests {
     use super::*;
     use rl_core::Address;
     use rl_core::AssetTransfer;
+    use rl_core::api::TxStatus;
 
     /// A stored-order txid with a single non-zero byte.
     fn txid(n: u8) -> Txid {
@@ -538,42 +533,33 @@ mod tests {
     }
 
     #[test]
-    fn progress_confirmed_counts_toward_final() {
-        // Height 100 at tip 102 → "3 of 6" (the card's example).
+    fn status_word_folds_the_confirmation_count() {
+        // P6-BADGE-2 item 3: the status line reads "Unconfirmed n/6" until six
+        // blocks, then "Confirmed" — the count is folded into the word (no
+        // separate "n of 6" line).
+        // Mined at 100 under tip 102 → three confirmations → "Unconfirmed 3/6".
         assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, Some(100), Some(102)),
-            "3 of 6"
+            format::status_badge(TxStatus::Confirmed, Some(100), Some(102), false).label,
+            "Unconfirmed 3/6"
         );
+        // Six blocks (100 under 105) → "Confirmed" (no count).
         assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, Some(99), Some(102)),
-            "4 of 6"
+            format::status_badge(TxStatus::Confirmed, Some(100), Some(105), false).label,
+            "Confirmed"
         );
-        // Capped at the depth.
+        // A ChainLock (Final) → "Confirmed" from its first block.
         assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, Some(1), Some(400)),
-            "6 of 6"
+            format::status_badge(TxStatus::Final, Some(100), Some(102), false).label,
+            "Confirmed"
         );
-        // Only Confirmed rows count.
+        // InstantSend-locked once in a block → "Confirmed", with the lock.
+        let sb = format::status_badge(TxStatus::Confirmed, Some(100), Some(100), true);
+        assert_eq!(sb.label, "Confirmed");
+        assert!(sb.instant_locked);
+        // No tip: a mined row can't count → "Unconfirmed" (word only).
         assert_eq!(
-            progress_toward_final(TxStatus::Final, Some(100), Some(102)),
-            ""
-        );
-        assert_eq!(
-            progress_toward_final(TxStatus::Instant, Some(100), Some(102)),
-            ""
-        );
-        assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, None, Some(102)),
-            ""
-        );
-        assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, Some(100), None),
-            ""
-        );
-        // A stale tip below the height: no count.
-        assert_eq!(
-            progress_toward_final(TxStatus::Confirmed, Some(102), Some(101)),
-            ""
+            format::status_badge(TxStatus::Confirmed, Some(100), None, false).label,
+            "Unconfirmed"
         );
     }
 
@@ -657,7 +643,8 @@ mod tests {
         assert!(vm.view().loading);
         assert!(!vm.view().found);
 
-        vm.set_tip(102);
+        // Six confirmations (100 under 105) → "Confirmed" (no count).
+        vm.set_tip(105);
         let mut d = rl_core::api::TxDetail {
             summary: rl_core::api::TxSummary {
                 txid: txid(1),
@@ -678,7 +665,7 @@ mod tests {
         assert!(v.found);
         assert!(!v.loading);
         assert_eq!(v.badge, BadgeStatus::Confirmed);
-        assert_eq!(v.progress, "3 of 6");
+        assert_eq!(v.badge_label, "Confirmed"); // the word, no count
         assert_eq!(v.amount, "+0.5 RTM");
         assert_eq!(v.miner_fee, "0.0001 RTM");
         assert_eq!(v.special_fee, "");
@@ -687,12 +674,14 @@ mod tests {
         assert_eq!(v.outputs.len(), 1);
         assert_eq!(v.explorer_url, ""); // the setting defaults off
 
-        // A TxChanged for the same txid refreshes the summary (badge → Instant).
-        d.summary.status = TxStatus::Instant;
+        // A TxChanged for the same txid refreshes the summary: a freshly
+        // unmined payment reads "Unconfirmed 0/6".
+        d.summary.status = TxStatus::Unconfirmed;
+        d.summary.height = None;
         vm.apply_tx(&d.summary);
         let v = vm.view();
-        assert_eq!(v.badge, BadgeStatus::Instant);
-        assert_eq!(v.progress, ""); // Instant rows don't count
+        assert_eq!(v.badge, BadgeStatus::Pending);
+        assert_eq!(v.badge_label, "Unconfirmed 0/6");
 
         // A TxChanged for another txid: untouched.
         let other = rl_core::api::TxSummary {
@@ -705,7 +694,7 @@ mod tests {
             instant_locked: false,
         };
         vm.apply_tx(&other);
-        assert_eq!(vm.view().badge, BadgeStatus::Instant);
+        assert_eq!(vm.view().badge, BadgeStatus::Pending);
     }
 
     #[test]
