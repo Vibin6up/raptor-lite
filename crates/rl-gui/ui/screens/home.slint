@@ -62,23 +62,169 @@ export global Home {
     callback resume-scan-requested;
 }
 
+// P6-UI2c: the balance card — the kit card's look (surface, border, radius,
+// 24 px padding tokens) carrying Pending and Locked (futures) as a second
+// row: label on `t-label` muted, value on body 600. It is a COMPONENT, not a
+// bare Rectangle: in 1.18.1 a component's preferred size follows its content
+// (KitCard relies on it — see CardHost), while a plain rectangle undersizes
+// by the second row's text and the row clips at the card's bottom.
+component AvailableCard inherits Rectangle {
+    in property<string> amount: "";
+    in property<string> fiat: "";
+    in property<string> pending: "";
+    in property<string> locked: "";
+
+    min-width: Theme.s8;
+    border-radius: Theme.r-lg;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: Theme.s1 / 2;
+    // Content-sized (the home/settings pattern, onboarding-restore's
+    // `form`): a plain Rectangle's height follows its OWN preferred-height —
+    // which 1.18.1 derives from the content only while the inner layout stays
+    // natural-sized (`width: parent.width`, no `height: parent.height`: that
+    // fill binding breaks the derivation and the row clips 31 px at the
+    // card's bottom). The second row's text undercounts in the preferred
+    // pass, so the binding re-resolves when the fonts measure in.
+    height: self.preferred-height;
+    // Combined reading for assistive tech (the kit card's pattern): title +
+    // amount, one element — the inner texts are role:none.
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: amount != "" ? "Available " + amount : "Available";
+
+    // The layout is NOT `height: parent.height` (that fills the card and
+    // routes the rows' heights through the layout-cache into the card's own
+    // height binding — a loop): it takes its natural content height, which
+    // equals the card's exactly in steady state.
+    VerticalLayout {
+        width: parent.width;
+        // P6-UI1: the amount card is the calmest, largest block (24 px
+        // padding).
+        padding: Theme.s5;
+        spacing: Theme.s3;
+
+        // Row 1 — the kit card's body: the title (+fiat subtitle) on the
+        // left, the amount on the right.
+        body := HorizontalLayout {
+            spacing: Theme.s4;
+            cross-axis-alignment: center;
+
+            title-col := VerticalLayout {
+                spacing: Theme.s1;
+                horizontal-stretch: 1;
+
+                Text {
+                    accessible-role: none;
+                    text: "Available";
+                    color: Theme.muted;
+                    font-size: Theme.t-label;
+                    font-weight: 500;
+                }
+
+                if fiat != "": Text {
+                    accessible-role: none;
+                    text: fiat;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    font-weight: 400;
+                }
+            }
+
+            amount-spacer := Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.s1;
+            }
+
+            amount-t := Text {
+                accessible-role: none;
+                text: amount;
+                color: Theme.text;
+                font-size: Theme.t-amount;
+                font-weight: 700;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        // Row 2 — the pending/locked pair.
+        balances := HorizontalLayout {
+            spacing: Theme.s4;
+            cross-axis-alignment: center;
+
+            pending-col := VerticalLayout {
+                spacing: Theme.s1;
+
+                Text {
+                    text: "Pending";
+                    color: Theme.muted;
+                    font-size: Theme.t-label;
+                    font-weight: 500;
+                    accessible-role: none;
+                }
+
+                Text {
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Pending balance";
+                    text: pending;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: 600;
+                }
+            }
+
+            locked-col := VerticalLayout {
+                spacing: Theme.s1;
+
+                Text {
+                    text: "Locked (futures)";
+                    color: Theme.muted;
+                    font-size: Theme.t-label;
+                    font-weight: 500;
+                    accessible-role: none;
+                }
+
+                Text {
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Locked futures balance";
+                    text: locked;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    font-weight: 600;
+                }
+            }
+        }
+    }
+}
+
 export component HomeScreen inherits Rectangle {
     background: Theme.bg;
 
-    // Fixed section on top (header, the balances card, Pending/Locked, the
-    // Send/Receive actions, the section title) + ONE Flickable for the
-    // activity rows (P5-B1-F1 finding 4). The previous single Flickable
-    // constrained the WHOLE column to the viewport: at 480×360 (a supported
-    // size) the layout compressed the Available card below its min-height
-    // (measured 44 px) and clipped the fiat line. Now the card keeps the
-    // height it needs at every size; only the rows section scrolls.
-    VerticalLayout {
+    // P6-UI2c: the page column is capped at `content-max` (880 px) and
+    // centred on wider windows — the side spacers carry the margins (the
+    // send.slint pattern, P6-UI2a). Below the cap the column fills the
+    // window exactly as before.
+    HorizontalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
-        cross-axis-alignment: stretch;
-        padding: Theme.s4;
-        spacing: Theme.s3;
+
+        side-spacer := Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        // Fixed section on top (header, the balances card, Pending/Locked, the
+        // Send/Receive actions, the section title) + ONE Flickable for the
+        // activity rows (P5-B1-F1 finding 4). The previous single Flickable
+        // constrained the WHOLE column to the viewport: at 480×360 (a supported
+        // size) the layout compressed the Available card below its min-height
+        // (measured 44 px) and clipped the fiat line. Now the card keeps the
+        // height it needs at every size; only the rows section scrolls.
+        page-col := VerticalLayout {
+            width: Math.min(parent.width, Theme.content-max + 2 * Theme.s4);
+            height: parent.height;
+            alignment: start;
+            cross-axis-alignment: stretch;
+            padding: Theme.s4;
+            spacing: Theme.s3;
 
             // Header: the screen title at the padding and the sync pill to
             // its right (P5-V-F2 decision F2: the pair was centred —
@@ -157,65 +303,29 @@ export component HomeScreen inherits Rectangle {
                 }
             }
 
-            // Available: large; the fiat line is its subtitle (KitCard hides
-            // it when empty — decision 1). It sits in the fixed section above
-            // the rows Flickable, so the layout gives it its natural height
-            // at every window size (P5-B1-F1 finding 4: the fiat line no
-            // longer clips at 480×360).
-            available := KitCard {
-                title: "Available";
-                subtitle: Home.fiat-text;
-                value: Home.available-text;
-            }
-
-            // Pending / Locked (futures): the small balances.
-            balances := HorizontalLayout {
-                spacing: Theme.s5;
-
-                pending := VerticalLayout {
-                    spacing: Theme.s1;
-                    horizontal-stretch: 1;
-
-                    Text {
-                        text: "Pending";
-                        color: Theme.muted;
-                        font-size: Theme.t-caption;
-                        font-weight: 400;
-                    }
-
-                    Text {
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Pending balance";
-                        text: Home.pending-text;
-                        color: Theme.text;
-                        font-size: Theme.t-body;
-                        font-weight: 500;
-                    }
-                }
-
-                locked := VerticalLayout {
-                    spacing: Theme.s1;
-                    horizontal-stretch: 1;
-
-                    Text {
-                        text: "Locked (futures)";
-                        color: Theme.muted;
-                        font-size: Theme.t-caption;
-                        font-weight: 400;
-                    }
-
-                    Text {
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Locked futures balance";
-                        text: Home.locked-text;
-                        color: Theme.text;
-                        font-size: Theme.t-body;
-                        font-weight: 500;
-                    }
-                }
+            // Available: large; the fiat line is its subtitle (hidden when
+            // empty — decision 1). It sits in the fixed section above the
+            // rows Flickable, so the layout gives it its natural height at
+            // every window size (P5-B1-F1 finding 4: the fiat line no longer
+            // clips at 480×360).
+            // P6-UI2c: Pending and Locked (futures) ride INSIDE the balance
+            // card as a second row (label `t-label` muted, value body 600).
+            // They used to sit outside, under the card, which read as three
+            // separate blocks. The card itself is the AvailableCard component
+            // above: content-sized at every window size (the fiat line no
+            // longer clips at 480×360 — P5-B1-F1 finding 4), same kit tokens
+            // as KitCard so the two cards read as one family.
+            available := AvailableCard {
+                amount: Home.available-text;
+                fiat: Home.fiat-text;
+                pending: Home.pending-text;
+                locked: Home.locked-text;
             }
 
             // Send / Receive: forward navigation (the VM pushes the routes).
+            // P6-UI2c: Receive is the SECONDARY action (surface + outline —
+            // the kit's button contract) while Send stays primary: paying out
+            // is the wallet's main job; receiving is a lookup.
             actions := HorizontalLayout {
                 spacing: Theme.s3;
 
@@ -229,6 +339,7 @@ export component HomeScreen inherits Rectangle {
 
                 receive-btn := KitButton {
                     text: "Receive";
+                    secondary: true;
                     horizontal-stretch: 1;
                     clicked => {
                         Home.receive-requested();
@@ -240,13 +351,19 @@ export component HomeScreen inherits Rectangle {
             // item 3) to the full Activity screen (forward navigation — the
             // VM pushes Screen::Activity). The header row mirrors the home
             // header's title+spacer pattern (P5-V-F2).
+            // P6-UI2c: the heading is a `t-subtitle` (it labelled five small
+            // rows, not a page section), and "See all" is a TEXT LINK on the
+            // heading's baseline — an accent word with a touch target, not a
+            // button — hidden while there are no rows (the empty state has
+            // nothing to see all of).
             recent-header := HorizontalLayout {
                 spacing: Theme.s3;
+                cross-axis-alignment: end;
 
                 section-t := Text {
                     text: "Recent activity";
                     color: Theme.text;
-                    font-size: Theme.t-body;
+                    font-size: Theme.t-subtitle;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
                     accessible-label: "Recent activity";
@@ -257,11 +374,32 @@ export component HomeScreen inherits Rectangle {
                     height: Theme.s1;
                 }
 
-                see-all-btn := KitButton {
-                    text: "See all";
-                    secondary: true;
-                    clicked => {
-                        Home.see-all-requested();
+                see-all := Rectangle {
+                    width: see-all-t.preferred-width;
+                    height: see-all-t.preferred-height;
+                    visible: Home.rows.length > 0;
+
+                    see-all-t := Text {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        text: "See all";
+                        color: Theme.accent-text;
+                        font-size: Theme.t-body;
+                        font-weight: 500;
+                        accessible-role: none;
+                    }
+
+                    see-all-touch := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: button;
+                        accessible-label: "See all";
+                        // 1.18.1: a raw TouchArea reports itself disabled
+                        // unless told — the kit's chip sets the same (chip.slint).
+                        accessible-enabled: true;
+                        clicked => {
+                            Home.see-all-requested();
+                        }
                     }
                 }
             }
@@ -369,3 +507,4 @@ export component HomeScreen inherits Rectangle {
             }
         }
     }
+}
