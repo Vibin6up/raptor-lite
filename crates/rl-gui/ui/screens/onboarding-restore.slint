@@ -357,7 +357,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                         color: Theme.muted;
                                         font-size: Theme.t-caption;
                                         wrap: TextWrap.word-wrap;
-                                        width: parent.width;
+                                        // The card layout's CONTENT width: `parent.width`
+                                        // is the layout's full width, padding included
+                                        // (P6-UI2f-R F1: the text wrapped into the s3
+                                        // padding and touched the card border).
+                                        width: parent.width - 2 * Theme.s3;
                                         accessible-role: AccessibleRole.text;
                                         accessible-label: "Private mode futures note";
                                         accessible-value: self.text;
@@ -441,7 +445,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                         color: Theme.muted;
                                         font-size: Theme.t-caption;
                                         wrap: TextWrap.word-wrap;
-                                        width: parent.width;
+                                        // The content width, as the futures note's.
+                                        width: parent.width - 2 * Theme.s3;
                                         accessible-role: AccessibleRole.text;
                                         accessible-label: "Fast mode privacy note";
                                     }

@@ -821,6 +821,37 @@ fn assert_futures_note(app: &Rc<rl_gui::App>, window_w: f32, window_h: f32) {
         "note right edge {:.1} clipped past the window edge ({window_w:.0}) at {window_w:.0}x{window_h:.0}",
         p.x + s.width
     );
+    // P6-UI2f-R F1: each mode note sits inside its card's CONTENT box, not
+    // just inside the window. The card's layout pads s3 (12 px) on each
+    // side; a note bound to the layout's full width wrapped into that
+    // padding, and at 1024x700 its last glyph touched the card border.
+    for (label, card_id) in [
+        (
+            "Private mode futures note",
+            "OnboardingRestoreScreen::private-card",
+        ),
+        (
+            "Fast mode privacy note",
+            "OnboardingRestoreScreen::fast-card",
+        ),
+    ] {
+        let n = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("the {label} renders"));
+        let card = ElementHandle::find_by_element_id(app.as_ref(), card_id)
+            .next()
+            .unwrap_or_else(|| panic!("{card_id} renders"));
+        let (np, ns) = (n.absolute_position(), n.size());
+        let (cp, cs) = (card.absolute_position(), card.size());
+        let pad = 12.0; // Theme.s3, the card layout's padding
+        let (inner_l, inner_r) = (cp.x + pad, cp.x + cs.width - pad);
+        assert!(
+            np.x >= inner_l - 0.5 && np.x + ns.width <= inner_r + 0.5,
+            "the {label} spans {:.1}..{:.1}, outside its card's content box {inner_l:.1}..{inner_r:.1} at {window_w:.0}x{window_h:.0}",
+            np.x,
+            np.x + ns.width
+        );
+    }
     // Fully inside the scroll viewport: the note sits in the Flickable's
     // content (below the title) and nothing cuts it at the fold.
     let sp = scroll.absolute_position();
