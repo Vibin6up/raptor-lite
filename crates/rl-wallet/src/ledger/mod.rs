@@ -170,8 +170,10 @@ pub enum LedgerEvent {
     /// (PLAN §6.3). Only while InstantSend is live: rl-spv owns live-mode
     /// detection (§5.9/§3.9) and emits this only when a verified lock
     /// actually arrives, so a lock here is always a live-lock fact.
-    /// `InvalidTransition` when the tx is not `Pending`; `UnknownTx` if the
-    /// ledger never saw it.
+    /// A lock on an already-mined row (`Confirmed`/`Final`) sets the
+    /// `instant_locked` flag only — no transition (P6-BADGE-1);
+    /// `InvalidTransition` for any other non-`Pending` status; `UnknownTx`
+    /// if the ledger never saw it.
     InstantLocked { txid: Txid },
     /// A reorg (PLAN §5.10): everything mined above `fork_height` (the fork
     /// point) rolls back to `Pending`, including `Final` (a reorg never goes
@@ -1337,15 +1339,25 @@ impl Ledger {
             params![txid.as_bytes().to_vec()],
         )?;
         upsert_incoming_utxos(conn, &self.params, tx, status)?;
-        if status == TxStatus::Pending {
-            // Hold our inputs the moment we broadcast (Fable F7): we
-            // authored and signed this tx, so its spends are known valid —
-            // the coins it consumes must not stay spendable until the
-            // block arrives, or a second `send` would select them again
-            // and be rejected. Peer-seen spends keep the mined-only
-            // marking (a forged peer relay must not fake-spend our coins).
-            // `IS NULL` keeps a re-broadcast idempotent and never clobbers
-            // a spend a competing tx already recorded.
+        // Hold our inputs the moment we broadcast (Fable F7): we
+        // authored and signed this tx, so its spends are known valid —
+        // the coins it consumes must not stay spendable until the
+        // block arrives, or a second `send` would select them again
+        // and be rejected. Peer-seen spends keep the mined-only
+        // marking (a forged peer relay must not fake-spend our coins).
+        // `IS NULL` keeps a re-broadcast idempotent and never clobbers
+        // a spend a competing tx already recorded.
+        //
+        // P6-BADGE-1 (P6-FSHOTS-F2 repro): the hold runs for an `Instant`
+        // row too. `RecordingBroadcaster` records this event only after
+        // `broadcast()` returns, which can take the whole echo budget (30 s
+        // seen); meanwhile peer echoes and a verified IS lock can book the
+        // row Pending → Instant first. We still authored and signed the tx,
+        // so its inputs are held whatever unmined state the row reached —
+        // otherwise they stay selectable, `balances` counts them plus the
+        // change, and the next `send` picks the same coins again
+        // (`tx-txlock-conflict`).
+        if matches!(status, TxStatus::Pending | TxStatus::Instant) {
             let spent = txid.as_bytes().to_vec();
             for (vin, input) in tx.inputs.iter().enumerate() {
                 let po = input.prev_out;
@@ -1360,6 +1372,11 @@ impl Ledger {
                     ],
                 )?;
             }
+        }
+        if status == TxStatus::Pending {
+            // The Unverified → Pending utxo status sync stays Pending-only:
+            // an `Instant` row already moved its utxo rows Pending → Instant
+            // with the lock (on_instant_lock).
             sync_utxo_status(conn, &txid, TxStatus::Unverified, TxStatus::Pending)?;
         }
         Ok(())
@@ -1535,15 +1552,26 @@ impl Ledger {
     fn on_instant_lock(&self, txid: &Txid, conn: &Connection) -> Result<(), LedgerError> {
         let row = load_tx_row(conn, txid)?
             .ok_or_else(|| LedgerError::UnknownTx(txid.to_display_hex()))?;
-        if row.status != TxStatus::Pending {
-            return Err(LedgerError::InvalidTransition {
-                from: row.status,
-                to: TxStatus::Instant,
-                via: "InstantLocked",
-            });
+        match row.status {
+            // The normal path (PLAN §6.3): Pending → Instant.
+            TxStatus::Pending => {
+                set_tx_status(conn, txid, TxStatus::Instant)?;
+                sync_utxo_status(conn, txid, TxStatus::Pending, TxStatus::Instant)?;
+            }
+            // The lock arrived after a block already booked the tx (a
+            // verified lock can lag the merkle proof): record the lock
+            // fact only — no transition, the status stays Confirmed/Final
+            // (P6-BADGE-1).
+            TxStatus::Confirmed | TxStatus::Final => {}
+            other => {
+                return Err(LedgerError::InvalidTransition {
+                    from: other,
+                    to: TxStatus::Instant,
+                    via: "InstantLocked",
+                });
+            }
         }
-        set_tx_status(conn, txid, TxStatus::Instant)?;
-        sync_utxo_status(conn, txid, TxStatus::Pending, TxStatus::Instant)?;
+        set_instant_locked(conn, txid)?;
         Ok(())
     }
 
@@ -2220,6 +2248,18 @@ fn set_tx_status(conn: &Connection, txid: &Txid, status: TxStatus) -> Result<(),
     conn.execute(
         "UPDATE transactions SET status = ?2 WHERE txid = ?1",
         params![txid.as_bytes().to_vec(), status.db()],
+    )?;
+    Ok(())
+}
+
+/// Record that a verified InstantSend lock for `txid` was processed
+/// (`transactions.instant_locked = 1`, P6-BADGE-1). The flag is a fact:
+/// it never drives a status transition, and it survives Confirmed, Final
+/// and a restart — history reads it back through `TxSummary`.
+fn set_instant_locked(conn: &Connection, txid: &Txid) -> Result<(), LedgerError> {
+    conn.execute(
+        "UPDATE transactions SET instant_locked = 1 WHERE txid = ?1",
+        params![txid.as_bytes().to_vec()],
     )?;
     Ok(())
 }

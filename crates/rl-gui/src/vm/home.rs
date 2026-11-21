@@ -325,6 +325,7 @@ mod tests {
             status,
             net_sats: net,
             label: None,
+            instant_locked: false,
         }
     }
 
@@ -390,6 +391,7 @@ mod tests {
             status: TxStatus::Confirmed,
             net_sats: 150_000_000,
             label: Some("alice".to_owned()),
+            instant_locked: false,
         };
         vm.apply_tx(&labeled);
         let row = vm.rows(1_700_000_300).pop().expect("one row");

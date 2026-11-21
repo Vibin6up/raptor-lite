@@ -12,7 +12,7 @@ use rl_primitives::address::Address;
 use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
-use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_wallet::ledger::{
     Balances, COINBASE_MATURITY, FINALITY_DEPTH, Ledger, LedgerEvent, TxStatus,
 };
@@ -639,4 +639,146 @@ fn stored_raw_round_trips() {
     let mut e = Encoder::new();
     decoded.encode(&mut e).unwrap();
     assert_eq!(e.finish(), raw);
+}
+
+// ── the InstantSend lock fact (P6-BADGE-1) ────────────────────────────────
+
+/// The stored `transactions.instant_locked` flag for a txid.
+fn instant_locked_of(ledger: &Ledger, txid: &Txid) -> i64 {
+    ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT instant_locked FROM transactions WHERE txid = ?1",
+            rusqlite::params![txid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn lock_fact_survives_mining_and_restart() {
+    let (dir, mut ledger) = make_ledger("islock-survive");
+    let a = incoming_tx();
+    let b = spend_tx(&a);
+
+    // The spend is seen (Pending), then a verified IS lock.
+    ledger.apply(&mined(&a, 10)).unwrap();
+    ledger.apply(&tip(10, 10, None)).unwrap();
+    ledger.apply(&seen(&b, 2)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Pending)
+    );
+    ledger
+        .apply(&LedgerEvent::InstantLocked { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Instant)
+    );
+    assert_eq!(
+        instant_locked_of(&ledger, &b.txid()),
+        1,
+        "a verified lock sets the flag"
+    );
+
+    // Mined: Instant → Confirmed — the flag must stay true.
+    ledger.apply(&mined(&b, 11)).unwrap();
+    ledger.apply(&tip(11, 11, None)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(
+        instant_locked_of(&ledger, &b.txid()),
+        1,
+        "the flag survives the move to Confirmed"
+    );
+
+    // A restart (close/reopen) must keep it: the row comes back Confirmed
+    // and still marked locked, so history can badge it.
+    drop(ledger);
+    let ledger = Ledger::open(dir.join("wallet.sqlite"), NET).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(
+        instant_locked_of(&ledger, &b.txid()),
+        1,
+        "the flag survives a restart"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lock_arriving_after_mining_sets_flag_only() {
+    let (_dir, mut ledger) = make_ledger("islock-after-mine");
+    let a = incoming_tx();
+    let b = spend_tx(&a);
+
+    // A block books the tx first; no lock has arrived yet.
+    ledger.apply(&mined(&a, 10)).unwrap();
+    ledger.apply(&tip(10, 10, None)).unwrap();
+    ledger.apply(&mined(&b, 11)).unwrap();
+    ledger.apply(&tip(11, 11, None)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(instant_locked_of(&ledger, &b.txid()), 0);
+
+    // The verified lock arrives AFTER the merkle proof booked the tx: it
+    // must not error (it used to be `InvalidTransition`), must keep the
+    // row Confirmed, and must set the flag.
+    ledger
+        .apply(&LedgerEvent::InstantLocked { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Confirmed),
+        "flag only: no transition off a mined row"
+    );
+    assert_eq!(
+        instant_locked_of(&ledger, &b.txid()),
+        1,
+        "a late lock sets the flag"
+    );
+
+    // Same once the row has reached Final: still flag-only, still no
+    // error, still idempotent.
+    ledger.apply(&tip(17, 17, None)).unwrap();
+    assert_eq!(ledger.status_of(&b.txid()).unwrap(), Some(TxStatus::Final));
+    ledger
+        .apply(&LedgerEvent::InstantLocked { txid: b.txid() })
+        .unwrap();
+    assert_eq!(ledger.status_of(&b.txid()).unwrap(), Some(TxStatus::Final));
+    assert_eq!(instant_locked_of(&ledger, &b.txid()), 1);
+}
+
+#[test]
+fn never_locked_tx_stays_unflagged() {
+    let (_dir, mut ledger) = make_ledger("islock-none");
+    let a = incoming_tx();
+    let b = spend_tx(&a);
+
+    // B goes straight from unseen to mined to Final, with no lock event
+    // anywhere in between.
+    ledger.apply(&mined(&a, 10)).unwrap();
+    ledger.apply(&tip(10, 10, None)).unwrap();
+    ledger.apply(&seen(&b, 2)).unwrap();
+    ledger.apply(&mined(&b, 11)).unwrap();
+    ledger.apply(&tip(17, 17, None)).unwrap();
+    assert_eq!(ledger.status_of(&b.txid()).unwrap(), Some(TxStatus::Final));
+    assert_eq!(
+        instant_locked_of(&ledger, &a.txid()),
+        0,
+        "A was never locked"
+    );
+    assert_eq!(
+        instant_locked_of(&ledger, &b.txid()),
+        0,
+        "B was never locked either"
+    );
 }
