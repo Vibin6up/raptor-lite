@@ -308,6 +308,66 @@ fn escape(app: &rl_gui::App) {
     });
 }
 
+/// The element with `label` and `role` (the rail rows share their labels
+/// with other texts, so the role picks the row).
+fn by_label_role(app: &rl_gui::App, label: &str, role: AccessibleRole) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
+}
+
+/// P6-BADGE-2-F1 (BADGE-2-R F1, the reviewer's probe): the legend is hidden
+/// by default on EVERY visit. Open it, leave Activity through the rail,
+/// come back: it is closed again, and the first Escape goes back instead of
+/// closing a legend nobody opened on this visit. (Every screen stays alive
+/// in app.slint — visibility only — so the Activity global outlives the
+/// route change unless the VM closes it.)
+#[test]
+fn legend_is_closed_again_on_the_next_visit() {
+    let (app, _vm) = app_on_activity();
+    // 1024 wide: above the 720 px breakpoint, the rail is in-flow.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    settle();
+    let legend_open = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Close the status legend")
+            .next()
+            .is_some()
+    };
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "What the statuses mean")
+        .next()
+        .expect("the info button renders")
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert!(legend_open(&app), "the info press opens the legend");
+
+    by_label_role(&app, "Home", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "at Home"
+    );
+    by_label_role(&app, "Activity", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Activity.discriminant(),
+        "back at Activity"
+    );
+
+    assert!(
+        !legend_open(&app),
+        "the legend is closed again on the new visit (hidden by default)"
+    );
+}
+
 /// P6-BADGE-2 item 2: the status legend is hidden by default; a press of
 /// the info button reveals it (the three VM lines + Close); a SECOND press
 /// or Escape hides it again — and that Escape does NOT pop the screen (the

@@ -4173,6 +4173,15 @@ impl AppVm {
     fn sync_all(&mut self) {
         let cur = self.router.current();
         self.app.global::<RouterGlobal>().set_route(cur as i32);
+        // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
+        // Activity screen, and every screen stays alive (app.slint shows and
+        // hides them), so its open flag would outlive the visit. Off the
+        // Activity route it is closed, whatever took the user away (a rail
+        // pick, the narrow-window menu, the auto-lock push): each visit
+        // starts with the legend hidden. A read, and a write only when open.
+        if cur != Screen::Activity && self.app.global::<ActivityGlobal>().get_legend_open() {
+            self.app.global::<ActivityGlobal>().set_legend_open(false);
+        }
         self.app
             .global::<RouterGlobal>()
             .set_can_go_back(self.router.can_go_back());
