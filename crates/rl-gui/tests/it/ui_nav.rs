@@ -286,3 +286,58 @@ fn narrow_window_menu_button_opens_the_same_list() {
         "a scrim tap navigates nowhere"
     );
 }
+
+// ── P6-UI2a: the page-header Back control on the task screens ────────────
+
+#[test]
+fn back_on_send_and_receive_lands_where_escape_does() {
+    // Send and Receive are task screens (no rail, no menu button — only
+    // Escape leaves them): the page header's Back control shows while there
+    // is a back step, and a click on it lands EXACTLY where the window's
+    // Escape key does — one handler, one path (Nav.back → the same escape
+    // as the Escape key).
+    let (app, _vm) = setup_at(Screen::Home, 1024, 700);
+    for label in ["Send", "Receive"] {
+        by_label(app.as_ref(), label, AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        pump();
+        // A task screen one step from the root: the header's Back shows
+        // (the Nav global mirrors the router's can-go-back in sync_all).
+        assert!(app.get_can_go_back_mirror(), "{label}: one step from Home");
+        assert!(
+            app.global::<rl_gui::Nav>().get_can_go_back(),
+            "{label}: the Nav mirror is set"
+        );
+        by_label(app.as_ref(), "Back", AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        pump();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "{label}: Back goes Home, where Escape goes"
+        );
+        assert!(!app.get_can_go_back_mirror(), "{label}: back at the root");
+        assert!(
+            !app.global::<rl_gui::Nav>().get_can_go_back(),
+            "{label}: the Nav mirror clears"
+        );
+        // The same step via Escape lands identically — and at the root the
+        // control is gone (there is nothing to go back to).
+        by_label(app.as_ref(), label, AccessibleRole::Button)
+            .mock_single_click(PointerEventButton::Left);
+        pump();
+        escape(&app);
+        pump();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "{label}: Escape goes the same place"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Back")
+                .next()
+                .is_none(),
+            "{label}: no Back control at the root"
+        );
+    }
+}

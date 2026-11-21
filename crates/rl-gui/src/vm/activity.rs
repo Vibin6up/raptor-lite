@@ -957,6 +957,7 @@ mod tests {
             status,
             net_sats: net,
             label: label.map(str::to_owned),
+            instant_locked: false,
         }
     }
 

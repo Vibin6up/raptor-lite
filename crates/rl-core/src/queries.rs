@@ -274,8 +274,12 @@ fn asset_ids(
 // 526 — history
 
 /// One raw `transactions` row: (txid bytes, raw body, status text, height,
-/// time) — decoded row by row so one corrupt body never sinks the list.
-type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64);
+/// time, instant_locked) — decoded row by row so one corrupt body never
+/// sinks the list.
+type RawTxRow = (Vec<u8>, Option<Vec<u8>>, String, Option<i64>, i64, i64);
+
+/// The detail page's single row: (raw body, height, time, instant_locked).
+type TxDetailRow = (Option<Vec<u8>>, Option<i64>, i64, i64);
 
 /// One keyset page of the transactions listing (P6-A2f): the cheap filters
 /// — the inclusive `time` window (`from`/`to`), the futures keep-set, and
@@ -315,7 +319,8 @@ fn fetch_history_page(
         binds.push(Box::new(c_time));
         binds.push(Box::new(c_txid.as_bytes().to_vec()));
     }
-    let mut sql = String::from("SELECT txid, raw, status, height, time FROM transactions");
+    let mut sql =
+        String::from("SELECT txid, raw, status, height, time, instant_locked FROM transactions");
     if !clauses.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&clauses.join(" AND "));
@@ -328,7 +333,14 @@ fn fetch_history_page(
     let binds_refs: Vec<&dyn rusqlite::types::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     stmt.query_map(&binds_refs[..], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
     })
     .map_err(db_err)?
     .collect::<Result<Vec<_>, _>>()
@@ -374,7 +386,7 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
         let remaining = limit - out.len();
         let rows = fetch_history_page(conn, q, cursor, remaining)?;
         let short = rows.len() < remaining;
-        for (txid_bytes, raw, status_text, height, time) in &rows {
+        for (txid_bytes, raw, status_text, height, time, instant_locked) in &rows {
             let txid = txid_from_bytes(txid_bytes)?;
             // Status straight off the row; a corrupt value fails exactly the
             // way the oracle's per-row lookup did.
@@ -463,6 +475,7 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
                 status: map_status(status),
                 net_sats: net,
                 label,
+                instant_locked: *instant_locked != 0,
             });
         }
         if short {
@@ -493,13 +506,20 @@ pub(crate) fn history_oracle(
 
     let mut stmt = conn
         .prepare(
-            "SELECT txid, raw, status, height, time FROM transactions \
+            "SELECT txid, raw, status, height, time, instant_locked FROM transactions \
              ORDER BY time DESC, txid DESC",
         )
         .map_err(db_err)?;
     let rows: Vec<RawTxRow> = stmt
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
@@ -516,7 +536,7 @@ pub(crate) fn history_oracle(
 
     let limit = q.limit.map(|l| l as usize).unwrap_or(usize::MAX);
     let mut out: Vec<TxSummary> = Vec::with_capacity(rows.len().min(limit));
-    for (txid_bytes, raw, _status_text, height, time) in &rows {
+    for (txid_bytes, raw, _status_text, height, time, instant_locked) in &rows {
         let txid = txid_from_bytes(txid_bytes)?;
         let Some(status) = ledger.status_of(&txid).map_err(map_ledger)? else {
             // Vanished between the SELECT and the lookup (concurrent apply).
@@ -593,6 +613,7 @@ pub(crate) fn history_oracle(
             status: map_status(status),
             net_sats: net,
             label,
+            instant_locked: *instant_locked != 0,
         });
         if out.len() >= limit {
             break;
@@ -742,15 +763,15 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
     let conn = db.conn();
     let bytes = txid.as_bytes().to_vec();
 
-    let row: Option<(Option<Vec<u8>>, Option<i64>, i64)> = conn
+    let row: Option<TxDetailRow> = conn
         .query_row(
-            "SELECT raw, height, time FROM transactions WHERE txid = ?1",
+            "SELECT raw, height, time, instant_locked FROM transactions WHERE txid = ?1",
             params![bytes],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(db_err)?;
-    let Some((raw, height, time)) = row else {
+    let Some((raw, height, time, instant_locked)) = row else {
         return Ok(None);
     };
     let Some(status) = ledger.status_of(&txid).map_err(map_ledger)? else {
@@ -837,6 +858,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         status: map_status(status),
         net_sats: received as i64 - spent as i64,
         label,
+        instant_locked: instant_locked != 0,
     };
     let miner_fee_sats = all_inputs_known.then(|| sum_in.saturating_sub(sum_out));
     Ok(Some(TxDetail {
@@ -1307,7 +1329,7 @@ fn merge_unique_ranges(mut rs: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 
 /// The `transactions` row shape behind [`summary_for`] (clippy keeps the
 /// tuple out of the signature, cf. [`RawTxRow`]).
-type TxSummaryRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64);
+type TxSummaryRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64, i64);
 
 /// The full [`TxSummary`] for a known txid, read from the ledger: the
 /// `Event::TxChanged` payload. Callers run it *after* the ledger apply so
@@ -1317,14 +1339,17 @@ pub(crate) fn summary_for(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, Cor
     let conn = ledger.db().conn();
     let labels = load_labels(conn)?;
     let row: Option<TxSummaryRow> = conn
-        .prepare("SELECT txid, raw, height, time FROM transactions WHERE txid = ?1")
+        .prepare(
+            "SELECT txid, raw, height, time, instant_locked \
+             FROM transactions WHERE txid = ?1",
+        )
         .map_err(db_err)?
         .query_row(params![txid.as_bytes()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()
         .map_err(db_err)?;
-    let (txid_bytes, raw, height, time) = row.ok_or_else(|| {
+    let (txid_bytes, raw, height, time, instant_locked) = row.ok_or_else(|| {
         CoreError::Other(format!(
             "tx vanished between apply and summary read: {txid}"
         ))
@@ -1345,6 +1370,7 @@ pub(crate) fn summary_for(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, Cor
         status: map_status(status),
         net_sats: received as i64 - spent as i64,
         label,
+        instant_locked: instant_locked != 0,
     })
 }
 
@@ -2056,6 +2082,148 @@ mod tests {
             "5,000-row wallet, 200-row pages (release): page 1 {fast_p1:?} (SQL) vs {old_p1:?} \
              (decode-all); page 3 {fast_p3:?} (SQL) vs {old_p3:?} (decode-all)"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------
+    // P6-BADGE-1 — TxSummary.instant_locked is filled by the queries.
+
+    /// A row that was IS-locked before it mined reports the fact in
+    /// `history`, in `tx_detail` and in `summary_for` once it is Final;
+    /// a sibling row that never locked stays `false`.
+    #[test]
+    fn summary_carries_the_instant_lock_fact() {
+        let dir = fresh_dir("islock-map");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db_path = dir.join("wallets").join("w.sqlite");
+        let (locked_id, plain_id) = {
+            let mut ledger = Ledger::create(&db_path, Params::REGTEST).expect("ledger");
+            let params = ledger.params();
+            let h1 = [0x7Cu8; 20];
+            let h2 = [0x7Du8; 20];
+            for (i, h) in [(0, h1), (1, h2)] {
+                ledger
+                    .db()
+                    .conn()
+                    .execute(
+                        "INSERT INTO addresses (account, chain, derivation_index, address)                          VALUES (0, 0, ?1, ?2)",
+                        rusqlite::params![i as i64, addr_str(h, &params)],
+                    )
+                    .expect("address row");
+            }
+
+            // Receive one: seen, IS-locked, then mined.
+            let locked = plain_tx(
+                vec![zero_input(0)],
+                vec![TxOut {
+                    value: 10_000,
+                    script: p2pkh(h1),
+                }],
+            );
+            let locked_id = locked.txid();
+            ledger
+                .apply(&LedgerEvent::SeenUnconfirmed {
+                    tx: locked.clone(),
+                    peers: 2,
+                })
+                .expect("seen");
+            ledger
+                .apply(&LedgerEvent::InstantLocked { txid: locked_id })
+                .expect("lock");
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: locked,
+                    height: 50,
+                    block_hash: Hash256::of(b"band"),
+                })
+                .expect("mined");
+
+            // Receive two: seen and mined, never locked.
+            let plain = plain_tx(
+                vec![zero_input(1)],
+                vec![TxOut {
+                    value: 5_000,
+                    script: p2pkh(h2),
+                }],
+            );
+            let plain_id = plain.txid();
+            ledger
+                .apply(&LedgerEvent::SeenUnconfirmed {
+                    tx: plain.clone(),
+                    peers: 2,
+                })
+                .expect("seen plain");
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx: plain,
+                    height: 51,
+                    block_hash: Hash256::of(b"band"),
+                })
+                .expect("mined plain");
+
+            // Far tip: both rows re-run the Final rule (depth >= 6, PoW
+            // covered).
+            ledger
+                .apply(&LedgerEvent::Tip {
+                    height: 200,
+                    pow_verified_through: 200,
+                    chainlocked_height: None,
+                })
+                .expect("tip");
+            (locked_id, plain_id)
+        };
+
+        // The runtime paths read the same column.
+        let db = WalletDb::create(&db_path).expect("wallet db");
+        let cfg = CoreConfig {
+            data_dir: dir.join("data"),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        let rt = CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.join("chain"),
+            dir.join("wallets"),
+            Some(db),
+            Some("w".into()),
+            Arc::new(EventBus::new(16)),
+        )
+        .expect("runtime");
+
+        let rows = history(&rt, &HistoryQuery::default()).expect("history");
+        let locked_row = rows
+            .iter()
+            .find(|r| r.txid == locked_id)
+            .expect("locked row in history");
+        assert!(
+            locked_row.instant_locked,
+            "a locked-then-mined row keeps its fact in history"
+        );
+        let plain_row = rows
+            .iter()
+            .find(|r| r.txid == plain_id)
+            .expect("plain row in history");
+        assert!(
+            !plain_row.instant_locked,
+            "a never-locked row stays false in history"
+        );
+
+        let detail = tx_detail(&rt, locked_id)
+            .expect("detail")
+            .expect("detail row");
+        assert!(
+            detail.summary.instant_locked,
+            "the detail page carries the fact"
+        );
+
+        let ledger = Ledger::open(&db_path, Params::REGTEST).expect("ledger handle");
+        let sum = summary_for(&ledger, &locked_id).expect("summary");
+        assert!(sum.instant_locked, "summary_for carries the fact");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

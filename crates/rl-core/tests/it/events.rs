@@ -567,6 +567,7 @@ mod bus {
             status: TxStatus::Confirmed,
             net_sats: 1,
             label: None,
+            instant_locked: false,
         }));
         bus.emit(Event::Warning(rl_core::api::CoreWarning::LowPeers(1)));
 

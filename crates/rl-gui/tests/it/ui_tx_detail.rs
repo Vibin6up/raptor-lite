@@ -43,6 +43,7 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
             height,
             timestamp: 1_700_000_000,
             label: Some("alice".to_owned()),
+            instant_locked: false,
         },
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],
@@ -261,6 +262,7 @@ fn activity_row_tap_opens_detail() {
             height: Some(100),
             timestamp: 1_700_000_000,
             label: None,
+            instant_locked: false,
         }],
     );
     ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
@@ -308,6 +310,7 @@ fn received_detail() -> TxDetail {
             height: Some(100),
             timestamp: 1_700_000_001,
             label: None,
+            instant_locked: false,
         },
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],
@@ -339,6 +342,7 @@ fn sent_detail() -> TxDetail {
             height: Some(101),
             timestamp: 1_700_000_002,
             label: None,
+            instant_locked: false,
         },
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],

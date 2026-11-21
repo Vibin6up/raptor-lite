@@ -221,9 +221,28 @@ fn each_preset_carries_its_exact_rate() {
     fill_valid(&app);
 
     let cases: [(&str, FeePreset, Option<u32>, &str, i32); 3] = [
-        ("Economy", FeePreset::Economy, Some(1), "1 sat/vB", 0),
-        ("Normal", FeePreset::Normal, None, "Wallet default", 1),
-        ("Priority", FeePreset::Priority, Some(5), "5 sat/vB", 2),
+        (
+            "Economy",
+            FeePreset::Economy,
+            Some(1),
+            "Economy · 1 sat/vB",
+            0,
+        ),
+        // P6-UI2a: the caption names the rate; Normal tags the wallet default.
+        (
+            "Normal",
+            FeePreset::Normal,
+            None,
+            "Normal · 2 sat/vB (wallet default)",
+            1,
+        ),
+        (
+            "Priority",
+            FeePreset::Priority,
+            Some(5),
+            "Priority · 5 sat/vB",
+            2,
+        ),
     ];
     for (label, preset, rate, text, index) in cases {
         // Click the chip (P5-FX-029): selected is a look, never disabled, so
@@ -273,7 +292,10 @@ fn each_preset_carries_its_exact_rate() {
         assert_eq!(v.custom_error(), "");
         assert_eq!(v.request_fee_rate(), Some(7));
     }
-    assert!(find(&app, "7 sat/vB").is_valid(), "the custom rate line");
+    assert!(
+        find(&app, "Custom · 7 sat/vB").is_valid(),
+        "the custom rate line names its rate (P6-UI2a)"
+    );
 
     custom.set_accessible_value("1001");
     {

@@ -1,22 +1,26 @@
-// Assets (P5-A4-1, PLAN §7.2): the held-asset list — the metadata name
-// (a sub-asset arrives ROOT|sub), the amount in the asset's decimals,
-// the unique-ID ranges ("#0–#99, #150") and the metadata-unverified badge
-// (PLAN §6.8 / Fable 041: sending stays disabled until the decimals come
-// from a verified source). All formatting happens in src/vm/assets.rs
-// (PLAN §7 rule 1: this screen binds only); a row tap selects the asset
-// for the detail screen (route Screen::AssetDetail).
+// Assets (P5-A4-1, PLAN §7.2): the held-asset list — the row title is the
+// verified metadata name (a sub-asset arrives ROOT|sub), or "Unverified
+// asset" with the short id in the caption; the badge says only the status
+// word ("Unverified"); the sentence ("metadata unverified — sending
+// disabled") is the row's caption; amounts carry the ticker or "units"
+// (ui-design-pass part 2; PLAN §6.8 / Fable 041: sending stays disabled
+// until the decimals come from a verified source). All formatting happens
+// in src/vm/assets.rs (PLAN §7 rule 1: this screen binds only); a row tap
+// selects the asset for the detail screen (route Screen::AssetDetail).
 import { Theme } from "../theme.slint";
 import { KitBadge, BadgeStatus } from "../components/kit.slint";
 
 // One held-asset row (the VM formats everything: src/vm/assets.rs) — the
-// metadata name (a sub-asset arrives ROOT|sub) or the short id when
-// unverified, the amount in the asset's decimals (for unique assets the
-// unique count), the ID ranges and the unverified flag (PLAN §6.8).
+// title (a verified name, or "Unverified asset"), the caption (the ranges
+// for a verified unique asset, or the short id + the disabled-sending
+// sentence for an unverified one), the amount with its unit suffix and the
+// badge word (PLAN §6.8; ui-design-pass part 2).
 export struct AssetRow {
     asset-id: string,
     name: string,
+    caption: string,
     amount: string,
-    ranges: string,
+    status: string,
     unverified: bool,
 }
 
@@ -32,15 +36,16 @@ export global Assets {
 }
 
 // One row of the list, rendering an `AssetRow` (futures.slint's LockRow
-// pattern: narrow = title over amount, wide = name + trailing amount on one
-// line). An unverified row is NEVER narrow (P5-V-F3 N2): it keeps the
-// name+amount head line and puts its badge on the second line, where the
-// ranges line sits.
+// pattern: narrow = title over amount, wide = title + trailing amount on
+// one line). An unverified row is NEVER narrow (P5-V-F3 N2): it keeps the
+// title+amount head line and puts its badge on the second line, where the
+// caption line sits.
 component AssetListRow inherits Rectangle {
     in property<string> asset-id;
     in property<string> name;
     in property<string> amount;
-    in property<string> ranges;
+    in property<string> caption;
+    in property<string> status;
     in property<bool> unverified;
     in property<length> screen-width: 0px;
     in property<bool> narrow: screen-width < Theme.s8 * 15;
@@ -110,19 +115,20 @@ component AssetListRow inherits Rectangle {
             accessible-label: root.name;
         }
 
-        if root.ranges != "":
-        ranges-t := Text {
-            text: root.ranges;
+        if root.caption != "":
+        caption-t := Text {
+            text: root.caption;
             color: Theme.muted;
             font-size: Theme.t-caption;
             wrap: word-wrap;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Unique IDs";
+            accessible-label: "Asset caption";
         }
 
-        // Second line: the unverified badge takes the ranges line's slot
-        // (an unverified row has no ranges — the decimals are unknown).
-        // The KitBadge sits INSIDE a plain Rectangle that stretches to the
+        // Second line: the unverified badge takes the caption line's slot
+        // (ui-design-pass part 2: the badge says only the status word — the
+        // sentence sits in the caption). The KitBadge sits INSIDE a plain
+        // Rectangle that stretches to the
         // full row width: a bare KitBadge (a content-derived-width component
         // instance) as a direct child of this layout makes the 1.18.1 solver
         // drop the title's horizontal-stretch in the head line above — the
@@ -143,7 +149,7 @@ component AssetListRow inherits Rectangle {
                 x: 0;
                 y: 0;
                 badge-status: BadgeStatus.unverified;
-                label: "metadata unverified — sending disabled";
+                label: root.status;
             }
         }
 
@@ -218,7 +224,8 @@ export component AssetsScreen inherits Rectangle {
                 asset-id: row.asset-id;
                 name: row.name;
                 amount: row.amount;
-                ranges: row.ranges;
+                caption: row.caption;
+                status: row.status;
                 unverified: row.unverified;
                 screen-width: root.width;
             }

@@ -1,0 +1,5 @@
+# P6-WALK0 — the fork-probe walk stops at height 0 (Claude 11-20, by hand; reviewed in P6-WALK0-R)
+crates/rl-spv/src/live/mod.rs
+# item 2: the ui-shots asset-row wait override (RL_SHOTS_ASSET_WAIT_SECS)
+crates/rl-gui/src/shots/mod.rs
+.cards/P6-WALK0.*

@@ -363,7 +363,7 @@ fn wait_for_route(
 }
 
 /// The asset row for `name` on the Assets screen:
-/// `(amount, ranges, unverified)`.
+/// `(amount, caption, unverified)` (P6-UI2d: `ranges` became the row caption).
 fn asset_row(app: &rl_gui::App, name: &str) -> Option<(String, String, bool)> {
     let model = app.global::<rl_gui::Assets>().get_rows();
     for i in 0..model.row_count() {
@@ -371,7 +371,7 @@ fn asset_row(app: &rl_gui::App, name: &str) -> Option<(String, String, bool)> {
         if r.name.as_str() == name {
             return Some((
                 r.amount.as_str().to_owned(),
-                r.ranges.as_str().to_owned(),
+                r.caption.as_str().to_owned(),
                 r.unverified,
             ));
         }
@@ -396,11 +396,11 @@ fn wait_asset_row(
         }
         pump.pass(app, vm, None);
         match asset_row(app, name) {
-            Some((amount, ranges, unverified)) => {
-                last = format!("{amount} {ranges} unverified={unverified}");
+            Some((amount, caption, unverified)) => {
+                last = format!("{amount} {caption} unverified={unverified}");
                 if !unverified {
                     mark(&format!("asset row {name} verified: {last}"));
-                    return (amount, ranges, unverified);
+                    return (amount, caption, unverified);
                 }
             }
             None => last = "<row not loaded yet>".to_string(),
@@ -609,10 +609,16 @@ fn asset_phase(dir: &Path) {
 
     // ── the Assets screen: the row renders VERIFIED ──
     navigate(&app, &appvm, &pump, None, Screen::Assets);
-    let (amount, ranges, unverified) =
+    let (amount, caption, unverified) =
         wait_asset_row(&app, &appvm, &pump, &asset_name, Duration::from_secs(120));
-    assert_eq!(amount, ASSET_QTY, "the amount in the asset's units");
-    assert!(ranges.is_empty(), "a fungible hold has no unique ranges");
+    // P6-UI2d (ui-design-pass part 2): the row's amount carries the ticker.
+    assert_eq!(
+        amount,
+        format!("{ASSET_QTY} {asset_name}"),
+        "the amount in the asset's units, ticker-suffixed"
+    );
+    // P6-UI2d: a verified fungible row's caption is empty (no unique ranges).
+    assert!(caption.is_empty(), "a fungible hold has no unique ranges");
     assert!(!unverified, "the seeded row verifies the metadata");
 
     // ── a row tap opens the detail: the REAL preview pipeline runs ──

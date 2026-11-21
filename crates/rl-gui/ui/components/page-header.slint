@@ -1,0 +1,83 @@
+// Kit PageHeader (P6-UI2a, Fable P6 UI pass Part 2): the header row of the
+// rail-less task screens (Send and Receive; the detail screens follow in
+// P6-UI2b) — a Back control on the left and the page title.
+//
+// The Back control is a KitIconButton ("←") plus the word "Back": it shows
+// only while Nav.can-go-back (the VM mirrors Router.can-go-back onto the
+// Nav global in sync_all — src/vm/mod.rs) and a click fires Nav.back, which
+// the VM routes through the SAME handler as the window Escape key (one path,
+// not a copy — wire() binds both to AppVm::escape), so Back can never leave
+// a screen Escape could not leave.
+//
+// Base kit components only (KitIconButton), Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitIconButton } from "./icon-button.slint";
+import { Nav } from "./nav-rail.slint";
+
+/// The page header: the Back control (while there is a back step) + the
+/// page title (`t-page`, 600). The width is set by the screen's column.
+export component KitPageHeader inherits Rectangle {
+    in property<string> title: "";
+    height: Theme.s6; // 32 px — the row's own height, content centred
+
+    row := HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        // Pack Back + title from the column's left edge (the Back control is
+        // the screen's "top left" — a centred cluster reads as a page title,
+        // not a back control). Vertical centreing rides on the children's
+        // `vertical-alignment` (the layout's cross-axis default is stretch).
+        alignment: start;
+        spacing: Theme.s3;
+
+        if Nav.can-go-back: HorizontalLayout {
+            spacing: Theme.s1;
+            back-btn := KitIconButton {
+                icon: "←";
+                accessible-text: "Back";
+                clicked => {
+                    Nav.back();
+                }
+            }
+            back-word := Text {
+                accessible-role: none;
+                text: "Back";
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+
+        title-t := Text {
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.title;
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.t-page;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The test host (P6-UI2a): one header in its own window. ui_components
+// drives Nav.can-go-back through the Nav global and observes the fired
+// Nav.back from Rust (the generated `on_back` handler — the same wiring
+// the product uses in vm/mod.rs); the click goes through the element.
+export component PageHeaderHost inherits Window {
+    title: "kit — page header";
+    background: Theme.bg;
+
+    public function set-dark(d: bool) { Theme.dark = d; }
+
+    header := KitPageHeader {
+        x: Theme.s4;
+        y: Theme.s4;
+        width: parent.width - Theme.s8;
+        title: "Page";
+    }
+}

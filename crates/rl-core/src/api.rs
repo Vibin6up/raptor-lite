@@ -523,6 +523,13 @@ pub struct TxSummary {
     pub net_sats: i64,
     /// User label, if any.
     pub label: Option<String>,
+    /// A verified InstantSend lock was recorded for this tx (the ledger's
+    /// `transactions.instant_locked`, P6-BADGE-1). It is a fact, not a
+    /// state: it stays `true` once the tx is mined (`Confirmed`/`Final`)
+    /// and after a restart, so history can tell a locked payment — which
+    /// Activity shows "Confirmed" from its first block (PLAN §6.3) — from
+    /// an unlocked one.
+    pub instant_locked: bool,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -2313,6 +2320,7 @@ mod tests {
                 status: TxStatus::Unconfirmed,
                 net_sats: 0,
                 label: None,
+                instant_locked: false,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

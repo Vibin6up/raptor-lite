@@ -109,6 +109,11 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
         "the placeholder line renders before any address"
     );
     assert_eq!(receive().get_address_text().as_str(), "");
+    assert_eq!(
+        receive().get_address_display().as_str(),
+        "",
+        "the grouped display form is empty with the address (P6-UI2a)"
+    );
     assert!(
         receive().get_qr().to_rgba8().is_none(),
         "no QR until an address lands"
@@ -129,6 +134,13 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
         receive().get_address_text().as_str(),
         expected.as_str(),
         "the address renders in its display form"
+    );
+    // P6-UI2a: the main line's form is GROUPED in fours (a view-model string,
+    // display only) — Copy and the QR keep the RAW `address-text` above.
+    assert_eq!(
+        receive().get_address_display().as_str(),
+        "RM8D tKBN KwKw deEP j1EJ ygtd Wrbc Qg5U Fh",
+        "the shown address is grouped in fours (34-char p2pkh vector)"
     );
     assert_eq!(
         receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),

@@ -1,0 +1,16 @@
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/components/page-header.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/nav-rail.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_nav.rs
+crates/rl-gui/tests/it/ui_receive.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_components.rs
+.cards/P6-UI2a.owns
+RETRY-NOTES-p6-ui2a-send.md
