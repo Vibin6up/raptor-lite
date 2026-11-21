@@ -158,7 +158,9 @@ export component SendScreen inherits Rectangle {
                         y: 0;
                         height: Theme.s4 + Theme.s1;
                         spacing: Theme.s2;
-                        alignment: center;
+                        // The layout fills the row: `end` packs the pair against
+                        // the box's right edge (P6-UI2a-R finding 1).
+                        alignment: end;
 
                         avail-t := Text {
                             // Always visible: "…" until the balance snapshot lands.
