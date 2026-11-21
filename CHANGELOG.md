@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Release verification: an unsigned release no longer passes `tools/verify-release.sh` — it exits
+  3 ("checksums ok, NOT signed"); `--allow-unsigned` accepts checksum-only verification. The
+  minisign public key comes from the argument or `packaging/minisign.pub`, never from inside the
+  release directory (a planted key is ignored).
+
 ## [1.0.0-rc1] - 2026-11-17
 
 Raptor Lite is a fast, light (SPV), self-verifying desktop wallet for the Raptoreum (RTM)
