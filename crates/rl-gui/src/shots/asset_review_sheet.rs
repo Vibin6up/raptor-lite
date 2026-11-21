@@ -6,14 +6,21 @@
 //!
 //! * Fungible: the asset detail's own send form (a real faucet recipient and an
 //!   amount in the asset's decimals) filled, the send fired, and the sheet opens
-//!   with its asset row (fee lines, total, confirm row).
+//!   with its asset row (fee lines, total, confirm row). In regtest the asset
+//!   can never become Verified (the ladder's only `Verified` writer is the
+//!   Electrum rung and the shots world has no Electrum server), so the scene
+//!   instead renders the detail with the form filled and prints the reason
+//!   (Michael 11-21, option B); the sheet path stays for a verified asset.
 //! * Unique (NFT): the NFT unit held by the wallet, its unique id filled through
 //!   the detail's own callback (send-ready), the send fired, the sheet opens in
 //!   its unique variant. When the harness cannot issue/send the unit, the scene
 //!   keeps the Assets list on screen and prints why.
 //!
 //! Idempotent per scene re-render: each entry is a no-op when its sheet is
-//! already open.
+//! already open; when the route moved off the detail (an unrelated send's
+//! confirm resets the router to Home — P5-FX-010) the fungible entry re-rails
+//! through `rt_asset_select` first, so the form is never filled into a screen
+//! that is not rendered.
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 
@@ -21,7 +28,12 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use std::rc::Rc;
 
 /// Render the fungible asset review sheet (regtest) at `(width, height)` in
-/// `dark` mode.
+/// `dark` mode. When the product shows the selected asset as unverified with
+/// sending disabled (PLAN §6.8 — regtest can never verify an asset: the
+/// ladder's only `Verified` writer is the Electrum rung, and the shots world
+/// has no Electrum server), the scene leaves the asset detail on screen with
+/// the form filled, prints the reason and renders that (Michael 11-21, option
+/// B). The sheet path stays for a verified asset.
 pub fn render(
     ctx: &mut super::ShotCtx,
     window: &Rc<MinimalSoftwareWindow>,

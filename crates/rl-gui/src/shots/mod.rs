@@ -2326,11 +2326,18 @@ impl World {
     }
 
     /// Selects the plain asset row (the detail form opens) and waits for it. A
-    /// no-op when a detail is already open.
+    /// no-op only when the detail is ON SCREEN (route AND state): an unrelated
+    /// send's confirm resets the router to Home (P5-FX-010 `send_confirmed`),
+    /// which leaves `has-asset` stale while the screen behind it is gone — a
+    /// select that trusted the flag alone re-renders the Home screen instead
+    /// (this run's asset-detail variants 2–4).
     fn rt_asset_select(&mut self) -> Result<(), ShotError> {
-        if self.app()?.global::<rl_gui::AssetDetail>().get_has_asset() {
+        let on_detail = matches!(self.route_now()?, Screen::AssetDetail);
+        if on_detail && self.app()?.global::<rl_gui::AssetDetail>().get_has_asset() {
             return Ok(());
         }
+        // Re-railing (the route moved off the detail): the click works from
+        // any route — it navigates, it does not navigate RELATIVE to one.
         let app = self.app()?;
         let a = app.global::<rl_gui::Assets>();
         // Prefer THIS run's SHOTS row: a reused env can hold earlier runs'
@@ -2350,8 +2357,12 @@ impl World {
         let row = row.ok_or("no asset row after issuance")?;
         let id = row.asset_id.clone();
         a.invoke_row_clicked(id);
-        self.pump("asset detail", 60, |_| {
-            app.global::<rl_gui::AssetDetail>().get_has_asset()
+        // Wait for the ROUTE, not just the state: on a re-rail `has-asset` is
+        // already stale-true, so the flag alone would pass before the
+        // navigation lands.
+        self.pump("asset detail", 60, move |g| {
+            matches!(g.route(), Screen::AssetDetail)
+                && app.global::<rl_gui::AssetDetail>().get_has_asset()
         })
     }
 
@@ -2359,10 +2370,23 @@ impl World {
     /// selected (row click), its send form filled through the detail screen's own
     /// callbacks (faucet + amount), and the send fired (the asset sheet opens).
     /// Idempotent: a re-render with the sheet already open does nothing.
+    ///
+    /// PLAN §6.8 degradation (Michael 11-21, option B): the Send button's
+    /// verified-only gate (`send-enabled`) can never flip on in regtest — the
+    /// metadata ladder's only `Verified` writer is the Electrum rung and the
+    /// shots world has no Electrum server. When the product therefore shows the
+    /// selected asset with sending disabled, the scene does NOT stall the 60 s
+    /// ready pump: it leaves the asset detail on screen with the form filled,
+    /// prints the reason and renders that (the way `rt_asset_unique_sheet`
+    /// degrades). The sheet path stays for a verified asset.
     fn rt_asset_sheet(&mut self) -> Result<(), ShotError> {
         let selected = {
             let app = self.app()?;
-            app.global::<rl_gui::AssetDetail>().get_has_asset()
+            // The detail must be ON SCREEN, not merely remembered: an
+            // unrelated send's confirm resets the router to Home (P5-FX-010),
+            // which would fill the form into a screen that is not rendered.
+            matches!(self.route_now()?, Screen::AssetDetail)
+                && app.global::<rl_gui::AssetDetail>().get_has_asset()
         };
         if !selected {
             self.rt_asset_select()?;
@@ -2379,8 +2403,30 @@ impl World {
         {
             let app = self.app()?;
             let d = app.global::<rl_gui::AssetDetail>();
+            // A keystroke sets the field's value AND fires its callback — do
+            // both (the VM owns all validation; the value is what the field
+            // shows on the degraded render).
+            d.set_address_value(faucet.clone().into());
+            d.set_amount_value("2".into());
             d.invoke_address_edited(faucet.into());
             d.invoke_amount_edited("2".into());
+        }
+        // Let the fill sync to the globals (a few ticks), then read the
+        // product's own gate: `has-asset` with `send-enabled` false is the
+        // unverified state the detail screen shows ("Metadata unverified —
+        // sending disabled").
+        self.pump_ticks(5);
+        let unverified = {
+            let app = self.app()?;
+            let d = app.global::<rl_gui::AssetDetail>();
+            d.get_has_asset() && !d.get_send_enabled()
+        };
+        if unverified {
+            println!(
+                "asset-review-sheet: rendered the asset detail instead \
+                 (metadata unverified, sending disabled)"
+            );
+            return Ok(());
         }
         self.pump("asset send ready", 60, |_| {
             self.app()
