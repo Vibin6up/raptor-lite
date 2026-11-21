@@ -1,0 +1,7 @@
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/it/ui_nav.rs
+.cards/P6-UI2b.owns
