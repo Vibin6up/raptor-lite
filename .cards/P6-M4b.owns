@@ -1,0 +1,20 @@
+# P6-M4b: fee included — the typed amount is the total sent (Michael 11-21 FINDINGS M4)
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-wallet/src/coinselect/**
+crates/rl-cli/src/cli.rs
+crates/rl-core/tests/send.rs
+crates/rl-cli/tests/it/cli.rs
+# Card Tests section: "extend the selection property tests (P6-A1b) with the new
+# mode if they cover amounts" — both P6-A1b selection property files do.
+crates/rl-wallet/tests/it/coinselect.rs
+crates/rl-wallet/tests/it/coinselect_locked_props.rs
+# Forced ripple of the card-mandated SendAmount variant: this FakeDoor match on
+# req.amount is exhaustive (2 arms, no wildcard) — adding the variant breaks the
+# whole workspace's rl-gui test build without the one-line FeeIncluded arm.
+# Flagged in the card thread.
+crates/rl-gui/tests/it/journeys.rs
+docs/PLAN.md
+docs/USER-GUIDE.md
+.cards/P6-M4b.*
+RETRY-NOTES-p6-m4b-fee-core.md

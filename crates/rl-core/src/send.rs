@@ -213,10 +213,12 @@ fn long_lock_needed(maturity: i32, lock_time: i32) -> LongLockOverride {
 pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
     // P5-C1-2 decision 3: `Max` has its own builder — every spendable
     // RTM coin into one output, no change (`draft_send_max`). Fixed
-    // amounts continue below.
-    let amount = match req.amount {
+    // amounts continue below. P6-M4b: `FeeIncluded` is a fixed total
+    // (payment + miner fee) the recipient output pays the fee out of.
+    let (amount, fee_included) = match req.amount {
         SendAmount::Max => return draft_send_max(rt, req),
-        SendAmount::Sats(n) => n,
+        SendAmount::Sats(n) => (n, false),
+        SendAmount::FeeIncluded(n) => (n, true),
     };
     // P3-H9 (Fable F10): Core refuses an output below its dust threshold —
     // 546 sats for P2PKH (`GetDustThreshold`, src/policy/policy.cpp:18-33
@@ -230,6 +232,17 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             amount,
             dust = coinselect::DUST_P2PKH
         )));
+    }
+    // P6-M4b: a fee-included total refuses a future wrapper — the total is
+    // payment + MINER fee, and a future's special fee (spork 22, `fee ×
+    // COIN`) would sit on top of it, so the typed amount could no longer
+    // be the total sent. (Asset sends carry no `SendAmount` at all —
+    // `AssetSendRequest::amount` is base units — so they cannot request
+    // the option; this refusal covers the only path that can.)
+    if fee_included && req.future.is_some() {
+        return Err(CoreError::Other(
+            "fee-included sends refuse a future wrapper (the total is payment + miner fee; the futures special fee would sit on top of it)".into(),
+        ));
     }
     // Futures (P4-B1-2, PLAN §6.7): refuse BEFORE touching state when the
     // request cannot be honoured — no unlock trigger at all, a trigger the
@@ -366,18 +379,40 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // For a future, `target` = payment + special fee (satoshi): the built
     // tx's `inputs − outputs` must cover `fee × COIN` PLUS the miner fee
     // (`checkSpecialTxFee`, spec 05 §3.5), and `select_future` sizes that
-    // fee on the full tx incl. the 84-byte payload (P4-B1-1).
-    let sel = match special_fee_sats {
-        Some(sf) => coinselect::select_future(
+    // fee on the full tx incl. the 84-byte payload (P4-B1-1). P6-M4b: a
+    // fee-included total is covered by `select_fee_included` — the fee is
+    // sized for the final tx and taken out of the recipient output.
+    let sel = if let Some(sf) = special_fee_sats {
+        coinselect::select_future(
             &coins,
             amount.saturating_add(sf),
             rate,
             Some(change_index),
             FUTURE_PAYLOAD_LEN,
-        ),
-        None => coinselect::select(&coins, amount, rate, Some(change_index)),
+        )
+    } else if fee_included {
+        coinselect::select_fee_included(&coins, amount, rate, Some(change_index))
+    } else {
+        coinselect::select(&coins, amount, rate, Some(change_index))
     }
     .map_err(map_select)?;
+
+    // P6-M4b: the recipient share is the fee-included total minus the fee
+    // of the selected tx. Below the P2PKH dust threshold it would build a
+    // sub-dust payment output Core rejects — refuse with the typed error
+    // before any state is touched (the draft is only stored at the end).
+    let payment = if fee_included {
+        let share = amount.saturating_sub(sel.fee_sat);
+        if share < coinselect::DUST_P2PKH {
+            return Err(CoreError::Other(format!(
+                "fee-included amount {amount} sats: the recipient share {share} sats is below the dust threshold ({dust} sats)",
+                dust = coinselect::DUST_P2PKH
+            )));
+        }
+        share
+    } else {
+        amount
+    };
 
     // 4. Key-source map for the scan window: derived addresses (when a
     //    keychain is loaded) plus the imported keys' addresses (Fable F11).
@@ -427,20 +462,32 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
             sf / COIN
         ));
     }
+    // P6-M4b: the draft reports the three numbers of a fee-included send —
+    // what the recipient gets, the fee, and the total (the round number
+    // that leaves the wallet). The GUI and the CLI render this line; the
+    // same three numbers also hold structurally (recipient output +
+    // `miner_fee_sats` = the total, the fee included or not).
+    if fee_included {
+        warnings.push(format!(
+            "fee included: total {amount} sat = recipient {payment} sat + fee {} sat (the fee comes out of the recipient's output)",
+            sel.fee_sat
+        ));
+    }
 
     // 6. Outputs: payment first, change last (internal chain index from
-    //    the selection).
+    //    the selection). P6-M4b: for a fee-included total the payment
+    //    output is `amount − fee` — the fee comes out of it.
     let to_script = p2pkh_script(&req.to)?;
     let to_ours = keymap.contains_key(&req.to.display(&rt.params));
     let mut outputs: Vec<TxOut> = vec![TxOut {
-        value: amount,
+        value: payment,
         script: to_script.clone(),
     }];
     let mut output_views: Vec<(ScriptViewLike, bool)> = vec![(
         ScriptViewLike {
             script: to_script,
             address: req.to.clone(),
-            value: amount,
+            value: payment,
         },
         to_ours,
     )];
@@ -513,10 +560,13 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // The MINER fee: `inputs − target − change`, where the future's
     // target includes the special fee (it is burned, not an output —
     // `checkSpecialTxFee` subtracts it from `inputs − outputs` before the
-    // min-relay check).
+    // min-relay check). The target is the PAYMENT output's value — for a
+    // fee-included total that is `amount − fee` (the fee rides on top,
+    // paid from the recipient output), so `actual_fee` recovers
+    // `fee_sat` (+ any dropped sub-dust surplus) exactly.
     let fee_target = match special_fee_sats {
         Some(sf) => amount.saturating_add(sf),
-        None => amount,
+        None => payment,
     };
 
     // P5-FX-008: say WHICH output is the change (the payment is always
