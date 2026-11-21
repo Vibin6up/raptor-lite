@@ -7,6 +7,7 @@
 //! via [`sync_to_global`]. Formatting is unit-tested here; no logic lives in
 //! `ui/screens/tx-detail.slint` (PLAN §7 rule 1).
 
+use crate::clipboard::{Clipboard, ClipboardError};
 use crate::vm::{format, router::Screen};
 use crate::{App, BadgeStatus, ScriptRow, TxDetail as TxDetailGlobal};
 use rl_core::api::{ScriptView, TxSummary};
@@ -45,6 +46,9 @@ pub struct DetailView {
     pub loading: bool,
     /// The displayed txid (hex, natural order) — "" when none selected.
     pub txid: String,
+    /// The txid middle-truncated for display (the txid row): first 8 + "…"
+    /// + last 8 of the full hex above. Copy hands over the FULL hex.
+    pub txid_short: String,
     /// The status badge colour variant ([`format::status_badge`]).
     pub badge: BadgeStatus,
     /// The full status word ("Unconfirmed 0/6", "Unconfirmed 1/6", "Confirmed")
@@ -140,6 +144,20 @@ pub fn fee_breakdown(miner: Option<u64>, special: Option<u64>) -> (String, Strin
         .map(format::amount_string)
         .unwrap_or_default();
     (miner, special)
+}
+
+/// The txid row's display form (P6-UI2b): middle-truncated — the first 8
+/// and last 8 characters, the dropped middle behind "…" ("8f091a2d…14e4ba6e").
+/// A hex id has no word boundaries of interest and is ASCII, so byte slices
+/// are safe; an id of 16 chars or fewer passes through whole (truncating it
+/// would hide more than it keeps).
+#[must_use]
+pub fn short_id(hex: &str) -> String {
+    if hex.len() > 16 {
+        format!("{}…{}", &hex[..8], &hex[hex.len() - 8..])
+    } else {
+        hex.to_owned()
+    }
 }
 
 /// One script side of the detail, formatted (an address-less script renders
@@ -257,6 +275,19 @@ impl TxDetailVm {
         self.txid
     }
 
+    /// Copy the selected tx to the clipboard (P6-UI2b, pattern 25): the row
+    /// shows the middle-truncated form, Copy hands over the FULL display hex.
+    /// A typed error when nothing is selected (the row is hidden then anyway).
+    /// The production caller runs this on the command thread (AppVm — the
+    /// clipboard object is created there, headless → a typed error, never a
+    /// panic); tests drive it straight with a fake clipboard.
+    pub fn copy(&self, clipboard: &mut dyn Clipboard) -> Result<(), ClipboardError> {
+        let Some(txid) = self.txid else {
+            return Err(ClipboardError::new("no transaction selected"));
+        };
+        clipboard.copy_text(&txid.to_display_hex())
+    }
+
     /// The `Core::tx_detail` result: `Some(d)` = found, `None` = the ledger
     /// does not know the txid → "not found". A fresh load also closes the
     /// label edit (its draft belonged to the previous selection).
@@ -286,11 +317,15 @@ impl TxDetailVm {
     #[must_use]
     pub fn view(&self) -> DetailView {
         let txid = self.txid.map(|t| t.to_display_hex()).unwrap_or_default();
+        // P6-UI2b: the row's middle-truncated form of the same hex (Copy
+        // hands over the full string above).
+        let txid_short = short_id(&txid);
         let Some(d) = self.detail.as_ref() else {
             return DetailView {
                 found: false,
                 loading: self.loading,
                 txid,
+                txid_short,
                 ..Default::default()
             };
         };
@@ -312,6 +347,7 @@ impl TxDetailVm {
             found: true,
             loading: self.loading,
             txid,
+            txid_short,
             badge: sb.badge,
             badge_label: sb.label,
             instant_locked: sb.instant_locked,
@@ -444,6 +480,7 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_loading(v.loading);
     g.set_found(v.found);
     g.set_txid(SharedString::from(v.txid));
+    g.set_txid_short(SharedString::from(v.txid_short));
     g.set_badge_status(v.badge);
     g.set_badge_label(SharedString::from(v.badge_label));
     g.set_instant_locked(v.instant_locked);
@@ -929,5 +966,90 @@ mod tests {
         assert!(!vm.label_editing());
         assert_eq!(vm.label_draft(), None);
         assert_eq!(vm.view().label, "alice", "no write: the label stands");
+    }
+
+    // ── P6-UI2b: the txid row's truncated form and the full-txid copy ────
+
+    /// A fake clipboard (pattern 25): records what it was asked to copy.
+    #[derive(Default)]
+    struct FakeClipboard {
+        copied: Vec<String>,
+    }
+
+    impl Clipboard for FakeClipboard {
+        fn copy_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+            self.copied.push(text.to_string());
+            Ok(())
+        }
+    }
+
+    /// The P6-UI2b fixture txid, by its DISPLAY hex (the 64-char form the
+    /// row truncates and Copy copies; stored bytes are its reverse — AGENTS
+    /// rule 7). Head and tail differ, so a wrong truncation cannot hide.
+    const FIXTURE_TXID_DISPLAY: &str =
+        "8f091a2d00000000000000000000000000000000000000000000000014e4ba6e";
+
+    fn fixture_txid() -> Txid {
+        Txid::from_display_hex(FIXTURE_TXID_DISPLAY).expect("fixture hex parses")
+    }
+
+    #[test]
+    fn short_id_middle_truncates_the_display_hex() {
+        // 64 hex chars: first 8 + "…" + last 8 (the middle 48 dropped).
+        assert_eq!(short_id(FIXTURE_TXID_DISPLAY), "8f091a2d…14e4ba6e");
+        // The boundary: 16 chars stay whole (truncating would keep only 8).
+        assert_eq!(short_id("0123456789abcdef"), "0123456789abcdef");
+        // 17 chars truncate (head 8 + tail 8 overlap by one char).
+        assert_eq!(short_id("0123456789abcdeff"), "01234567…9abcdeff");
+        // An empty id stays empty (the row is hidden while none selected).
+        assert_eq!(short_id(""), "");
+    }
+
+    #[test]
+    fn the_view_carries_the_truncated_form_of_the_full_hex() {
+        let mut vm = TxDetailVm::new();
+        vm.open(fixture_txid());
+        // Before the detail lands (loading): the truncated row still has its
+        // id (the selection predates the fetch) and the full hex rides along.
+        let v = vm.view();
+        assert!(v.loading);
+        assert_eq!(v.txid, FIXTURE_TXID_DISPLAY, "the full display hex");
+        assert_eq!(
+            v.txid_short, "8f091a2d…14e4ba6e",
+            "the row's middle-truncated form"
+        );
+        // With the detail (found): both forms stand.
+        vm.apply(Some(labelled_detail(None)));
+        let v = vm.view();
+        assert!(v.found);
+        assert_eq!(v.txid, FIXTURE_TXID_DISPLAY);
+        assert_eq!(v.txid_short, "8f091a2d…14e4ba6e");
+        // Nothing selected: both forms are empty (the row hides).
+        assert_eq!(TxDetailVm::new().view().txid, "");
+        assert_eq!(TxDetailVm::new().view().txid_short, "");
+    }
+
+    #[test]
+    fn copy_puts_the_full_txid_on_the_clipboard() {
+        // Pattern 25: the row shows the truncated form; Copy hands over the
+        // FULL display hex — exactly one string, nothing truncated.
+        let mut vm = TxDetailVm::new();
+        vm.open(fixture_txid());
+        vm.apply(Some(labelled_detail(None)));
+        let mut fake = FakeClipboard::default();
+        vm.copy(&mut fake).expect("copy succeeds");
+        assert_eq!(
+            fake.copied,
+            vec![FIXTURE_TXID_DISPLAY.to_owned()],
+            "exactly the full hex — not the row's truncated form"
+        );
+    }
+
+    #[test]
+    fn copy_without_a_selection_errors_and_writes_nothing() {
+        let vm = TxDetailVm::new();
+        let mut fake = FakeClipboard::default();
+        assert!(vm.copy(&mut fake).is_err(), "no selection → typed error");
+        assert!(fake.copied.is_empty(), "nothing reached the clipboard");
     }
 }

@@ -1,0 +1,4 @@
+# P6-G-F1 (Claude, by hand): two gate blockers found before P6-G
+xtask/src/dist.rs
+xtask/rl-gui-click-rule.allowlist
+.cards/P6-G-F1.*

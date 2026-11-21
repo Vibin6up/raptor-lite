@@ -337,7 +337,7 @@ fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
 
     let committed_data =
         std::fs::read(&committed).map_err(|e| format!("read {THIRD_PARTY_LICENSES}: {e}"))?;
-    if committed_data != fresh_data {
+    if !same_modulo_line_endings(&committed_data, &fresh_data) {
         return Err(format!(
             "{THIRD_PARTY_LICENSES} is stale — the cargo-about regeneration differs from \
              the committed copy (the dependency licence set changed); regenerate it and \
@@ -355,6 +355,25 @@ fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
          (AboutSlint badge present, royalty-free text shipped)"
     );
     Ok(())
+}
+
+/// The committed licence list is LF-only (`.gitattributes`: `* text=auto eol=lf`
+/// converts CR LF on commit), while cargo-about copies each crate's licence text
+/// verbatim, and some ship CR LF (vcpkg's does). Fold CR LF to LF on both sides so
+/// line endings alone never fail the check; a lone CR is still content.
+fn same_modulo_line_endings(a: &[u8], b: &[u8]) -> bool {
+    lf_only(a) == lf_only(b)
+}
+
+fn lf_only(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Copy the committed licence list into `<dir>/LICENSES/` — the folder every
@@ -1272,6 +1291,19 @@ fn indent(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn licence_compare_ignores_only_crlf() {
+        assert!(same_modulo_line_endings(b"a\nb\n", b"a\r\nb\r\n"));
+        assert!(same_modulo_line_endings(b"a\r\nb", b"a\nb"));
+        assert!(same_modulo_line_endings(b"", b""));
+        assert!(!same_modulo_line_endings(b"a\nb\n", b"a\nc\n"));
+        assert!(!same_modulo_line_endings(b"a\nb\n", b"a\n\nb\n"));
+        assert!(
+            !same_modulo_line_endings(b"a\rb", b"a\nb"),
+            "a lone CR is content"
+        );
+    }
 
     #[test]
     fn ldd_line_classification() {
