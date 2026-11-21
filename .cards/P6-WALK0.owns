@@ -1,0 +1,3 @@
+# P6-WALK0 — the fork-probe walk stops at height 0 (Claude 11-20, by hand; reviewed in P6-WALK0-R)
+crates/rl-spv/src/live/mod.rs
+.cards/P6-WALK0.*
