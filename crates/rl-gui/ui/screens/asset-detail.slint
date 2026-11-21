@@ -11,6 +11,7 @@ import { Theme } from "../theme.slint";
 import { KitBadge, KitButton, BadgeStatus } from "../components/kit.slint";
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
+import { KitPageHeader } from "../components/page-header.slint";
 
 // The view-model global (P5-A4-1): the VM writes the selected asset's view
 // (src/vm/assets.rs, sync_detail_to_global).
@@ -109,14 +110,11 @@ export component AssetDetailScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            title-t := Text {
-                text: "Asset detail";
-                color: Theme.text;
-                // P5-V-F3 F1: page titles use the page size.
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Asset detail";
+            // P6-UI2b: the page header — the Back control (while there is a
+            // back step; the task screens have no rail, so Back is the way
+            // out beside Escape) + the title (P6-UI2a's task-screen pattern).
+            header := KitPageHeader {
+                title: "Asset detail";
             }
 
             if !AssetDetail.has-asset:

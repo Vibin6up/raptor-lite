@@ -341,3 +341,114 @@ fn back_on_send_and_receive_lands_where_escape_does() {
         );
     }
 }
+
+// ── P6-UI2b: Back on the detail screens (KitPageHeader on both) ────────────
+
+/// The KitPageHeader's Back on Transaction detail (row-tapped from Activity
+/// — the header stands on all three of its columns, the loading one among
+/// them) and on Asset detail (row-tapped from Assets) land exactly where
+/// Escape lands: the screen they came from, one step.
+#[test]
+fn back_on_the_detail_screens_lands_where_escape_lands() {
+    use rl_core::api::{AssetBalance, TxSummary};
+
+    // ── Transaction detail: [Activity] → row tap → TxDetail ──
+    let (app, vm) = setup_at(Screen::Activity, 1024, 700);
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[TxSummary {
+            txid: {
+                let mut b = [0u8; 32];
+                b[31] = 7;
+                rl_core::Txid::from_stored(b)
+            },
+            status: rl_core::api::TxStatus::Confirmed,
+            net_sats: 25_000_000,
+            height: Some(100),
+            timestamp: 1_700_000_000,
+            label: None,
+            instant_locked: false,
+        }],
+    );
+    by_label(app.as_ref(), "Open transaction details", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::TxDetail.discriminant(),
+        "the row tap opens the tx detail"
+    );
+
+    // Back (the fetch is still in flight — the header is on the loading
+    // column too): one step back to Activity.
+    by_label(app.as_ref(), "Back", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Activity.discriminant(),
+        "Back goes Activity, where the tap came from"
+    );
+
+    // The same step via Escape lands identically.
+    by_label(app.as_ref(), "Open transaction details", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    escape(&app);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Activity.discriminant(),
+        "Escape goes the same place"
+    );
+
+    // ── Asset detail: rail Assets → row tap → AssetDetail ──
+    by_label(app.as_ref(), "Assets", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "the rail picks Assets"
+    );
+    let id = "a1b2".chars().chain(std::iter::repeat('0')).take(64).collect::<String>();
+    vm.lock().expect("vm lock").apply_assets(
+        vec![AssetBalance {
+            asset_id: id.clone(),
+            meta: None,
+            balance: 12_000_000,
+            unique_ids: Vec::new(),
+        }],
+        std::collections::HashMap::new(),
+    );
+    by_label(app.as_ref(), "Open asset details", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "the row tap opens the asset detail"
+    );
+
+    // Back: one step back to Assets.
+    by_label(app.as_ref(), "Back", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "Back goes Assets, where the tap came from"
+    );
+
+    // The same step via Escape lands identically.
+    by_label(app.as_ref(), "Open asset details", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    escape(&app);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "Escape goes the same place"
+    );
+}

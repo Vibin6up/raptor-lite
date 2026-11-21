@@ -10,6 +10,8 @@
 
 import { Theme } from "../theme.slint";
 import { KitAddressInput, KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
+import { KitIconButton } from "../components/icon-button.slint";
+import { KitPageHeader } from "../components/page-header.slint";
 
 /// One input/output row (the VM formats: the display address, or
 /// "Unknown script"/"Data (OP_RETURN)" when the script has none, the
@@ -30,6 +32,9 @@ export global TxDetail {
     in property<bool> found: false;
     // The displayed txid (hex, natural order) — "" when none selected.
     in property<string> txid: "";
+    // P6-UI2b: the txid row's middle-truncated form of the same hex
+    // ("8f091a2d…14e4ba6e") — Copy copies the FULL `txid` above.
+    in property<string> txid-short: "";
     // The status badge colour (from `TxStatus` via `format::status_badge`).
     in property<BadgeStatus> badge-status: unverified;
     // The full status word ("Unconfirmed 0/6" / "Unconfirmed n/6" /
@@ -60,8 +65,17 @@ export global TxDetail {
     // The explorer URL ("" = hidden: the setting is off or the network has
     // no public explorer — the VM decides, P5-B1-3 decision 2).
     in property<string> explorer-url: "";
+    // P6-UI2b: the money colour decision — an output's value reads in the
+    // TEXT colour (before: success green; on an outgoing payment that lit
+    // every output, coins that left the wallet included). Direction is the
+    // "Yours" badge alone. The row binds to this property, so the colour is
+    // one place, not one per row (ui_tx_detail pins it to Theme.text).
+    in property<color> out-value-color: Theme.text;
     // Fired by the "Open in explorer" button.
     callback explorer-clicked;
+    // P6-UI2b: the txid row's copy icon (the FULL txid to the clipboard —
+    // the VM runs the write, pattern 25).
+    callback copy-txid-requested;
     // The "Edit label" button (the tx has an ours address — P5-B2-2).
     callback edit-label-requested;
     // The edit field's text changed (mirrored into the VM's draft — Save
@@ -103,15 +117,11 @@ export component TxDetailScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            // P5-V-F2 (F1): the page-title token (22 px), distinct from the
-            // section headings.
-            title-t := Text {
-                text: "Transaction detail";
-                color: Theme.text;
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Transaction detail";
+            // P6-UI2b: the page header — the Back control (while there is a
+            // back step; the task screens have no rail, so Back is the way
+            // out beside Escape) + the title (P6-UI2a's task-screen pattern).
+            detail-header := KitPageHeader {
+                title: "Transaction detail";
             }
 
             // The status word — "Unconfirmed n/6" / "Confirmed" (P6-BADGE-2
@@ -124,6 +134,32 @@ export component TxDetailScreen inherits Rectangle {
                     badge-status: TxDetail.badge-status;
                     label: TxDetail.badge-label;
                     instant-locked: TxDetail.instant-locked;
+                }
+            }
+
+            // P6-UI2b: the txid row, under the status line: the middle-
+            // truncated id (the VM formats it from the full hex it holds)
+            // with a copy icon-button that puts the FULL txid on the
+            // clipboard (pattern 25 — the VM runs the write).
+            txid-row := HorizontalLayout {
+                spacing: Theme.s2;
+                cross-axis-alignment: center;
+
+                txid-t := Text {
+                    text: TxDetail.txid-short;
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    horizontal-stretch: 1;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Transaction id";
+                }
+
+                copy-txid-b := KitIconButton {
+                    icon: "⧉";
+                    accessible-text: "Copy transaction id";
+                    clicked => {
+                        TxDetail.copy-txid-requested();
+                    }
                 }
             }
 
@@ -265,9 +301,13 @@ export component TxDetailScreen inherits Rectangle {
                 }
 
                 // The edit (only when the tx carries an ours address).
+                // P6-UI2b: a minor action — the secondary look, not the
+                // filled primary (the screen has no primary call at all —
+                // the explorer link already wears the secondary look).
                 if TxDetail.label-editable:
                 edit-label-b := KitButton {
                     text: "Edit label";
+                    secondary: true;
                     clicked => {
                         TxDetail.edit-label-requested();
                     }
@@ -336,15 +376,16 @@ export component TxDetailScreen inherits Rectangle {
                 }
             }
 
-            // The inputs (ours = the accent pill; values accent-colored).
+            // The inputs (ours = the outlined "Yours" badge).
             inputs-section := VerticalLayout {
                 cross-axis-alignment: stretch;
                 spacing: Theme.s2;
 
+                // P6-UI2b: a section heading — the label token (was 12 px).
                 Text {
                     text: "Inputs";
                     color: Theme.muted;
-                    font-size: Theme.t-caption;
+                    font-size: Theme.t-label;
                     font-weight: 600;
                 }
 
@@ -372,8 +413,9 @@ export component TxDetailScreen inherits Rectangle {
                             // Fable 031 (B1): the "Yours" chip marks our own
                             // side — the address itself stays the content
                             // colour (the accent is for actions/selection).
+                            // P6-UI2b: addresses read at body size (was 12).
                             color: Theme.text;
-                            font-size: Theme.t-caption;
+                            font-size: Theme.t-body;
                         }
 
                         if inp.asset != "":
@@ -408,10 +450,10 @@ export component TxDetailScreen inherits Rectangle {
                         }
 
                         // Fable 031 (B1): an input consumes value (outgoing)
-                        // — the content colour; the outputs below deliver it
-                        // (incoming) in success green. (Before: the rust
-                        // accent, which Fable kept for actions and
-                        // selection only.)
+                        // — the content colour. P6-UI2b: the outputs below
+                        // read the same — direction is the "Yours" badge
+                        // alone (before: every output was success green,
+                        // including the coins that left the wallet).
                         val-t := Text {
                             text: inp.value;
                             color: Theme.text;
@@ -427,10 +469,11 @@ export component TxDetailScreen inherits Rectangle {
                 cross-axis-alignment: stretch;
                 spacing: Theme.s2;
 
+                // P6-UI2b: a section heading — the label token (was 12 px).
                 Text {
                     text: "Outputs";
                     color: Theme.muted;
-                    font-size: Theme.t-caption;
+                    font-size: Theme.t-label;
                     font-weight: 600;
                 }
 
@@ -458,8 +501,9 @@ export component TxDetailScreen inherits Rectangle {
                             // Fable 031 (B1): the "Yours" chip marks our own
                             // side — the address itself stays the content
                             // colour (the accent is for actions/selection).
+                            // P6-UI2b: addresses read at body size (was 12).
                             color: Theme.text;
-                            font-size: Theme.t-caption;
+                            font-size: Theme.t-body;
                         }
 
                         if out.asset != "":
@@ -493,12 +537,16 @@ export component TxDetailScreen inherits Rectangle {
                             }
                         }
 
-                        // P5-V-F2 (F5): an output delivers value (incoming) —
-                        // success green; the input rows above consume it
-                        // (outgoing) and stay the rust accent.
+                        // P6-UI2b: an output delivers value — but the colour
+                        // no longer says which way it went (before, P5-V-F2
+                        // (F5) made every output success green: on an
+                        // outgoing payment that lit both outputs, including
+                        // the coins that left the wallet). Money reads in
+                        // the text colour; the "Yours" badge alone marks
+                        // direction.
                         out-val-t := Text {
                             text: out.value;
-                            color: Theme.success;
+                            color: TxDetail.out-value-color;
                             font-size: Theme.t-body;
                             font-weight: 600;
                         }
@@ -527,13 +575,10 @@ export component TxDetailScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            Text {
-                text: "Transaction detail";
-                color: Theme.text;
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Transaction detail";
+            // P6-UI2b: the header on every state column (the Back control
+            // must stand while the fetch is in flight — it is the way out).
+            loading-header := KitPageHeader {
+                title: "Transaction detail";
             }
 
             loading-t := Text {
@@ -551,13 +596,9 @@ export component TxDetailScreen inherits Rectangle {
             padding: Theme.s4;
             spacing: Theme.s3;
 
-            Text {
-                text: "Transaction detail";
-                color: Theme.text;
-                font-size: Theme.t-page;
-                font-weight: 600;
-                accessible-role: AccessibleRole.text;
-                accessible-label: "Transaction detail";
+            // P6-UI2b: the header on every state column.
+            notfound-header := KitPageHeader {
+                title: "Transaction detail";
             }
 
             notfound-t := Text {
