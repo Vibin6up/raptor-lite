@@ -288,10 +288,14 @@ impl Default for RowModel {
 /// words the user reads, one line each, explaining what the badges mean. The
 /// InstantSend fact (the third line) is carried by the lock icon on the badges
 /// themselves — the internal Instant/Final states are gone from what the user sees.
-pub const LEGEND_LINES: [&str; 3] = [
+pub const LEGEND_LINES: [&str; 4] = [
     "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
     "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
     "InstantSend locked — the network has locked this payment.",
+    // P6-M3 (Michael 11-21, FINDINGS.md M3): the wallet spends at 1
+    // confirmation (PLAN 6.4, the chain allows it), so Available counts a
+    // payment that still reads "Unconfirmed 1/6"; the legend says so.
+    "Received funds can be spent after 1 block, before they read Confirmed.",
 ];
 
 impl ActivityVm {
@@ -922,6 +926,7 @@ mod tests {
     /// P6-BADGE-2 item 2: the legend is the three status words the user reads,
     /// one line each — "Final" / "Instant" no longer appear (the lock icon
     /// carries the InstantSend fact), and the old over-stating wording is gone.
+    /// P6-M3 adds the fourth line: received funds are spendable after 1 block.
     #[test]
     fn legend_explains_the_status_words() {
         assert_eq!(
@@ -930,6 +935,7 @@ mod tests {
                 "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
                 "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
                 "InstantSend locked — the network has locked this payment.",
+                "Received funds can be spent after 1 block, before they read Confirmed.",
             ]
         );
         // The internal states are gone from the legend's words…
