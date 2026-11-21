@@ -1,0 +1,5 @@
+# P6-M5 (Claude, by hand): a send with no change confirms (Michael 11-21 M5)
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/hidden_catchup.rs
+.cards/P6-M5.*

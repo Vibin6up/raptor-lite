@@ -4020,8 +4020,14 @@ impl SpvRuntime {
 
     /// P4-B1-F5 decision 1: the ledger rows that a full block can confirm
     /// — unmined (`Unverified`/`Pending`/`Instant`) rows whose raw tx is
-    /// hidden from filtered blocks (v3, type > 5). Normal rows never
-    /// cause a fetch.
+    /// hidden from filtered blocks (v3, type > 5). Other normal rows never
+    /// cause a fetch, with one exception (P6-M5): an own send that created
+    /// no coin of ours (no change). Before P6-M5 its spent outpoint left the
+    /// watch set at broadcast, so a block the scan had already passed never
+    /// delivered it (Michael's 11-21 send stayed "Unconfirmed 0/6"); the
+    /// full-block pass finds such a send from its first sight. New sends
+    /// keep that outpoint watched (`watch_set`), so this mainly catches the
+    /// sends an older build left stuck.
     pub fn waiting_hidden(&self) -> Result<Vec<(Txid, RawTx)>, CoreError> {
         let Some(ledger) = self.ledger.as_ref() else {
             return Ok(Vec::new());
@@ -4029,26 +4035,33 @@ impl SpvRuntime {
         let conn = ledger.db().conn();
         let mut stmt = conn
             .prepare(
-                "SELECT txid, raw FROM transactions \
-                 WHERE status IN ('Unverified', 'Pending', 'Instant') AND raw NOT NULL",
+                "SELECT t.txid, t.raw, \
+                        (t.is_own = 1 AND NOT EXISTS \
+                            (SELECT 1 FROM utxos u WHERE u.txid = t.txid)) \
+                 FROM transactions t \
+                 WHERE t.status IN ('Unverified', 'Pending', 'Instant') AND t.raw NOT NULL",
             )
             .map_err(|e| CoreError::Io(e.to_string()))?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
             })
             .map_err(|e| CoreError::Io(e.to_string()))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| CoreError::Io(e.to_string()))?;
         Ok(rows
             .into_iter()
-            .filter_map(|(id, raw)| {
+            .filter_map(|(id, raw, no_change)| {
                 let arr: Result<&[u8; 32], _> = id.as_slice().try_into();
                 let Ok(id) = arr else {
                     return None;
                 };
                 let tx = RawTx::decode(&mut Decoder::new(&raw)).ok()?;
-                if tx.hidden_from_filtered_blocks() {
+                if tx.hidden_from_filtered_blocks() || no_change {
                     Some((Txid::from_stored(*id), tx))
                 } else {
                     None
@@ -5430,8 +5443,8 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
 /// The production wallet-watch source: gap window (both chains) over the
 /// xpub's derived addresses, the imported keys' `addresses` rows (P4-B5-F1
 /// — written at restore and re-written by every unlock, so the set is the
-/// same locked or unlocked), plus every unspent outpoint in the ledger
-/// (PLAN §5.8). While the vault is unlocked, `rt.imported` adds the same
+/// same locked or unlocked), plus every ledger outpoint not yet spent by a
+/// `Final` tx (PLAN §5.8; P6-M5, see the loop). While the vault is unlocked, `rt.imported` adds the same
 /// imported hash160s too — de-dup is by hash160.
 ///
 /// P6-F016: the derived part extends the shared derived-address index to
@@ -5511,11 +5524,26 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         match Ledger::open(db.path(), rt.params) {
             Ok(l) => {
                 let utxos = l.utxos().map_err(|e| SpvError::Watch(e.to_string()))?;
+                // P6-M5 (Michael's 11-21 Windows test): a spent coin stays
+                // watched until the tx that spends it is Final. A send with
+                // no change pays none of our addresses, so its input's
+                // outpoint is the only element a peer's filter can match it
+                // by. Our own broadcast marks the coin spent at once (Fable
+                // F7); dropping the outpoint then meant the send's block was
+                // never delivered and the send stayed Pending for good. Kept
+                // until Final, a reorg that un-mines the send is seen too.
+                let unfinal = l
+                    .unfinal_txids()
+                    .map_err(|e| SpvError::Watch(e.to_string()))?;
                 // P6-F016: O(1) outpoint de-dup (the old `Vec::contains`
                 // was quadratic in the unspent count).
                 let mut seen_ops: HashSet<OutPoint> = HashSet::new();
                 for u in utxos {
-                    if u.spent_by.is_none() {
+                    let watched = match u.spent_by {
+                        None => true,
+                        Some((spender, _)) => unfinal.contains(&spender),
+                    };
+                    if watched {
                         let op = OutPoint {
                             txid: u.txid,
                             vout: u.vout,
@@ -6777,6 +6805,125 @@ pub(crate) mod tests {
         assert!(
             rt.own().is_tracked(tx.txid()),
             "it rejoins the rebroadcast registry (and the 48 h drop sweep)"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-M5 (Michael's 11-21 Windows test): a coin our own send spends
+    /// stays in the watch set until that send is Final. A send with no
+    /// change pays none of our addresses, so this outpoint is the only
+    /// element a peer's filtered block can match it by; before P6-M5 the
+    /// coin left the set at broadcast and such a send stayed Pending.
+    #[test]
+    fn a_spent_coin_stays_watched_until_its_spending_tx_is_final() {
+        let dir = std::env::temp_dir().join(format!(
+            "p6m5-watch-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        let wallets_dir = dir.join("wallets");
+        std::fs::create_dir_all(&wallets_dir).expect("test dir");
+        let path = wallets_dir.join("w.sqlite");
+        let mut ledger = Ledger::create(&path, Params::REGTEST).expect("ledger creates");
+        let ours = [7u8; 20];
+        let addr = rl_primitives::address::Address::p2pkh(Hash160::from_stored(ours))
+            .display(&Params::REGTEST);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+        let p2pkh = |h: &[u8; 20]| {
+            let mut s = vec![0x76, 0xa9, 0x14];
+            s.extend_from_slice(h);
+            s.extend_from_slice(&[0x88, 0xac]);
+            s
+        };
+        let funding = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: vec![rl_primitives::tx::TxOut {
+                script: p2pkh(&ours),
+                value: 500_000,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        ledger
+            .apply(&LedgerEvent::SeenUnconfirmed {
+                tx: funding.clone(),
+                peers: 2,
+            })
+            .expect("funding books");
+        let coin = OutPoint {
+            txid: funding.txid(),
+            vout: 0,
+        };
+        // Our send of the whole coin to someone else: no change output.
+        let send = RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: vec![rl_primitives::tx::TxIn {
+                prev_out: coin,
+                script_sig: Vec::new(),
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![rl_primitives::tx::TxOut {
+                script: p2pkh(&[4u8; 20]),
+                value: 499_600,
+            }],
+            nlocktime: 0,
+            extra_payload: Vec::new(),
+        };
+        ledger
+            .apply(&LedgerEvent::OwnBroadcast { tx: send.clone() })
+            .expect("send books");
+        drop(ledger);
+
+        let cfg = crate::api::CoreConfig {
+            data_dir: dir.clone(),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            paranoid: false,
+        };
+        let db = WalletDb::open(&path).expect("wallet db opens");
+        let rt = crate::wallet_runtime::CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.clone(),
+            wallets_dir,
+            Some(db),
+            Some("w".to_owned()),
+            Arc::new(EventBus::new(64)),
+        )
+        .expect("runtime assembles");
+        assert!(
+            watch_set(&rt).expect("watch set").outpoints.contains(&coin),
+            "a coin spent by an unmined own send stays watched"
+        );
+
+        // Once the send is Final, the coin may leave the set.
+        let l = Ledger::open(&path, Params::REGTEST).expect("ledger reopens");
+        l.db()
+            .conn()
+            .execute(
+                "UPDATE transactions SET status = 'Final' WHERE txid = ?1",
+                rusqlite::params![send.txid().as_bytes().to_vec()],
+            )
+            .expect("status set");
+        assert!(
+            !watch_set(&rt).expect("watch set").outpoints.contains(&coin),
+            "a coin spent by a Final send leaves the set"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

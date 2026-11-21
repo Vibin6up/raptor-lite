@@ -989,6 +989,24 @@ impl Ledger {
         Ok(out)
     }
 
+    /// The txids whose row is not yet `Final`: every other status
+    /// (`Unverified`, `Pending`, `Instant`, `Confirmed`, `Conflicted`,
+    /// `Dropped`). The watch set keeps a spent coin's outpoint while the tx
+    /// spending it is in this set (P6-M5): a send with no change pays none of
+    /// our addresses, so that outpoint is the only filter element a peer can
+    /// match it by. One query for the whole set: the non-`Final` rows are the
+    /// recent few, while `utxos` keeps every spent coin for history.
+    pub fn unfinal_txids(&self) -> Result<HashSet<Txid>, LedgerError> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare("SELECT txid FROM transactions WHERE status != 'Final'")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(hash_from_bytes(row?, "transactions.txid")?);
+        }
+        Ok(out)
+    }
+
     /// Every tracked coin (including spent ones, for history).
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         Self::utxo_rows(self.db.conn())
