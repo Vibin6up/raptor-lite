@@ -120,34 +120,58 @@ export component SettingsSecurityScreen inherits Rectangle {
                     }
                 }
 
-                auto-lock-note := Text {
-                    text: "The wallet locks itself after this many idle minutes.";
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                }
+                // P6-UI2e-F1 (UI2e-R F1): the minutes field holds a number
+                // from 1 to 60, so it takes the kit's minimum width, and its
+                // note and live error sit BESIDE it instead of on rows of
+                // their own. The section keeps one height whether the error
+                // shows or not, so the words grid's 1024x700 fit holds with
+                // the error line up too.
+                auto-lock-row := HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.s3;
 
-                auto-lock-field := KitField {
-                    label: "Idle minutes";
-                    placeholder: "1–60";
-                    value <=> Security.auto-lock;
-                    // Content-fitted height (P5-V F4, superseding P5-B3-F1's
-                    // hand fit): the screen renders the field's error as its
-                    // own row, so the kit's reserved error line is dropped.
-                    show-error-line: false;
-                    // Live validation: the error shows under the field as the
-                    // user types (the SOCKS5 pattern); a VALID value persists
-                    // at once and feeds the lock limit (the VM does both).
-                    changed value => {
-                        Security.auto-lock-edited(self.value);
+                    auto-lock-field := KitField {
+                        width: Theme.s8 * 3;
+                        label: "Idle minutes";
+                        placeholder: "1–60";
+                        value <=> Security.auto-lock;
+                        // Content-fitted height (P5-V F4, superseding
+                        // P5-B3-F1's hand fit): the screen renders the
+                        // field's error beside it, so the kit's reserved
+                        // error line is dropped.
+                        show-error-line: false;
+                        // Live validation: the error shows beside the field
+                        // as the user types; a VALID value persists at once
+                        // and feeds the lock limit (the VM does both).
+                        changed value => {
+                            Security.auto-lock-edited(self.value);
+                        }
                     }
-                }
 
-                if Security.auto-lock-error != "": auto-lock-err := Text {
-                    text: Security.auto-lock-error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "auto-lock error";
+                    // Bottom-aligned with an s3 lift: the text sits level
+                    // with the input box (the field's label is above it).
+                    auto-lock-side := VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        padding-bottom: Theme.s3;
+                        spacing: Theme.s1;
+
+                        auto-lock-note := Text {
+                            text: "The wallet locks itself after this many idle minutes.";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                        }
+
+                        if Security.auto-lock-error != "": auto-lock-err := Text {
+                            text: Security.auto-lock-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "auto-lock error";
+                        }
+                    }
                 }
 
                 // ── Change password (decision 2) ──────────────────────────

@@ -516,22 +516,43 @@ fn words_grid_fits_1024x700_without_scrolling() {
         700.0,
     );
     reveal_24_words(&app);
+    // The worst case (P6-UI2e-R F1): the auto-lock error line is up too —
+    // an invalid minutes value, or the ui-shots world's 0 (the scenes switch
+    // the idle lock off). The VM owns this field; the fixture writes it the
+    // way `reveal_24_words` writes the words (this module is the frozen
+    // click-rule 2 helper, P6-W6d).
+    let sec = app.global::<rl_gui::Security>();
+    sec.set_auto_lock_error("Enter between 1 and 60 minutes".into());
+    slint::platform::update_timers_and_animations();
+    let _ = by_label(&app, "auto-lock error", AccessibleRole::Text);
 
-    // Every one of the 24 cells is inside the window. A cell below the
-    // Flickable's viewport would be clipped — the test backend would not
-    // even report it — so finding all 24 proves nothing scrolls.
+    // Every one of the 24 cells is inside the Flickable's VIEWPORT, not
+    // just the window: the test backend reports a cell below the viewport
+    // too (clipped in the render), so the window bound alone missed a
+    // last row that sat between the viewport's bottom and the window's
+    // (UI2e-R F1: grid bottom 696 against a 684 viewport, 700 window).
+    let flick =
+        ElementHandle::find_by_element_id(app.as_ref(), "SettingsSecurityScreen::form-flick")
+            .next()
+            .expect("the form-flick Flickable renders");
+    let view_top = flick.absolute_position().y;
+    let view_bottom = view_top + flick.size().height;
+    assert!(
+        view_bottom <= 700.0 + 0.5,
+        "the viewport sits inside the window: bottom={view_bottom:.1}"
+    );
     for i in 0..24 {
         let cell = word_cell(&app, i);
         let pos = cell.absolute_position();
         let sz = cell.size();
         assert!(
-            pos.x >= 0.0 && pos.y >= 0.0,
-            "word {}'s top-left is inside: {pos:?}",
+            pos.x >= 0.0 && pos.y >= view_top - 0.5,
+            "word {}'s top-left is inside the viewport: {pos:?} (top {view_top:.1})",
             i + 1
         );
         assert!(
-            pos.x + sz.width <= 1024.0 + 0.5 && pos.y + sz.height <= 700.0 + 0.5,
-            "word {}'s bottom-right is inside the window: pos={pos:?} size={sz:?}",
+            pos.x + sz.width <= 1024.0 + 0.5 && pos.y + sz.height <= view_bottom + 0.5,
+            "word {}'s bottom-right is inside the viewport: pos={pos:?} size={sz:?} (bottom {view_bottom:.1})",
             i + 1
         );
     }

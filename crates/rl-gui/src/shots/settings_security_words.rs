@@ -9,11 +9,14 @@
 //! page's words area. For THIS wallet the revealed words are the vector twelve
 //! (`VECTOR_12` — public spec data restored into the temp-dir wallet; the same
 //! BIP39 test-vector words main's PNG seeded, per the `settings-security`
-//! scene's history). The word card is the column's LAST child, below the fold
-//! of `form-flick`, so before the draw the scene scrolls the flickable through
-//! real window input (`PointerScrolled` until the frame stops moving — the
-//! Flickable clamps at the content's end) and the card sits fully in view
-//! (P6-W6b-F1).
+//! scene's history). The words grid is the column's LAST child. At 1024x700 the
+//! whole page fits the window (P6-UI2e: the grid fits without scrolling; the
+//! `ui_security` fit test proves it for 24 words with the error line up), so
+//! the frame is drawn as it stands. At 480x360 the grid is below the fold of
+//! `form-flick`, so before the draw the scene scrolls the flickable through
+//! real window input (a press + drag until the frame stops moving — the
+//! Flickable clamps at the content's end) and the grid sits fully in view
+//! (P6-W6b-F1, P6-UI2e-F1).
 //!
 //! Idempotent per scene re-render: a world already at Home is left as-is; the
 //! reveal is re-performed each render (revealing again just re-renders the same
@@ -63,21 +66,35 @@ pub fn render(
     if !revealed {
         return Err("restored words were not revealed within the budget".into());
     }
-    // P6-W6b-F1: the revealed word card is the column's LAST child and sits below
-    // the fold of `form-flick` (~920 px of content in a 700 px window; worse at
-    // 480x360, where the old shots showed the password field at the bottom edge
-    // and no card at all). Render once at THIS variant's size first: the press
-    // hit-test needs the screen laid out at that size (the window still holds
-    // the previous scene's size, and a point outside it reaches no item), then
-    // scroll the flickable through real window input (`ShotCtx::scroll_to_bottom`
-    // — a press + upward drag: the flickable grabs the pointer and applies the
-    // delta to content_y, so no child can steal it and the card lands flush with
-    // the viewport's bottom edge in every variant; its inner list never moves).
-    // `pos` is in the left ~20 % label column, probed live at both sizes (the
-    // press falls through the non-interactive texts to the flickable). (ui/ untouched.)
-    let pos = LogicalPosition::new(width as f32 * 0.20, (height as f32 * 0.50).min(180.0));
+    // Render once at THIS variant's size first: the press hit-test below needs
+    // the screen laid out at that size (the window still holds the previous
+    // scene's size, and a point outside it reaches no item).
     ctx.draw(window, dark, width, height)?;
+    if height >= FITS_HEIGHT {
+        // P6-UI2e-F1 (UI2e-R F2): the page fits, so there is nothing to scroll —
+        // a press + drag would move nothing and fail `scroll_to_bottom`'s loud
+        // check. The frame as it stands shows the whole grid; if the grid ever
+        // outgrows the window, this shot shows it cut and the fit test fails G0.
+        return ctx.draw(window, dark, width, height);
+    }
+    // 480x360: the grid sits below the fold of `form-flick`. Scroll it through
+    // real window input (`ShotCtx::scroll_to_bottom` — a press + upward drag:
+    // the flickable grabs the pointer and applies the delta to content_y, so no
+    // child can steal it and the grid lands flush with the viewport's bottom
+    // edge). The press must fall through to the flickable AND its first 40 px
+    // move must stay inside it (a first move that leaves the flickable scrolls
+    // that one step and no more — probed on the test backend for P6-UI2e-F1).
+    // At 480 wide the flickable's top is at y~125, so the press lands on the
+    // auto-lock note beside the minutes field (x 172-464, y ~185-249: plain
+    // texts, nothing interactive), 46 px or more below that top. UI2e-R found
+    // the old (20 %, 180) point inside the auto-lock field after the P6-UI2e
+    // layout, where the drag never scrolled.
+    let pos = LogicalPosition::new(300.0, 211.0);
     ctx.scroll_to_bottom(window, dark, width, height, pos)?;
     ctx.pump_ticks(5);
     ctx.draw(window, dark, width, height)
 }
+
+/// The window height from which the revealed page fits without scrolling (the
+/// 1024x700 variant; `ui_security::words_grid_fits_1024x700_without_scrolling`).
+const FITS_HEIGHT: u32 = 700;
