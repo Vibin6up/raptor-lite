@@ -31,6 +31,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         status,
         net_sats: net,
         label: None,
+        instant_locked: false,
     }
 }
 

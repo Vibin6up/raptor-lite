@@ -1,0 +1,27 @@
+# P6-BADGE-1 — the ledger keeps the InstantSend fact (TxSummary.instant_locked)
+#
+# Items 1-3: the v8 migration (approved by Claude 11-20, option a), the
+# ledger flag, and the TxSummary field + its mapping. Item 4 (own-broadcast
+# hold for Instant rows) landed first in WIP 662599d.
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v8_tx_instant_locked.rs
+crates/rl-store/tests/it/migrations.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/it/ledger_own_broadcast.rs
+crates/rl-wallet/tests/it/ledger_core.rs
+#
+# Every place that builds a TxSummary (the new field goes in, nothing else).
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/events.rs
+# The schema-version pins (Claude 11-20: update any test pinning the latest version).
+crates/rl-core/tests/it/asset_meta.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+RETRY-NOTES-p6-badge-1.md
+.cards/P6-BADGE-1.owns

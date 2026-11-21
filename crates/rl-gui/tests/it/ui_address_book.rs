@@ -64,6 +64,7 @@ fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
         status: TxStatus::Confirmed,
         net_sats: net,
         label: None,
+        instant_locked: false,
     }
 }
 
@@ -81,6 +82,7 @@ fn detail_for(address: &Address) -> TxDetail {
             status: TxStatus::Confirmed,
             net_sats: -10_000,
             label: None,
+            instant_locked: false,
         },
         inputs: vec![rl_core::api::ScriptView {
             script: vec![0x76, 0x41],

@@ -666,6 +666,7 @@ mod tests {
                 height: Some(100),
                 timestamp: 1_700_000_000,
                 label: Some("alice".to_owned()),
+                instant_locked: false,
             },
             inputs: vec![script(true, true, Some(100_000_000))],
             outputs: vec![script(true, false, Some(50_000_000))],
@@ -701,6 +702,7 @@ mod tests {
             height: None,
             timestamp: 0,
             label: None,
+            instant_locked: false,
         };
         vm.apply_tx(&other);
         assert_eq!(vm.view().badge, BadgeStatus::Instant);
@@ -729,6 +731,7 @@ mod tests {
                 height: Some(50),
                 timestamp: 0,
                 label: None,
+                instant_locked: false,
             },
             inputs: vec![],
             outputs: vec![],
@@ -757,6 +760,7 @@ mod tests {
                 height: Some(10),
                 timestamp: 0,
                 label: label.map(str::to_owned),
+                instant_locked: false,
             },
             inputs: vec![script(false, false, Some(2_000))],
             outputs: vec![script(true, true, Some(1_000))],
@@ -814,6 +818,7 @@ mod tests {
                 height: Some(10),
                 timestamp: 0,
                 label: None,
+                instant_locked: false,
             },
             inputs: vec![script(true, true, Some(2_000))],
             outputs: vec![
@@ -850,6 +855,7 @@ mod tests {
                 height: Some(11),
                 timestamp: 0,
                 label: None,
+                instant_locked: false,
             },
             inputs: vec![script(true, true, Some(1_000))],
             outputs: vec![script(true, true, Some(900))],
