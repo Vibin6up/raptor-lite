@@ -1055,6 +1055,17 @@ impl AppVm {
             self.sync_all();
             return;
         }
+        // P6-BADGE-2 item 2: the Activity status legend is an OVERLAY on the
+        // screen (behind the header's info button), not a screen — the first
+        // Escape closes it (the second press / Escape that hides it); only a
+        // legend-closed Escape pops back as usual.
+        if self.router.current() == Screen::Activity
+            && self.app.global::<ActivityGlobal>().get_legend_open()
+        {
+            self.app.global::<ActivityGlobal>().set_legend_open(false);
+            self.sync_all();
+            return;
+        }
         if self.router.can_go_back() {
             let _ = self.router.go_back();
             self.sync_all();

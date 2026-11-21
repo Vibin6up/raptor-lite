@@ -13,14 +13,13 @@
 //! on `TxChanged`, never collapsed). `fiat_price` lands through
 //! [`HomeVm::set_fiat`] (decision 1: fiat only when a price was returned).
 
-use rl_core::api::{Balances, FiatPrice, SyncProgress, TxStatus, TxSummary};
+use rl_core::api::{Balances, FiatPrice, SyncProgress, TxSummary};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
 use crate::{ActivityRow, App, BadgeStatus, Home as HomeGlobal};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::activity::ActivityVm;
 use super::format;
 
 /// How many recent-activity rows the home shows (decision 3).
@@ -29,32 +28,19 @@ pub const RECENT_LIMIT: usize = 5;
 /// One recent-activity row, pre-formatted (the VM formats; the `.slint` binds).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// The badge colour + word ([`badge_of`]).
+    /// The badge colour variant ([`format::status_badge`]).
     pub badge: BadgeStatus,
-    /// Extra badge text (e.g. a confirmation count); empty = the status word.
+    /// The full badge text ("Unconfirmed 0/6", "Unconfirmed 3/6", "Confirmed");
+    /// empty = the status word.
     pub badge_label: String,
+    /// A verified InstantSend lock: show the lock icon beside the badge.
+    pub instant_locked: bool,
     /// The counterparty title (the user label, or the network name).
     pub title: String,
     /// The relative-time subtitle ([`format::relative_time`]).
     pub subtitle: String,
     /// The signed net amount ([`format::net_amount`]).
     pub trailing: String,
-}
-
-/// `TxStatus` → the KitBadge status (PLAN §6.3 wording: "Pending" for the
-/// unconfirmed, "Instant", "Confirmed n", "Final", plus the contract-change
-/// states Unverified/Conflicted/Dropped — each badge variant exists for one).
-#[must_use]
-pub fn badge_of(status: TxStatus) -> BadgeStatus {
-    match status {
-        TxStatus::Unverified => BadgeStatus::Unverified,
-        TxStatus::Unconfirmed => BadgeStatus::Pending,
-        TxStatus::Instant => BadgeStatus::Instant,
-        TxStatus::Confirmed => BadgeStatus::Confirmed,
-        TxStatus::Final => BadgeStatus::Final,
-        TxStatus::Conflicted => BadgeStatus::Conflicted,
-        TxStatus::Dropped => BadgeStatus::Dropped,
-    }
 }
 
 /// The home view model: the latest balances + sync progress, the last known
@@ -162,6 +148,13 @@ impl HomeVm {
         self.fiat = price;
     }
 
+    /// Pin the last seen tip height (the confirmation-count reference for
+    /// the badges). Production code receives it from the sync flush; a UI
+    /// test that never flushes a sync sets it directly.
+    pub fn set_tip(&mut self, height: u32) {
+        self.tip = Some(height);
+    }
+
     /// Whether the wallet's scan is paused — the ONE flag behind BOTH the
     /// "Scan paused — Resume" banner (P5-FX-004b, Michael D5) and the pill's
     /// `"Scan paused"` state (Fable 020 item 4; P5-FX-020d merged the two).
@@ -197,23 +190,23 @@ impl HomeVm {
     }
 
     /// The recent rows formatted against `now` (Unix seconds — tests pin it;
-    /// the app passes [`unix_now`]). Confirmed rows carry the same
-    /// `"Confirmed n"` badge label as Activity (P5-B1-R finding 3: the tip is
-    /// the reference; [`ActivityVm::confirmations`] is the shared helper).
+    /// the app passes [`unix_now`]). Badges go through [`format::status_badge`]
+    /// (the same mapping as Activity — P5-B1-R finding 3: the tip is the
+    /// reference).
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
         self.txs
             .iter()
-            .map(|t| Row {
-                badge: badge_of(t.status),
-                badge_label: if t.status == TxStatus::Confirmed {
-                    ActivityVm::confirmations(t.height, self.tip)
-                } else {
-                    String::new()
-                },
-                title: format::row_title(&t.label, t.net_sats, None),
-                subtitle: format::relative_time(t.timestamp, now),
-                trailing: format::net_amount(t.net_sats),
+            .map(|t| {
+                let sb = format::status_badge(t.status, t.height, self.tip, t.instant_locked);
+                Row {
+                    badge: sb.badge,
+                    badge_label: sb.label,
+                    instant_locked: sb.instant_locked,
+                    title: format::row_title(&t.label, t.net_sats, None),
+                    subtitle: format::relative_time(t.timestamp, now),
+                    trailing: format::net_amount(t.net_sats),
+                }
             })
             .collect()
     }
@@ -298,6 +291,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
         .map(|r| ActivityRow {
             badge_status: r.badge,
             badge_label: SharedString::from(r.badge_label),
+            instant_locked: r.instant_locked,
             title: SharedString::from(r.title),
             subtitle: SharedString::from(r.subtitle),
             trailing: SharedString::from(r.trailing),
@@ -327,17 +321,6 @@ mod tests {
             label: None,
             instant_locked: false,
         }
-    }
-
-    #[test]
-    fn badge_of_maps_every_status() {
-        assert_eq!(badge_of(TxStatus::Unverified), BadgeStatus::Unverified);
-        assert_eq!(badge_of(TxStatus::Unconfirmed), BadgeStatus::Pending);
-        assert_eq!(badge_of(TxStatus::Instant), BadgeStatus::Instant);
-        assert_eq!(badge_of(TxStatus::Confirmed), BadgeStatus::Confirmed);
-        assert_eq!(badge_of(TxStatus::Final), BadgeStatus::Final);
-        assert_eq!(badge_of(TxStatus::Conflicted), BadgeStatus::Conflicted);
-        assert_eq!(badge_of(TxStatus::Dropped), BadgeStatus::Dropped);
     }
 
     #[test]
@@ -394,8 +377,14 @@ mod tests {
             instant_locked: false,
         };
         vm.apply_tx(&labeled);
+        // The confirmation-count reference: under tip 2_000 the row at 101 has
+        // six-plus confirmations → "Confirmed" (the bare word — the count never
+        // appears after confirmation, P6-BADGE-2).
+        vm.set_tip(2_000);
         let row = vm.rows(1_700_000_300).pop().expect("one row");
         assert_eq!(row.badge, BadgeStatus::Confirmed);
+        assert_eq!(row.badge_label, "Confirmed", "the word, no count");
+        assert!(!row.instant_locked);
         assert_eq!(row.title, "alice");
         assert_eq!(row.subtitle, "5 min ago");
         assert_eq!(row.trailing, "+1.5 RTM");

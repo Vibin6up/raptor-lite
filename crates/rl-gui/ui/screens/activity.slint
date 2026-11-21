@@ -12,7 +12,7 @@
 // dismiss chip). Kit components + Theme tokens only.
 
 import { Theme } from "../theme.slint";
-import { KitBadge, KitField, BadgeStatus } from "../components/kit.slint";
+import { KitBadge, KitButton, KitField, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
@@ -23,6 +23,7 @@ import { ListView } from "std-widgets.slint";
 export struct ActivityItem {
     badge-status: BadgeStatus,
     badge-label: string,
+    instant-locked: bool,
     title: string,
     subtitle: string,
     countdown: string,
@@ -43,9 +44,13 @@ export global Activity {
     in property<bool> label-active: false;
     // A page of history in flight (the screen's load-more guard).
     in property<bool> loading-more: false;
-    // The Instant / Final legend (PLAN §7.1's one first-sight explanation —
-    // the VM's `LEGEND`, P5-FX-025).
-    in property<string> legend-text: "";
+    // The status legend, as user-facing lines (P6-BADGE-2 item 2): what
+    // "Unconfirmed n/6", "Confirmed" and the InstantSend lock mean — the VM's
+    // `LEGEND_LINES`. It is NOT shown by default; the header's info button
+    // reveals it (legend-open) so the first-sight list stays uncluttered.
+    in property<[string]> legend-lines;
+    // Whether the status legend is open (the info button toggles it).
+    in-out property<bool> legend-open: false;
     // The visible row count (test mirror of the model length).
     out property<int> row-count: rows.length;
     // A chip was pressed (argument = the chip index 0–4).
@@ -115,22 +120,23 @@ export component ActivityScreen inherits Rectangle {
                     Activity.label-changed(self.value);
                 }
             }
+
+            // P6-BADGE-2 item 2: the status legend now lives behind this info
+            // button (a plain "i" glyph — real icon assets land later). Tapping
+            // reveals the legend as an overlay so the list never reflows.
+            info-btn := KitIconButton {
+                icon: "i";
+                accessible-text: "What the statuses mean";
+                clicked => {
+                    Activity.legend-open = !Activity.legend-open;
+                }
+            }
         }
 
-        // The Instant / Final legend (P5-V-F2 decision F6 — the Assets
-        // caption style): what the badges mean, always present under the
-        // title. P5-V-F6 (F2): this legend IS the first-sight explanation
-        // (PLAN §7.1) for both Instant and Final — one explanation, not two
-        // (the dynamic per-status note path was deleted, P5-FX-025). The
-        // text is the VM's `LEGEND`.
-        legend-t := Text {
-            text: Activity.legend-text;
-            wrap: word-wrap;
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            accessible-role: AccessibleRole.content-info;
-            accessible-label: "What Instant and Final mean";
-        }
+        // P6-BADGE-2 item 2: the legend is no longer pinned under the title —
+        // it lives behind the header's info button and is revealed as the
+        // overlay at the bottom of this screen (`legend-overlay`, rendered last
+        // so it sits above the list).
 
         // The filter chips (decision 1): received/sent by net_sats sign,
         // futures by Core::futures txids, assets per held asset.
@@ -237,19 +243,20 @@ export component ActivityScreen inherits Rectangle {
                     // the top).
                     cross-axis-alignment: center;
 
-                    // P5-B1-F2 finding 1: a fixed-width badge column (96 px — the
-                    // widest badge text, "Confirmed 18", measures 77 px at Inter
-                    // 12px SemiBold + the pill's 16 px padding), so every row's
-                    // titles start at the same x.
+                    // P5-B1-F2 finding 1: a fixed-width badge column so every
+                    // row's titles start at the same x. P6-BADGE-2: widened to
+                    // 148 px for the new word "Unconfirmed n/6" plus the
+                    // InstantSend lock icon (the widest badge).
                     badge-col := HorizontalLayout {
-                        width: 96px;
+                        width: 148px;
                         cross-axis-alignment: center;
 
                         badge := KitBadge {
                             badge-status: item.badge-status;
-                            // For `confirmed` the badge appends the label ("Confirmed 3");
-                            // the VM only fills it for confirmed rows (Claude 11-10).
+                            // The VM's full status word ("Unconfirmed n/6" /
+                            // "Confirmed"); the count is folded in (P6-BADGE-2).
                             label: item.badge-label;
+                            instant-locked: item.instant-locked;
                         }
                     }
 
@@ -311,6 +318,69 @@ export component ActivityScreen inherits Rectangle {
                 }
             }
         }
+        }
+    }
+
+    // P6-BADGE-2 item 2: the status legend overlay — revealed by the header's
+    // info button. Rendered last (topmost): a dimmed backdrop that dismisses on
+    // tap, a centred card holding the VM's legend-lines, and a Close button.
+    if Activity.legend-open: legend-overlay := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: rgba(0, 0, 0, 0.45);
+
+        // Tap anywhere on the backdrop to dismiss.
+        dismiss := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: AccessibleRole.button;
+            accessible-label: "Close the status legend";
+            clicked => {
+                Activity.legend-open = false;
+            }
+        }
+
+        legend-card := Rectangle {
+            width: min(parent.width - Theme.s4 * 2, Theme.content-max-sheet);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            height: legend-body.preferred-height + Theme.s4 * 2;
+            background: Theme.surface;
+            border-radius: Theme.r-lg;
+            border-color: Theme.border;
+            border-width: Theme.s1 / 2;
+
+            legend-body := VerticalLayout {
+                width: parent.width;
+                padding: Theme.s4;
+                spacing: Theme.s2;
+
+                Text {
+                    text: "What the statuses mean";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "What the statuses mean";
+                }
+
+                for line in Activity.legend-lines: line-t := Text {
+                    text: line;
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.content-info;
+                }
+
+                close-btn := KitButton {
+                    text: "Close";
+                    secondary: true;
+                    clicked => {
+                        Activity.legend-open = false;
+                    }
+                }
+            }
         }
     }
 }

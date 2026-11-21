@@ -18,6 +18,7 @@ import { KitBadge, KitButton, KitCard, KitSyncPill, BadgeStatus } from "../compo
 export struct ActivityRow {
     badge-status: BadgeStatus,
     badge-label: string,
+    instant-locked: bool,
     title: string,
     subtitle: string,
     trailing: string,
@@ -314,18 +315,18 @@ export component HomeScreen inherits Rectangle {
                             cross-axis-alignment: center;
 
                             // P5-B1-F2 finding 1: a fixed-width badge column
-                            // (104 px — "Confirmed 18" is the widest badge
-                            // text; Activity's equivalent column is 96 px —
-                            // P5-B1-F3: the comment previously claimed the
-                            // two were the same), so every title starts at
-                            // the same x.
+                            // so every title starts at the same x. P6-BADGE-2:
+                            // widened for the new user-facing word "Unconfirmed
+                            // n/6" plus the InstantSend lock icon (the widest
+                            // badge; Activity's equivalent column is 96 px).
                             badge-col := HorizontalLayout {
-                                width: 104px;
+                                width: 148px;
                                 cross-axis-alignment: center;
 
                                 badge := KitBadge {
                                     badge-status: row.badge-status;
                                     label: row.badge-label;
+                                    instant-locked: row.instant-locked;
                                 }
                             }
 

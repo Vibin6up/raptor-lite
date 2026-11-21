@@ -215,8 +215,10 @@ export component BadgeHost inherits Window {
     public function set-scheme(s: int) { Theme.scheme = s; }
     in-out property<BadgeStatus> status: unverified;
     in property<string> label: "";
+    in property<bool> instant-locked: false;
     out property<color> status-color: badge.status-color;
     out property<string> badge-text: badge.badge-text;
+    out property<bool> shows-lock: badge.shows-lock;
     out property<color> theme-muted: Theme.muted;
     out property<color> theme-warning: Theme.warning;
     out property<color> theme-instant: Theme.instant;
@@ -228,6 +230,7 @@ export component BadgeHost inherits Window {
         y: Theme.s4;
         badge-status: root.status;
         label: root.label;
+        instant-locked: root.instant-locked;
     }
 }
 

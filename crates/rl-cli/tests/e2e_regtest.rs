@@ -429,7 +429,8 @@ fn wait_tip_chainlocked(dir: &str, endpoints: &str) {
     panic!("tip not chainlocked after 30 syncs");
 }
 
-/// Poll `sync` until the row reads "final" (bounded like
+/// Poll `sync` until the row reads "confirmed" (the P6-BADGE-2 user word
+/// for a six-deep / chainlocked row — bounded like
 /// [`wait_tip_chainlocked`]: up to 20 syncs or 120 s).
 ///
 /// Mainnet-mode finality (§5.13) needs 6 confs AND the PoW-audited
@@ -449,7 +450,7 @@ fn wait_final(dir: &str, txid: &str, endpoints: &str) {
             "[e2e][final-wait] iter {it}: status={last} elapsed={:?}",
             t0.elapsed()
         );
-        if last == "final" {
+        if last == "confirmed" {
             return;
         }
         if t0.elapsed() >= Duration::from_secs(120) {
@@ -667,8 +668,14 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "instant",
-        "fund tx must be instant before any mine"
+        "unconfirmed 0/6",
+        "fund tx must be instant (locked, unmined) before any mine — the P6-BADGE-2 \
+         word for the pre-block state"
+    );
+    assert_eq!(
+        row_for(dir, &txid)["instant_locked"],
+        Value::Bool(true),
+        "the IS lock rides the instant_locked field"
     );
     assert_eq!(
         row_for(dir, &txid)["net_sats"].as_i64().unwrap_or(0),
@@ -694,7 +701,11 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
 
     wait_tip_chainlocked(dir, endpoints);
     sync(dir, endpoints);
-    assert_eq!(row_status(dir, &txid), "final", "chainlocked tip ⇒ final");
+    assert_eq!(
+        row_status(dir, &txid),
+        "confirmed",
+        "chainlocked tip ⇒ confirmed"
+    );
 }
 
 fn scenario_2_mainnet(dir: &str, endpoints: &str) {
@@ -711,8 +722,8 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "pending",
-        "seen but not mined ⇒ pending"
+        "unconfirmed 0/6",
+        "seen but not mined ⇒ unconfirmed 0/6"
     );
 
     // A non-IS-locked tx only mines once it is 600 s old on the mocked
@@ -721,10 +732,10 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
     mocktime(700);
     mine_tx(&[&txid]);
     sync(dir, endpoints);
-    // The 6-confirmation rule stays tested: at one confirmation the row
-    // is confirmed but NOT final, so the wait below must earn the
+    // The 6-confirmation rule stays tested: at one confirmation the row is
+    // mined but NOT confirmed (under six), so the wait below must earn the
     // promotion (P4F-T1).
-    assert_eq!(row_status(dir, &txid), "confirmed");
+    assert_eq!(row_status(dir, &txid), "unconfirmed 1/6");
 
     // PoW-final at 6 confirmations (§5.13): five more blocks.
     for _ in 0..5 {
@@ -732,12 +743,12 @@ fn scenario_2_mainnet(dir: &str, endpoints: &str) {
         mine(1);
     }
     // One sync right after mining can return before the audit pool has
-    // verified headers through h+5 (P4-G-F2): poll until final (P4F-T1).
+    // verified headers through h+5 (P4-G-F2): poll until confirmed (P4F-T1).
     wait_final(dir, &txid, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "final",
-        "6 confirmations ⇒ final in mainnet mode"
+        "confirmed",
+        "6 confirmations ⇒ confirmed in mainnet mode"
     );
 }
 
@@ -803,7 +814,7 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "pending",
+        "unconfirmed 0/6",
         "the sent tx must still be known after the next sync (ledger OwnBroadcast row)"
     );
 
@@ -814,8 +825,8 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "confirmed",
-        "our spend must be mined"
+        "unconfirmed 1/6",
+        "our spend must be mined (one confirmation — under six)"
     );
     assert_eq!(
         confirmed_sats(dir),
@@ -886,8 +897,8 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "confirmed",
-        "the fresh spend must be mined"
+        "unconfirmed 1/6",
+        "the fresh spend must be mined (one confirmation — under six)"
     );
     let blockhash = rpc(&nodes[0], "gettransaction", json!([txid]))
         .and_then(|v| {
@@ -916,8 +927,8 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "pending",
-        "invalidated block ⇒ back to pending"
+        "unconfirmed 0/6",
+        "invalidated block ⇒ back to unmined (unconfirmed 0/6)"
     );
     // The spend's change rolled back WITH it: it is back in the wallet as a
     // pending OWN coin, and §6.4 counts own unconfirmed change in Available.
@@ -959,8 +970,8 @@ fn scenario_4_reorg(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "confirmed",
-        "reconsider ⇒ confirmed again"
+        "unconfirmed 1/6",
+        "reconsider ⇒ mined again (one confirmation — under six)"
     );
     if confirmed_sats(dir) != pre.saturating_sub(SEND_SATS + fee) {
         eprintln!(
@@ -1059,8 +1070,8 @@ fn scenario_5_send_without_connect(dir: &str, nodes: &[Node], endpoints: &str) {
     sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
-        "confirmed",
-        "the address-book-broadcast spend must be mined"
+        "unconfirmed 1/6",
+        "the address-book-broadcast spend must be mined (one confirmation — under six)"
     );
     assert_eq!(
         confirmed_sats(dir),
@@ -1249,14 +1260,23 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     };
 
     // Sync sees the coin: the wallet owns UNCOMPRESSED_ADDR. In full
-    // mode the IS-locked fund tx reads "instant" before its mine
-    // (scenario 1's shape); a mainnet-mode run reads "pending".
+    // mode the IS-locked fund tx reads "unconfirmed 0/6" WITH the
+    // instant_locked flag before its mine (scenario 1's shape); a
+    // mainnet-mode run reads the same word unlocked (P6-BADGE-2: both are
+    // pre-block now — the lock is the flag, not a word).
     sync(&w6, endpoints);
     let fund_state = row_status(&w6, &txid);
-    assert!(
-        matches!(fund_state.as_str(), "instant" | "pending"),
-        "the fund tx must be in history as instant/pending after the first sync (finding 028 regression: a compressed-form address would not own the coin): got '{fund_state}'"
+    assert_eq!(
+        fund_state, "unconfirmed 0/6",
+        "the fund tx must be in history as unmined after the first sync (finding 028 regression: a compressed-form address would not own the coin)"
     );
+    if locked {
+        assert_eq!(
+            row_for(&w6, &txid)["instant_locked"],
+            Value::Bool(true),
+            "the IS lock rides the instant_locked field"
+        );
+    }
     assert_eq!(
         row_for(&w6, &txid)["net_sats"].as_i64().unwrap_or(0),
         1_000_000_000,
@@ -1284,10 +1304,20 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     }
     mine_tx(&[&txid]);
     sync(&w6, endpoints);
-    assert_eq!(row_status(&w6, &txid), "confirmed");
+    // Locked: the lock is enough for "confirmed" from its first block;
+    // unlocked: one confirmation under six.
+    let mined_state = row_status(&w6, &txid);
+    assert!(
+        matches!(mined_state.as_str(), "confirmed" | "unconfirmed 1/6"),
+        "the fund tx must be mined after mine_tx (got '{mined_state}')"
+    );
     wait_tip_chainlocked(&w6, endpoints);
     sync(&w6, endpoints);
-    assert_eq!(row_status(&w6, &txid), "final", "chainlocked tip ⇒ final");
+    assert_eq!(
+        row_status(&w6, &txid),
+        "confirmed",
+        "chainlocked tip ⇒ confirmed"
+    );
 
     // Sweep it: draft → confirm → broadcast, into a fresh HD address.
     let out = cli(&[
@@ -1343,7 +1373,16 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     // the compressed twin (`21 02/03 …`, 33 bytes).
     mine_tx(&[&stx]);
     sync(&w6, endpoints);
-    assert_eq!(row_status(&w6, &stx), "confirmed");
+    // Mined at one block: "confirmed" if the IS-lock fact reached the
+    // ledger row, "unconfirmed 1/6" if it is still clearing (~30 s Core
+    // IS-lock clearance, the P6-BADGE-1 item-4 gap) — the old word here
+    // was the ledger's "confirmed" (mined), which the count-driven words
+    // cover with exactly these two.
+    let stx_state = row_status(&w6, &stx);
+    assert!(
+        matches!(stx_state.as_str(), "confirmed" | "unconfirmed 1/6"),
+        "the sweep tx must be mined after mine_tx (got '{stx_state}')"
+    );
     let raw =
         rpc(&nodes[0], "getrawtransaction", json!([stx, true])).expect("getrawtransaction answers");
     let ssig = raw["vin"][0]["scriptSig"]["hex"]

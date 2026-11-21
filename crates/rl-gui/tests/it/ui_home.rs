@@ -160,11 +160,13 @@ fn home_recent_rows_refresh_on_tx_changed() {
     });
     let rows = home().get_rows();
     assert_eq!(rows.row_count(), 5, "the six newest cap at five");
-    // Newest first: t=600 leads with its badge + signed net.
+    // Newest first: t=600 leads with its badge + signed net. No tip yet in
+    // this world, so the mined row cannot count — it reads "Unconfirmed".
     assert_eq!(rows.row_data(0).expect("row 0").trailing.as_str(), "-5 RTM");
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Confirmed
+        rl_gui::BadgeStatus::Pending,
+        "mined, no tip yet → still counting"
     );
     // t=200, +1 sat: the oldest of the five survives.
     assert_eq!(
@@ -182,7 +184,8 @@ fn home_recent_rows_refresh_on_tx_changed() {
     assert_eq!(rows.row_count(), 5, "the upsert replaces, it does not grow");
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Final
+        rl_gui::BadgeStatus::Confirmed,
+        "the ledger's Final reads Confirmed"
     );
 
     // Tree level: the empty-state line is gone; the section title remains.
@@ -227,9 +230,9 @@ fn unlabelled_recent_rows_are_titled_by_direction() {
 
 #[test]
 fn home_confirmed_rows_carry_the_confirmation_count() {
-    // P5-B1-R finding 3: the Home rows show "Confirmed n" like Activity —
-    // the tip is the reference (snapshot_to_flush carries it), and the label
-    // is ActivityVm::confirmations (tip − height + 1).
+    // P6-BADGE-2: the Home rows use the same badge words as Activity — the
+    // tip is the reference (snapshot_to_flush carries it); "Confirmed" once
+    // six deep (or locked), "Unconfirmed n/6" until then.
     let (app, vm) = app_on_home();
     let home = || app.global::<rl_gui::Home>();
 
@@ -239,21 +242,34 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![
             tx(6, 600, TxStatus::Confirmed, -500_000_000),
-            tx(3, 300, TxStatus::Unconfirmed, 250_000_000),
+            TxSummary {
+                // Three blocks under the tip (1_458_817): still counting.
+                txid: Txid::of(&[3]),
+                height: Some(1_458_815),
+                timestamp: 300,
+                status: TxStatus::Unconfirmed,
+                net_sats: 250_000_000,
+                label: None,
+                instant_locked: false,
+            },
         ],
         ..Default::default()
     });
     let rows = home().get_rows();
     assert_eq!(rows.row_count(), 2);
-    // Confirmed, height 106, tip 1_458_817 → the count is 1_458_712
-    // ("Confirmed 1458712" — the badge word comes from the status).
+    // Confirmed (six-plus deep) → the bare word; the count never appears
+    // after confirmation.
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_label.as_str(),
-        "1458712",
-        "the Confirmed badge carries its count, like Activity"
+        "Confirmed",
+        "the confirmed badge is the bare word"
     );
-    // Unconfirmed rows never carry a count.
-    assert_eq!(rows.row_data(1).expect("row 1").badge_label.as_str(), "");
+    // Unconfirmed, three deep → "Unconfirmed 3/6" (1_458_817 − 1_458_815 + 1).
+    assert_eq!(
+        rows.row_data(1).expect("row 1").badge_label.as_str(),
+        "Unconfirmed 3/6",
+        "the unconfirmed badge counts toward six"
+    );
 }
 
 #[test]

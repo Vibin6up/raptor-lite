@@ -1,8 +1,11 @@
-// Kit Badge (P5-B0-4, PLAN §7.3 component kit 1, decision 1): one variant per tx status —
-// Unverified, Pending, Instant, Confirmed (with n), Final, Conflicted, Dropped — coloured
-// by the semantic tokens (Theme.instant/final/warning/danger/success/muted). Outline
-// style: the status colour is drawn as border + text on Theme.surface, which stays
-// WCAG-AA in both themes by the theme's token contrast guarantee (docs/spec, P5-B0-1).
+// Kit Badge (P6-BADGE-2): the user-facing status pill. The view model
+// (format::status_badge) decides the WORD and the COLOUR; this component renders
+// them and — when the payment is InstantSend-locked — a small lock icon beside
+// the word (accessible "InstantSend locked"). The internal states Pending /
+// Instant / Final no longer reach the user: they read "Unconfirmed n/6" until
+// six blocks (or one block for a locked payment), then "Confirmed"; Unverified /
+// Conflicted / Dropped keep their words. Outline style: the status colour is
+// drawn as border + text on Theme.surface (WCAG AA in both themes, P5-B0-1).
 
 import { Theme } from "../theme.slint";
 
@@ -18,19 +21,20 @@ export enum BadgeStatus {
 
 export component KitBadge inherits Rectangle {
     in property<BadgeStatus> badge-status: unverified;
-    // Extra text. For `confirmed` a digits-only label is the confirmation count
-    // and appends to the word — "Confirmed 3" (PLAN §7.2: "status badges …
-    // Confirmed n"); any other label for `confirmed` (and every other status)
-    // REPLACES the word — e.g. the assets screen passes "Verified", which must
-    // read "Verified", not "Confirmed Verified" (P5-V N3); empty → the status
-    // word.
+    // The full badge text from the VM (format::status_badge): "Unconfirmed 0/6",
+    // "Unconfirmed 3/6", "Confirmed", …; empty → the status word for badge-status.
     in property<string> label: "";
+    // A verified InstantSend lock: a small lock icon beside the word.
+    in property<bool> instant-locked: false;
 
     // Test mirrors.
     out property<color> status-color: status-color-of(root.badge-status);
     out property<string> badge-text: badge-text-of(root.badge-status);
+    out property<bool> shows-lock: root.instant-locked;
 
-    width: label-t.width + Theme.s4;
+    width: root.instant-locked
+        ? (Theme.s2 + lock-w() + Theme.s1 + label-t.width + Theme.s2)
+        : (Theme.s2 + label-t.width + Theme.s2);
     height: Theme.s5;
     border-radius: self.height / 2;
     background: Theme.surface;
@@ -40,14 +44,49 @@ export component KitBadge inherits Rectangle {
     accessible-role: AccessibleRole.content-info;
     accessible-label: badge-text-of(root.badge-status);
 
+    if root.instant-locked: lock := Rectangle {
+        // The InstantSend lock: a small padlock drawn from theme tokens (real
+        // icon assets land later; until then a shape stands in — P6-BADGE-2).
+        width: lock-w();
+        height: Theme.s3;
+        y: (root.height - self.height) / 2;
+        x: Theme.s2;
+        accessible-role: AccessibleRole.image;
+        accessible-label: "InstantSend locked";
+
+        shackle := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 0;
+            width: 6px;
+            height: 6px;
+            background: transparent;
+            border-color: root.status-color;
+            border-width: 2px;
+            border-radius: 3px;
+        }
+        body := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 5px;
+            width: lock-w();
+            height: 7px;
+            background: root.status-color;
+            border-radius: 2px;
+        }
+    }
+
     label-t := Text {
         accessible-role: none;
-        x: Theme.s2;
+        x: root.instant-locked ? (Theme.s2 + lock-w() + Theme.s1) : Theme.s2;
         y: (root.height - self.height) / 2;
         text: badge-text-of(root.badge-status);
         color: status-color-of(root.badge-status);
         font-size: Theme.t-caption;
         font-weight: 600;
+    }
+
+    // The lock glyph's width (Theme.s2 — the 4-px-grid spacing token).
+    pure function lock-w() -> length {
+        return Theme.s2;
     }
 
     pure function status-color-of(s: BadgeStatus) -> color {
@@ -56,31 +95,15 @@ export component KitBadge inherits Rectangle {
             s == confirmed ? Theme.success : Theme.muted;
     }
 
+    // The word: the VM's full label when set, else the word for the variant.
+    // P6-BADGE-2: "Pending"→"Unconfirmed" and "Final"→"Confirmed" (the internal
+    // states are gone from what the user reads; the lock icon carries the
+    // InstantSend fact instead of a separate "Instant" word).
     pure function badge-text-of(s: BadgeStatus) -> string {
-        // Confirmed keeps its word and appends the count ("Confirmed 3"); a
-        // non-numeric label replaces the word instead (P5-V N3: "Verified").
-        if s == confirmed {
-            if root.label == "" {
-                return "Confirmed";
-            }
-            if is-count-label(root.label) {
-                return "Confirmed " + root.label;
-            }
-            return root.label;
-        }
         return root.label != "" ? root.label :
-            s == instant ? "Instant" : s == final ? "Final" :
-            s == conflicted ? "Conflicted" : s == pending ? "Pending" :
+            s == confirmed || s == final ? "Confirmed" :
+            s == pending || s == instant ? "Unconfirmed" :
+            s == conflicted ? "Conflicted" :
             s == dropped ? "Dropped" : "Unverified";
-    }
-
-    // A digits-only label is a confirmation count ("3"), not a word. 1.18.1
-    // strings have no regex match — strip the digits and check what is left.
-    pure function is-count-label(t: string) -> bool {
-        return t != "" &&
-            t.replace-all("0", "").replace-all("1", "").replace-all("2", "")
-             .replace-all("3", "").replace-all("4", "").replace-all("5", "")
-             .replace-all("6", "").replace-all("7", "").replace-all("8", "")
-             .replace-all("9", "") == "";
     }
 }

@@ -9,8 +9,10 @@
 //! 2. A PLAIN send of 1 RTM to the faucet's address through the form
 //!    (address / amount / label → Next) and the review sheet (password →
 //!    Confirm and send). The harness sees the tx in node0's mempool; on the
-//!    Activity screen the row goes Pending (or straight to Instant when the
-//!    IS lock lands first) → Confirmed 1 → Final (after `settle`).
+//!    Activity screen the row reads "Unconfirmed 0/6" (Pending, with the
+//!    lock icon once the IS lock lands) → "Confirmed" once mined (a locked
+//!    payment confirms from its first block — the lock is the proof) and
+//!    stays "Confirmed" at depth 6 (`settle`) — the P6-BADGE-2 words.
 //! 3. A FUTURE send of 1 RTM to the wallet's own address with `Unlock after
 //!    (blocks)` = N: the sheet's "Make this a Future" expander rebuilds the
 //!    draft, confirm broadcasts; Home then shows the locked balance and the
@@ -529,11 +531,12 @@ fn send_phase(dir: &Path) {
     );
     mark(&format!("plain send confirmed: {txid1}"));
 
-    // The harness sees it (node0's mempool), then Activity: unconfirmed.
-    // Pending, or already Instant: since P6-F002 the broadcast ends on the
-    // tx's own IS lock, and on a warm env the lock can land before this
-    // screen is open (P6-FSHOTS-T1; it failed this step twice on a run
-    // whose quorums were ready, "last: Instant").
+    // The harness sees it (node0's mempool), then Activity: unmined rows
+    // read "Unconfirmed 0/6" (the Pending badge) whether or not the IS lock
+    // has landed — P6-BADGE-2: the lock is a lock ICON beside the word, not
+    // a badge state (since P6-F002 the broadcast ends on the tx's own IS
+    // lock, so on a warm env the icon is usually already there when this
+    // screen opens).
     wait_mempool_contains(&txid1, "the plain send");
     navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Activity);
     wait_activity_badge(
@@ -542,43 +545,58 @@ fn send_phase(dir: &Path) {
         &pump,
         Some(&*send_vm),
         &txid1,
-        &[rl_gui::BadgeStatus::Pending, rl_gui::BadgeStatus::Instant],
+        &[rl_gui::BadgeStatus::Pending],
         Duration::from_secs(60),
     );
 
-    // Mine it (NO settle yet): the row goes Confirmed 1.
+    // Mine it (NO settle yet). P6-BADGE-2: a locked payment reads
+    // "Confirmed" from its first block (no count — the lock icon is the
+    // proof); if the lock did not land in time the same row reads
+    // "Unconfirmed 1/6". Both are exactly the spec's words (the old
+    // "Confirmed 1" is gone). The badge STATUS alone cannot express the
+    // transition — Pending covers both "0/6" (unmined) and "1/6" (mined) —
+    // so the wait is label-aware: poll until the row reads a mined word.
     mine_tx(&txid1);
-    let label = wait_activity_badge(
-        &app,
-        &appvm,
-        &pump,
-        Some(&*send_vm),
-        &txid1,
-        &[rl_gui::BadgeStatus::Confirmed],
-        Duration::from_secs(120),
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    let label = loop {
+        if Instant::now() >= end {
+            panic!("activity row {txid1} never read a mined word within 120 s (last: {last})");
+        }
+        pump.pass(&app, &appvm, Some(&*send_vm));
+        match activity_row(&app, &txid1) {
+            Some((status, l, title)) => {
+                last = format!("{status:?} {l:?} {title:?}");
+                if l == "Unconfirmed 1/6" || l == "Confirmed" {
+                    mark(&format!("activity {txid1}: {last}"));
+                    break l;
+                }
+            }
+            None => last = "<row not loaded yet>".to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    assert!(
+        label == "Unconfirmed 1/6" || label == "Confirmed",
+        "the badge carries the spec word once mined (got {label:?})"
     );
-    assert_eq!(label, "1", "the badge carries the confirmation count");
 
     // Finalize it: the Final rule (ledger `on_tip`) is depth ≥ 6 with the
     // PoW frontier covering the 6th confirmation (or a ChainLock at/above
     // the tx's height — which the live wallet learns only through a
     // re-scan, and `settle` is a no-op while the standing quorum covers
     // the tip). Six blocks past the confirmation reach it through the
-    // confirmed chain.
+    // confirmed chain. P6-BADGE-2: a non-locked row reads "Confirmed"
+    // (no count) at depth 6; a locked row is already "Confirmed" and
+    // stays so — the ledger's Final reaches the user as the same word.
     mine_blocks(6);
-    // P5-A3-F1: the tip events carry the PoW frontier; the ledger flips the
-    // row Confirmed → Final at depth 6, and that flip now emits a
-    // `TxChanged`, so the badge reaches Final with no filter toggle — the
-    // documented gap this card closes (pre-fix the badge stayed Confirmed:
-    // the `Tip` event carried no txid and `apply_page`'s dedupe kept the
-    // first-seen summary).
     wait_activity_badge(
         &app,
         &appvm,
         &pump,
         Some(&*send_vm),
         &txid1,
-        &[rl_gui::BadgeStatus::Final],
+        &[rl_gui::BadgeStatus::Confirmed],
         Duration::from_secs(120),
     );
 
