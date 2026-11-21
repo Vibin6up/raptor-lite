@@ -76,12 +76,27 @@ impl FeePreset {
         }
     }
 
-    /// The line shown under the preset row.
+    /// The preset's display name for the caption line (P6-UI2a).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            FeePreset::Economy => "Economy",
+            FeePreset::Normal => "Normal",
+            FeePreset::Priority => "Priority",
+            FeePreset::Custom => "Custom",
+        }
+    }
+
+    /// The line shown under the preset row (P6-UI2a): the rate named, e.g.
+    /// `"Normal · 2 sat/vB (wallet default)"` — the preset's name, its
+    /// sat/vB rate, and the "(wallet default)" tag for Normal (it sends
+    /// `None`, so the wallet's default fee is what actually applies).
     #[must_use]
     pub fn rate_text(self, custom_rate: u32) -> String {
+        let rate = self.rate().unwrap_or(custom_rate);
         match self {
-            FeePreset::Normal => "Wallet default".to_owned(),
-            p => format!("{} sat/vB", p.rate().unwrap_or(custom_rate)),
+            FeePreset::Normal => format!("Normal · {rate} sat/vB (wallet default)"),
+            p => format!("{} · {rate} sat/vB", p.name()),
         }
     }
 }
@@ -421,10 +436,19 @@ impl SendVm {
         &self.custom_error
     }
 
-    /// The line under the preset row (the rate, or "Wallet default").
+    /// The line under the preset row (P6-UI2a): the rate named, e.g.
+    /// `"Normal · 2 sat/vB (wallet default)"`. A custom rate that has not been
+    /// validated (the field still holds an error) has no rate to name — its
+    /// caption stays the plain `"<rate> sat/vB"` (today's line) so the screen
+    /// never claims a rate the request won't use.
     #[must_use]
     pub fn rate_text(&self) -> String {
-        self.preset.rate_text(self.custom_rate)
+        match self.preset {
+            FeePreset::Custom if !self.custom_error.is_empty() => {
+                format!("{} sat/vB", self.custom_rate)
+            }
+            preset => preset.rate_text(self.custom_rate),
+        }
     }
 
     /// The `fee_rate_sats_per_vb` for [`Self::build_request`]: **Normal
@@ -2809,23 +2833,27 @@ mod tests {
     fn fee_presets_carry_the_exact_rates() {
         let mut vm = SendVm::new(Chain::Regtest);
         assert_eq!(vm.request_fee_rate(), None, "Normal → wallet default");
-        assert_eq!(vm.rate_text(), "Wallet default");
+        // P6-UI2a: the caption names the rate (Normal tags the wallet default).
+        assert_eq!(vm.rate_text(), "Normal · 2 sat/vB (wallet default)");
 
         vm.set_preset(FeePreset::Economy);
         assert_eq!(vm.request_fee_rate(), Some(1));
-        assert_eq!(vm.rate_text(), "1 sat/vB");
+        assert_eq!(vm.rate_text(), "Economy · 1 sat/vB");
 
         vm.set_preset(FeePreset::Priority);
         assert_eq!(vm.request_fee_rate(), Some(5));
-        assert_eq!(vm.rate_text(), "5 sat/vB");
+        assert_eq!(vm.rate_text(), "Priority · 5 sat/vB");
 
         vm.set_preset(FeePreset::Custom);
         vm.set_custom_rate("7");
         assert_eq!(vm.request_fee_rate(), Some(7));
-        assert_eq!(vm.rate_text(), "7 sat/vB");
+        assert_eq!(vm.rate_text(), "Custom · 7 sat/vB");
         assert_eq!(vm.set_custom_rate("0"), "Fee must be 1–1000 sat/vB");
         assert_eq!(vm.set_custom_rate("1001"), "Fee must be 1–1000 sat/vB");
         assert_eq!(vm.set_custom_rate("abc"), "Fee must be 1–1000 sat/vB");
+        // An unvalidated custom rate has no rate to name — today's caption
+        // (the last rate kept, unnamed) so the screen claims nothing.
+        assert_eq!(vm.rate_text(), "7 sat/vB");
         assert_eq!(
             vm.request_fee_rate(),
             None,
@@ -2833,6 +2861,7 @@ mod tests {
         );
         vm.set_custom_rate("1000");
         assert_eq!(vm.request_fee_rate(), Some(1000));
+        assert_eq!(vm.rate_text(), "Custom · 1000 sat/vB");
     }
 
     #[test]

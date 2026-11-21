@@ -27,6 +27,14 @@ export global Nav {
     in-out property<bool> open: false;
     // A destination was picked (argument = the `Screen` discriminant).
     callback item-selected(route: int);
+    // P6-UI2a: the task screens' Back control (KitPageHeader): the header
+    // shows Back while there is a back step — the VM mirrors
+    // Router.can-go-back here (sync_all, src/vm/mod.rs) — and a Back click
+    // fires `back`; the VM routes it through the SAME handler as the window
+    // Escape key (one path, not a copy — wire()), so Back can never leave a
+    // screen Escape could not leave.
+    in-out property<bool> can-go-back: false;
+    callback back;
 }
 
 /// One rail row: the accent fill when its destination is shown (KitListRow's

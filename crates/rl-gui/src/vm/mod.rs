@@ -4185,6 +4185,12 @@ impl AppVm {
         self.app
             .global::<RouterGlobal>()
             .set_can_go_back(self.router.can_go_back());
+        // P6-UI2a: the task screens' Back control (KitPageHeader) mirrors the
+        // same state onto the Nav global — the header shows Back while there
+        // is a back step.
+        self.app
+            .global::<NavGlobal>()
+            .set_can_go_back(self.router.can_go_back());
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
         //
@@ -4472,6 +4478,15 @@ const TOAST_QUEUE_CAP: usize = 5;
 pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
+        with_vm(&v, |vm| vm.escape());
+    });
+    // P6-UI2a: the task screens' Back control (KitPageHeader) fires Nav.back.
+    // It routes through the SAME handler as the window Escape key above —
+    // one path, not a copy — so whatever Escape does (dismiss a toast, cancel
+    // the send sheet, pop the stack) Back does too, and can never leave a
+    // screen Escape could not leave.
+    let v = vm.clone();
+    app.global::<NavGlobal>().on_back(move || {
         with_vm(&v, |vm| vm.escape());
     });
     let v = vm.clone();

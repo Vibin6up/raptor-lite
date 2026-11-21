@@ -110,6 +110,11 @@ export global Theme {
     in property<length> control-min-w: 72px;
     // The widest a review sheet's content gets (centred on wider windows).
     in property<length> content-max-sheet: 560px;
+    // The widest a page's column gets, centred on wider windows (Fable P6 UI
+    // pass Part 2): the plain page column (the detail screens — P6-UI2b) and
+    // the task screens' form column (Send and Receive — P6-UI2a).
+    in property<length> content-max: 880px;
+    in property<length> content-max-form: 640px;
 
     // ── Motion ────────────────────────────────────────────────────────────────────────────────
     in property<duration> m-fast: 150ms;
