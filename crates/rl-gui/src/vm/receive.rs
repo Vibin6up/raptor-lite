@@ -189,6 +189,20 @@ impl ReceiveVm {
             .unwrap_or_default()
     }
 
+    /// The address for the screen's main line (P6-UI2a): the display-form
+    /// string grouped in fours, so a long address reads at a glance. DISPLAY
+    /// ONLY — Copy and the QR keep the raw [`ReceiveVm::address_text`] (a
+    /// selection of the grouped line would carry the spaces). `""` when there
+    /// is no address (the screen renders its placeholder line instead).
+    #[must_use]
+    pub fn address_display_text(&self) -> String {
+        let bare = self.address_text();
+        if bare.is_empty() {
+            return String::new();
+        }
+        group_in_fours(&bare)
+    }
+
     /// The line under the address (P5-B2-F1 F2): "Requesting address…" while
     /// a call is in flight; "Requests 2.5 RTM" (+ " for `<label>`") while a
     /// VALID amount request stands — it says what the QR holds (the copy
@@ -361,6 +375,20 @@ impl ReceiveVm {
     }
 }
 
+/// The receive screen's address line, grouped in fours (P6-UI2a): a space
+/// after every fourth character. Pure reformat — the raw string is untouched
+/// (Copy / QR read it separately); a trailing partial group is kept as-is.
+fn group_in_fours(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / 4);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Write the `Receive` global from the view model (P5-B2-1 + P5-B2-1b):
 /// the address line, the QR symbol (the Slint `Image` is built HERE on the
 /// UI thread — 1.18.1's `Image` is !Send, so only the buffer crosses the
@@ -371,6 +399,9 @@ impl ReceiveVm {
 pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     let g = app.global::<ReceiveGlobal>();
     g.set_address_text(vm.address_text().into());
+    // P6-UI2a: the main line shows the grouped form (display only — Copy and
+    // the QR keep the raw address above).
+    g.set_address_display(vm.address_display_text().into());
     g.set_qr(match vm.qr.as_ref() {
         Some(buf) => slint::Image::from_rgba8(buf.clone()),
         None => slint::Image::default(),
@@ -454,8 +485,41 @@ mod tests {
         assert_eq!(
             fake.copied,
             vec![expected.as_str()],
-            "exactly the display string"
+            "exactly the RAW display string — the screen's grouped line (P6-UI2a) is display only"
         );
+    }
+
+    /// The main line's grouped form (P6-UI2a): a space after every fourth
+    /// character, for the base58 display forms the wallet emits (both the
+    /// p2pkh and the p2sh vectors are 34 chars — two-char tails, so the
+    /// trailing partial group is pinned either way). The raw string is
+    /// untouched (Copy reads it — see above).
+    #[test]
+    fn the_main_line_groups_the_address_in_fours() {
+        let mut vm = ReceiveVm::new();
+        vm.apply_receive(Ok(ReceiveData {
+            address: sample_address(1), // p2pkh, 34 chars
+            qr: crate::qr::qr_to_pixels("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh").expect("qr encodes"),
+            label: None,
+        }));
+        assert_eq!(
+            vm.address_display_text(),
+            "RM8D tKBN KwKw deEP j1EJ ygtd Wrbc Qg5U Fh",
+            "34 chars: eight groups of four + a two-char tail"
+        );
+
+        vm.apply_receive(Ok(ReceiveData {
+            address: sample_address(0), // p2sh, 34 chars
+            qr: crate::qr::qr_to_pixels("7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx").expect("qr encodes"),
+            label: None,
+        }));
+        assert_eq!(
+            vm.address_display_text(),
+            "7eFg ZY4h 5zwP ea6a eYaH eAv1 pfG7 8HCL hx",
+            "the other vector groups the same way"
+        );
+        // Empty until an address lands; the placeholder is the screen's job.
+        assert_eq!(ReceiveVm::new().address_display_text(), "");
     }
 
     #[test]

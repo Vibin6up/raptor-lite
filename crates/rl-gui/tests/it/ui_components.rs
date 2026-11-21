@@ -23,8 +23,8 @@ use i_slint_backend_testing::{
 };
 use rl_gui::{
     AddressInputHost, AmountInputHost, AmountTextHost, App, BadgeHost, BadgeStatus, ButtonHost,
-    CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, QrViewHost,
-    SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
+    CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, PageHeaderHost,
+    QrViewHost, SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, SharedString};
@@ -988,4 +988,57 @@ fn kit_countdown_display_tick_and_pause() {
     mock_elapsed_time(std::time::Duration::from_millis(400));
     assert_eq!(host.get_ticks_fired(), 3); // unchanged — the timer is stopped
     host.invoke_set_dark(true);
+}
+
+/// PageHeader (P6-UI2a): the Back control (the KitIconButton "←" plus the word
+/// "Back", accessible-label "Back") on the left and the title (`t-page`, 600,
+/// accessible-label = the title). The Back control shows only while
+/// `Nav.can-go-back`; a pointer click fires `Nav.back` — observed from Rust
+/// exactly as vm/mod.rs observes it (one handler, one path); when there is no
+/// back step the header is the title alone.
+#[test]
+fn kit_page_header_back_follows_can_go_back() {
+    init_no_event_loop();
+    let host = PageHeaderHost::new().expect("new");
+    host.show().expect("show");
+
+    let nav = || host.global::<rl_gui::Nav>();
+
+    // No back step (the default): the control is hidden, the title stands alone.
+    assert!(!nav().get_can_go_back());
+    assert!(
+        ElementHandle::find_by_accessible_label(&host, "Back")
+            .next()
+            .is_none(),
+        "the back control hides while can-go-back is false"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&host, "Page")
+            .next()
+            .is_some(),
+        "the title renders either way"
+    );
+
+    // A back step lands: the control appears, and a pointer click fires Nav.back.
+    let fired = Arc::new(Mutex::new(0usize));
+    let fired_cb = fired.clone();
+    nav().on_back(move || {
+        *fired_cb.lock().unwrap() += 1;
+    });
+    nav().set_can_go_back(true);
+    let back = ElementHandle::find_by_accessible_label(&host, "Back")
+        .next()
+        .expect("the back control");
+    assert_eq!(back.accessible_role(), Some(AccessibleRole::Button));
+    back.mock_single_click(PointerEventButton::Left);
+    assert_eq!(*fired.lock().unwrap(), 1, "the click fires Nav.back");
+
+    // The step is consumed: the control hides again.
+    nav().set_can_go_back(false);
+    assert!(
+        ElementHandle::find_by_accessible_label(&host, "Back")
+            .next()
+            .is_none(),
+        "the back control hides again"
+    );
 }
