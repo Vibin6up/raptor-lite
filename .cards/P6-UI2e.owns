@@ -1,0 +1,14 @@
+# P6-UI2e — Settings, the backup words grid, Lock and Welcome (worker-gpu1;
+# new tree from main @ 619d5c0b)
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/ui_settings.rs
+.cards/P6-UI2e.*
+RETRY-NOTES-p6-ui2e-settings.md
+# lock.slint (brand t-title) and onboarding-welcome.slint (title t-page)
+# already match the spec rows — read, verified, unchanged. ui_lock.rs asserts
+# the existing brand size and needed no change.
