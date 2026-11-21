@@ -1,0 +1,14 @@
+# P6-UI2e-F1 — fix on the UI2e branch; owns = the branch union (UI2e + this card):
+# the auto-lock row beside its field, the viewport fit test, the words scene's scroll.
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/ui_settings.rs
+.cards/P6-UI2e.*
+RETRY-NOTES-p6-ui2e-settings.md
+crates/rl-gui/src/shots/settings_security_words.rs
+.cards/P6-UI2e.*
+.cards/P6-UI2e-F1.*

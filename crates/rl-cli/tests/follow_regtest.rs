@@ -513,7 +513,7 @@ fn follow_regtest() {
     //    mempool. On regtest the /16 second-relay gate is off (P4-A2-F3:
     //    a local harness is ONE /16, so the chain params run the legacy
     //    two-distinct-peers rule), and two relays reach Pending.
-    let pre_mine = wait_row_status(dir, &txid, &["pending"]);
+    let pre_mine = wait_row_status(dir, &txid, &["unconfirmed 0/6"]);
     println!("follow: pre-mine state observed: {pre_mine}");
     assert!(
         follow
@@ -526,13 +526,14 @@ fn follow_regtest() {
     // 2) Age the tx past the 600 s non-IS rule and confirm it: the first
     //    block carries it, two more give it confirmations. The SAME
     //    process (still running) must scan the new blocks from
-    //    `scanned_height + 1` and book it confirmed.
+    //    `scanned_height + 1` and book it mined (P6-BADGE-2: three
+    //    confirmations read "unconfirmed 3/6" — under six).
     mocktime(700);
     mine(3);
-    let post_mine = wait_row_status(dir, &txid, &["confirmed"]);
+    let post_mine = wait_row_status(dir, &txid, &["unconfirmed 3/6"]);
     assert_eq!(
-        post_mine, "confirmed",
-        "the tx must be confirmed after the mine"
+        post_mine, "unconfirmed 3/6",
+        "the tx must be mined (3 of 6 blocks) after the mine"
     );
 
     // 3) The confirmed balance carries the credit (the ledger applied
@@ -741,9 +742,12 @@ fn follow_watch_growth_regtest() {
                 mocktime(700);
             }
             mine(1);
-            let st = wait_row_status(dir, &txid, &["confirmed", "final"]);
+            // IS-locked payments read "confirmed" from their first block
+            // (the lock is the proof); a PoW-confirmed one reads
+            // "unconfirmed 1/6" (one of six — P6-BADGE-2 words).
+            let st = wait_row_status(dir, &txid, &["confirmed", "unconfirmed 1/6"]);
             assert!(
-                matches!(st.as_str(), "confirmed" | "final"),
+                matches!(st.as_str(), "confirmed" | "unconfirmed 1/6"),
                 "payment {i} (past the startup window for i >= 50) must be seen \
                  by the running process (got {st})"
             );
@@ -756,7 +760,9 @@ fn follow_watch_growth_regtest() {
         }
     }
 
-    // Every payment is booked: 60 distinct confirmed rows.
+    // Every payment is booked: 60 distinct mined rows ("confirmed" past
+    // six blocks / an IS lock, "unconfirmed n/6" under — P6-BADGE-2 words;
+    // the property is that the payment is MINED, not which count it shows).
     let out = cli(&[
         "history",
         "--data-dir",
@@ -776,19 +782,22 @@ fn follow_watch_growth_regtest() {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let confirmed_txids: std::collections::HashSet<&str> = rows
+    let booked_txids: std::collections::HashSet<&str> = rows
         .iter()
-        .filter(|r| matches!(r["status"].as_str(), Some("confirmed") | Some("final")))
+        .filter(|r| {
+            let st = r["status"].as_str().unwrap_or_default();
+            st == "confirmed" || st.starts_with("unconfirmed ")
+        })
         .filter_map(|r| r["txid"].as_str())
         .collect();
     assert_eq!(
-        confirmed_txids.len(),
+        booked_txids.len(),
         GROWTH_PAYMENTS,
-        "history must carry all {GROWTH_PAYMENTS} payments as confirmed"
+        "history must carry all {GROWTH_PAYMENTS} payments as mined"
     );
     assert!(
-        txids.iter().all(|t| confirmed_txids.contains(t.as_str())),
-        "every funded txid must be confirmed"
+        txids.iter().all(|t| booked_txids.contains(t.as_str())),
+        "every funded txid must be booked (mined)"
     );
 
     // The confirmed balance carries the full credit.

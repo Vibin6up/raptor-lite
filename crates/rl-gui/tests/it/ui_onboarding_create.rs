@@ -91,6 +91,12 @@ fn tab_to_name_field(app: &Rc<rl_gui::App>) {
     }
 }
 
+/// A colour as a RRGGBB hex string (the kit_button test's `hex_of`, same
+/// shape).
+fn color_hex(c: slint::Color) -> String {
+    format!("{:02X}{:02X}{:02X}", c.red(), c.green(), c.blue())
+}
+
 #[test]
 fn create_wallet_flow_words_verify_redaction() {
     init_no_event_loop();
@@ -503,4 +509,31 @@ fn words_grid_shows_all_24_at_the_minimum_window() {
         }));
     slint::platform::update_timers_and_animations();
     assert_24_words_fit(360.0, &app);
+}
+/// P6-UI2f: "Show the words again" is a SECONDARY action — surface fill (not
+/// the accent) and a text (not on-accent) label — so it reads as "no" next to
+/// the Verify primary. The screen pushes the button's rendered colours into
+/// the Onboarding global on init and on change (the app.slint theme-dark-sync
+/// pattern), so this test reads them there. The global's defaults are black,
+/// so the light values below can only come from the button's own render (the
+/// default theme is light). No theme flip: a test may not write a Slint
+/// global (click-rule 2).
+#[test]
+fn words_again_button_is_secondary() {
+    let app = app_on_words_step();
+    slint::platform::update_timers_and_animations();
+
+    let ob = || app.global::<rl_gui::Onboarding>();
+    // The init push carries the button's light render; a missed push leaves
+    // the black defaults and fails here.
+    assert_eq!(
+        color_hex(ob().get_words_again_fill()),
+        "FFFFFF",
+        "the re-show button carries the secondary surface fill (light), not the accent"
+    );
+    assert_eq!(
+        color_hex(ob().get_words_again_label_color()),
+        "1A1A1A",
+        "the re-show button carries the text (not on-accent) label (light)"
+    );
 }

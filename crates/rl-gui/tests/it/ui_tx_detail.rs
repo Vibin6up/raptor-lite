@@ -103,10 +103,10 @@ fn tx_detail(app: &rl_gui::App) -> rl_gui::TxDetail<'_> {
     app.global::<rl_gui::TxDetail>()
 }
 
-// ── 1. the confirmed example: the "n of 6" line under tip 102 ──────────────
+// ── 1. the confirmed example: the count folds into the badge ──────────────
 
 #[test]
-fn confirmed_shows_progress_line() {
+fn unconfirmed_row_folds_the_count_into_the_badge() {
     let (app, vm) = app_on_tx_detail();
 
     // Loading first (a tap opened the screen): nothing found yet.
@@ -124,16 +124,19 @@ fn confirmed_shows_progress_line() {
 
     let g = tx_detail(&app);
     assert!(g.get_found(), "the detail is found");
+    // P6-BADGE-2: three of six blocks — the user reads "Unconfirmed 3/6"
+    // in the badge (no separate progress line any more).
     assert_eq!(
         g.get_badge_status(),
-        rl_gui::BadgeStatus::Confirmed,
-        "a mined-but-unfinal tx → the Confirmed badge"
+        rl_gui::BadgeStatus::Pending,
+        "under six blocks → the Pending badge"
     );
     assert_eq!(
-        g.get_progress().as_str(),
-        "3 of 6",
-        "102 − 100 + 1 confirmations toward Final"
+        g.get_badge_label().as_str(),
+        "Unconfirmed 3/6",
+        "102 − 100 + 1 confirmations fold into the badge"
     );
+    assert!(!g.get_instant_locked(), "no InstantSend lock");
     assert_eq!(
         g.get_amount().as_str(),
         "+0.5 RTM",
@@ -156,29 +159,36 @@ fn instant_and_final_badges() {
     vm.lock()
         .expect("vm lock")
         .apply_tx_detail(Some(detail(TxStatus::Instant, Some(100))));
+    // P6-BADGE-2: an InstantSend-locked payment once in a block reads
+    // "Confirmed" (no count) and carries the lock icon.
     assert_eq!(
         tx_detail(&app).get_badge_status(),
-        rl_gui::BadgeStatus::Instant,
-        "the InstantSend badge"
+        rl_gui::BadgeStatus::Confirmed,
+        "the lock + first block → Confirmed"
+    );
+    assert!(
+        tx_detail(&app).get_instant_locked(),
+        "the lock icon flag is set"
     );
     assert_eq!(
-        tx_detail(&app).get_progress().as_str(),
-        "",
-        "the proof state lives in the badge — no progress line for Instant"
+        tx_detail(&app).get_badge_label().as_str(),
+        "Confirmed",
+        "the word for a locked payment"
     );
 
     vm.lock()
         .expect("vm lock")
         .apply_tx_detail(Some(detail(TxStatus::Final, Some(100))));
+    // The ledger's Final (a ChainLock) reads "Confirmed" too.
     assert_eq!(
         tx_detail(&app).get_badge_status(),
-        rl_gui::BadgeStatus::Final,
-        "the Final badge"
+        rl_gui::BadgeStatus::Confirmed,
+        "Final reads Confirmed — no separate Final word"
     );
     assert_eq!(
-        tx_detail(&app).get_progress().as_str(),
-        "",
-        "no progress line once Final"
+        tx_detail(&app).get_badge_label().as_str(),
+        "Confirmed",
+        "the word once confirmed"
     );
 }
 
@@ -283,7 +293,11 @@ fn activity_row_tap_opens_detail() {
         .expect("vm lock")
         .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
     assert!(tx_detail(&app).get_found());
-    assert_eq!(tx_detail(&app).get_progress().as_str(), "3 of 6");
+    assert_eq!(
+        tx_detail(&app).get_badge_label().as_str(),
+        "Unconfirmed 3/6",
+        "the count folded into the badge (P6-BADGE-2)"
+    );
 }
 
 // ── P5-FX-018: the label lands on the right address (Michael's D6) ─────────

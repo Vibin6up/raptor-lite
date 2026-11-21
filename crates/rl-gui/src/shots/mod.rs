@@ -46,6 +46,7 @@
 pub mod about;
 pub mod activity;
 pub mod activity_empty; // P6-W6b
+pub mod activity_legend; // P6-BADGE-2
 pub mod activity_long; // P6-W6b
 pub mod address_book;
 pub mod address_book_empty; // P6-W6b
@@ -401,6 +402,14 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: activity_long::render,
+    },
+    // P6-BADGE-2 item 2: the status legend behind the info button, rendered
+    // OPEN (the `activity` scene documents the closed default).
+    Shot {
+        name: "activity-legend",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: activity_legend::render,
     },
     Shot {
         name: "tx-detail",

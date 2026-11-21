@@ -1,0 +1,11 @@
+# P6-UI2f — the restore form fits (019 item 4); Create and Verify (ui-design-pass Part 2).
+# Restore: chips for word count, birthday select (month list in a PopupWindow),
+# mode cards (radio mark + own note), fixed footer (Cancel + Restore wallet).
+# Create: form column capped at content-max-sheet and centred; "Show the words
+# again" secondary. No VM change; no new kit component.
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+RETRY-NOTES-p6-ui2f-onboard.md
+.cards/P6-UI2f.*

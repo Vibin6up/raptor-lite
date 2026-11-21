@@ -22,6 +22,9 @@ use std::time::Duration;
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
+use rl_core::Txid;
+use rl_core::api::{TxStatus, TxSummary};
+use rl_gui::events::UiFlush;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
@@ -171,8 +174,24 @@ fn rail_pick_never_leaves_a_deeper_stack() {
 #[test]
 fn see_all_opens_activity_and_escape_returns() {
     // Home's "Recent activity" section carries the See-all link (item 3):
-    // forward navigation to the full Activity screen.
-    let (app, _vm) = setup_at(Screen::Home, 1024, 700);
+    // forward navigation to the full Activity screen. P6-UI2c hides the
+    // link while there are no rows (the empty Home has nothing to see all
+    // of), so seed one row first — the same `TxChanged` flush the screen
+    // refreshes on (ui_home's recent-rows test).
+    let (app, vm) = setup_at(Screen::Home, 1024, 700);
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![TxSummary {
+            txid: Txid::of(&[1]),
+            height: Some(100),
+            timestamp: 300,
+            status: TxStatus::Final,
+            net_sats: 10,
+            label: None,
+            instant_locked: false,
+        }],
+        ..Default::default()
+    });
+    pump();
     by_label(app.as_ref(), "See all", AccessibleRole::Button)
         .mock_single_click(PointerEventButton::Left);
     pump();

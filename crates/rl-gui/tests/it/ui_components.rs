@@ -317,9 +317,11 @@ fn kit_card_render_themes_and_content() {
     assert_eq!(text_count(), 2); // the subtitle row is gone
 }
 
-/// Badge: every variant resolves to its semantic token and its word; `label` overrides
-/// the word for most statuses, but Confirmed keeps its word and appends the count
-/// ("Confirmed 3", PLAN §7.2); the badge reads as a content-info element.
+/// Badge: every colour variant resolves to its semantic token; the user-facing
+/// WORD is the VM's full label when set, else the fallback word — Pending / Instant
+/// read "Unconfirmed", Confirmed / Final read "Confirmed" (P6-BADGE-2: the internal
+/// states no longer reach the user), Unverified / Conflicted / Dropped keep theirs.
+/// An InstantSend-locked payment also shows the lock icon.
 #[test]
 fn kit_badge_variants_and_label() {
     init_no_event_loop();
@@ -331,7 +333,7 @@ fn kit_badge_variants_and_label() {
         .expect("Unverified badge");
     assert_eq!(badge.accessible_role(), Some(AccessibleRole::ContentInfo));
 
-    // (status, token, word) in light-theme values.
+    // (status, token, default word) in light-theme values.
     let cases = [
         (
             BadgeStatus::Unverified,
@@ -341,19 +343,23 @@ fn kit_badge_variants_and_label() {
         (
             BadgeStatus::Pending,
             hex_of(host.get_theme_warning()),
-            "Pending",
+            "Unconfirmed",
         ),
         (
             BadgeStatus::Instant,
             hex_of(host.get_theme_instant()),
-            "Instant",
+            "Unconfirmed",
         ),
         (
             BadgeStatus::Confirmed,
             hex_of(host.get_theme_success()),
             "Confirmed",
         ),
-        (BadgeStatus::Final, hex_of(host.get_theme_final()), "Final"),
+        (
+            BadgeStatus::Final,
+            hex_of(host.get_theme_final()),
+            "Confirmed",
+        ),
         (
             BadgeStatus::Conflicted,
             hex_of(host.get_theme_danger()),
@@ -371,33 +377,26 @@ fn kit_badge_variants_and_label() {
         assert_eq!(host.get_badge_text(), word);
     }
 
-    // Decision 1 + PLAN §7.2: Confirmed keeps its word and appends the count.
-    host.set_status(BadgeStatus::Confirmed);
-    host.set_label(SharedString::from("3"));
-    assert_eq!(host.get_badge_text(), "Confirmed 3");
-    assert_eq!(
-        hex_of(host.get_status_color()),
-        hex_of(host.get_theme_success())
-    );
-
-    // P5-V N3: a WORD label for Confirmed replaces the state word — the assets
-    // screen passes "Verified" and it must read "Verified", not
-    // "Confirmed Verified"; the status colour is untouched.
-    host.set_label(SharedString::from("Verified"));
-    assert_eq!(host.get_badge_text(), "Verified");
-    assert_eq!(
-        hex_of(host.get_status_color()),
-        hex_of(host.get_theme_success())
-    );
-    host.set_label(SharedString::from(""));
-    assert_eq!(host.get_badge_text(), "Confirmed");
-
-    // The label override still applies to the other statuses (e.g. a custom note).
+    // The VM's full word overrides the fallback, count folded in: a mined,
+    // not-yet-final payment reads "Unconfirmed 3/6" in the pending colour.
     host.set_status(BadgeStatus::Pending);
-    host.set_label(SharedString::from("62 %"));
-    assert_eq!(host.get_badge_text(), "62 %");
+    host.set_label(SharedString::from("Unconfirmed 3/6"));
+    assert_eq!(host.get_badge_text(), "Unconfirmed 3/6");
+    assert_eq!(
+        hex_of(host.get_status_color()),
+        hex_of(host.get_theme_warning())
+    );
+
+    // An InstantSend-locked payment reads "Confirmed" and carries the lock icon.
+    host.set_status(BadgeStatus::Confirmed);
+    host.set_label(SharedString::from("Confirmed"));
+    host.set_instant_locked(true);
+    assert_eq!(host.get_badge_text(), "Confirmed");
+    assert!(host.get_shows_lock());
+    host.set_instant_locked(false);
     host.set_label(SharedString::from(""));
-    assert_eq!(host.get_badge_text(), "Pending");
+    assert!(!host.get_shows_lock());
+    assert_eq!(host.get_badge_text(), "Confirmed");
 }
 
 /// SyncPill: shows the VM's text verbatim; the dot is `success` when synced and

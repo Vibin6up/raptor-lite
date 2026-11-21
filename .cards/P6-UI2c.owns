@@ -1,0 +1,17 @@
+# P6-UI2c — Home and Activity (Part 2 rows home-* / activity-*):
+# Home: Pending + Locked ride inside the balance card as a second row,
+# Receive goes secondary (Send stays primary), "Recent activity" is a
+# t-subtitle with "See all" as a text link hidden while there are no rows,
+# the page column capped at content-max.
+# Activity: filter chips on the kit-chip shape, a right-aligned elided
+# amount column (body 600), long labels end in an ellipsis before it.
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_activity.rs
+# Scope grant (Claude 11-21, comment on the card): one test only — seed one
+# activity row in the nav test so "See all" renders on its otherwise-empty
+# Home. No assertion weakened.
+crates/rl-gui/tests/it/ui_nav.rs
+# the owns file itself (P0-01 precedent):
+.cards/P6-UI2c.*

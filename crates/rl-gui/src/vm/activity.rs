@@ -31,9 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rl_core::Txid;
-use rl_core::api::{
-    AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, TxStatus, TxSummary,
-};
+use rl_core::api::{AssetBalance, CoreWarning, Direction, FutureLock, HistoryQuery, TxSummary};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -41,7 +39,7 @@ use crate::{Activity as ActivityGlobal, ActivityItem, App, BadgeStatus};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::format;
-use super::home::{badge_of, unix_now};
+use super::home::unix_now;
 
 /// One page of history (decision 3: load 200 rows, then more on scroll).
 pub const PAGE_SIZE: u32 = 200;
@@ -191,11 +189,13 @@ pub struct LoadedRow {
 /// One activity row, pre-formatted (the VM formats; the `.slint` binds).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// The badge colour + word (`badge_of`; "Pending" maps from Unconfirmed).
+    /// The badge colour variant (`format::status_badge`).
     pub badge: BadgeStatus,
-    /// The confirmation count for a `Confirmed` row ("3" → "Confirmed 3");
-    /// empty for every other status.
+    /// The full badge text ("Unconfirmed 0/6", "Unconfirmed 3/6", "Confirmed");
+    /// empty for every other status word.
     pub badge_label: String,
+    /// A verified InstantSend lock: show the lock icon beside the badge.
+    pub instant_locked: bool,
     /// The title: the label, or the asset name for asset rows, otherwise
     /// the direction word (Fable 031 B4 — "Received" / "Sent").
     pub title: String,
@@ -284,17 +284,15 @@ impl Default for RowModel {
     }
 }
 
-/// The Instant / Final legend under the screen title (P6-W9, style call
-/// B14 — supersedes P5-FX-025's B8): the ONE first-sight explanation of
-/// both badges (PLAN §7.1) — the screen renders it through the `Activity`
-/// global's `legend-text`.
-///
-/// "Final" covers BOTH rules that make a tx final: six blocks deep with the
-/// proof of work checked, or a ChainLock (regtest today; mainnet if
-/// ChainLocks return) — `TxStatus::Final` carries no reason, so the legend
-/// names both. B14 drops "settled for good" (it overstated six PoW
-/// confirmations) and states the attack cost in plain language instead.
-pub const LEGEND: &str = "Instant: locked by the network (InstantSend) before it's mined. Final: six blocks deep with proof of work checked (or ChainLocked). Reversing it would take a very large attack.";
+/// The legend behind the info button (P6-BADGE-2 item 2): the three status
+/// words the user reads, one line each, explaining what the badges mean. The
+/// InstantSend fact (the third line) is carried by the lock icon on the badges
+/// themselves — the internal Instant/Final states are gone from what the user sees.
+pub const LEGEND_LINES: [&str; 3] = [
+    "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
+    "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
+    "InstantSend locked — the network has locked this payment.",
+];
 
 impl ActivityVm {
     /// The route this screen occupies.
@@ -741,12 +739,11 @@ impl ActivityVm {
             .into_iter()
             .map(|r| {
                 let s = &r.summary;
-                let badge = badge_of(s.status);
-                let badge_label = if s.status == TxStatus::Confirmed {
-                    Self::confirmations(s.height, self.tip_height)
-                } else {
-                    String::new()
-                };
+                // P6-BADGE-2 item 1: the ONE user-word mapping — "Unconfirmed
+                // n/6" until six blocks (or one for a locked payment), then
+                // "Confirmed"; the tip is the confirmation-count reference.
+                let sb =
+                    format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
                 // Fable 031 (B4, via format::row_title — same as Home): the
                 // label wins, then the asset name, then the direction word
                 // (before: an unlabelled row was always "Raptoreum", so a
@@ -761,8 +758,9 @@ impl ActivityVm {
                     .map(|l| format::countdown(l, self.tip_height, self.tip_time))
                     .unwrap_or_default();
                 Row {
-                    badge,
-                    badge_label,
+                    badge: sb.badge,
+                    badge_label: sb.label,
+                    instant_locked: sb.instant_locked,
                     title,
                     subtitle: format::relative_time(s.timestamp, now),
                     countdown,
@@ -771,17 +769,6 @@ impl ActivityVm {
                 }
             })
             .collect()
-    }
-
-    /// The confirmation count for a `Confirmed` row (Claude 11-10: the badge
-    /// shows "Confirmed n"): `tip − height + 1`, empty when the count cannot
-    /// be computed (no tip, or the tip sits below the row).
-    #[must_use]
-    pub fn confirmations(height: Option<u32>, tip: Option<u32>) -> String {
-        match (height, tip) {
-            (Some(h), Some(t)) if t >= h => (t - h + 1).to_string(),
-            _ => String::new(),
-        }
     }
 
     /// Reset the view's paging state after a filter/label change.
@@ -830,6 +817,7 @@ impl ActivityVm {
 fn items_same(a: &ActivityItem, b: &ActivityItem) -> bool {
     a.badge_status == b.badge_status
         && a.badge_label == b.badge_label
+        && a.instant_locked == b.instant_locked
         && a.title == b.title
         && a.subtitle == b.subtitle
         && a.countdown == b.countdown
@@ -887,8 +875,8 @@ pub(crate) fn apply_rows(model: &VecModel<ActivityItem>, new: Vec<ActivityItem>)
 }
 
 /// Write the `Activity` global from the VM (the rows model, the filter
-/// mirrors, the load-more guard and the legend — PLAN §7.1's one-line
-/// explanation of Instant and Final).
+/// mirrors, the load-more guard and the legend lines — the three status words
+/// the info button reveals, P6-BADGE-2 item 2).
 pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     let g = app.global::<ActivityGlobal>();
     let items: Vec<ActivityItem> = vm
@@ -897,6 +885,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
         .map(|r| ActivityItem {
             badge_status: r.badge,
             badge_label: SharedString::from(r.badge_label),
+            instant_locked: r.instant_locked,
             title: SharedString::from(r.title),
             subtitle: SharedString::from(r.subtitle),
             countdown: SharedString::from(r.countdown),
@@ -912,31 +901,45 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     g.set_label_query(SharedString::from(vm.label()));
     g.set_label_active(!vm.label().trim().is_empty());
     g.set_loading_more(vm.outstanding() > 0);
-    g.set_legend_text(SharedString::from(LEGEND));
+    // The status legend sits behind the info button (item 2): three
+    // constant lines, set on the screen's `[string]` property (a
+    // `ModelRc<SharedString>` in slint 1.18).
+    let legend_lines: Vec<SharedString> = LEGEND_LINES
+        .iter()
+        .map(|l| SharedString::from(*l))
+        .collect();
+    g.set_legend_lines(ModelRc::from(legend_lines.as_slice()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rl_core::api::FutureDirection;
+    // Only the tests name `TxStatus` directly (the production code hands
+    // statuses to `format::status_badge` without naming the type).
+    use rl_core::api::TxStatus;
 
-    /// P6-W9 (Fable P5 025 item 1, style call B14): the legend is the one
-    /// first-sight explanation of both badges — it names the depth rule AND
-    /// ChainLock, and keeps the Instant half the screen always shows.
+    /// P6-BADGE-2 item 2: the legend is the three status words the user reads,
+    /// one line each — "Final" / "Instant" no longer appear (the lock icon
+    /// carries the InstantSend fact), and the old over-stating wording is gone.
     #[test]
-    fn legend_explains_instant_and_final() {
+    fn legend_explains_the_status_words() {
         assert_eq!(
-            LEGEND,
-            "Instant: locked by the network (InstantSend) before it's mined. \
-             Final: six blocks deep with proof of work checked (or ChainLocked). \
-             Reversing it would take a very large attack."
+            LEGEND_LINES,
+            [
+                "Unconfirmed n/6 — on the network, waiting for 6 blocks.",
+                "Confirmed — 6 blocks, or 1 block for an InstantSend-locked payment.",
+                "InstantSend locked — the network has locked this payment.",
+            ]
         );
-        // Both halves are present…
-        assert!(LEGEND.contains("Instant"));
-        assert!(LEGEND.contains("Final"));
-        // …and the stale wording is gone.
-        assert!(!LEGEND.contains("settled for good"));
-        assert!(!LEGEND.contains("fully irreversible"));
+        // The internal states are gone from the legend's words…
+        assert!(!LEGEND_LINES.iter().any(|l| l.contains("Final")));
+        // …and the stale over-stating wording is gone too.
+        assert!(
+            !LEGEND_LINES
+                .iter()
+                .any(|l| l.contains("settled for good") || l.contains("fully irreversible"))
+        );
     }
 
     fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
@@ -1146,6 +1149,9 @@ mod tests {
     #[test]
     fn apply_page_replaces_a_held_row_with_the_fresher_summary() {
         let mut vm = ActivityVm::new();
+        // A high tip so the mined rows read "Confirmed" under P6-BADGE-2
+        // (six-plus blocks); the test is about paging, not the badge.
+        vm.set_tip(2_000);
         // Page 1: the sent row while it was still Confirmed.
         vm.apply_page(None, &[tx(1, 100, TxStatus::Confirmed, -10)]);
         assert_eq!(vm.loaded().len(), 1);
@@ -1160,7 +1166,8 @@ mod tests {
             "a re-returned row replaces, it does not duplicate"
         );
         assert_eq!(rows[0].summary.status, TxStatus::Final);
-        assert_eq!(vm.visible(1_700_000_000)[0].badge, BadgeStatus::Final);
+        // Final (a ChainLock) reads "Confirmed" — no separate Final word.
+        assert_eq!(vm.visible(1_700_000_000)[0].badge, BadgeStatus::Confirmed);
         // Paging progress: a full page whose every row is already held (and
         // now only replaced) adds nothing → the view stops paging, exactly
         // as before the fix.
@@ -1190,9 +1197,10 @@ mod tests {
             vm.next_page_plan().is_empty(),
             "no added rows means no paging progress"
         );
-        // The replacement is visible in the view, not just in the store.
+        // The replacement is visible in the view, not just in the store: every
+        // mined row (Confirmed or Final) reads "Confirmed".
         let finals = vm.visible(1_700_000_000);
-        assert!(finals.iter().all(|r| r.badge == BadgeStatus::Final));
+        assert!(finals.iter().all(|r| r.badge == BadgeStatus::Confirmed));
     }
 
     #[test]
@@ -1254,25 +1262,54 @@ mod tests {
     }
 
     #[test]
-    fn badge_label_is_the_confirmation_count() {
-        // Claude 11-10: the Confirmed badge shows its count ("Confirmed 3").
+    fn status_badge_words_and_locks() {
+        // P6-BADGE-2 item 1, through the VM: mined-under-six → "Unconfirmed n/6";
+        // InstantSend-locked in a block → "Confirmed" (no count); a ChainLock
+        // (Final) → "Confirmed". Heights are 100 + id (the `tx` helper).
         let mut vm = ActivityVm::new();
-        vm.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1));
-        vm.apply_tx(&tx(2, 90, TxStatus::Instant, 1));
-        vm.apply_tx(&tx(3, 80, TxStatus::Final, 1));
-        // The row's height is 101 (the helper's 100 + id); tip 103 → 3.
-        vm.set_tip(103);
+        vm.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1)); // h101, 4 confs @ tip 104
+        vm.apply_tx(&tx(2, 90, TxStatus::Instant, 1)); // h102, IS-locked
+        vm.apply_tx(&tx(3, 80, TxStatus::Final, 1)); // h103, ChainLock
+        vm.set_tip(104);
         let v = vm.visible(200);
-        assert_eq!(v[0].badge, BadgeStatus::Confirmed);
-        assert_eq!(v[0].badge_label, "3");
-        assert_eq!(v[1].badge, BadgeStatus::Instant);
-        assert_eq!(v[1].badge_label, "");
-        assert_eq!(v[2].badge, BadgeStatus::Final);
-        assert_eq!(v[2].badge_label, "");
-        // No tip: the count cannot be computed → empty label (word only).
+        // id1: mined, four of six → "Unconfirmed 4/6" (the pending colour).
+        assert_eq!(v[0].badge, BadgeStatus::Pending);
+        assert_eq!(v[0].badge_label, "Unconfirmed 4/6");
+        assert!(!v[0].instant_locked);
+        // id2: InstantSend-locked, once in a block → "Confirmed" (the word,
+        // no count).
+        assert_eq!(v[1].badge, BadgeStatus::Confirmed);
+        assert_eq!(v[1].badge_label, "Confirmed");
+        assert!(v[1].instant_locked);
+        // id3: a ChainLock (Final) → "Confirmed" (the word, no count).
+        assert_eq!(v[2].badge, BadgeStatus::Confirmed);
+        assert_eq!(v[2].badge_label, "Confirmed");
+        assert!(!v[2].instant_locked);
+
+        // An InstantSend payment still UNMINED → "Unconfirmed 0/6" with the lock.
+        let unmined = TxSummary {
+            txid: Txid::of(&[9]),
+            height: None,
+            timestamp: 50,
+            status: TxStatus::Instant,
+            net_sats: 1,
+            label: None,
+            instant_locked: true,
+        };
         let mut v2 = ActivityVm::new();
-        v2.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1));
-        assert_eq!(v2.visible(200)[0].badge_label, "");
+        v2.apply_tx(&unmined);
+        v2.set_tip(104);
+        let r = v2.visible(200)[0].clone();
+        assert_eq!(r.badge, BadgeStatus::Pending);
+        assert_eq!(r.badge_label, "Unconfirmed 0/6");
+        assert!(r.instant_locked);
+
+        // No tip: a mined row can't count → "Unconfirmed" (word only).
+        let mut v3 = ActivityVm::new();
+        v3.apply_tx(&tx(1, 100, TxStatus::Confirmed, 1));
+        let r3 = v3.visible(200)[0].clone();
+        assert_eq!(r3.badge, BadgeStatus::Pending);
+        assert_eq!(r3.badge_label, "Unconfirmed");
     }
 
     #[test]
@@ -1655,6 +1692,7 @@ mod tests {
             .map(|r| ActivityItem {
                 badge_status: r.badge,
                 badge_label: SharedString::from(r.badge_label),
+                instant_locked: r.instant_locked,
                 title: SharedString::from(r.title),
                 subtitle: SharedString::from(r.subtitle),
                 countdown: SharedString::from(r.countdown),
@@ -1730,6 +1768,7 @@ mod tests {
             .map(|r| ActivityItem {
                 badge_status: r.badge,
                 badge_label: SharedString::from(r.badge_label),
+                instant_locked: r.instant_locked,
                 title: SharedString::from(r.title),
                 subtitle: SharedString::from(r.subtitle),
                 countdown: SharedString::from(r.countdown),

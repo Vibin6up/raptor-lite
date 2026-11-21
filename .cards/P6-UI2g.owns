@@ -1,0 +1,25 @@
+# P6-UI2g — the restore progress page (fable-findings-p6/ui-design-pass.md,
+# Part 2, row onboarding-restore-progress; parents P6-UI2f-R2, P6-F014b-R).
+#
+# The restoring step (step == 1) becomes a centred `content-max-sheet` block:
+# the phase title ("Downloading headers" / "Scanning blocks" / "Starting", or
+# the runtime step text e.g. "Verifying the last 720 blocks"), a bar (track +
+# fill drawn in this file), "Block 412,000 of 1,475,836" (grouped digits), an
+# ETA line (hidden when None), a peers line, the close-window note and Cancel
+# (unchanged). The VM fills the lines from each `Sync` event
+# (SyncProgress) + the runtime step `rl_core::spv::spv_sync_step()` (P6-F014b
+# pattern, as vm/home.rs reads it); retry/uncovered use the Home sync pill's
+# words verbatim (format::sync_pill — read only). The "Restoring…" prefix goes.
+#
+# `crates/rl-gui/src/vm/mod.rs` is included beyond the card body's list: the
+# pump must push the new global properties (one block, ~7 lines in the
+# existing restore section — same shape as the existing `set_progress` line;
+# no VM changes beyond onboarding_restore.rs). Disclosed in a card comment.
+#
+# No new kit component. `vm/format.rs` untouched (read only).
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+RETRY-NOTES-p6-ui2g-restore-progress.md
+.cards/P6-UI2g.*

@@ -1968,17 +1968,47 @@ fn phase_name(p: SyncPhase) -> &'static str {
     }
 }
 
-/// Tx status -> user wording (§6.3: "pending" while unconfirmed,
-/// "instant" for IS-locked, "final" for ChainLocked/PoW-final).
-fn status_name(s: TxStatus) -> &'static str {
+/// Core's finality depth (the "6" in "Unconfirmed n/6"). Named once here so the
+/// history wording and its test share it (P6-BADGE-2 item 4 — the same words the
+/// GUI reads).
+const FINAL_DEPTH: u64 = rl_core::api::FINALITY_DEPTH;
+
+/// Tx status + confirmations + the InstantSend fact -> the user's status
+/// word (§6.3 / P6-BADGE-2 item 4): Unverified / Conflicted / Dropped keep
+/// their words; a ChainLock (Final), six-block depth, or an InstantSend-locked
+/// payment once in a block reads "confirmed"; otherwise "unconfirmed n/6"
+/// (0 when not yet in a block — a locked-but-unmined payment reads it too,
+/// with the lock carried by the "(instantsend)" note / the JSON's
+/// `instant_locked`). With no usable tip (`None`, or a stale tip below the
+/// height) the count can't be computed -> the bare "unconfirmed" word.
+/// Mirrors `rl_gui::vm::format::status_badge` exactly (item 4: the same
+/// words the GUI reads).
+fn status_word(s: TxStatus, height: Option<u32>, tip: Option<u32>, instant_locked: bool) -> String {
     match s {
-        TxStatus::Unverified => "unverified",
-        TxStatus::Unconfirmed => "pending",
-        TxStatus::Instant => "instant",
-        TxStatus::Confirmed => "confirmed",
-        TxStatus::Final => "final",
-        TxStatus::Conflicted => "conflicted",
-        TxStatus::Dropped => "dropped",
+        TxStatus::Unverified => return "unverified".to_string(),
+        TxStatus::Conflicted => return "conflicted".to_string(),
+        TxStatus::Dropped => return "dropped".to_string(),
+        _ => {}
+    }
+    // An InstantSend-locked payment: the ledger's `instant_locked` fact, or
+    // the ledger's `Instant` state (IS-locked while unmined) — the two agree,
+    // so either signals the lock (the GUI maps them identically).
+    let locked = instant_locked || s == TxStatus::Instant;
+    let confs: Option<u64> = match (height, tip) {
+        (Some(h), Some(t)) if t >= h => Some(u64::from(t - h + 1)),
+        (None, _) => Some(0), // not in a block
+        _ => None,            // mined but no usable tip
+    };
+    let in_block = height.is_some();
+    let confirmed =
+        s == TxStatus::Final || confs.is_some_and(|c| c >= FINAL_DEPTH) || (locked && in_block);
+    if confirmed {
+        return "confirmed".to_string();
+    }
+    match (in_block, confs) {
+        (false, _) => "unconfirmed 0/6".to_string(),
+        (true, Some(c)) => format!("unconfirmed {c}/{FINAL_DEPTH}"),
+        (true, None) => "unconfirmed".to_string(),
     }
 }
 
@@ -2668,6 +2698,9 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
         Ok(g) => g,
         Err(m) => return report_error(&m, a.json, EXIT_STORE),
     };
+    // The current tip: the reference for "unconfirmed n/6" (None when the
+    // snapshot can't be read — the count then can't be computed).
+    let tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
     let rows = match guard.run(|c, rt| {
         rt.block_on(c.history(HistoryQuery {
             from: a.from,
@@ -2694,7 +2727,7 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
     if a.json {
         print_json_line(&json!({
             "ok": true,
-            "transactions": rows.iter().map(tx_json).collect::<Vec<_>>(),
+            "transactions": rows.iter().map(|t| tx_json(t, tip)).collect::<Vec<_>>(),
         }));
     } else {
         for t in &rows {
@@ -2707,27 +2740,36 @@ fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
                 .as_deref()
                 .map(|l| format!("  [{l}]"))
                 .unwrap_or_default();
+            // P6-BADGE-2 item 4: the same words as the GUI; an InstantSend-locked
+            // payment (the ledger's `instant_locked` fact, or the `Instant`
+            // state) also carries the "instantsend" note.
+            let locked = t.instant_locked || t.status == TxStatus::Instant;
+            let inst = if locked { "  (instantsend)" } else { "" };
             println!(
-                "{}  {}  {}  {}  {:+} sat{}",
+                "{}  {}  {}  {}  {:+} sat{}{}",
                 t.txid,
                 h,
                 t.timestamp,
-                status_name(t.status),
+                status_word(t.status, t.height, tip, locked),
                 t.net_sats,
-                label
+                label,
+                inst
             );
         }
     }
     EXIT_OK
 }
 
-/// One history row as a JSON object.
-fn tx_json(t: &TxSummary) -> Value {
+/// One history row as a JSON object. `tip` drives the "n/6" count in the status
+/// word; `instant_locked` is surfaced (P6-BADGE-2 item 4 — the lock the GUI
+/// shows as the icon).
+fn tx_json(t: &TxSummary, tip: Option<u32>) -> Value {
     json!({
         "txid": t.txid.to_string(),
         "height": t.height,
         "timestamp": t.timestamp,
-        "status": status_name(t.status),
+        "status": status_word(t.status, t.height, tip, t.instant_locked),
+        "instant_locked": t.instant_locked,
         "net_sats": t.net_sats,
         "label": t.label,
     })
@@ -4588,15 +4630,80 @@ mod tests {
         }
     }
 
+    /// P6-BADGE-2 item 4: the history status word — the same words the GUI
+    /// reads (it mirrors `rl_gui::vm::format::status_badge`). Unmined →
+    /// "unconfirmed 0/6"; under six blocks → "unconfirmed n/6"; six deep, a
+    /// ChainLock (Final), or an InstantSend-locked payment once in a block →
+    /// "confirmed" (a locked-but-unmined payment stays "unconfirmed 0/6" —
+    /// the lock is the JSON's `instant_locked` / the "(instantsend)" note);
+    /// Unverified/Conflicted/Dropped keep their words; no usable tip → the
+    /// bare "unconfirmed".
     #[test]
-    fn status_names_match_6_3_wording() {
-        assert_eq!(status_name(TxStatus::Unverified), "unverified");
-        assert_eq!(status_name(TxStatus::Unconfirmed), "pending");
-        assert_eq!(status_name(TxStatus::Instant), "instant");
-        assert_eq!(status_name(TxStatus::Confirmed), "confirmed");
-        assert_eq!(status_name(TxStatus::Final), "final");
-        assert_eq!(status_name(TxStatus::Conflicted), "conflicted");
-        assert_eq!(status_name(TxStatus::Dropped), "dropped");
+    fn status_word_matches_the_gui_words() {
+        let tip = Some(104u32);
+        // Not in a block.
+        assert_eq!(
+            status_word(TxStatus::Confirmed, None, tip, false),
+            "unconfirmed 0/6"
+        );
+        // Mined, five of six blocks (h100 under tip 104: 104−100+1).
+        assert_eq!(
+            status_word(TxStatus::Confirmed, Some(100), tip, false),
+            "unconfirmed 5/6"
+        );
+        // Six blocks (h99 under tip 104 is already 6: 104−99+1; h98 → 7).
+        assert_eq!(
+            status_word(TxStatus::Confirmed, Some(98), tip, false),
+            "confirmed"
+        );
+        // A ChainLock (Final): confirmed from its first block, no count.
+        assert_eq!(
+            status_word(TxStatus::Final, Some(99), tip, false),
+            "confirmed"
+        );
+        // An InstantSend lock: unmined the word stays "unconfirmed 0/6"
+        // (the lock rides the instant_locked field / the "(instantsend)"
+        // note); once in a block the lock is enough for "confirmed".
+        assert_eq!(
+            status_word(TxStatus::Instant, None, tip, false),
+            "unconfirmed 0/6"
+        );
+        assert_eq!(
+            status_word(TxStatus::Instant, Some(99), tip, false),
+            "confirmed"
+        );
+        // The `instant_locked` fact drives the same (a mined Confirmed row).
+        assert_eq!(
+            status_word(TxStatus::Confirmed, Some(99), tip, true),
+            "confirmed"
+        );
+        // Locked but not yet mined: still "unconfirmed 0/6".
+        assert_eq!(
+            status_word(TxStatus::Confirmed, None, tip, true),
+            "unconfirmed 0/6"
+        );
+        // The other states keep their words.
+        assert_eq!(
+            status_word(TxStatus::Unverified, None, tip, false),
+            "unverified"
+        );
+        assert_eq!(
+            status_word(TxStatus::Conflicted, Some(99), tip, false),
+            "conflicted"
+        );
+        assert_eq!(
+            status_word(TxStatus::Dropped, Some(99), tip, false),
+            "dropped"
+        );
+        // No usable tip (None, or stale below the height): the bare word.
+        assert_eq!(
+            status_word(TxStatus::Confirmed, Some(99), None, false),
+            "unconfirmed"
+        );
+        assert_eq!(
+            status_word(TxStatus::Confirmed, Some(110), Some(104), false),
+            "unconfirmed"
+        );
     }
 
     #[test]

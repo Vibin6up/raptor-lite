@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{
     Balances, PeerSummary, Snapshot, SyncPhase, SyncProgress, TxStatus, TxSummary, WalletInfo,
 };
@@ -160,11 +160,13 @@ fn home_recent_rows_refresh_on_tx_changed() {
     });
     let rows = home().get_rows();
     assert_eq!(rows.row_count(), 5, "the six newest cap at five");
-    // Newest first: t=600 leads with its badge + signed net.
+    // Newest first: t=600 leads with its badge + signed net. No tip yet in
+    // this world, so the mined row cannot count — it reads "Unconfirmed".
     assert_eq!(rows.row_data(0).expect("row 0").trailing.as_str(), "-5 RTM");
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Confirmed
+        rl_gui::BadgeStatus::Pending,
+        "mined, no tip yet → still counting"
     );
     // t=200, +1 sat: the oldest of the five survives.
     assert_eq!(
@@ -182,7 +184,8 @@ fn home_recent_rows_refresh_on_tx_changed() {
     assert_eq!(rows.row_count(), 5, "the upsert replaces, it does not grow");
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_status,
-        rl_gui::BadgeStatus::Final
+        rl_gui::BadgeStatus::Confirmed,
+        "the ledger's Final reads Confirmed"
     );
 
     // Tree level: the empty-state line is gone; the section title remains.
@@ -227,9 +230,9 @@ fn unlabelled_recent_rows_are_titled_by_direction() {
 
 #[test]
 fn home_confirmed_rows_carry_the_confirmation_count() {
-    // P5-B1-R finding 3: the Home rows show "Confirmed n" like Activity —
-    // the tip is the reference (snapshot_to_flush carries it), and the label
-    // is ActivityVm::confirmations (tip − height + 1).
+    // P6-BADGE-2: the Home rows use the same badge words as Activity — the
+    // tip is the reference (snapshot_to_flush carries it); "Confirmed" once
+    // six deep (or locked), "Unconfirmed n/6" until then.
     let (app, vm) = app_on_home();
     let home = || app.global::<rl_gui::Home>();
 
@@ -239,21 +242,34 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
         txs: vec![
             tx(6, 600, TxStatus::Confirmed, -500_000_000),
-            tx(3, 300, TxStatus::Unconfirmed, 250_000_000),
+            TxSummary {
+                // Three blocks under the tip (1_458_817): still counting.
+                txid: Txid::of(&[3]),
+                height: Some(1_458_815),
+                timestamp: 300,
+                status: TxStatus::Unconfirmed,
+                net_sats: 250_000_000,
+                label: None,
+                instant_locked: false,
+            },
         ],
         ..Default::default()
     });
     let rows = home().get_rows();
     assert_eq!(rows.row_count(), 2);
-    // Confirmed, height 106, tip 1_458_817 → the count is 1_458_712
-    // ("Confirmed 1458712" — the badge word comes from the status).
+    // Confirmed (six-plus deep) → the bare word; the count never appears
+    // after confirmation.
     assert_eq!(
         rows.row_data(0).expect("row 0").badge_label.as_str(),
-        "1458712",
-        "the Confirmed badge carries its count, like Activity"
+        "Confirmed",
+        "the confirmed badge is the bare word"
     );
-    // Unconfirmed rows never carry a count.
-    assert_eq!(rows.row_data(1).expect("row 1").badge_label.as_str(), "");
+    // Unconfirmed, three deep → "Unconfirmed 3/6" (1_458_817 − 1_458_815 + 1).
+    assert_eq!(
+        rows.row_data(1).expect("row 1").badge_label.as_str(),
+        "Unconfirmed 3/6",
+        "the unconfirmed badge counts toward six"
+    );
 }
 
 #[test]
@@ -582,5 +598,115 @@ fn one_paused_flag_drives_banner_and_pill_together() {
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.home().paused_scan(), "the flag stays clear");
+    }
+}
+
+// ── P6-UI2c: the balance card row, the See-all link, the Receive action ───
+
+/// P6-UI2c: Pending and Locked (futures) lie INSIDE the Available balance
+/// card as a second row — both values' boxes sit inside the card's rectangle
+/// (before, they were a separate block under the card).
+#[test]
+fn home_pending_locked_live_inside_the_balance_card() {
+    let (app, _vm) = app_on_home();
+
+    // By ELEMENT ID (find_by_accessible_label is an exact match — the card's
+    // label is "Available <amount>", not "Available").
+    let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+        .next()
+        .expect("the balance card");
+    let cp = card.absolute_position();
+    let cs = card.size();
+
+    for label in ["Pending balance", "Locked futures balance"] {
+        let el = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("{label:?} renders"));
+        let p = el.absolute_position();
+        let s = el.size();
+        assert!(
+            p.x >= cp.x
+                && p.y >= cp.y
+                && p.x + s.width <= cp.x + cs.width
+                && p.y + s.height <= cp.y + cs.height,
+            "{label:?} box ({:.1},{:.1} {:.1}x{:.1}) must lie inside the card ({:.1},{:.1} {:.1}x{:.1})",
+            p.x,
+            p.y,
+            s.width,
+            s.height,
+            cp.x,
+            cp.y,
+            cs.width,
+            cs.height
+        );
+        // The value sits on the card's SECOND row — below the Available
+        // number, not beside it (same y band as the other small balance).
+        assert!(
+            p.y > cp.y + 24.0,
+            "{label:?} at y {:.1} — the card's top row is the Available block",
+            p.y
+        );
+    }
+}
+
+/// P6-UI2c: "See all" is a text link beside the "Recent activity" heading,
+/// and it is HIDDEN while there are no rows (the empty state has nothing to
+/// see all of) — one row arrives and it renders as a pressable button again.
+#[test]
+fn home_see_all_link_follows_the_rows() {
+    let (app, vm) = app_on_home();
+
+    let see_all = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "See all")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    };
+
+    // Zero rows: the empty state line shows and the link is hidden.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No activity yet")
+            .next()
+            .is_some(),
+        "the empty state renders"
+    );
+    assert!(see_all().is_none(), "zero rows: the link is hidden");
+
+    // One row arrives: the link renders (still on the heading's row).
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![tx(1, 100, TxStatus::Final, 10)],
+        ..Default::default()
+    });
+    let link = see_all().expect("one row: the link renders");
+    assert!(
+        link.accessible_enabled().unwrap_or(false),
+        "the link is pressable (a look, never disabled)"
+    );
+    // The heading itself still renders beside it.
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Recent activity")
+            .next()
+            .is_some(),
+        "the Recent activity heading renders"
+    );
+}
+
+/// P6-UI2c: Send stays PRIMARY and Receive becomes the SECONDARY action.
+/// Headless, the fill contrast itself is the component contract pinned in
+/// tests/it/ui_components.rs (primary = accent fill, secondary = surface +
+/// outline) and carried by the home scene's shots; here both actions must
+/// still render as enabled buttons with their labels — the navigation
+/// itself is covered by `home_send_receive_navigate` (the callbacks are
+/// unchanged).
+#[test]
+fn home_send_is_primary_receive_is_secondary() {
+    let (app, _vm) = app_on_home();
+
+    for label in ["Send", "Receive"] {
+        let btn = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("no Button labelled {label:?} renders"));
+        assert!(
+            btn.accessible_enabled().unwrap_or(false),
+            "the {label:?} action is enabled"
+        );
     }
 }

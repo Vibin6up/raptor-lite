@@ -110,13 +110,25 @@ fn app_on(
     handle: Option<CoreHandle>,
     cfg: GuiConfig,
 ) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    app_on_at(initial, handle, cfg, 1024.0, 1000.0)
+}
+
+/// `app_on` at an explicit logical window size — the fit tests size the
+/// window to the card's requirement (1024x700 / 480-wide).
+fn app_on_at(
+    initial: Screen,
+    handle: Option<CoreHandle>,
+    cfg: GuiConfig,
+    width: f32,
+    height: f32,
+) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 1000.0,
+            width,
+            height,
         }));
     for _ in 0..8 {
         pump();
@@ -200,25 +212,22 @@ fn show_words_and_change_password_round_trip() {
     assert!(sec().get_words().row_count() > 0, "the words render");
     assert_eq!(sec().get_words_password().as_str(), "", "the field cleared");
 
-    // P5-V N-a: the revealed words overflow the bounded card (24 rows × s5
-    // vs the s8*3 card), so the list's own scrollbar indicator shows —
-    // Theme.scrollbar-thumb, 2 px wide, inside the card's 112 px track
-    // (the fluent bar's 8 %-alpha thumb is unreadable in dark).
-    let words_thumb = ElementHandle::find_by_element_id(
-        app.as_ref(),
-        "SettingsSecurityScreen::words-scroll-thumb",
-    )
-    .next()
-    .expect("the words list's scrollbar thumb");
-    let tsz = words_thumb.size();
-    assert!(
-        tsz.width > 1.0 && tsz.width <= 2.5,
-        "a thin indicator: {tsz:?}"
-    );
-    assert!(
-        tsz.height >= 15.9 && tsz.height <= 112.1,
-        "the thumb in its track: {tsz:?}"
-    );
+    // P6-UI2e: the revealed words render as the numbered grid (the six-row
+    // scroll box is gone) — every cell is a content-info labelled
+    // "word N: <word>". The wallet's own words (never a fixed vector) come
+    // straight from the model the grid renders.
+    let words = sec().get_words();
+    let n = words.row_count();
+    let first_label = format!("word 1: {}", words.row_data(0).unwrap_or_default());
+    let first = ElementHandle::find_by_accessible_label(app.as_ref(), &first_label)
+        .next()
+        .expect("the first word cell renders");
+    assert_eq!(first.accessible_role(), Some(AccessibleRole::ContentInfo));
+    let last_label = format!("word {n}: {}", words.row_data(n - 1).unwrap_or_default());
+    let last = ElementHandle::find_by_accessible_label(app.as_ref(), &last_label)
+        .next()
+        .expect("the last word cell renders");
+    assert_eq!(last.accessible_role(), Some(AccessibleRole::ContentInfo));
 
     // Leaving the screen: the words wipe (closed lane — decision 1).
     {
@@ -447,4 +456,208 @@ fn about_shows_the_version_and_hides_unverified_release_links() {
     // The "Check for updates" button is the screen's one control (the
     // badge and license lines are static markup — the shot checks them).
     let _ = by_label(app.as_ref(), "Check for updates", AccessibleRole::Button);
+}
+
+// ── P6-UI2e: the numbered words grid (fits 1024x700; 2 columns at 480) ──
+
+/// The official BIP39 128-bit zero-entropy vector (the published spec
+/// example — the same twelve words the repo's shots parse; public data,
+/// not a secret).
+const VECTOR_12: [&str; 12] = [
+    "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon",
+    "abandon", "abandon", "abandon", "about",
+];
+
+/// 24 words from the vector (twelve, twice) — the grid's 4×6 case.
+fn words_24() -> Vec<slint::SharedString> {
+    (0..24)
+        .map(|i| slint::SharedString::from(VECTOR_12[i % 12]))
+        .collect()
+}
+
+/// Reveal 24 words straight through the global (node-less: the screen stays
+/// read-only and the words never reach a wallet in this test). The VM's
+/// security sync writes `has-words` from its own (empty) state whenever it
+/// runs, so any deferred startup sync must be DRAINED before the reveal,
+/// and nothing may advance the clock after it (no `pump()` after the set —
+/// a later sync would revert the reveal).
+fn reveal_24_words(app: &rl_gui::App) {
+    // Settle the startup (window-size / deferred first-sync) timers.
+    for _ in 0..16 {
+        pump();
+    }
+    let sec = app.global::<rl_gui::Security>();
+    sec.set_words(slint::ModelRc::new(slint::VecModel::from(words_24())));
+    sec.set_has_words(true);
+    assert!(sec.get_has_words(), "the reveal sticks");
+    // Layout flush only — zero elapsed time, so no pending sync fires.
+    slint::platform::update_timers_and_animations();
+    assert!(sec.get_has_words(), "the reveal survives the layout flush");
+}
+
+/// The cell labelled for word `i` (0-based).
+fn word_cell(app: &rl_gui::App, i: usize) -> ElementHandle {
+    let words = app.global::<rl_gui::Security>().get_words();
+    let w = words.row_data(i).unwrap_or_default();
+    let label = format!("word {}: {}", i + 1, w);
+    ElementHandle::find_by_accessible_label(app, &label)
+        .next()
+        .unwrap_or_else(|| panic!("the word {} cell renders ({label:?})", i + 1))
+}
+
+#[test]
+fn words_grid_fits_1024x700_without_scrolling() {
+    let dir = temp_dir("words-fit");
+    let (app, _vm) = app_on_at(
+        Screen::SettingsSecurity,
+        None,
+        GuiConfig::defaults(dir),
+        1024.0,
+        700.0,
+    );
+    reveal_24_words(&app);
+    // The worst case (P6-UI2e-R F1): the auto-lock error line is up too —
+    // an invalid minutes value, or the ui-shots world's 0 (the scenes switch
+    // the idle lock off). The VM owns this field; the fixture writes it the
+    // way `reveal_24_words` writes the words (this module is the frozen
+    // click-rule 2 helper, P6-W6d).
+    let sec = app.global::<rl_gui::Security>();
+    sec.set_auto_lock_error("Enter between 1 and 60 minutes".into());
+    slint::platform::update_timers_and_animations();
+    let _ = by_label(&app, "auto-lock error", AccessibleRole::Text);
+
+    // Every one of the 24 cells is inside the Flickable's VIEWPORT, not
+    // just the window: the test backend reports a cell below the viewport
+    // too (clipped in the render), so the window bound alone missed a
+    // last row that sat between the viewport's bottom and the window's
+    // (UI2e-R F1: grid bottom 696 against a 684 viewport, 700 window).
+    let flick =
+        ElementHandle::find_by_element_id(app.as_ref(), "SettingsSecurityScreen::form-flick")
+            .next()
+            .expect("the form-flick Flickable renders");
+    let view_top = flick.absolute_position().y;
+    let view_bottom = view_top + flick.size().height;
+    assert!(
+        view_bottom <= 700.0 + 0.5,
+        "the viewport sits inside the window: bottom={view_bottom:.1}"
+    );
+    for i in 0..24 {
+        let cell = word_cell(&app, i);
+        let pos = cell.absolute_position();
+        let sz = cell.size();
+        assert!(
+            pos.x >= 0.0 && pos.y >= view_top - 0.5,
+            "word {}'s top-left is inside the viewport: {pos:?} (top {view_top:.1})",
+            i + 1
+        );
+        assert!(
+            pos.x + sz.width <= 1024.0 + 0.5 && pos.y + sz.height <= view_bottom + 0.5,
+            "word {}'s bottom-right is inside the viewport: pos={pos:?} size={sz:?} (bottom {view_bottom:.1})",
+            i + 1
+        );
+    }
+
+    // Four columns: the fifth word starts row two, directly under the
+    // first, and the third sits two columns to its right.
+    let x = |i: usize| word_cell(&app, i).absolute_position().x;
+    assert!(
+        (x(4) - x(0)).abs() < 2.0,
+        "words 1 and 5 share a column (4 cols): x1={:.1} x5={:.1}",
+        x(0),
+        x(4)
+    );
+    assert!(
+        x(2) > x(1),
+        "the columns run left to right: x2={:.1} x3={:.1}",
+        x(1),
+        x(2)
+    );
+
+    // Nothing scrolls: the first heading still sits at the top of the
+    // flick (a scroll offset would push it above the window top), and the
+    // last cell's bottom edge (asserted above) is inside the window.
+    let heading = by_label(&app, "Auto-lock", AccessibleRole::Text);
+    assert!(
+        heading.absolute_position().y >= -0.5,
+        "no scroll offset: {:?}",
+        heading.absolute_position()
+    );
+}
+
+#[test]
+fn words_grid_two_columns_at_480() {
+    let dir = temp_dir("words-480");
+    // 480 wide (the minimum window), tall enough that all twelve 2-column
+    // rows render in one pass (the page scrolls there — the column count
+    // is what is under test).
+    let (app, _vm) = app_on_at(
+        Screen::SettingsSecurity,
+        None,
+        GuiConfig::defaults(dir),
+        480.0,
+        1080.0,
+    );
+    reveal_24_words(&app);
+
+    let x = |i: usize| word_cell(&app, i).absolute_position().x;
+    assert!(
+        x(1) - x(0) > 80.0,
+        "the two columns are apart: x1={:.1} x2={:.1}",
+        x(0),
+        x(1)
+    );
+    assert!(
+        x(2) < x(1) - 80.0,
+        "word 3 wraps under word 1 (2 columns): x1={:.1} x2={:.1} x3={:.1}",
+        x(0),
+        x(1),
+        x(2)
+    );
+}
+
+#[test]
+fn change_password_is_secondary_until_the_fields_are_filled() {
+    let dir = temp_dir("change-secondary");
+    let (app, _vm) = app_on_at(
+        Screen::SettingsSecurity,
+        None,
+        GuiConfig::defaults(dir),
+        1024.0,
+        700.0,
+    );
+    let sec = || app.global::<rl_gui::Security>();
+
+    // The button renders, and it is secondary while its fields are empty.
+    by_label(app.as_ref(), "Change password", AccessibleRole::Button);
+    assert!(
+        !sec().get_change_fields_filled(),
+        "empty fields → secondary"
+    );
+
+    sec().set_old_password("a-pass".into());
+    pump();
+    assert!(
+        !sec().get_change_fields_filled(),
+        "one field → still secondary"
+    );
+    sec().set_new_password("b-pass".into());
+    pump();
+    assert!(
+        !sec().get_change_fields_filled(),
+        "two fields → still secondary"
+    );
+    sec().set_confirm_password("b-pass".into());
+    pump();
+    assert!(
+        sec().get_change_fields_filled(),
+        "all three filled → primary"
+    );
+
+    // Clearing a field reverts it.
+    sec().set_new_password("".into());
+    pump();
+    assert!(
+        !sec().get_change_fields_filled(),
+        "a cleared field → secondary again"
+    );
 }
