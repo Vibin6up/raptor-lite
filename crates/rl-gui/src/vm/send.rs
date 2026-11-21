@@ -13,8 +13,10 @@
 //!   CLI's `parse_asset_amount` enforces) or fiat (toggle; fiat only when a
 //!   price exists — decision 2). Fiat → sats rounds **half up** at the
 //!   price shown, and the RTM result is displayed under the fiat field.
-//!   **Max** sends `SendAmount::Max`: Core sizes it, the GUI never does
-//!   coin or fee math.
+//!   **Send all** sends `SendAmount::Max`: Core sizes it, the GUI never
+//!   does coin or fee math. While it is on, the amount box is read-only
+//!   and shows what the recipient gets after the fee — from a preview
+//!   `draft_send` (nothing broadcast; P6-M4a, FINDINGS M4/M11).
 //! - **Fee** — presets from `rl_core::FEE_PRESETS_SAT_PER_VB` (economy 1,
 //!   normal 2, priority 5 sat/vB); **Normal sends `None`** so the wallet
 //!   default applies; custom is 1..=1000 sat/vB (decision 3).
@@ -150,6 +152,47 @@ pub struct SendVm {
     /// ([`SendVm::apply_picked`] — the field still holds the previous
     /// address text).
     uri_filled: bool,
+    /// The last landed Send-all preview (P6-M4a, FINDINGS M4/M11): the
+    /// fee the sweep pays and what the recipient gets, stamped with the
+    /// inputs it was built for.
+    sweep: Option<SweepPreview>,
+    /// A Send-all preview `draft_send` is in flight (nothing is ever
+    /// broadcast — a draft, expiring on its own).
+    sweep_in_flight: bool,
+    /// The inputs the IN-FLIGHT preview was built for (stale-landing
+    /// guard: a result that lands after its inputs moved is wrong for
+    /// the current form and is dropped).
+    in_flight_inputs: Option<SweepInputs>,
+    /// The last validation found the amount above the spendable balance
+    /// (the over-balance error kind — the "Send all instead" offer
+    /// condition, distinct from the other amount errors).
+    amount_exceeds_balance: bool,
+}
+
+/// The inputs a Send-all preview depends on: the destination (the
+/// request must build), the fee rate (the fee size) and the balance (the
+/// coins Core sweeps). A preview is FRESH only while these still match —
+/// anything else sends the box back to "…" until a new one lands.
+#[derive(Clone, Debug, PartialEq)]
+struct SweepInputs {
+    address: String,
+    preset_index: i32,
+    custom_rate: u32,
+    spendable: Option<u64>,
+}
+
+/// A landed Send-all preview (FINDINGS M4/M11): the fee the sweep pays
+/// and the amount the recipient gets after it. Both come from a real
+/// `Core::draft_send` with `SendAmount::Max` (Core sizes the sweep — the
+/// GUI does no coin or fee math); nothing is broadcast.
+#[derive(Clone, Debug)]
+struct SweepPreview {
+    /// The inputs the preview was built from (freshness stamp).
+    inputs: SweepInputs,
+    /// The draft's miner fee (+ special fee) in sats.
+    fee_sats: u64,
+    /// The draft's payment output in sats (what the recipient gets).
+    amount_sats: u64,
 }
 
 impl SendVm {
@@ -175,6 +218,10 @@ impl SendVm {
             spendable: None,
             in_flight: false,
             uri_filled: false,
+            sweep: None,
+            sweep_in_flight: false,
+            in_flight_inputs: None,
+            amount_exceeds_balance: false,
         }
     }
 
@@ -269,11 +316,36 @@ impl SendVm {
     /// Revalidate the amount text against the mode, price and balance.
     fn revalidate_amount(&mut self) {
         self.amount_error.clear();
+        self.amount_exceeds_balance = false;
         if self.max || self.amount.trim().is_empty() {
             return; // empty = unfilled (neutral); max ignores the text
         }
         if let Err(e) = self.amount_sats_result() {
             self.amount_error = e;
+        }
+        // The over-balance kind is what the "Send all instead" offer keys
+        // on (FINDINGS M4) — the other amount errors (parse, zero, no
+        // price) are not.
+        if let Some(spendable) = self.spendable {
+            self.amount_exceeds_balance = self
+                .amount_sats_parsed()
+                .is_some_and(|sats| sats > spendable);
+        }
+    }
+
+    /// The amount text parsed in the current mode (`None` = empty,
+    /// unparsable, or fiat without a price) — validation-free.
+    fn amount_sats_parsed(&self) -> Option<u64> {
+        let text = self.amount.trim();
+        if text.is_empty() {
+            return None;
+        }
+        match self.mode {
+            AmountMode::Fiat => {
+                let p = self.price.as_ref()?;
+                fiat_to_sats(text, p.price)
+            }
+            AmountMode::Rtm => parse_rtm_to_sats(text).ok(),
         }
     }
 
@@ -300,7 +372,13 @@ impl SendVm {
             return Err("Amount must be more than zero".into());
         }
         if let Some(spent) = self.spendable.filter(|&s| sats > s) {
-            return Err(format!("More than your balance ({})", format_rtm(spent)));
+            // P6-M4a (FINDINGS M4): the full sentence — it wraps in the
+            // screen's error line instead of clipping at the window edge.
+            return Err(format!(
+                "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
+                format_rtm(sats),
+                format_rtm(spent)
+            ));
         }
         Ok(sats)
     }
@@ -352,17 +430,196 @@ impl SendVm {
         }
     }
 
-    /// Switch to Max (decision 2): the amount field goes idle and Core
-    /// sizes the sweep; the error line clears either way.
+    /// Switch to Send all (decision 2): the amount field goes idle and
+    /// Core sizes the sweep; the error line clears either way.
+    ///
+    /// P6-M4a (FINDINGS M11): turning it OFF hands the box back to the
+    /// user with the AFTER-FEE amount the box had been showing — the text
+    /// now editable is what a sweep would have paid, within the balance
+    /// (so it validates).
     pub fn set_max(&mut self, on: bool) {
+        let was_on = self.max;
+        if !on
+            && was_on
+            && let Some(p) = self.sweep.as_ref()
+            && p.inputs == self.sweep_inputs()
+        {
+            self.amount = format_rtm(p.amount_sats);
+        }
         self.max = on;
         self.revalidate_amount();
     }
 
-    /// Max is on (the request sends `SendAmount::Max`).
+    /// Send all is on (the request sends `SendAmount::Max`).
     #[must_use]
     pub fn is_max(&self) -> bool {
         self.max
+    }
+
+    // ------------------------------------------------------------------
+    // Send-all preview (P6-M4a, FINDINGS M4/M11)
+    //
+    // The GUI never does coin or fee math: the fee and the after-fee
+    // amount come from a real `Core::draft_send` with `SendAmount::Max`
+    // (a draft — nothing is broadcast; Core's drafts expire on their
+    // own). The door that fires it is wired in `wire_next_review`;
+    // headless tests land it through `apply_sweep_preview`
+    // directly. While the preview is pending the read-only box shows
+    // "…"; while it is stale (its inputs moved) it goes back to "…".
+
+    /// Below this, a sweep's payment output is sub-dust and Core refuses
+    /// it (`rl_wallet::coinselect::DUST_P2PKH` — 546 sat, P2PKH at the
+    /// 3,000 sat/kB dust relay rate). The offer must not suggest a sweep
+    /// Core would refuse; Core stays authoritative — its preview draft
+    /// makes the same refusal.
+    const SWEEP_DUST_SATS: u64 = 546;
+
+    /// The inputs a Send-all preview depends on (see [`SweepInputs`]).
+    fn sweep_inputs(&self) -> SweepInputs {
+        SweepInputs {
+            address: self.address.clone(),
+            preset_index: preset_index(self.preset),
+            custom_rate: self.custom_rate,
+            spendable: self.spendable,
+        }
+    }
+
+    /// The last preview still matches the current inputs.
+    fn sweep_is_fresh(&self) -> bool {
+        self.sweep
+            .as_ref()
+            .is_some_and(|p| p.inputs == self.sweep_inputs())
+    }
+
+    /// The fee the sweep pays (sats) — fresh previews only.
+    #[must_use]
+    pub fn sweep_fee_sats(&self) -> Option<u64> {
+        self.sweep
+            .as_ref()
+            .filter(|p| p.inputs == self.sweep_inputs())
+            .map(|p| p.fee_sats)
+    }
+
+    /// The amount the recipient gets after the fee (sats) — fresh only.
+    #[must_use]
+    pub fn sweep_amount_sats(&self) -> Option<u64> {
+        self.sweep
+            .as_ref()
+            .filter(|p| p.inputs == self.sweep_inputs())
+            .map(|p| p.amount_sats)
+    }
+
+    /// The after-fee amount as RTM text ("" = the preview hasn't landed
+    /// or is stale — the screen shows "…" in the read-only box).
+    #[must_use]
+    pub fn sweep_amount_text(&self) -> String {
+        self.sweep_amount_sats().map(format_rtm).unwrap_or_default()
+    }
+
+    /// The fee + total line under the box while Send all is on (the
+    /// total IS the spendable balance — FINDINGS M11; "…" while the
+    /// number is unknown).
+    #[must_use]
+    pub fn sweep_lines_text(&self) -> String {
+        let fee = self
+            .sweep_fee_sats()
+            .map(format_rtm)
+            .unwrap_or_else(|| "…".into());
+        let total = if self.spendable_text().is_empty() {
+            "…".into()
+        } else {
+            self.spendable_text()
+        };
+        format!("Fee: {fee} RTM · Total: {total} RTM")
+    }
+
+    /// The `SendRequest` for a Send-all preview draft: a valid address
+    /// and (for custom) a valid rate are required — `None` = don't fire.
+    #[must_use]
+    pub fn sweep_request(&self) -> Option<SendRequest> {
+        if self.address.is_empty() || !self.address_error.is_empty() {
+            return None;
+        }
+        if self.preset == FeePreset::Custom && !self.custom_error.is_empty() {
+            return None;
+        }
+        let to = Address::parse(&self.address, &self.params).ok()?;
+        Some(SendRequest {
+            to,
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: self.request_fee_rate(),
+            future: None,
+        })
+    }
+
+    /// Whether a Send-all preview draft should (re)fire right now: the
+    /// form asks for it (Send all on, or the over-balance error needs
+    /// the fee for the offer), the inputs are complete, and no preview
+    /// is fresh or in flight.
+    #[must_use]
+    pub fn wants_sweep_preview(&self) -> bool {
+        (self.max || self.amount_exceeds_balance)
+            && self.spendable.is_some_and(|s| s > 0)
+            && self.sweep_request().is_some()
+            && !self.sweep_in_flight
+            && !self.sweep_is_fresh()
+    }
+
+    /// A preview `draft_send` is leaving through the door (the
+    /// double-fire guard — [`Self::wants_sweep_preview`] stays false
+    /// until the result lands). Stamps the inputs it was built for.
+    pub fn begin_sweep_preview(&mut self) {
+        self.sweep_in_flight = true;
+        self.in_flight_inputs = Some(self.sweep_inputs());
+    }
+
+    /// A preview draft landed (nothing is broadcast — the draft expires
+    /// on its own). A STALE landing (its inputs moved while it was in
+    /// flight, or none were stamped) is dropped: the box stays "…" until
+    /// a fresh one lands.
+    pub fn apply_sweep_preview(&mut self, fee_sats: u64, amount_sats: u64) {
+        self.sweep_in_flight = false;
+        let fired_for = self.in_flight_inputs.take();
+        let inputs = self.sweep_inputs();
+        // Stale: the result was computed for other inputs than the form
+        // holds now (or a test landed one without firing) — drop it.
+        if fired_for.as_ref() != Some(&inputs) {
+            return;
+        }
+        if self.sweep_is_fresh() {
+            return; // a newer preview already covers the current inputs
+        }
+        self.sweep = Some(SweepPreview {
+            inputs,
+            fee_sats,
+            amount_sats,
+        });
+    }
+
+    /// A preview draft failed (locked wallet, sub-dust, no coins, …):
+    /// the fee is unknown again (the box keeps "…"). Silent by design —
+    /// the same error surfaces when the user presses Next.
+    pub fn sweep_preview_failed(&mut self) {
+        self.sweep_in_flight = false;
+        self.in_flight_inputs = None;
+        if self.sweep_is_fresh() {
+            self.sweep = None;
+        }
+    }
+
+    /// The over-balance error offers "Send all instead": the typed
+    /// amount exceeds the balance, Send all is off, and a fresh sweep
+    /// would still pay the recipient ABOVE dust (Core's own sub-dust
+    /// refusal line — `amount < DUST_P2PKH`).
+    #[must_use]
+    pub fn offer_send_all(&self) -> bool {
+        self.amount_exceeds_balance
+            && !self.max
+            && self
+                .sweep_fee_sats()
+                .and_then(|fee| self.spendable.and_then(|s| s.checked_sub(fee)))
+                .is_some_and(|a| a > Self::SWEEP_DUST_SATS)
     }
 
     // ------------------------------------------------------------------
@@ -602,7 +859,24 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     g.set_preset_index(preset_index(vm.preset()));
     g.set_rate_text(vm.rate_text().into());
     g.set_custom_error(vm.custom_error().into());
-    g.set_spendable_text(vm.spendable_text().into());
+    // The spendable line: fire `spendable-text-changed` only when the
+    // text MOVED (the VM marks a preview fired for the old balance
+    // stale; firing on every sync would churn drafts).
+    let spendable = vm.spendable_text();
+    if g.get_spendable_text().as_str() != spendable {
+        g.set_spendable_text(spendable.into());
+        g.invoke_spendable_text_changed();
+    }
+    // P6-M4a: the over-balance error's offer and the fee + total line
+    // (shown while Send all is on).
+    g.set_offer_send_all(vm.offer_send_all());
+    g.set_sweep_lines(vm.sweep_lines_text().into());
+    // While Send all is on the (disabled, read-only) box shows what the
+    // recipient gets after the fee — push it into the two-way value (the
+    // disabled field never reports an edit, so no user text is lost).
+    if vm.is_max() {
+        g.set_amount_value(vm.sweep_amount_text().into());
+    }
     g.set_next_enabled(vm.can_next());
 }
 
@@ -2472,6 +2746,137 @@ pub fn wire_next_review(
         // the double-send guard (Next is disabled anyway).
         let _ = start_review(&a, &s, &v, &d, sheet_tx.as_ref());
     });
+    // P6-M4a (FINDINGS M4/M11): the Send-all preview — the same field
+    // callbacks [`wire`] registers, extended to (re)fire the preview
+    // `draft_send` (a draft; never broadcast) whenever the form needs
+    // the sweep's fee: Send all on, or the over-balance error's offer.
+    // Last registration wins, so these REPLACE `wire`'s handlers and keep
+    // their behaviour (same VM call, same sync).
+    {
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_max_toggled(move |on: bool| {
+            let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_max(on);
+            drop(guard);
+            sync_and_maybe_fire(&a2, &s2, &d2);
+        });
+    }
+    {
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>()
+            .on_address_edited(move |text: SharedString| {
+                let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+                guard.set_address(text.as_str());
+                drop(guard);
+                sync_and_maybe_fire(&a2, &s2, &d2);
+            });
+    }
+    {
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>()
+            .on_preset_changed(move |index: i32| {
+                let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(p) = preset_from_index(index) {
+                    guard.set_preset(p);
+                }
+                drop(guard);
+                sync_and_maybe_fire(&a2, &s2, &d2);
+            });
+    }
+    {
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>()
+            .on_custom_rate_edited(move |text: SharedString| {
+                let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+                guard.set_custom_rate(text.as_str());
+                drop(guard);
+                sync_and_maybe_fire(&a2, &s2, &d2);
+            });
+    }
+    {
+        // The balance is flushed from `handle_flush` WHILE the VM lock is
+        // held — the property-changed callback fires inside that lock, so
+        // the fire decision is deferred to the next event-loop tick: a
+        // single-shot `Timer` fires on the UI thread (the lock is released
+        // by then; firing synchronously would deadlock), and its closure
+        // may keep the app's `Rc` (no Send boundary — unlike
+        // `invoke_from_event_loop`).
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_spendable_text_changed(move || {
+            let a3 = a2.clone();
+            let s3 = s2.clone();
+            let d3 = Arc::clone(&d2);
+            slint::Timer::single_shot(std::time::Duration::from_millis(1), move || {
+                fire_sweep_preview(&a3, &s3, &d3);
+            });
+        });
+    }
+}
+
+/// P6-M4a: sync the form state after an edit, then (re)fire the
+/// Send-all preview if the form needs the sweep's fee (the two locks
+/// never overlap — sync first, then the fire check).
+fn sync_and_maybe_fire(app: &Rc<App>, send_vm: &Arc<Mutex<SendVm>>, door: &Arc<dyn ReviewDoor>) {
+    let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    sync(app, &mut guard);
+    drop(guard);
+    fire_sweep_preview(app, send_vm, door);
+}
+
+/// P6-M4a (FINDINGS M4/M11): (re)fire the Send-all preview `draft_send`
+/// when the form needs the sweep's fee — Send all on, or the
+/// over-balance error (whose "Send all instead" offer needs the fee to
+/// know a sweep would still pay above dust). Nothing is broadcast: it
+/// is a draft, and Core's drafts expire on their own. The double-fire
+/// guard is the VM's `sweep_in_flight` flag; stale results (the inputs
+/// moved while in flight) are dropped by [`SendVm::apply_sweep_preview`].
+fn fire_sweep_preview(app: &Rc<App>, send_vm: &Arc<Mutex<SendVm>>, door: &Arc<dyn ReviewDoor>) {
+    let req = {
+        let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.wants_sweep_preview() {
+            guard.begin_sweep_preview();
+            guard.sweep_request()
+        } else {
+            None
+        }
+    };
+    let Some(req) = req else { return };
+    let weak = app.as_weak();
+    let s = Arc::clone(send_vm);
+    door.draft_send(
+        req,
+        Box::new(move |res| {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(app) = weak.upgrade() else { return };
+                let mut guard = s.lock().unwrap_or_else(|p| p.into_inner());
+                match res {
+                    Ok(draft) => match draft.outputs.iter().find_map(|o| o.value_sats) {
+                        // The payment output (a Max draft has exactly one).
+                        Some(amount) => {
+                            let fee = draft.miner_fee_sats + draft.special_fee_sats.unwrap_or(0);
+                            guard.apply_sweep_preview(fee, amount);
+                        }
+                        // No payment amount (sub-dust refusal shape) —
+                        // the fee is unknown again; silent (the same
+                        // error surfaces when the user presses Next).
+                        None => guard.sweep_preview_failed(),
+                    },
+                    Err(_) => guard.sweep_preview_failed(),
+                }
+                sync(&app, &mut guard);
+            });
+        }),
+    );
 }
 
 /// Start the review flow for a completed form (the app bootstrap's
@@ -2745,7 +3150,12 @@ mod tests {
         vm.set_amount("1.5");
         assert_eq!(vm.amount_error(), "");
         vm.set_amount("1.6");
-        assert_eq!(vm.amount_error(), "More than your balance (1.5)");
+        // P6-M4a: the full sentence (it wraps in the screen's error
+        // line) — and it is the over-balance kind the offer keys on.
+        assert_eq!(
+            vm.amount_error(),
+            "Not enough funds: the send needs 1.6 RTM but only 1.5 RTM is spendable"
+        );
         assert!(!vm.can_next());
         vm.set_amount("1.5");
         assert_eq!(vm.amount_error(), "");
@@ -3366,5 +3776,189 @@ mod tests {
         assert!(!vm.confirming());
         assert_eq!(vm.confirm_error(), "");
         assert_eq!(vm.txid_text(), "");
+    }
+
+    // ------------------------------------------------------------------
+    // P6-M4a — the Send-all preview (FINDINGS M4/M11)
+    // ------------------------------------------------------------------
+
+    /// The preview amount is spendable − fee; the box text and the fee +
+    /// total line render from it; pending shows "…".
+    #[test]
+    fn sweep_preview_amount_is_spendable_minus_fee() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+        vm.set_max(true);
+
+        // Pending: no preview landed yet.
+        assert_eq!(vm.sweep_amount_text(), "");
+        assert_eq!(vm.sweep_lines_text(), "Fee: … RTM · Total: 5 RTM");
+
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        assert_eq!(vm.sweep_fee_sats(), Some(3_840));
+        assert_eq!(vm.sweep_amount_sats(), Some(499_996_160));
+        assert_eq!(vm.sweep_amount_text(), "4.9999616");
+        assert_eq!(
+            vm.sweep_lines_text(),
+            "Fee: 0.0000384 RTM · Total: 5 RTM",
+            "the total IS the spendable balance (M11)"
+        );
+    }
+
+    /// A preview goes STALE when its inputs move (the box back to "…") —
+    /// the fee depends on the coins, the rate and the destination.
+    #[test]
+    fn sweep_preview_goes_stale_when_inputs_change() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        assert_eq!(vm.sweep_fee_sats(), Some(3_840));
+
+        vm.set_preset(FeePreset::Priority);
+        assert_eq!(vm.sweep_fee_sats(), None, "rate changed → stale");
+
+        vm.set_custom_rate("5");
+        assert_eq!(vm.sweep_fee_sats(), None, "still stale");
+
+        vm.set_spendable(400_000_000);
+        assert_eq!(vm.sweep_amount_sats(), None, "balance changed → stale");
+    }
+
+    /// Turning Send all OFF hands the box back with the after-fee
+    /// amount (M11: the text now editable is what a sweep would have
+    /// paid — within the balance, so it validates).
+    #[test]
+    fn set_max_off_hands_back_the_after_fee_amount() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+        vm.set_amount("3");
+        vm.set_max(true);
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+
+        vm.set_max(false);
+        assert_eq!(
+            vm.amount, "4.9999616",
+            "the after-fee amount, not the old text"
+        );
+        assert_eq!(vm.amount_error(), "", "it is within the balance");
+        let req = vm.build_request().expect("request");
+        assert_eq!(req.amount, SendAmount::Sats(499_996_160));
+    }
+
+    /// The over-balance error offers "Send all instead" only when a
+    /// fresh sweep would still pay above dust (Core's sub-dust line);
+    /// no error → no offer; Send all already on → no offer.
+    #[test]
+    fn offer_send_all_requires_over_balance_and_above_dust() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+
+        // Within the balance: no error, no offer.
+        vm.set_amount("4");
+        assert_eq!(vm.amount_error(), "");
+        assert!(!vm.offer_send_all());
+
+        // Over the balance with room above dust: the offer is on.
+        vm.set_amount("5.00000384");
+        assert!(!vm.amount_error().is_empty());
+        assert!(vm.offer_send_all());
+
+        // Send all already on: moot.
+        vm.set_max(true);
+        assert!(!vm.offer_send_all());
+        vm.set_max(false);
+
+        // Dust cases: sweep output <= DUST_P2PKH (546 sat) → no offer.
+        let mut small = SendVm::new(Chain::Regtest);
+        small.set_address(r);
+        small.set_spendable(550); // sweep pays 550 − 10 = 540 < 546
+        small.begin_sweep_preview();
+        small.apply_sweep_preview(10, 540);
+        small.set_amount("6");
+        assert!(
+            !small.offer_send_all(),
+            "sub-dust sweep — Core would refuse"
+        );
+
+        let mut edge = SendVm::new(Chain::Regtest);
+        edge.set_address(r);
+        edge.set_spendable(560); // sweep pays 560 − 10 = 550 > 546
+        edge.begin_sweep_preview();
+        edge.apply_sweep_preview(10, 550);
+        edge.set_amount("6");
+        assert!(edge.offer_send_all(), "above the dust line");
+    }
+
+    /// `wants_sweep_preview`: the fire conditions (the double-fire
+    /// guard + completeness gates).
+    #[test]
+    fn wants_sweep_preview_gates() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(!vm.wants_sweep_preview(), "no address, no balance");
+
+        vm.set_spendable(500_000_000);
+        assert!(!vm.wants_sweep_preview(), "still no address");
+
+        vm.set_address(r);
+        assert!(!vm.wants_sweep_preview(), "nothing asks for it yet");
+
+        vm.set_max(true);
+        assert!(vm.wants_sweep_preview());
+        vm.begin_sweep_preview();
+        assert!(!vm.wants_sweep_preview(), "in flight → no double fire");
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        assert!(!vm.wants_sweep_preview(), "fresh preview → done");
+
+        // The over-balance error asks for it too — when no fresh
+        // preview already covers the (changed) inputs.
+        vm.set_max(false);
+        vm.set_spendable(400_000_000); // the old preview is now stale
+        vm.set_amount("4.00000384");
+        assert!(
+            vm.wants_sweep_preview(),
+            "over balance + stale → refire for the offer"
+        );
+    }
+
+    /// A failed preview resets the pending state; a stale landing (the
+    /// old draft's result arriving after its inputs moved) is dropped —
+    /// the numbers were computed for the old inputs.
+    #[test]
+    fn sweep_preview_failure_and_stale_landing() {
+        let r = valid_addr(Chain::Regtest);
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(r);
+        vm.set_spendable(500_000_000);
+
+        vm.begin_sweep_preview();
+        vm.sweep_preview_failed();
+        assert_eq!(vm.sweep_fee_sats(), None);
+
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        assert_eq!(vm.sweep_fee_sats(), Some(3_840));
+        // The OLD draft's result lands after the balance moved — its
+        // fire stamp is spent, so the landing is stale: drop it.
+        vm.set_spendable(600_000_000);
+        vm.apply_sweep_preview(3_840, 499_996_160);
+        assert_eq!(vm.sweep_fee_sats(), None, "stale landing dropped");
+        // A fresh fire for the current inputs lands fine.
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(4_000, 595_996_000);
+        assert_eq!(vm.sweep_fee_sats(), Some(4_000));
     }
 }

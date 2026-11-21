@@ -1,11 +1,16 @@
 // Kit Toast (P5-B0-5, PLAN §7.3 component kit 2): a transient confirmation chip that
 // auto-dismisses (cookbook pattern 23). The toast is a `Theme.surface` chip that FLOATS
-// in the area it occupies: horizontally centred, `Theme.s4` below the top edge, sized to
-// its message, with a `Theme.r-md` radius (P5-B0-R3 finding 4: the full-width bar glued
-// to the window edge was not a floating toast). `show-toast(message)` (the native entry
-// point) starts a `Timer` at one tick per `Theme.m-normal`, `ticks-left` counts down, and
-// `shown` flips off when it runs out — the dismissal is purely declarative. Re-showing
-// while visible resets the counter.
+// in the area it occupies: horizontally centred, `Theme.s4` below the top edge, with a
+// `Theme.r-md` radius (P5-B0-R3 finding 4: the full-width bar glued to the window edge
+// was not a floating toast). `show-toast(message)` (the native entry point) starts a
+// `Timer` at one tick per `Theme.m-normal`, `ticks-left` counts down, and `shown` flips
+// off when it runs out — the dismissal is purely declarative. Re-showing while visible
+// resets the counter.
+//
+// P6-M4a (FINDINGS M4): the chip is at most `root.width − 2 * Theme.s4` wide — a long
+// message WRAPS (word-wrapping, the chip grows in height, text stays centred) instead of
+// running past the window edge. A hidden measure Text (laid out, never painted) reports
+// the message's natural single-line width; the visible text wraps to the capped width.
 //
 // Literal durations are banned in .slint, so the dwell is expressed in TICKS
 // (`dismiss-after-ticks`). The root is an invisible Rectangle (only TouchAreas take
@@ -43,13 +48,14 @@ export component KitToast inherits Rectangle {
 
     chip := Rectangle {
         visible: root.shown;
-        // Floating chip: centred on the root, `s4` below its top edge, sized to the
-        // message (s3 padding each side) — never full-width.
+        // Floating chip: centred on the root, `s4` below its top edge (P6-UI1:
+        // bottom centre). P6-M4a: at most `root.width − 2 * Theme.s4` wide —
+        // the measure Text's natural single-line width up to the cap; a long
+        // message wraps and the chip grows in height (never past the window).
         x: (root.width - self.width) / 2;
-        // P6-UI1 (Fable 019 item 2): bottom centre — at the top it covered the Activity search.
         y: root.height - self.height - Theme.s5;
-        width: text-t.width + Theme.s6;
-        height: Theme.s5;
+        width: Math.min(measure-t.width + Theme.s6, root.width - Theme.s4 * 2);
+        height: Math.max(Theme.s5, text-t.height + Theme.s1 * 2);
         background: Theme.surface;
         border-color: Theme.border;
         border-width: Theme.s1 / 2;
@@ -57,11 +63,23 @@ export component KitToast inherits Rectangle {
         accessible-role: AccessibleRole.content-info;
         accessible-label: root.current-message;
 
+        // The natural single-line width of the message (laid out, never
+        // painted) — drives the chip width up to the cap.
+        measure-t := Text {
+            accessible-role: none;
+            visible: false;
+            text: root.current-message;
+            color: Theme.text;
+            font-size: Theme.t-body;
+        }
+
         text-t := Text {
             accessible-role: none;
             x: Theme.s3;
             y: (chip.height - self.height) / 2;
+            width: chip.width - Theme.s6;
             text: root.current-message;
+            wrap: word-wrap;
             color: Theme.text;
             font-size: Theme.t-body;
         }
