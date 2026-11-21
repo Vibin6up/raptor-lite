@@ -824,3 +824,119 @@ fn activity_title_top_matches_the_page_titles() {
         );
     }
 }
+
+// ── P6-UI2c: kit-chip filters, the elided long label ───────────────────────
+
+/// P6-UI2c: the filter chips use the KIT chip shape — the same height as
+/// KitChip itself (chip.slint: `Theme.s6`). Measured against a REAL KitChip
+/// rendered alongside (via `ChipHost`), not a constant, so a kit token change
+/// is caught here too. The radius and text size travel with the same tokens
+/// (`r-md`, `t-body` 500) and are carried by the activity scene's shots.
+#[test]
+fn activity_filter_chips_match_the_kit_chip() {
+    // `app_on_activity()` initialises the testing platform (thread-local);
+    // the chip host reuses it — a second init would panic.
+    let (app, _vm) = app_on_activity();
+
+    // The reference: a KitChip from chip.slint (the hosts.slint re-export).
+    let kit = Rc::new(rl_gui::ChipHost::new().expect("chip host"));
+    kit.show().expect("the chip host renders");
+    settle();
+    let kit_h = ElementHandle::find_by_accessible_label(kit.as_ref(), "Solo")
+        .next()
+        .expect("the kit chip renders")
+        .size()
+        .height;
+
+    // The activity filter chips: the same height.
+    for label in ["All filter", "Received filter", "Sent filter"] {
+        let chip = ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("{label:?} renders"));
+        assert_eq!(
+            chip.size().height,
+            kit_h,
+            "{label:?} height {:.1} must equal KitChip's {:.1}",
+            chip.size().height,
+            kit_h
+        );
+    }
+}
+
+/// P6-UI2c: a long label ends in an ellipsis BEFORE the amount column — the
+/// title box is constrained to the space before the fixed 112 px column
+/// (before, the long labels clipped hard at the row edge — P6-FSHOTS-R:
+/// activity-long). The rendered "…" glyph itself is pinned by the
+/// activity-long scene's shot; headless, this pins the geometry that makes
+/// the elide room exist: the title box ends before the column, the column is
+/// 112 px wide, right-aligned in the row. The row ids (`row-title`,
+/// `row-amount`) exist for exactly this test.
+#[test]
+fn activity_long_label_elides_before_the_amount_column() {
+    let (app, vm) = app_on_activity();
+
+    let long = "AlphaBetaGammaDeltaEpsilonZetaEtaThetaIotaKappaLambdaMuNuXiOmicronPiRho";
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[tx_label(7, 1_000, TxStatus::Final, 10, long)]);
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(50));
+    settle();
+
+    // The title text carries the FULL label (no truncation of the data —
+    // the elide is render-side only; a Text exposes its text as its
+    // accessible label). The match itself is the check.
+    let _title_data = ElementHandle::find_by_accessible_label(app.as_ref(), long)
+        .next()
+        .expect("the row renders, full label intact");
+
+    // The row's rectangle (by id — the cell's accessible label is the
+    // concatenated readout, so the exact-title lookup above lands on the
+    // title text, not the row).
+    let cell = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::cell")
+        .next()
+        .expect("the row's cell (by id)");
+
+    let title = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::row-title")
+        .next()
+        .expect("the row's title text (by id)");
+    let amount = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::row-amount")
+        .next()
+        .expect("the row's amount column (by id — its role is none)");
+
+    let t = title.absolute_position();
+    let ts = title.size();
+    let a = amount.absolute_position();
+    let as_ = amount.size();
+
+    // 1. The title box ends BEFORE the amount column — no overlap.
+    assert!(
+        t.x + ts.width <= a.x + 1.0,
+        "the title ({:.1}..{:.1}) must end before the amount column starts ({:.1}) — the label elides, it does not overlap the column",
+        t.x,
+        t.x + ts.width,
+        a.x
+    );
+    // 2. The column is 112 px wide (the fixed amount column).
+    assert!(
+        (as_.width - 112.0).abs() <= 1.0,
+        "the amount column is 112 px wide (got {:.1})",
+        as_.width
+    );
+    // 3. Right-aligned: the column's right edge sits at the row content's
+    // right edge (cell minus its s3 padding).
+    let c = cell.absolute_position();
+    let cs = cell.size();
+    assert!(
+        (a.x + as_.width - (c.x + cs.width - 12.0)).abs() <= 1.0,
+        "the amount column is right-aligned in the row (column right edge {:.1} vs row content right edge {:.1})",
+        a.x + as_.width,
+        c.x + cs.width - 12.0
+    );
+    // 4. The long label actually filled its constrained box (a short label
+    //    would leave it empty — this is the long-label case).
+    assert!(
+        ts.width >= 80.0,
+        "the title box took its constrained space (got {:.1})",
+        ts.width
+    );
+}

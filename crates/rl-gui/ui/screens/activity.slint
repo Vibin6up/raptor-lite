@@ -140,32 +140,39 @@ export component ActivityScreen inherits Rectangle {
 
         // The filter chips (decision 1): received/sent by net_sats sign,
         // futures by Core::futures txids, assets per held asset.
+        // P6-UI2c: the chips wear the KIT CHIP's shape (chip.slint's KitChip —
+        // the same height `s6`, radius `r-md`, label `t-body` 500, 16 px each
+        // side, never narrower than `control-min-w`) instead of the old second
+        // chip style (24 px pill, caption label, left-padded).
         HorizontalLayout {
-            spacing: Theme.s2;
+            spacing: Theme.s3;
             alignment: start;
 
             for i in [0, 1, 2, 3, 4] : chip := Rectangle {
-                width: chip-label-t.width + Theme.s4;
-                height: Theme.s5;
-                border-radius: self.height / 2;
+                width: max(chip-label-t.width + Theme.s6, Theme.control-min-w);
+                height: Theme.s6;
+                border-radius: Theme.r-md;
                 background: Activity.selected-filter == i ? Theme.accent : Theme.surface;
-                border-color: Theme.border;
+                border-color: Activity.selected-filter == i ? transparent : Theme.border;
                 border-width: Theme.s1 / 2;
 
                 chip-label-t := Text {
                     accessible-role: none;
-                    x: Theme.s2;
+                    x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     text: chip-text-of(i);
                     color: Activity.selected-filter == i ? Theme.on-accent : Theme.text;
-                    font-size: Theme.t-caption;
-                    font-weight: 600;
+                    font-size: Theme.t-body;
+                    font-weight: 500;
                 }
 
                 chip-touch := TouchArea {
                     width: parent.width;
                     height: parent.height;
                     accessible-role: button;
+                    // KitChip contract: the touch area reports as a live
+                    // button (a raw TouchArea reads as disabled otherwise).
+                    accessible-enabled: true;
                     accessible-label: chip-text-of(i) + " filter";
                     clicked => {
                         Activity.filter-selected(i);
@@ -265,11 +272,18 @@ export component ActivityScreen inherits Rectangle {
                         alignment: center;
                         horizontal-stretch: 1;
 
-                        Text {
+                        // `row-title`: the tests find it by id (its role is
+                        // none) — P6-UI2c pins the elide boundary against the
+                        // amount column (tests/it/ui_activity.rs).
+                        row-title := Text {
                             text: item.title;
                             color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 500;
+                            // P6-UI2c: a long label ends in an ellipsis BEFORE
+                            // the amount column — before, it clipped hard
+                            // (P6-FSHOTS-R: activity-long's long labels).
+                            overflow: elide;
                         }
 
                         Text {
@@ -297,12 +311,28 @@ export component ActivityScreen inherits Rectangle {
                     // (the accent is kept for actions and selection only); a
                     // zero net is neutral (the VM's signed string carries the
                     // sign).
-                    Text {
-                        text: item.trailing;
-                        color: item.trailing.starts-with("+") ? Theme.success
-                            : Theme.text;
-                        font-size: Theme.t-body;
-                        font-weight: 600;
+                    // P6-UI2c: the AMOUNT COLUMN — fixed width, the value
+                    // right-aligned on body 600 — so the column's edge is
+                    // steady down the list and a long label elides before it
+                    // (the widest row amount "+0.00000001 RTM" fits).
+                    amount-col := HorizontalLayout {
+                        width: 112px;
+                        cross-axis-alignment: center;
+
+                        // `row-amount`: the tests find it by id (its role is
+                        // none) — P6-UI2c pins the column's edge.
+                        row-amount := Text {
+                            text: item.trailing;
+                            color: item.trailing.starts-with("+") ? Theme.success
+                                : Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            // The Text is clamped to the column (its natural
+                            // width would spill past the 112 px); the glyphs
+                            // sit at the column's right edge.
+                            width: parent.width;
+                            horizontal-alignment: right;
+                        }
                     }
                 }
             }
