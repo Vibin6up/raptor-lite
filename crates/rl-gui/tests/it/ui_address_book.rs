@@ -64,6 +64,7 @@ fn tx(id: u32, timestamp: i64, net: i64) -> TxSummary {
         status: TxStatus::Confirmed,
         net_sats: net,
         label: None,
+        instant_locked: false,
     }
 }
 
@@ -81,6 +82,7 @@ fn detail_for(address: &Address) -> TxDetail {
             status: TxStatus::Confirmed,
             net_sats: -10_000,
             label: None,
+            instant_locked: false,
         },
         inputs: vec![rl_core::api::ScriptView {
             script: vec![0x76, 0x41],
@@ -661,4 +663,95 @@ fn the_book_lists_only_the_contacts_core_returned() {
         .send_recipient()
         .expect("recorded");
     assert_eq!(recipient.name, "Bob", "the contact's name rides along");
+}
+
+// ── P6-UI2d: a long name elides before the Send button ─────────────────────
+
+/// P6-UI2d (ui-design-pass part 2): a row's long name ends in an ellipsis
+/// BEFORE the action column — the label truncates (`overflow: elide` in the
+/// texts box the actions leave) instead of reaching or pushing the Send
+/// button. Measured at 1024x700 (P5-A2-3: the default 480x693 test window
+/// puts lower rows below the fold, where the accessibility search skips
+/// them). The VM's string stays whole — the ellipsis is display-side
+/// truncation, never data loss.
+#[test]
+fn a_long_name_elides_before_the_send_button() {
+    let (app, vm) = setup();
+
+    // One short contact and one whose label is far too wide for the row's
+    // texts box (120 chars ≫ the ~700 px of room at 1024): without elision
+    // it would overflow the row or push the actions off it.
+    let long = "L".repeat(120);
+    let rows = vec![
+        (sample_address(0), "Alice".to_string()),
+        (sample_address(1), long.clone()),
+    ];
+    enter_book(&vm, &app);
+    vm.lock().expect("vm lock").apply_address_book(Ok(rows));
+
+    // Render the whole list inside the window.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    slint::platform::update_timers_and_animations();
+
+    // Both rows render their name and their Send button. Row order is book
+    // order, so the SHORT name sits above the long one.
+    let mut names: Vec<ElementHandle> =
+        ElementHandle::find_by_element_id(app.as_ref(), "AddressBookScreen::name-t").collect();
+    let mut sends: Vec<ElementHandle> =
+        ElementHandle::find_by_element_id(app.as_ref(), "AddressBookScreen::send-b").collect();
+    assert_eq!(names.len(), 2, "both rows' names are on screen");
+    assert_eq!(sends.len(), 2, "both rows' Send buttons are on screen");
+    names.sort_by(|a, b| {
+        a.absolute_position()
+            .y
+            .partial_cmp(&b.absolute_position().y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    sends.sort_by(|a, b| {
+        a.absolute_position()
+            .y
+            .partial_cmp(&b.absolute_position().y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let (short_name, long_name) = (&names[0], &names[1]);
+    let (short_send, long_send) = (&sends[0], &sends[1]);
+
+    // The VM's string is intact (accessible label = the full label).
+    assert_eq!(
+        long_name
+            .accessible_label()
+            .map(|s| s.to_string())
+            .as_deref(),
+        Some(long.as_str()),
+        "the label is not truncated in the data"
+    );
+    assert_eq!(
+        short_name
+            .accessible_label()
+            .map(|s| s.to_string())
+            .as_deref(),
+        Some("Alice"),
+    );
+
+    // The elided name ends BEFORE the Send button: its right edge stays
+    // left of the button's left edge.
+    let name_right = long_name.absolute_position().x + long_name.size().width;
+    let send_left = long_send.absolute_position().x;
+    assert!(
+        name_right < send_left,
+        "the elided name does not reach the Send button (name right {name_right} >= send left {send_left})"
+    );
+
+    // And the action column is stable: the long name did not push the Send
+    // button (it sits at the same x as on the short-name row — an
+    // unelided 120-char label would shift it right).
+    assert_eq!(
+        long_send.absolute_position().x,
+        short_send.absolute_position().x,
+        "a long name does not push the action column"
+    );
 }

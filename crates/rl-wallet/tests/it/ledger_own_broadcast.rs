@@ -13,6 +13,13 @@
 //! lands in a block takes the mark over a pending tx's hold, so the loser's
 //! later conflict/drop release leaves the winner's mark untouched.
 //!
+//! The hold runs for an `Instant` row too (P6-BADGE-1, P6-FSHOTS-F2 repro):
+//! `RecordingBroadcaster` records the `OwnBroadcast` only after `broadcast()`
+//! returns, which can take the whole echo budget — meanwhile peer echoes and
+//! a verified IS lock may have booked the row Pending → Instant first. The
+//! inputs are held whatever unmined state the row reached; a re-broadcast is
+//! idempotent.
+//!
 //! Without the fix: until the block arrived, `balances` counted the spent
 //! coins plus the change, and a second `send` selected the same coins and
 //! was rejected.
@@ -625,6 +632,122 @@ fn reorg_then_conflict_releases() {
         ledger.balances().unwrap(),
         Balances {
             available: 5000,
+            pending: 0,
+            instant: 0,
+            locked: 0
+        }
+    );
+}
+
+// ── an own send holds its inputs whatever unmined state the row reached ──
+//
+// P6-FSHOTS-F2 repro (P6-BADGE-1 item 4): the second send was rejected by
+// the network with `tx-txlock-conflict`. `RecordingBroadcaster` records the
+// `OwnBroadcast` only after `broadcast()` returns, which can take the whole
+// echo budget (30 s seen); meanwhile peer echoes and a verified IS lock can
+// book the row Pending → Instant. The hold must then run for the `Instant`
+// row too — otherwise the consumed coins stay selectable and the balance
+// double-counts them plus the change, so the next `send` picks them again.
+
+#[test]
+fn instant_row_holds_its_inputs_on_own_broadcast() {
+    let (_dir, mut ledger) = make_ledger("instant-hold");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+
+    // The row reaches Instant BEFORE our own broadcast is recorded: two
+    // peers relayed it (Pending), then a verified IS lock.
+    ledger.apply(&seen(&b, 2)).unwrap();
+    ledger
+        .apply(&LedgerEvent::InstantLocked { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Instant)
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        None,
+        "precondition: peer-seen spends never hold"
+    );
+    // While the inputs are unheld the balance double-counts: the 5000 coin
+    // B consumes is still Available, on top of B's own change (1900,
+    // Instant) — the state that let the second send reuse the coin.
+    assert_eq!(
+        ledger.balances().unwrap(),
+        Balances {
+            available: 6900,
+            pending: 0,
+            instant: 0,
+            locked: 0
+        }
+    );
+    assert!(
+        ledger
+            .selectable_utxos()
+            .unwrap()
+            .iter()
+            .any(|v| v.txid == a.txid()),
+        "repro: while the row is unheld, the coin is selectable"
+    );
+
+    // Our own broadcast lands — the row is `Instant`, not `Pending`. The
+    // hold must still mark the inputs (Fable F7; same `IS NULL` update, so
+    // it stays idempotent and never clobbers a competing spend).
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Instant),
+        "the row keeps its Instant status"
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((b.txid(), 0)),
+        "an own send must hold its inputs whatever unmined state the row reached"
+    );
+    assert!(
+        ledger
+            .selectable_utxos()
+            .unwrap()
+            .iter()
+            .all(|v| v.txid != a.txid()),
+        "a second send must no longer select the same coin"
+    );
+    // The spent coin leaves every balance; only the own change remains.
+    assert_eq!(
+        ledger.balances().unwrap(),
+        Balances {
+            available: 1900,
+            pending: 0,
+            instant: 0,
+            locked: 0
+        }
+    );
+
+    // A second `OwnBroadcast` changes nothing: the row stays Instant, the
+    // mark stands, the balances hold.
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Instant)
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        Some((b.txid(), 0)),
+        "re-broadcast must not clobber the mark"
+    );
+    assert!(
+        ledger
+            .selectable_utxos()
+            .unwrap()
+            .iter()
+            .all(|v| v.txid != a.txid()),
+        "re-broadcast keeps the coin out of selection"
+    );
+    assert_eq!(
+        ledger.balances().unwrap(),
+        Balances {
+            available: 1900,
             pending: 0,
             instant: 0,
             locked: 0

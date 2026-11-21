@@ -570,6 +570,15 @@ fn classify_peer_reply(
             // a ChainLock, so no compliant fork hides that deep).
             return PeerForkVote::Extends;
         }
+        // P6-WALK0: a store that starts at height 0 (regtest: no
+        // checkpoint, `base` 0) walked down to 0 and subtracted past it
+        // when no stored header matched (a debug panic in the spv-pump
+        // thread; release wrapped and read 2000 missing heights). No
+        // match down to genesis casts no vote, as the branch walk in
+        // `follow_fork` already does.
+        if h == 0 {
+            break;
+        }
         h -= 1;
         walked += 1;
     }
@@ -5862,6 +5871,50 @@ mod tests {
             PeerForkVote::Fork(base + 4),
             "a shared first header must not hide the divergence two headers later"
         );
+    }
+
+    /// P6-WALK0 (seen in a ui-shots run, 11-20): on a store that starts at
+    /// height 0 (regtest: no checkpoint, `base` 0), a reply whose parent
+    /// matches no stored header walked down to 0 and then subtracted past
+    /// it, panicking the spv-pump thread in debug builds. A peer's stale
+    /// handshake height can start the walk below the header the reply
+    /// builds on. It casts no vote.
+    #[test]
+    fn a_reply_matching_nothing_down_to_height_0_casts_no_vote() {
+        let dir = std::env::temp_dir().join(format!("rl-spv-live-walk0-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = Store::open_cold(&dir, 0).unwrap();
+        let mut prev = BlockHash::ZERO;
+        for _ in 0..3 {
+            let hdr = BlockHeader {
+                version: 0x04,
+                prev_block: prev,
+                merkle_root: BlockHash::ZERO,
+                time: 1_700_000_000,
+                bits: 0x2000_ffff,
+                nonce: 0,
+            };
+            prev = hdr.hash();
+            store.append(&hdr).unwrap();
+        }
+        let elsewhere = BlockHeader {
+            version: 0x04,
+            prev_block: BlockHash::ZERO,
+            merkle_root: BlockHash::ZERO,
+            time: 1_700_000_000,
+            bits: 0x2000_ffff,
+            nonce: 99,
+        };
+        let stranger = BlockHeader {
+            prev_block: elsewhere.hash(),
+            ..elsewhere
+        };
+        assert_eq!(
+            classify_peer_reply(&[stranger], 2, 2, 0, &mut store),
+            PeerForkVote::Unknown,
+            "no stored parent down to height 0: no vote, no panic"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A peer merely BEHIND us on our own chain (its reply is fully

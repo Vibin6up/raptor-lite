@@ -108,8 +108,8 @@ fn app_on_assets() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     (app, vm)
 }
 
-/// The rows as displayed: `(name, amount, ranges, unverified)`.
-fn rows(app: &rl_gui::App) -> Vec<(String, String, String, bool)> {
+/// The rows as displayed: `(name, amount, caption, status, unverified)`.
+fn rows(app: &rl_gui::App) -> Vec<(String, String, String, String, bool)> {
     let g = app.global::<rl_gui::Assets>();
     let model = g.get_rows();
     let mut out = Vec::new();
@@ -118,7 +118,8 @@ fn rows(app: &rl_gui::App) -> Vec<(String, String, String, bool)> {
         out.push((
             r.name.as_str().to_owned(),
             r.amount.as_str().to_owned(),
-            r.ranges.as_str().to_owned(),
+            r.caption.as_str().to_owned(),
+            r.status.as_str().to_owned(),
             r.unverified,
         ));
     }
@@ -177,15 +178,21 @@ fn fungible_and_unique_assets_render() {
 
     let r = rows(&app);
     assert_eq!(r.len(), 2, "one row per held asset");
-    // The fungible: the metadata name + the amount in its decimals.
+    // The fungible: the metadata name + the amount with the ticker
+    // (ui-design-pass part 2: amounts carry the ticker or "units").
     assert_eq!(r[0].0, "GAMMA");
-    assert_eq!(r[0].1, "12.5", "the amount in the asset's decimals");
-    assert_eq!(r[0].2, "", "no ranges for a fungible");
-    assert!(!r[0].3);
-    // The unique: the count (its "amount") + the ID ranges.
+    assert_eq!(
+        r[0].1, "12.5 GAMMA",
+        "the amount in the asset's decimals, suffixed with the ticker"
+    );
+    assert_eq!(r[0].2, "", "no caption for a fungible");
+    assert_eq!(r[0].3, "Verified", "the badge says the status word only");
+    assert!(!r[0].4);
+    // The unique: the count (its "amount", ticker-suffixed) + the ID ranges
+    // as the caption.
     assert_eq!(r[1].0, "PFP");
-    assert_eq!(r[1].1, "101", "the unique count");
-    assert!(!r[1].3);
+    assert_eq!(r[1].1, "101 PFP", "the unique count, ticker-suffixed");
+    assert!(!r[1].4);
     assert_eq!(
         r[1].2, "#0–#99, #150",
         "[0, 100, 150, 151] shows \"#0–#99, #150\""
@@ -257,9 +264,23 @@ fn unverified_asset_disables_send() {
 
     let r = rows(&app);
     assert_eq!(r.len(), 1);
-    assert_eq!(r[0].0, "a1b20000…", "the short id, not a name");
-    assert_eq!(r[0].1, "12,000,000", "raw base units, not decimals");
-    assert!(r[0].3, "the badge marks it unverified");
+    // ui-design-pass part 2: an unverified asset's row title is "Unverified
+    // asset", its caption the short id + the (disabled) sentence, its badge
+    // the status word, and its amount unit-suffixed ("units" — no ticker).
+    assert_eq!(
+        r[0].0, "Unverified asset",
+        "the fixed title, not the short id"
+    );
+    assert_eq!(
+        r[0].1, "12,000,000 units",
+        "raw base units, suffixed with \"units\" (no ticker)"
+    );
+    assert_eq!(
+        r[0].2, "a1b20000… · metadata unverified — sending disabled",
+        "the short id as the caption, then the disabled sentence"
+    );
+    assert_eq!(r[0].3, "Unverified", "the badge says the status word only");
+    assert!(r[0].4, "the row is flagged unverified");
 
     // The detail: the Send button is disabled (PLAN §6.8, Fable 041).
     vm.lock().expect("vm lock").open_asset_detail(id);
@@ -292,8 +313,16 @@ fn unverified_source_also_disables_send() {
     );
 
     let r = rows(&app);
-    assert!(r[0].3, "an unverified source still badges the row");
-    assert_eq!(r[0].0, "unv00000…", "the short id — the name is not shown");
+    assert!(r[0].4, "an unverified source still badges the row");
+    assert_eq!(
+        r[0].0, "Unverified asset",
+        "the title is the fixed word — the source name is not shown"
+    );
+    assert_eq!(
+        r[0].2, "unv00000… · metadata unverified — sending disabled",
+        "the short id carries the caption"
+    );
+    assert_eq!(r[0].3, "Unverified");
 
     vm.lock().expect("vm lock").open_asset_detail(id);
     let d = detail(&app);
@@ -1254,7 +1283,7 @@ fn unverified_asset_shows_verify_and_a_verified_resolve_unblocks_send() {
     assert_eq!(d.2, "Verified", "the badge flips");
     assert_eq!(d.1, "TESTCOIN", "the resolved metadata renders");
     assert!(d.3, "Send enables once the asset is Verified (PLAN §6.8)");
-    assert!(!rows(&app)[0].3, "the row badge loses unverified");
+    assert!(!rows(&app)[0].4, "the row badge loses unverified");
     absent(&app, "Verify sheet title");
 }
 

@@ -6,12 +6,18 @@
 //! screens bind (PLAN §7 rule 1: no logic in
 //! `ui/screens/assets.slint` / `ui/screens/asset-detail.slint`):
 //!
-//! - the row name — the metadata name (a sub-asset arrives `ROOT|sub`, the way
-//!   Core shows it) or, when the row is unverified, a short id;
+//! - the row title — the metadata name (a sub-asset arrives `ROOT|sub`, the
+//!   way Core shows it) or, when the row is unverified, "Unverified asset"
+//!   (ui-design-pass part 2: the short id then sits in the row's caption);
+//! - the row caption — the unique ranges as `#0–#99, #150` (the `[start, end)`
+//!   pairs from `Core::assets`, end exclusive) for a verified unique asset,
+//!   else the short id + the disabled-sending sentence for an unverified one
+//!   (the sentence moved out of the badge into the caption, ui-design-pass
+//!   part 2);
 //! - the amount — in the asset's decimals when verified, raw base units
-//!   otherwise; for unique assets the amount IS the unique count;
-//! - the unique ranges as `#0–#99, #150` (the `[start, end)` pairs from
-//!   `Core::assets`, end exclusive);
+//!   otherwise; for unique assets the amount IS the unique count; always
+//!   suffixed with the unit: the ticker for a verified asset, "units" for an
+//!   unverified one (ui-design-pass part 2);
 //! - the metadata status — PLAN §6.8 (Fable 041): an asset send stays DISABLED
 //!   until the decimals come from a verified source. The detail screen's Send
 //!   button mirrors that state, and the send itself (P5-A4-1b, decision 2):
@@ -65,17 +71,24 @@ unique IDs (NFTs), tracked per asset.";
 pub struct AssetRowView {
     /// The asset id (the creating NewAsset txid's display hex).
     pub asset_id: String,
-    /// The metadata name (a sub-asset arrives `ROOT|sub`) when verified, else
-    /// the short id.
+    /// The row title: the metadata name (a sub-asset arrives `ROOT|sub`) when
+    /// verified, else "Unverified asset" (ui-design-pass part 2).
     pub name: String,
-    /// The amount: in the asset's decimals when verified (for unique assets
-    /// that is the unique count), raw base units otherwise.
+    /// The second line under the title: the unique-ID ranges (`"#0–#99,
+    /// #150"`) for a verified unique asset, else the short id + the
+    /// disabled-sending sentence for an unverified one (the sentence moved
+    /// from the badge to the caption, ui-design-pass part 2), empty for a
+    /// verified non-unique asset.
+    pub caption: String,
+    /// The amount, already unit-suffixed: the ticker for a verified asset
+    /// ("12.5 GAMMA"), "units" for an unverified one ("12,000,000 units")
+    /// (ui-design-pass part 2: amounts carry the ticker or "units").
     pub amount: String,
-    /// The unique-ID ranges (`"#0–#99, #150"`), empty for non-unique rows or
-    /// unverified rows (without metadata the uniqueness is unknown).
-    pub ranges: String,
-    /// True when the metadata is missing or unverified: the row shows the
-    /// short id, raw base units and the "sending disabled" badge (PLAN §6.8).
+    /// The badge word ("Verified"/"Unverified"); the screen shows the badge
+    /// only on unverified rows.
+    pub status: String,
+    /// True when the metadata is missing or unverified: the row is dimmed,
+    /// the badge shows and sending is disabled (PLAN §6.8).
     pub unverified: bool,
 }
 
@@ -825,31 +838,40 @@ impl Default for AssetsVm {
 }
 
 /// One list row (decision 1): verified → the metadata name (a sub-asset
-/// arrives `ROOT|sub`) + the amount in the asset's decimals (for unique assets
-/// the unique count) + the ID ranges; unverified (metadata `None` or the
-/// source not `Verified`) → the short id, raw base units and the badge
-/// (PLAN §6.8, Fable 041 — sending stays disabled).
+/// arrives `ROOT|sub`) as the title, the amount with its ticker, and the ID
+/// ranges as the caption; unverified (metadata `None` or the source not
+/// `Verified`) → the title "Unverified asset", the short id + the
+/// disabled-sending sentence as the caption, raw base units with "units" and
+/// the Unverified badge word (PLAN §6.8, Fable 041 — sending stays disabled;
+/// the row shape is ui-design-pass part 2).
 pub fn row_view(balance: &AssetBalance, source: Option<MetaSource>) -> AssetRowView {
     // PLAN §6.8: verified = the metadata is resolved AND from a Verified
-    // source — otherwise the row shows the short id and raw base units.
+    // source — otherwise the row is labelled unverified.
     if let (true, Some(m)) = (source == Some(MetaSource::Verified), balance.meta.as_ref()) {
         return AssetRowView {
             asset_id: balance.asset_id.clone(),
             name: m.name.clone(),
-            amount: decimal_amount(balance.balance, m.decimals),
-            ranges: if m.unique {
+            caption: if m.unique {
                 ranges_text(&balance.unique_ids)
             } else {
                 String::new()
             },
+            // The amount carries the ticker (ui-design-pass part 2).
+            amount: format!("{} {}", decimal_amount(balance.balance, m.decimals), m.name),
+            status: "Verified".to_owned(),
             unverified: false,
         };
     }
+    let short = short_id(&balance.asset_id);
     AssetRowView {
         asset_id: balance.asset_id.clone(),
-        name: short_id(&balance.asset_id),
-        amount: grouped_i64(balance.balance),
-        ranges: String::new(),
+        name: "Unverified asset".to_owned(),
+        // The sentence that used to sit in the badge is the caption now
+        // (ui-design-pass part 2); the badge says only the status word.
+        caption: format!("{short} · metadata unverified — sending disabled"),
+        // Unverified rows show raw base units, suffixed "units".
+        amount: format!("{} units", grouped_i64(balance.balance)),
+        status: "Unverified".to_owned(),
         unverified: true,
     }
 }
@@ -1215,8 +1237,9 @@ fn rows_model(rows: &[AssetRowView]) -> ModelRc<AssetRowGlobal> {
             .map(|r| AssetRowGlobal {
                 asset_id: SharedString::from(r.asset_id.as_str()),
                 name: SharedString::from(r.name.as_str()),
+                caption: SharedString::from(r.caption.as_str()),
                 amount: SharedString::from(r.amount.as_str()),
-                ranges: SharedString::from(r.ranges.as_str()),
+                status: SharedString::from(r.status.as_str()),
                 unverified: r.unverified,
             })
             .collect::<Vec<_>>(),
@@ -1933,8 +1956,9 @@ mod tests {
         );
         let r = row_view(&b, Some(MetaSource::Verified));
         assert_eq!(r.name, "GAMMA");
-        assert_eq!(r.amount, "12.5");
-        assert_eq!(r.ranges, "");
+        assert_eq!(r.amount, "12.5 GAMMA", "the amount carries the ticker");
+        assert_eq!(r.caption, "", "a non-unique verified row has no caption");
+        assert_eq!(r.status, "Verified");
         assert!(!r.unverified);
     }
 
@@ -1948,7 +1972,7 @@ mod tests {
         );
         let r = row_view(&b, Some(MetaSource::Verified));
         assert_eq!(r.name, "ROOT|sub");
-        assert_eq!(r.amount, "10");
+        assert_eq!(r.amount, "10 ROOT|sub");
     }
 
     #[test]
@@ -1961,22 +1985,27 @@ mod tests {
         );
         let r = row_view(&b, Some(MetaSource::Verified));
         assert_eq!(r.name, "PFP");
-        assert_eq!(r.amount, "101");
-        assert_eq!(r.ranges, "#0–#99, #150");
+        assert_eq!(r.amount, "101 PFP", "the count carries the ticker");
+        assert_eq!(r.caption, "#0–#99, #150");
+        assert_eq!(r.status, "Verified");
         assert!(!r.unverified);
     }
 
     #[test]
-    fn row_unverified_shows_short_id_raw_units_and_badge() {
+    fn row_unverified_title_caption_units_and_badge() {
         let b = bal(&aid("a1b2"), None, 12_000_000, vec![0, 100]);
         let r = row_view(&b, None);
-        assert_eq!(r.name, "a1b20000…");
-        assert_eq!(r.amount, "12,000,000");
-        assert_eq!(r.ranges, "");
+        assert_eq!(r.name, "Unverified asset", "the row title");
+        assert_eq!(r.amount, "12,000,000 units", "raw base units + 'units'");
+        assert_eq!(
+            r.caption, "a1b20000… · metadata unverified — sending disabled",
+            "the short id + the disabled-sending sentence"
+        );
+        assert_eq!(r.status, "Unverified", "the badge word");
         assert!(r.unverified);
 
         // Metadata from an UNVERIFIED source is equally unusable (PLAN §6.8):
-        // the row still shows the short id and raw base units.
+        // the same title/caption/unit/badge shape.
         let b = bal(
             &aid("a1b2"),
             Some(meta("N", 4, false)),
@@ -1985,8 +2014,9 @@ mod tests {
         );
         let r = row_view(&b, Some(MetaSource::Unverified));
         assert!(r.unverified, "an unverified source disables the row");
-        assert_eq!(r.name, "a1b20000…");
-        assert_eq!(r.amount, "12,000,000");
+        assert_eq!(r.name, "Unverified asset");
+        assert_eq!(r.amount, "12,000,000 units");
+        assert_eq!(r.status, "Unverified");
     }
 
     // ── AssetsVm: note, selection, detail ────────────────────────────────────
@@ -2091,8 +2121,19 @@ mod tests {
             HashMap::new(),
         );
         let v = vm.view();
-        assert_eq!(v[0].name, "z0000000…"); // unverified (no source) → short id
-        assert_eq!(v[1].name, "a0000000…");
+        // P6-UI2d (ui-design-pass part 2): an unverified row takes the fixed
+        // title; the short id (which distinguishes the two rows here) rides
+        // in the caption — the order assertion checks that.
+        assert_eq!(v[0].name, "Unverified asset");
+        assert_eq!(
+            v[0].caption,
+            "z0000000… · metadata unverified — sending disabled"
+        );
+        assert_eq!(v[1].name, "Unverified asset");
+        assert_eq!(
+            v[1].caption,
+            "a0000000… · metadata unverified — sending disabled"
+        );
     }
 
     /// The MetaSource round-trips its stored form (the cache table's string).

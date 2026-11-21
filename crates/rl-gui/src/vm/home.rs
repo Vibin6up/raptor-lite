@@ -265,6 +265,10 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     // SteadyState with no pause and no uncovered range.
     match vm.sync() {
         Some(s) => {
+            // P6-F014b (finding 014 item 5): the honest step — while a
+            // full-block pass runs, the runtime's slot names it and the
+            // pill shows it instead of a finished-looking percentage.
+            let step = rl_core::spv::spv_sync_step();
             let (text, syncing, detail) = format::sync_pill(
                 s.phase,
                 s.height,
@@ -273,6 +277,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
                 s.last_error.as_deref(),
                 s.next_retry_secs,
                 vm.paused_scan(),
+                step.as_deref(),
             );
             g.set_sync_text(SharedString::from(text));
             g.set_sync_detail(SharedString::from(detail));
@@ -320,6 +325,7 @@ mod tests {
             status,
             net_sats: net,
             label: None,
+            instant_locked: false,
         }
     }
 
@@ -385,6 +391,7 @@ mod tests {
             status: TxStatus::Confirmed,
             net_sats: 150_000_000,
             label: Some("alice".to_owned()),
+            instant_locked: false,
         };
         vm.apply_tx(&labeled);
         let row = vm.rows(1_700_000_300).pop().expect("one row");

@@ -40,6 +40,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         status,
         net_sats: net,
         label: None,
+        instant_locked: false,
     }
 }
 
@@ -51,6 +52,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         status,
         net_sats: net,
         label: Some(label.to_owned()),
+        instant_locked: false,
     }
 }
 

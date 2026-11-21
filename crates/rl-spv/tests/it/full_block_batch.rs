@@ -5,14 +5,16 @@
 //! `sml_sync.rs` pattern): 16 blocks over ONE accepted connection,
 //! out-of-order replies matched by header hash, one `notfound` failing
 //! only its hash, a mid-batch close keeping what already arrived, a
-//! wrong-header reply refused, a `ping` answered, and >16 hashes
-//! costing one connection per 16.
+//! wrong-header reply refused, a `ping` answered — and P6-F014b:
+//! more than 16 blocks staying on ONE kept-open connection, the chunks
+//! overlapping in time across two peers, and a refused block being
+//! refetched from the other peer.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
 use rl_p2p::discovery::{Inv, InvType};
@@ -151,6 +153,39 @@ async fn serve_in_order(t: &mut Transport, blocks: &HashMap<BlockHash, Vec<u8>>)
     }
 }
 
+/// P6-F014b: like [`serve_in_order`] but keeps serving `getdata` frames
+/// on the SAME connection until it ends — what a kept-open lane's peer
+/// does for the lane's consecutive chunks.
+async fn serve_all_getdata(t: &mut Transport, blocks: &HashMap<BlockHash, Vec<u8>>) {
+    loop {
+        let raw = match t.read_frame().await {
+            Ok(raw) => raw,
+            Err(_) => return, // the connection ended
+        };
+        let f = Frame::decode(&raw).unwrap();
+        if f.command.as_str() != names::GETDATA {
+            continue; // handshake residue
+        }
+        let Payload::GetData(invs) = Payload::decode(&f.command, &f.payload).unwrap() else {
+            panic!("malformed getdata payload");
+        };
+        for inv in invs {
+            let payload = blocks.get(&inv.hash).cloned().unwrap();
+            let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
+            t.write_frame(&frame).await.unwrap();
+        }
+    }
+}
+
+/// P6-F014b: a millisecond timestamp on the process clock — the peers'
+/// overlap assertions compare moments on this same clock (one process).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 /// One batch of 16 over ONE accepted connection: the peer sees a single
 /// getdata carrying all 16 block invs and one connection is the only one
 /// the client opens.
@@ -169,7 +204,9 @@ async fn sixteen_blocks_arrive_over_one_accepted_connection() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
 
     assert_eq!(res.len(), 16, "one result per requested hash");
     for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
@@ -230,7 +267,9 @@ async fn out_of_order_replies_are_matched_and_ping_is_answered() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
     for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
         let got = r
             .as_ref()
@@ -280,7 +319,9 @@ async fn one_notfound_fails_only_that_hash() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
     for (i, r) in res.iter().enumerate() {
         if i == 5 {
             let e = r.as_ref().unwrap_err();
@@ -325,7 +366,9 @@ async fn a_close_after_five_blocks_gives_five_oks() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
     for (i, r) in res.iter().enumerate() {
         if i < 5 {
             let got = r
@@ -371,7 +414,9 @@ async fn a_reply_with_the_wrong_header_hash_is_refused() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
     for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
         let got = r
             .as_ref()
@@ -384,10 +429,12 @@ async fn a_reply_with_the_wrong_header_hash_is_refused() {
     }
 }
 
-/// More than 16 hashes cost one connection PER 16: 24 blocks arrive over
-/// two accepted connections, still complete.
+/// P6-F014b: more than 16 hashes no longer costs one connection per 16 —
+/// the lane keeps ONE connection open across its consecutive chunks.
+/// 24 blocks arrive over a single accepted connection (two getdatas on
+/// it); the per-chunk handshake (F6E's ~1 s each) is gone.
 #[tokio::test]
-async fn twenty_four_hashes_use_two_connections() {
+async fn twenty_four_hashes_stay_on_one_kept_open_connection() {
     let pairs = blocks(24);
     let blocks = Arc::new(map_of(&pairs));
     let conns = Arc::new(AtomicUsize::new(0));
@@ -395,13 +442,15 @@ async fn twenty_four_hashes_use_two_connections() {
         let b = Arc::clone(&blocks);
         async move {
             let mut t = t;
-            serve_in_order(&mut t, &b).await;
+            serve_all_getdata(&mut t, &b).await;
         }
     })
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &hashes_of(&pairs)).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &hashes_of(&pairs), None)
+        .await;
     assert_eq!(res.len(), 24);
     for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
         let got = r
@@ -410,7 +459,176 @@ async fn twenty_four_hashes_use_two_connections() {
         assert_eq!(&got.header.hash(), want, "in-order result {i}");
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(conns.load(Ordering::SeqCst), 2, "16 per connection");
+    assert_eq!(
+        conns.load(Ordering::SeqCst),
+        1,
+        "one connection serves all 24 blocks"
+    );
+}
+
+/// P6-F014b (card Check): two peers, 32 blocks — the two 16-block chunks
+/// go to the two lanes AT THE SAME TIME. Each scripted peer records when
+/// its `getdata` arrived, then sleeps 300 ms before replying (serving
+/// latency). Overlap proof: BOTH getdatas arrive before EITHER reply is
+/// sent, so the whole fetch lands in well under the ≥ 600 ms a serial
+/// fetcher would need (chunk 0 → 300 ms, then chunk 1 → 300 ms). The
+/// results are identical to a serial run: all 32, in order.
+#[tokio::test]
+async fn the_chunks_overlap_in_time_across_two_peers() {
+    let pairs = blocks(32);
+    let all = Arc::new(map_of(&pairs));
+    let conns_a = Arc::new(AtomicUsize::new(0));
+    let conns_b = Arc::new(AtomicUsize::new(0));
+    let arrived_a = Arc::new(AtomicU64::new(u64::MAX));
+    let arrived_b = Arc::new(AtomicU64::new(u64::MAX));
+    let replied_a = Arc::new(AtomicU64::new(0));
+    let replied_b = Arc::new(AtomicU64::new(0));
+
+    // Both peers serve the same full map; each records its getdata
+    // arrival and its reply moment, sleeping 300 ms between them.
+    let (all_a, all_b) = (Arc::clone(&all), Arc::clone(&all));
+    let (arr_a, arr_b) = (Arc::clone(&arrived_a), Arc::clone(&arrived_b));
+    let (rep_a, rep_b) = (Arc::clone(&replied_a), Arc::clone(&replied_b));
+    let addr_a = scripted_peer(&conns_a, move |t| {
+        let (b, a, r) = (all_a.clone(), arr_a.clone(), rep_a.clone());
+        async move {
+            let mut t = t;
+            let invs = read_getdata(&mut t).await;
+            a.store(now_ms(), Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(300)).await; // serving latency
+            for inv in invs {
+                let payload = b.get(&inv.hash).cloned().unwrap();
+                let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
+                t.write_frame(&frame).await.unwrap();
+            }
+            r.store(now_ms(), Ordering::SeqCst); // the reply went out
+        }
+    })
+    .await;
+    let addr_b = scripted_peer(&conns_b, move |t| {
+        let (b, a, r) = (all_b.clone(), arr_b.clone(), rep_b.clone());
+        async move {
+            let mut t = t;
+            let invs = read_getdata(&mut t).await;
+            a.store(now_ms(), Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(300)).await; // serving latency
+            for inv in invs {
+                let payload = b.get(&inv.hash).cloned().unwrap();
+                let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
+                t.write_frame(&frame).await.unwrap();
+            }
+            r.store(now_ms(), Ordering::SeqCst); // the reply went out
+        }
+    })
+    .await;
+
+    let eps = vec![
+        Endpoint::new("127.0.0.1", addr_a.port()),
+        Endpoint::new("127.0.0.1", addr_b.port()),
+    ];
+    let started = Instant::now();
+    let res = fetcher()
+        .fetch_full_blocks(&eps, &hashes_of(&pairs), None)
+        .await;
+    let elapsed = started.elapsed();
+
+    // Both peers took part (each got one of the two chunks).
+    assert_eq!(conns_a.load(Ordering::SeqCst), 1, "peer A connected");
+    assert_eq!(conns_b.load(Ordering::SeqCst), 1, "peer B connected");
+    // OVERLAP: the second getdata arrived BEFORE the first reply went out
+    // — impossible under the serial fetcher (which would not even open
+    // peer B's connection until peer A's 300 ms reply had come back).
+    let first_arrival = arrived_a
+        .load(Ordering::SeqCst)
+        .min(arrived_b.load(Ordering::SeqCst));
+    let last_arrival = arrived_a
+        .load(Ordering::SeqCst)
+        .max(arrived_b.load(Ordering::SeqCst));
+    let first_reply = replied_a
+        .load(Ordering::SeqCst)
+        .min(replied_b.load(Ordering::SeqCst));
+    assert!(
+        last_arrival < first_reply,
+        "chunks must overlap in time: both getdatas (ms {first_arrival}, {last_arrival}) before the first reply (ms {first_reply})"
+    );
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "concurrent fetch took {elapsed:?} — a serial fetcher needs ≥ 600 ms for two 300 ms replies"
+    );
+    // Identical results to a serial run: all 32, in order.
+    assert_eq!(res.len(), 32);
+    for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
+        let got = r
+            .as_ref()
+            .unwrap_or_else(|e| panic!("hash {i} failed: {e}"));
+        assert_eq!(&got.header.hash(), want, "in-order result {i}");
+    }
+}
+
+/// P6-F014b (card Check): a block whose header does not hash to the
+/// requested hash is REFUSED by the peer it comes from (it neither books
+/// nor fails the hash), and the hash is REFETCHED ELSEWHERE. Peer A
+/// answers hash #5 with a stranger block every time; the round-2 retry
+/// of hash #5 goes to peer B, which serves it.
+#[tokio::test]
+async fn a_refused_block_is_refetched_from_the_other_peer() {
+    let pairs = blocks(16);
+    let missing = pairs[5].0;
+    let stranger = Arc::new(encode(&block(64))); // hashes to nothing requested
+    let all = Arc::new(map_of(&pairs));
+
+    // Peer A: everything it is asked for, except hash #5, which it
+    // answers with the stranger block (a reply that matches nothing).
+    let conns_a = Arc::new(AtomicUsize::new(0));
+    let (all_a, all_b) = (Arc::clone(&all), Arc::clone(&all));
+    let addr_a = scripted_peer(&conns_a, move |t| {
+        let (b, s) = (all_a.clone(), stranger.clone());
+        async move {
+            let mut t = t;
+            let invs = read_getdata(&mut t).await;
+            for inv in invs {
+                let payload = if inv.hash == missing {
+                    (*s).clone()
+                } else {
+                    b.get(&inv.hash).cloned().unwrap()
+                };
+                let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
+                t.write_frame(&frame).await.unwrap();
+            }
+        }
+    })
+    .await;
+    // Peer B: serves everything normally.
+    let conns_b = Arc::new(AtomicUsize::new(0));
+    let addr_b = scripted_peer(&conns_b, move |t| {
+        let b = all_b.clone();
+        async move {
+            let mut t = t;
+            serve_in_order(&mut t, &b).await;
+        }
+    })
+    .await;
+
+    let eps = vec![
+        Endpoint::new("127.0.0.1", addr_a.port()),
+        Endpoint::new("127.0.0.1", addr_b.port()),
+    ];
+    let res = fetcher()
+        .fetch_full_blocks(&eps, &hashes_of(&pairs), None)
+        .await;
+    assert_eq!(res.len(), 16);
+    for (i, (r, (want, _))) in res.iter().zip(pairs.iter()).enumerate() {
+        let got = r
+            .as_ref()
+            .unwrap_or_else(|e| panic!("hash {i} failed: {e}"));
+        assert_eq!(&got.header.hash(), want, "in-order result {i}");
+    }
+    assert_eq!(conns_a.load(Ordering::SeqCst), 1, "peer A served round 1");
+    assert_eq!(
+        conns_b.load(Ordering::SeqCst),
+        1,
+        "peer B refetched the refused hash #5"
+    );
 }
 
 /// An empty list fetches nothing: no connection is opened at all.
@@ -429,7 +647,9 @@ async fn an_empty_hash_list_fetches_nothing() {
     .await;
 
     let ep = Endpoint::new("127.0.0.1", addr.port());
-    let res = fetcher().fetch_full_blocks(&ep, &[]).await;
+    let res = fetcher()
+        .fetch_full_blocks(std::slice::from_ref(&ep), &[], None)
+        .await;
     assert!(res.is_empty(), "no hashes, no results");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(conns.load(Ordering::SeqCst), 0, "no connection was opened");

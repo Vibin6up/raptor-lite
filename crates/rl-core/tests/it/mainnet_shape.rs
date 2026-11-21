@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreError, CoreWarning, Event, SyncPhase};
 use rl_core::spv::{
@@ -350,7 +350,11 @@ impl HiddenBlockFetcher for ByteFetcher {
         })
     }
 
-    fn fetch_many<'a>(&'a self, hashes: &'a [Hash256]) -> HiddenBatchFetch<'a> {
+    fn fetch_many<'a>(
+        &'a self,
+        hashes: &'a [Hash256],
+        _deadline: Option<Instant>,
+    ) -> HiddenBatchFetch<'a> {
         let owned: Vec<Hash256> = hashes.to_vec();
         for h in &owned {
             self.record(*h);
