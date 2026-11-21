@@ -1478,3 +1478,138 @@ fn consent_and_preview_cards_fit_the_column_padding() {
         }
     }
 }
+
+// ── P6-FSHOTS-F1 item 3: the sheet's layout at 1024x700 ─────────────────────
+
+/// P6-FSHOTS-F1 item 3 (Michael 11-21 option B): the fungible sheet's LAYOUT
+/// test. The sheet opens through the production wiring (setup_asset_send: the
+/// detail's form filled through the UI, Send pressed, the real draft result
+/// opening route 10) and — at the card's 1024x700 window — its output row,
+/// the fee and total lines and the Confirm button all render inside the
+/// window, stacked without overlapping.
+#[test]
+fn asset_sheet_layout_renders_inside_the_1024x700_window() {
+    let gam = aid("gam");
+    let (app, vm, fake, _review) = setup_asset_send(&gam);
+
+    // The form is filled through the UI and the sheet opens exactly like the
+    // send-flow test (route 10) — at app_on_assets' 1024x900 so the detail's
+    // form fields stay above the fold; the SHEET's own layout is measured at
+    // the card's size below.
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    flush();
+    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    flush();
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the draft result was applied"
+    );
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        10,
+        "the shared review sheet is open (route 10)"
+    );
+
+    // The card's window size: the panel caps at 85 % of the window (595 px)
+    // pinned to the bottom; the body scrolls above the fixed footer.
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    for _ in 0..3 {
+        flush();
+    }
+
+    // The output row rendered with the amount in the asset's unit (not RTM).
+    find(&app, &format!("{REGTEST_ADDR} 2 GAMMA"));
+
+    // Window bounds (logical px) at the card's size.
+    let win_w = 1024.0;
+    let win_h = 700.0;
+    // `(x, y, width, height)` of one element by id (route 10 renders ONLY the
+    // sheet screen, so each id resolves uniquely).
+    let root = app.as_ref();
+    let geo = |id: &str| -> (f32, f32, f32, f32) {
+        let el = ElementHandle::find_by_element_id(root, id)
+            .next()
+            .unwrap_or_else(|| panic!("element {id:?} not found (below the fold?)"));
+        let p = el.absolute_position();
+        let s = el.size();
+        (p.x, p.y, s.width, s.height)
+    };
+    let inside = |what: &str, (x, y, w, h): (f32, f32, f32, f32)| {
+        assert!(w > 0.0 && h > 0.0, "{what} rendered (w={w:.1} h={h:.1})");
+        assert!(x >= -1.0, "{what} x={x:.1} is inside the window");
+        let right = x + w;
+        assert!(
+            right <= win_w + 1.0,
+            "{what} right edge {right:.1} is inside the window"
+        );
+        assert!(y >= -1.0, "{what} y={y:.1} is inside the window");
+        let bottom = y + h;
+        assert!(
+            bottom <= win_h + 1.0,
+            "{what} bottom edge {bottom:.1} is inside the window"
+        );
+    };
+
+    // The output row (the recipient's address text — the row rectangle itself
+    // carries no element id), then the fee breakdown, stacked top to bottom.
+    let (ox, oy, ow, oh) = geo("SendReviewSheet::addr-t");
+    inside("the output row", (ox, oy, ow, oh));
+    let (fx, fy, fw, fh) = geo("SendReviewSheet::fee-miner");
+    inside("the miner fee line", (fx, fy, fw, fh));
+    assert!(
+        fy >= oy + oh - 1.0,
+        "the fee line sits below the output row (no overlap: fee y={fy:.1}, row bottom {:.1})",
+        oy + oh
+    );
+    let (tx, ty, tw, th) = geo("SendReviewSheet::fee-total");
+    inside("the total line", (tx, ty, tw, th));
+    assert!(
+        ty >= fy + fh - 1.0,
+        "the total line sits below the fee line (no overlap: total y={ty:.1}, fee bottom {:.1})",
+        fy + fh
+    );
+
+    // Every line is ABOVE the flick's viewport bottom (visible, not scrolled
+    // off the panel's scrolling body) and within its width.
+    let (px, py, pw, ph) = geo("SendReviewSheet::flick");
+    for (what, (x, y, w, h)) in [
+        ("the output row", (ox, oy, ow, oh)),
+        ("the miner fee line", (fx, fy, fw, fh)),
+        ("the total line", (tx, ty, tw, th)),
+    ] {
+        assert!(
+            x >= px - 1.0 && x + w <= px + pw + 1.0,
+            "{what} is within the flick's viewport width (x={x:.1}..{xw:.1}, viewport {px:.1}..{pw2:.1})",
+            xw = x + w,
+            pw2 = px + pw
+        );
+        assert!(
+            y + h <= py + ph + 1.0,
+            "{what} is above the flick's viewport bottom (bottom {:.1} vs viewport {:.1})",
+            y + h,
+            py + ph
+        );
+    }
+
+    // The Confirm (the pinned footer's accent button): inside the window and
+    // BELOW the last content line (the fixed footer must not overlap the
+    // body).
+    let (cx, cy, cw, ch) = geo("SendReviewSheet::confirm-btn");
+    inside("the Confirm button", (cx, cy, cw, ch));
+    assert!(
+        cy >= ty + th - 1.0,
+        "the Confirm sits below the total line (no overlap: confirm y={cy:.1}, total bottom {:.1})",
+        ty + th
+    );
+}

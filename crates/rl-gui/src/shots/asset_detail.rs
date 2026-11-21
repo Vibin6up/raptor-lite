@@ -5,8 +5,10 @@
 //! previous scene): the screen shows the asset's name, amount in its decimals,
 //! the metadata status badge, and the send form (address + amount) below it.
 //!
-//! Idempotent per scene re-render: `rt_asset_select` is a no-op when a detail
-//! is already open.
+//! Idempotent per scene re-render: `rt_asset_select` is a no-op when the detail
+//! is on screen (route AND state); when the route moved off it (an unrelated
+//! send's confirm resets the router to Home — P5-FX-010) it re-rails through
+//! the same row click.
 //!
 //! Without a harness the runner prints `E2E-SKIP:` and this scene renders nothing.
 

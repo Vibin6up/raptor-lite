@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use i_slint_backend_testing::init_no_event_loop;
 use rl_core::BlockHash;
+use rl_core::api::Balances;
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
@@ -35,8 +36,8 @@ fn tip_flush(height: u32) -> UiFlush {
     }
 }
 
-/// The app on Activity with the VM wired (node-less: no `Core`).
-fn app_on_activity() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+/// The app on `first` with the VM wired (node-less: no `Core`).
+fn app_on(first: Screen) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     init_no_event_loop();
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
     app.show().expect("app shows");
@@ -44,7 +45,7 @@ fn app_on_activity() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
         app.clone(),
         None,
         Duration::ZERO,
-        Screen::Activity,
+        first,
     )));
     {
         let mut v = vm.lock().expect("vm lock");
@@ -56,7 +57,7 @@ fn app_on_activity() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
 
 #[test]
 fn unrelated_result_writes_nothing_to_the_onboarding_globals() {
-    let (_app, vm) = app_on_activity();
+    let (_app, vm) = app_on(Screen::Activity);
     let s0 = vm.lock().expect("vm lock").section_writes();
 
     // Phase A (control): the pass trigger alone — `show_lock` enters the
@@ -132,4 +133,66 @@ fn unrelated_result_writes_nothing_to_the_onboarding_globals() {
     assert_eq!(s2.address_book, s1.address_book);
     assert_eq!(s2.assets, s1.assets);
     assert_eq!(s2.toast, s1.toast);
+}
+
+fn balance_flush(confirmed_sats: u64) -> UiFlush {
+    UiFlush {
+        balances: Some(Balances {
+            confirmed_sats,
+            unconfirmed_sats: 0,
+            future_locked_sats: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+/// P6-FSHOTS-F1a: a wallet flush on another screen asks for no assets fetch
+/// (the Assets screens refetch on entry anyway).
+#[test]
+fn a_wallet_flush_elsewhere_asks_for_no_assets_fetch() {
+    let (_app, vm) = app_on(Screen::Activity);
+    let n0 = vm.lock().expect("vm lock").assets_refreshes();
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&balance_flush(1_000));
+    assert_eq!(
+        vm.lock().expect("vm lock").assets_refreshes(),
+        n0,
+        "Activity shown: no assets fetch"
+    );
+}
+
+/// P6-FSHOTS-F1a: the Assets screens fetched on entry only, so an asset
+/// booked while one was open never showed until the user left and came back
+/// (P6-FSHOTS-F1's asset scenes: "rows now: []"). A wallet flush (a tx or a
+/// balance) now refetches while Assets or AssetDetail is shown; a tip-only
+/// flush asks for nothing.
+#[test]
+fn a_wallet_flush_refetches_the_open_assets_screen() {
+    let (_app, vm) = app_on(Screen::Assets);
+    let asked = |vm: &Mutex<AppVm>| vm.lock().expect("vm lock").assets_refreshes();
+    let n0 = asked(&vm);
+
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    assert_eq!(asked(&vm), n0, "a tip-only flush: no refetch");
+
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&balance_flush(2_000));
+    assert_eq!(asked(&vm), n0 + 1, "a wallet flush on Assets: one refetch");
+
+    vm.lock()
+        .expect("vm lock")
+        .open_asset_detail(format!("{:0<64}", "ab"));
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::AssetDetail);
+    assert_eq!(asked(&vm), n0 + 1, "opening the detail fetches nothing");
+
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&balance_flush(3_000));
+    assert_eq!(
+        asked(&vm),
+        n0 + 2,
+        "a wallet flush on AssetDetail: one refetch"
+    );
 }

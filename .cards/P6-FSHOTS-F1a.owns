@@ -1,0 +1,7 @@
+# P6-FSHOTS-F1a — the Assets screens refetch on a wallet flush (Claude 11-20, by hand;
+# reviewed in P6-FSHOTS-F1-R). The FSHOTS-F1 lines are that card's WIP in this tree.
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_dirty_flags.rs
+.cards/P6-FSHOTS-F1a.*
+.cards/P6-FSHOTS-F1.*
+RETRY-NOTES-p6f-shots-assets2.md
