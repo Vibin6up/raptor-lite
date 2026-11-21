@@ -13,7 +13,7 @@
 // Layout + bindings stay here (PLAN §7); state and the read-modify-write
 // save live in src/vm/onboarding_services.rs.
 import { Theme } from "../theme.slint";
-import { KitButton, KitListRow, KitToggle } from "../components/kit.slint";
+import { KitButton, KitListRow, KitToggle, KitScrollbar } from "../components/kit.slint";
 
 /// The services screen's view state (the VM writes; the form reads).
 export global OnboardingServices {
@@ -45,6 +45,16 @@ export component OnboardingServicesScreen inherits FocusScope {
     // Test mirror (PLAN §7).
     out property<bool> price-focused: price-toggle.has-focus;
 
+    // P6-MT1a test mirrors (PLAN §7): the scrollbar's state, read from
+    // tests/ui_components.rs (shown at the minimum window, hidden at the
+    // design size, thumb geometry after a drag).
+    out property<bool> scroll-bar-shown: steps-bar.shown;
+    out property<length> scroll-maximum: steps-bar.maximum;
+    out property<length> scroll-thumb-length: steps-bar.thumb-length;
+    out property<length> scroll-thumb-pos: steps-bar.thumb-pos;
+    out property<length> scroll-viewport-height: steps-scroll.height;
+    out property<length> scroll-content-height: steps-scroll.content-height;
+
     background := Rectangle {
         width: parent.width;
         height: parent.height;
@@ -62,7 +72,10 @@ export component OnboardingServicesScreen inherits FocusScope {
     content := VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
+        // P6-MT1a: no `alignment: start` here — in 1.18.1 it suppresses stretch
+        // distribution (P5-B1-2), and the steps box below must stretch to fill
+        // the height left by the title/subtitle so the cards scroll in a small
+        // window (Michael's Windows test M1).
         cross-axis-alignment: center;
         padding: Theme.s4;
         spacing: Theme.s3;
@@ -86,210 +99,226 @@ export component OnboardingServicesScreen inherits FocusScope {
         }
 
         // The cards scroll in a small window (min 480×360), P5-A2-2 shape.
-        steps-scroll := Flickable {
+        // P6-MT1a (M1): a plain Rectangle takes the stretch (a std-widget
+        // min-height would not shrink, P5-B1-2) and the Flickable fills it,
+        // so Done is reachable at any window size; the kit scrollbar at the
+        // right edge shows while the content is taller than the viewport.
+        steps-box := Rectangle {
             width: parent.width;
-            height: parent.height;
+            vertical-stretch: 1;
 
-            VerticalLayout {
-                width: parent.width;
-                alignment: start;
-                spacing: Theme.s3;
-                cross-axis-alignment: center;
-
-                // ── Show RTM prices ──────────────────────────────────────────────
-                price-card := Rectangle {
-                    width: parent.width - Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-color: Theme.border;
-                    border-width: 1px;
+            steps-scroll := Flickable {
+                    width: parent.width;
+                    height: parent.height;
 
                     VerticalLayout {
                         width: parent.width;
-                        height: self.preferred-height;
-                        spacing: Theme.s1;
-                        padding: Theme.s3;
+                        alignment: start;
+                        spacing: Theme.s3;
                         cross-axis-alignment: center;
 
-                        HorizontalLayout {
-                            width: parent.width;
-                            spacing: Theme.s2;
-                            cross-axis-alignment: center;
+                    // ── Show RTM prices ──────────────────────────────────────────────
+                    price-card := Rectangle {
+                        width: parent.width - Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        // P6-MT1a: findable for the inset/highlight test (the card
+                        // is the reference box its content is inset from).
+                        accessible-role: AccessibleRole.groupbox;
+                        accessible-label: "prices card";
 
-                            price-title-t := Text {
-                                text: "Show RTM prices";
+                        // P6-MT1a (M2): no `cross-axis-alignment` — children stretch
+                        // to the padded content box, so the title row and the note
+                        // sit `s3` in from the LEFT border too, not just the right.
+                        VerticalLayout {
+                            width: parent.width;
+                            height: self.preferred-height;
+                            spacing: Theme.s1;
+                            padding: Theme.s3;
+
+                            HorizontalLayout {
+                                // P6-MT1a (M2): stretched, not `width: parent.width`
+                                // (which bypassed the card's padding and pushed the
+                                // title onto the card's left border).
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                price-title-t := Text {
+                                    text: "Show RTM prices";
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                }
+
+                                // P6-MT1a (M2): the card title is the visible label —
+                                // the toggle no longer repeats it (label ""). The
+                                // switch announces the title through its own
+                                // accessible-label (P6-MT1a a11y grant), so a screen
+                                // reader says "Show RTM prices", not "toggle".
+                                price-toggle := KitToggle {
+                                    label: "";
+                                    accessible-label: "Show RTM prices";
+                                    checked <=> OnboardingServices.fiat-price;
+                                    changed => {
+                                        OnboardingServices.fiat-price-changed(self.checked);
+                                    }
+                                }
+                            }
+
+                            price-note-t := Text {
+                                text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                            }
+                        }
+                    }
+
+                    // ── Check for updates ────────────────────────────────────────────
+                    update-card := Rectangle {
+                        width: parent.width - Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        accessible-role: AccessibleRole.groupbox;
+                        accessible-label: "updates card";
+
+                        VerticalLayout {
+                            width: parent.width;
+                            height: self.preferred-height;
+                            spacing: Theme.s1;
+                            padding: Theme.s3;
+
+                            HorizontalLayout {
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                update-title-t := Text {
+                                    text: "Check for updates";
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                }
+
+                                update-toggle := KitToggle {
+                                    label: "";
+                                    accessible-label: "Check for updates";
+                                    checked <=> OnboardingServices.update-check;
+                                    changed => {
+                                        OnboardingServices.update-check-changed(self.checked);
+                                    }
+                                }
+                            }
+
+                            update-note-t := Text {
+                                text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                            }
+                        }
+                    }
+
+                    // ── IPFS asset previews ──────────────────────────────────────────
+                    ipfs-card := Rectangle {
+                        width: parent.width - Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        accessible-role: AccessibleRole.groupbox;
+                        accessible-label: "ipfs card";
+
+                        VerticalLayout {
+                            width: parent.width;
+                            height: self.preferred-height;
+                            spacing: Theme.s2;
+                            padding: Theme.s3;
+
+                            ipfs-title-t := Text {
+                                text: "IPFS asset previews";
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
-                                horizontal-stretch: 1;
                             }
 
-                            price-toggle := KitToggle {
-                                label: "Show RTM prices";
-                                checked <=> OnboardingServices.fiat-price;
-                                changed => {
-                                    OnboardingServices.fiat-price-changed(self.checked);
+                            ipfs-note-t := Text {
+                                text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                            }
+
+                            ipfs-ask := KitListRow {
+                                title: "Ask first";
+                                subtitle: "a consent sheet on the first preview";
+                                selected: OnboardingServices.ipfs-sel == 0;
+                                clicked => {
+                                    OnboardingServices.ipfs-selected(0);
+                                }
+                            }
+
+                            ipfs-on := KitListRow {
+                                title: "Always on";
+                                subtitle: "fetch previews without asking";
+                                selected: OnboardingServices.ipfs-sel == 1;
+                                clicked => {
+                                    OnboardingServices.ipfs-selected(1);
+                                }
+                            }
+
+                            ipfs-off := KitListRow {
+                                title: "Off";
+                                subtitle: "never fetch previews";
+                                selected: OnboardingServices.ipfs-sel == 2;
+                                clicked => {
+                                    OnboardingServices.ipfs-selected(2);
                                 }
                             }
                         }
-
-                        price-note-t := Text {
-                            text: "Fetches the live RTM price from CoinGecko — that request exposes your IP address to them.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                        }
                     }
-                }
 
-                // ── Check for updates ────────────────────────────────────────────
-                update-card := Rectangle {
-                    width: parent.width - Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-color: Theme.border;
-                    border-width: 1px;
+                    // P5-FX-021: the import's restore warnings (a dump that held
+                    // P2SH / multisig funds left part of the wallet behind — a
+                    // clean import is empty). One line each, under a heading;
+                    // `if` (not `visible:`) so a clean import takes no space.
+                    if OnboardingServices.has-import-warnings : warn-card := Rectangle {
+                        width: parent.width - Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-color: Theme.warning;
+                        border-width: 1px;
+                        accessible-role: AccessibleRole.groupbox;
+                        accessible-label: "import warnings card";
 
-                    VerticalLayout {
-                        width: parent.width;
-                        height: self.preferred-height;
-                        spacing: Theme.s1;
-                        padding: Theme.s3;
-                        cross-axis-alignment: center;
-
-                        HorizontalLayout {
+                        VerticalLayout {
                             width: parent.width;
-                            spacing: Theme.s2;
-                            cross-axis-alignment: center;
+                            height: self.preferred-height;
+                            spacing: Theme.s1;
+                            padding: Theme.s3;
 
-                            update-title-t := Text {
-                                text: "Check for updates";
-                                color: Theme.text;
+                            warn-title-t := Text {
+                                text: "Your import left some items behind";
+                                color: Theme.warning;
                                 font-size: Theme.t-body;
                                 font-weight: 600;
-                                horizontal-stretch: 1;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: "Import warnings heading";
                             }
 
-                            update-toggle := KitToggle {
-                                label: "Check for updates";
-                                checked <=> OnboardingServices.update-check;
-                                changed => {
-                                    OnboardingServices.update-check-changed(self.checked);
-                                }
+                            for warning[i] in OnboardingServices.import-warnings : warn-line-t := Text {
+                                text: "\{warning}";
+                                color: Theme.warning;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                accessible-role: AccessibleRole.content-info;
+                                accessible-label: "import warning \{i + 1}: \{warning}";
                             }
-                        }
-
-                        update-note-t := Text {
-                            text: "Asks GitHub once a day whether a newer Raptor Lite exists. Nothing is downloaded automatically.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                        }
-                    }
-                }
-
-                // ── IPFS asset previews ──────────────────────────────────────────
-                ipfs-card := Rectangle {
-                    width: parent.width - Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-color: Theme.border;
-                    border-width: 1px;
-
-                    VerticalLayout {
-                        width: parent.width;
-                        height: self.preferred-height;
-                        spacing: Theme.s2;
-                        padding: Theme.s3;
-                        cross-axis-alignment: center;
-
-                        ipfs-title-t := Text {
-                            text: "IPFS asset previews";
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            width: parent.width;
-                        }
-
-                        ipfs-note-t := Text {
-                            text: "Downloads a preview image from the IPFS gateway only when you open an asset.";
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                        }
-
-                        ipfs-ask := KitListRow {
-                            title: "Ask first";
-                            subtitle: "a consent sheet on the first preview";
-                            selected: OnboardingServices.ipfs-sel == 0;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingServices.ipfs-selected(0);
-                            }
-                        }
-
-                        ipfs-on := KitListRow {
-                            title: "Always on";
-                            subtitle: "fetch previews without asking";
-                            selected: OnboardingServices.ipfs-sel == 1;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingServices.ipfs-selected(1);
-                            }
-                        }
-
-                        ipfs-off := KitListRow {
-                            title: "Off";
-                            subtitle: "never fetch previews";
-                            selected: OnboardingServices.ipfs-sel == 2;
-                            width: parent.width;
-                            clicked => {
-                                OnboardingServices.ipfs-selected(2);
-                            }
-                        }
-                    }
-                }
-
-                // P5-FX-021: the import's restore warnings (a dump that held
-                // P2SH / multisig funds left part of the wallet behind — a
-                // clean import is empty). One line each, under a heading;
-                // `if` (not `visible:`) so a clean import takes no space.
-                if OnboardingServices.has-import-warnings : warn-card := Rectangle {
-                    width: parent.width - Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-color: Theme.warning;
-                    border-width: 1px;
-
-                    VerticalLayout {
-                        width: parent.width;
-                        height: self.preferred-height;
-                        spacing: Theme.s1;
-                        padding: Theme.s3;
-                        cross-axis-alignment: center;
-
-                        warn-title-t := Text {
-                            text: "Your import left some items behind";
-                            color: Theme.warning;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "Import warnings heading";
-                        }
-
-                        for warning[i] in OnboardingServices.import-warnings : warn-line-t := Text {
-                            text: "\{warning}";
-                            color: Theme.warning;
-                            font-size: Theme.t-caption;
-                            wrap: TextWrap.word-wrap;
-                            width: parent.width;
-                            accessible-role: AccessibleRole.content-info;
-                            accessible-label: "import warning \{i + 1}: \{warning}";
-                        }
                     }
                 }
 
@@ -322,5 +351,17 @@ export component OnboardingServicesScreen inherits FocusScope {
                 }
             }
         }
+
+        // P6-MT1a (M1): the kit scrollbar — visible while the cards are
+        // taller than the viewport (a small window), thumb geometry bound to
+        // the Flickable below it; dragging the thumb scrolls the cards.
+        steps-bar := KitScrollbar {
+            x: parent.width - self.width;
+            y: 0;
+            viewport-height: parent.height;
+            content-height: steps-scroll.content-height;
+            viewport-y <=> steps-scroll.content-y;
+        }
+    }
     }
 }

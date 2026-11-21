@@ -1569,4 +1569,74 @@ export component WordsGridExample inherits Rectangle {
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a; pattern 29 landed in P5-FX-031b.*
+## Pattern 30 — a kit scrollbar bound to a Flickable (P6-MT1a)
+
+The std-widget `ScrollView` draws a platform-style bar (hover buttons, 14 px, scheme-blind
+colours). For a theme-token bar, give the bare `Flickable` a `KitScrollbar`
+(`ui/components/scrollbar.slint`) and bind the three inputs to the Flickable:
+
+```slint
+import { KitScrollbar } from "./components/kit.slint";
+
+// The Flickable must sit in a RECTANGLE that stretches (a plain layout child
+// with vertical-stretch works too — the Rectangle gives a deterministic box).
+steps-box := Rectangle {
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    steps-scroll := Flickable {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;   // the content's natural height
+            // ...rows...
+        }
+    }
+
+    // Self-sized: the 8 px theme track, as tall as the viewport. Only the
+    // position and the three bindings are the caller's job.
+    steps-bar := KitScrollbar {
+        x: parent.width - self.width;
+        viewport-y <=> steps-scroll.content-y;   // two-way: thumb drag scrolls
+        viewport-height: steps-scroll.height;
+        content-height: steps-scroll.content-height;
+    }
+}
+```
+
+The component computes everything else: `maximum = content-height - viewport-height`,
+`shown` (visible only while the content is taller than the viewport — the bar
+disappears at 1024×700 on its own), thumb length = the visible fraction of the
+track clamped to `Theme.scrollbar-min-thumb` (40 px), thumb position = the scroll
+fraction. Dragging: the whole 8 px track is the touch target (role `slider`,
+label `"scroll position"`); on down the press point is saved, on move the thumb
+shifts by the pointer delta (clamped to the track) and the thumb position maps
+back to `content-y` — the same math as Slint's fluent `ScrollView`
+(`widgets/fluent/scrollview.slint`), minus the buttons.
+
+Pitfalls:
+- `viewport-y <=> flick.content-y` is the ONLY way the bar drives the Flickable
+  (the Flickable clamps `content-y` to `[-maximum, 0]` itself, so the thumb stays
+  in travel on its own).
+- A child with an explicit `width: parent.width` inside a padded layout bypasses
+  the padding (fixed at the full layout width, centred — it sits on the border);
+  let children stretch instead (M2 root cause).
+- In the test backend, elements below the fold are not findable — scroll first,
+  then look (see Pattern 12).
+- `mock_drag` presses once and moves straight to the target; depending on where
+  the press lands the thumb may still fall short of the bottom — the test
+  repeats the drag (loop of 8) until it rests at the bottom of its travel.
+
+*Driven by: `crates/rl-gui/tests/it/ui_components.rs` — `window_opens_at_design_size`,
+`create_steps_show_the_bar_and_scroll_to_verify_at_the_minimum_window`,
+`create_steps_fit_the_design_window_without_the_bar`,
+`services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window`,
+`services_fit_the_design_window_without_the_bar`,
+`services_cards_have_equal_insets_and_rows_stay_inside_their_cards`. The kit-1 gallery
+shows the bar (`demo-flick` / `demo-bar`).*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a; pattern 29 landed in P5-FX-031b; pattern 30 landed in P6-MT1a.*

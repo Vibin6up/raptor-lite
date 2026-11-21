@@ -27,9 +27,10 @@ use rl_gui::{
     QrViewHost, SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, SharedString, WindowSize};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Uppercase RGB hex of a resolved colour ("B64225").
 fn hex_of(c: slint::Color) -> String {
@@ -1040,4 +1041,305 @@ fn kit_page_header_back_follows_can_go_back() {
             .is_none(),
         "the back control hides again"
     );
+}
+
+// ── P6-MT1a: the window opens at its design size; pages show a scrollbar ──
+
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+
+/// Advance the platform clock (fires change handlers and Timers, synchronously).
+fn flush() {
+    mock_elapsed_time(Duration::ZERO);
+}
+
+/// The App on the given screen at a fixed logical window size, node-less (no
+/// `Core` handle — same pattern as `ui_router::setup`): the screens' layout
+/// and scrollbar are asserted here independent of any node.
+fn scroll_app(screen: Screen, width: f32, height: f32) -> Rc<App> {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(WindowSize::Logical(LogicalSize { width, height }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        screen,
+    )));
+    {
+        vm.lock().expect("vm lock").start();
+    }
+    vm::wire(&app, &vm);
+    for _ in 0..10 {
+        flush();
+    }
+    app
+}
+
+/// A findable element by accessible label (panics with context when absent).
+fn by_label(app: &App, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
+}
+
+/// Whether an element with the label exists in the window at all.
+fn label_present(app: &App, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .is_some()
+}
+
+/// Drag the visible steps scrollbar's thumb down to the bottom of its track.
+/// `mock_drag` presses once and moves straight to the target; depending on
+/// where the press lands the thumb may fall short, so repeat the drag until it
+/// rests at the bottom of its travel (the clamped position is stable).
+fn drag_track_to_bottom(app: &App) {
+    let track = by_label(app, "scroll position");
+    assert_eq!(track.accessible_role(), Some(AccessibleRole::Slider));
+    for _ in 0..8 {
+        let pos = track.absolute_position();
+        let size = track.size();
+        track.mock_drag(
+            LogicalPosition::new(pos.x + size.width / 2.0, pos.y + size.height - 4.0),
+            PointerEventButton::Left,
+        );
+        for _ in 0..10 {
+            flush();
+        }
+    }
+}
+
+/// The app opens at the design size (1024×700, `Theme.design-width/-height`),
+/// not at the 480×360 minimum Windows used to pick. (The 480×360 minimum is
+/// still declared on the Window and verified in the ui-shots minimum-size
+/// scenes; the test backend's `set_size` does not clamp to the minimum, so it
+/// is not asserted here.)
+#[test]
+fn window_opens_at_design_size() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    for _ in 0..10 {
+        flush();
+    }
+    // The test backend reports physical pixels; at the backend's scale of 1.0
+    // those equal the logical design size.
+    let s = app.window().size();
+    assert_eq!(
+        (s.width as f32, s.height as f32),
+        (1024.0, 700.0),
+        "the app opens at the design size"
+    );
+}
+
+/// M1 (create): at the minimum window the steps sit in a Flickable with the
+/// kit scrollbar — step 3's Verify starts BELOW the window, and a pointer drag
+/// on the thumb scrolls it into view.
+#[test]
+fn create_steps_show_the_bar_and_scroll_to_verify_at_the_minimum_window() {
+    let app = scroll_app(Screen::OnboardingCreate, 480.0, 360.0);
+    app.global::<rl_gui::Onboarding>().set_step(2);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        app.get_create_scroll_bar_shown(),
+        "the bar shows at 480×360 (the steps are taller than the viewport)"
+    );
+    assert!(
+        !label_present(&app, "Verify"),
+        "Verify sits below the window before scrolling"
+    );
+    drag_track_to_bottom(&app);
+    assert!(
+        label_present(&app, "Verify"),
+        "the pointer drag scrolled Verify into the window"
+    );
+}
+
+/// M1 (create) at the design size: every step fits, so no bar — and Verify is
+/// visible without scrolling.
+#[test]
+fn create_steps_fit_the_design_window_without_the_bar() {
+    let app = scroll_app(Screen::OnboardingCreate, 1024.0, 700.0);
+    app.global::<rl_gui::Onboarding>().set_step(2);
+    for _ in 0..10 {
+        flush();
+    }
+    assert!(
+        !app.get_create_scroll_bar_shown(),
+        "no bar: the steps fit the design window"
+    );
+    assert!(
+        label_present(&app, "Verify"),
+        "Verify is visible unscrolled at the design size"
+    );
+}
+
+/// M1 (services) at the minimum window: Done starts below the window; a
+/// pointer drag on the thumb scrolls it into view, and the thumb geometry
+/// follows the scroll (top → bottom of its travel) and the visible fraction.
+#[test]
+fn services_done_scrolls_into_view_and_the_thumb_follows_at_the_minimum_window() {
+    let app = scroll_app(Screen::OnboardingServices, 480.0, 360.0);
+    assert!(
+        app.get_services_scroll_bar_shown(),
+        "the bar shows at 480×360 (the cards are taller than the viewport)"
+    );
+    assert!(
+        !label_present(&app, "Done"),
+        "Done sits below the window before scrolling"
+    );
+
+    // Thumb geometry at the top: position 0, length the visible fraction
+    // (viewport²/content, clamped to the 40 px minimum).
+    let maximum = app.get_services_scroll_maximum();
+    let viewport = app.get_services_scroll_viewport_height();
+    let content = app.get_services_scroll_content_height();
+    assert!(
+        maximum > 0.0 && viewport > 0.0 && content > viewport,
+        "real scroll state (max {maximum}, viewport {viewport}, content {content})"
+    );
+    let expected_len = (viewport * viewport / content).max(40.0);
+    let len = app.get_services_scroll_thumb_length();
+    assert!(
+        (len - expected_len).abs() < 2.0,
+        "thumb length follows the visible fraction (got {len}, want {expected_len})"
+    );
+    assert!(
+        app.get_services_scroll_thumb_pos().abs() < 1.0,
+        "the thumb starts at the top"
+    );
+
+    // Drag the thumb to the bottom of its travel.
+    drag_track_to_bottom(&app);
+    assert!(
+        label_present(&app, "Done"),
+        "the pointer drag scrolled Done into the window"
+    );
+    let pos = app.get_services_scroll_thumb_pos();
+    // The thumb's travel is the track minus its own length (the FLICKABLE's
+    // `maximum` is the scroll distance, a different quantity).
+    let bottom = viewport - len;
+    assert!(
+        (pos - bottom).abs() < 2.0,
+        "the thumb rests at the bottom of its travel (pos {pos}, travel {bottom})"
+    );
+}
+
+/// M1 (services) at the design size: the cards fit, so no bar — Done is
+/// visible without scrolling.
+#[test]
+fn services_fit_the_design_window_without_the_bar() {
+    let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
+    assert!(
+        !app.get_services_scroll_bar_shown(),
+        "no bar at the design size"
+    );
+    assert!(
+        label_present(&app, "Done"),
+        "Done is visible unscrolled at the design size"
+    );
+}
+
+/// M2 (services): every card's content carries the SAME inset from the card's
+/// borders — titles, descriptions, rows and toggles all sit `Theme.s3` inside
+/// the left border, and their right edges stop `Theme.s3` short of the right
+/// border — and an IPFS row's highlight stays strictly inside its card.
+#[test]
+fn services_cards_have_equal_insets_and_rows_stay_inside_their_cards() {
+    let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
+    let s3 = 12.0; // Theme.s3 (px)
+
+    let prices = by_label(&app, "prices card");
+    let updates = by_label(&app, "updates card");
+    let ipfs = by_label(&app, "ipfs card");
+    assert!(
+        (prices.absolute_position().x - updates.absolute_position().x).abs() <= 1.0,
+        "the cards align on the left"
+    );
+
+    // Left inset: title Text, description Text and list row all start one
+    // `s3` inside their card's left border.
+    let price_title = by_label(&app, "Show RTM prices");
+    let price_note = by_label(
+        &app,
+        "Fetches the live RTM price from CoinGecko — that request exposes your IP address to \
+         them.",
+    );
+    let ask_row = by_label(&app, "Ask first");
+    for (name, el, card_x) in [
+        (
+            "the prices title",
+            price_title,
+            prices.absolute_position().x,
+        ),
+        ("the prices note", price_note, prices.absolute_position().x),
+        ("an ipfs row", ask_row.clone(), ipfs.absolute_position().x),
+    ] {
+        assert!(
+            (el.absolute_position().x - (card_x + s3)).abs() <= 1.0,
+            "{name} is inset s3 from its card's left border (x {})",
+            el.absolute_position().x
+        );
+    }
+
+    // Right inset: the toggle row (rightmost of a card) and the ipfs rows stop
+    // one `s3` short of the card's right border — the old `width: parent.width`
+    // rows ran onto the border itself.
+    let price_toggle =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingServicesScreen::price-toggle")
+            .next()
+            .expect("the prices toggle");
+    let ipfs_right = ipfs.absolute_position().x + ipfs.size().width;
+    let row_right = ask_row.absolute_position().x + ask_row.size().width;
+    assert!(
+        (row_right - (ipfs_right - s3)).abs() <= 1.0,
+        "an ipfs row stops s3 short of the card's right border"
+    );
+    assert!(
+        (price_toggle.absolute_position().x + price_toggle.size().width)
+            - (prices.absolute_position().x + prices.size().width)
+            + s3
+            < 2.0,
+        "the toggle row stops s3 short of the card's right border"
+    );
+
+    // The selected option's highlight stays INSIDE its card: every ipfs row's
+    // bounds are strictly within the card's (the highlight is the row's own
+    // background).
+    for row in ["Ask first", "Always on", "Off"].map(|l| by_label(&app, l)) {
+        let r = row.absolute_position();
+        let rs = row.size();
+        let c = ipfs.absolute_position();
+        let cs = ipfs.size();
+        assert!(
+            r.x > c.x
+                && r.y > c.y
+                && r.x + rs.width < c.x + cs.width
+                && r.y + rs.height < c.y + cs.height,
+            "the {:?} row is strictly inside its card",
+            row.accessible_label()
+        );
+    }
+}
+
+/// M2-3 a11y (P6-MT1a scope grant): the two label-less service toggles still
+/// announce their card title through `KitToggle.accessible-label` — a screen
+/// reader says "Show RTM prices", not "toggle".
+#[test]
+fn services_labelless_toggles_announce_their_card_titles() {
+    let app = scroll_app(Screen::OnboardingServices, 1024.0, 700.0);
+    for name in ["Show RTM prices", "Check for updates"] {
+        let roles = ElementHandle::find_by_accessible_label(app.as_ref(), name)
+            .map(|el| el.accessible_role())
+            .collect::<Vec<_>>();
+        assert!(
+            roles.iter().any(|r| r == &Some(AccessibleRole::Switch)),
+            "{name:?} is exposed by a switch element (roles found: {roles:?})"
+        );
+    }
 }

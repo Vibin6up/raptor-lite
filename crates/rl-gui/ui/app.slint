@@ -85,6 +85,11 @@ export component App inherits Window {
     title: "Raptor Lite";
     min-width: Theme.min-width;
     min-height: Theme.min-height;
+    // P6-MT1a (M1): open at the design size. A fresh install (Windows) used to
+    // come up at the 480×360 minimum — the only size the window advertised.
+    // The design tokens are the single source for the size (theme.slint).
+    preferred-width: Theme.design-width;
+    preferred-height: Theme.design-height;
     background: Theme.bg;
     default-font-family: "Inter";
     // The ONE std-widget this app uses (Activity's virtualized ListView —
@@ -130,6 +135,16 @@ export component App inherits Window {
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;
     out property<bool> onboarding-name-focused: onboarding-create-screen.name-focused;
+    // P6-MT1a: the onboarding screens' scrollbar state (tests read these).
+    out property<bool> create-scroll-bar-shown: onboarding-create-screen.scroll-bar-shown;
+    out property<bool> services-scroll-bar-shown: onboarding-services-screen.scroll-bar-shown;
+    out property<length> services-scroll-maximum: onboarding-services-screen.scroll-maximum;
+    out property<length> services-scroll-thumb-length: onboarding-services-screen.scroll-thumb-length;
+    out property<length> services-scroll-thumb-pos: onboarding-services-screen.scroll-thumb-pos;
+    out property<length> services-scroll-viewport-height:
+        onboarding-services-screen.scroll-viewport-height;
+    out property<length> services-scroll-content-height:
+        onboarding-services-screen.scroll-content-height;
 
     // P5-FX-007 (Fable 007): mirrors of the Send form's two editable fields.
     // Their VM handlers live in vm/send.rs (not this card), so a field edit

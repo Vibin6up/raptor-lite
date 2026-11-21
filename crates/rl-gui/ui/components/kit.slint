@@ -23,6 +23,7 @@ import { KitSkeleton } from "skeleton.slint";
 import { KitCountdown } from "countdown.slint";
 import { NavRail, KitMenuButton } from "nav-rail.slint"; // P5-FX-002a
 import { KitPageHeader } from "page-header.slint"; // P6-UI2a
+import { KitScrollbar } from "scrollbar.slint"; // P6-MT1a
 
 export { KitButton } from "button.slint";
 export { KitChip, KitChipRow } from "chip.slint";
@@ -43,6 +44,7 @@ export { KitSkeleton } from "skeleton.slint";
 export { KitCountdown } from "countdown.slint";
 export { NavRail, KitMenuButton } from "nav-rail.slint"; // P5-FX-002a
 export { KitPageHeader } from "page-header.slint"; // P6-UI2a
+export { KitScrollbar } from "scrollbar.slint"; // P6-MT1a
 
 // Kit 1 gallery: one instance of every component, for `cargo xtask ui-shots --screen
 // kit-1` (light and dark, large and minimum window). Pure presentation — no data flows
@@ -124,6 +126,42 @@ export component KitGallery inherits Window {
             trailing: "12.5 RTM";
             selected: true;
         }
+
+        // Scrollbar (P6-MT1a): a short Flickable whose content is taller than
+        // the box — the kit bar shows at its right edge and its thumb drags.
+        // The rows are inert; the demo is about the bar (kit-1 shot).
+        demo-flick := Flickable {
+            width: Theme.s8 * 4;
+            height: Theme.s5 * 3;
+            content-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: Theme.s2;
+                for i in [0, 1, 2, 3, 4] : row-rect := Rectangle {
+                    width: parent.width - Theme.s4;
+                    height: Theme.s4 * 2;
+                    background: Theme.surface;
+                    border-radius: Theme.r-sm;
+                    Text {
+                        x: Theme.s3;
+                        y: Theme.s2;
+                        text: "row \{i + 1}";
+                        color: Theme.text;
+                        font-size: Theme.t-caption;
+                    }
+                }
+            }
+        }
+    }
+
+    demo-bar := KitScrollbar {
+        x: demo-flick.x + demo-flick.width - self.width;
+        y: demo-flick.y;
+        width: Theme.scrollbar-width;
+        height: demo-flick.height;
+        viewport-y <=> demo-flick.content-y;
+        viewport-height: demo-flick.height;
+        content-height: demo-flick.content-height;
     }
 }
 
