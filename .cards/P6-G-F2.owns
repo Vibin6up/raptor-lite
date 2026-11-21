@@ -1,0 +1,6 @@
+# P6-G-F2: the dist linux GUI smoke on a live network (Claude)
+# main.rs is NOT owned: the early exit is not the GUI's own (the platform
+# closes the window; the GUI has no programmatic close path) — the fix
+# lives entirely in dist.rs.
+xtask/src/dist.rs
+.cards/P6-G-F2.*
