@@ -1,0 +1,8 @@
+# P6-F018 — docs for live testers and the PLAN lines for the 11-18 decisions
+docs/USER-GUIDE.md
+README.md
+CHANGELOG.md
+docs/THREAT-MODEL.md
+docs/PLAN.md
+.cards/P6-F018.owns
+RETRY-NOTES-p6f-018-docs.md

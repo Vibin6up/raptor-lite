@@ -630,6 +630,14 @@ day the network resumes signing.
 - **Full history:** segmented parallel download — each 10k-block segment between consecutive embedded
   checkpoints goes to a different peer (`getheaders` locator = segment start; must end exactly at the next
   checkpoint hash). Segments verify independently, so 8 peers fetch ~117 MB of headers concurrently.
+- **Resumable progress:** the scan persists its position (`scanned_height`) every batch, capped
+  below any height a peer withheld but has not served (a payment the peers withheld is asked
+  again — P3-H7). Withheld entries resolve as the scan goes (P6-F015): once the frontier passes
+  the lowest unresolved withheld height by 4,000 blocks, their full blocks are fetched and checked
+  against their stored merkle roots — bloom false positives drop off and the cap moves up, genuine
+  payments are booked and stay capped, and unserved heights keep their cap. The only remaining
+  reset is the option-B rescan rollback (§5.8), which fires only when the watch grew between
+  batches (P6-F011).
 - Fork choice: most chainwork, and never reorg below a ChainLocked block (only matters while ChainLocks
   are live). A reorg that removes a block with ≥ `FINALITY_DEPTH` confirmations should not happen without
   an attack: it raises a `Warning`, marks affected txs Pending again and logs both branches.
@@ -644,6 +652,19 @@ GhostRider is expensive by design. Policy (constants finalized in ADR-0002 from 
 | Last `TIP_WINDOW = 720` headers (≈ 1 day) and every new header | **Always** full GhostRider verification before the header counts toward "synced". |
 | Other post-checkpoint headers | **All** verified in the background, newest first (with no ChainLocks, PoW is the only thing that makes these blocks expensive to fake). A tx becomes Final only once every header from the newest checkpoint through its 6th confirmation has passed. Any failure → ban peer, drop branch, resync from another peer. |
 | "Paranoid" setting (off by default) | Verify everything, in the background. |
+
+The synchronous gate also enforces Core's two header-time rules, exactly as Core applies them
+(`validation.cpp:3991-4001`, develop@458a069; P6-F010/F1):
+
+- **time-too-new:** `nTime >` wall clock + `MAX_FUTURE_BLOCK_TIME` (15 min — Raptoreum's value,
+  not Bitcoin's 2 h) + `DEFAULT_MAX_TIME_ADJUSTMENT` (70 min of clock-skew room, so a header any
+  Core node can accept is never refused here). Refuses the header but **never bans** the serving
+  peer (Core scores the rule DoS 0: a machine more than 15 min slow must not ban every honest
+  peer) — the round ends at the last good header and a later round asks again.
+- **time-too-old:** `nTime ≤ median-time-past` over the 11-header window (`chain.h:282-293`) —
+  refused, and the peer is banned (an honest peer never serves such a header). The rule runs only
+  when all 11 ancestors are known, or the chain truly starts there (Core's genesis runs the short
+  window itself; below a checkpoint base the wallet holds fewer than 11 ancestors).
 
 ### 5.6 Smartnode list and quorums
 
@@ -680,7 +701,14 @@ mode back automatically.
   Each `merkleblock` must verify (PMT → header merkle root) before its txs are accepted. Txs listed in
   the PMT but not delivered are re-requested from another peer.
 - Gap limit 50 (default), "deep scan" 1000. When a used address extends the window, the filter is
-  extended (`filteradd` on a fresh peer) and the affected range re-scanned.
+  extended (`filteradd` on a fresh peer) — and growth happens between batches, not between passes
+  (11-18 decision: step 1 always + option B; P6-F011): after each batch's payments are marked, the
+  watch set is re-read; if it grew, the new elements are handed to the running session
+  (`extend_watch`, no session teardown) and the scan continues from where it left off, so a wallet
+  whose addresses keep being discovered costs one pass plus one rescan of `[start, growth point]`
+  with the full grown window (option B: no coverage change versus a whole-pass rescan, a much
+  smaller filter) — not a full pass per 50 addresses. At the 8-pass cap the scan warns ("still
+  growing") and keeps its progress instead of failing.
 - Missing-tx defence: after a full scan, a second peer re-scans the last 2,000 blocks with a different
   filter partition; disagreement → warning + re-scan on a third peer. Outside that window, a random 10 % of
   each scan's batches is re-requested from a different peer under a re-salted split; a missing match bans
@@ -693,9 +721,16 @@ mode back automatically.
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
   InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
-- Own broadcasts go to 2 peers; success = `inv` echo from a third peer or an IS lock. Rebroadcast in the
-  first steady round after start and every 10 minutes while unmined (the unmined set is reloaded from the
-  ledger at startup — a fresh process starts with an empty registry); drop after 48 h if never seen (user is told).
+- Own broadcasts open 3 peers and write the tx to the senders only — one peer is left unwritten so
+  its `inv` echo stays independent — and read all three connections (one reader task per peer,
+  aborted when the send returns, so no idle connections linger). A sender's reject fails the send
+  with the reason; the listener's `inv` echo or a verified islock is success; the 30 s deadline
+  with at least one write ok is **Unconfirmed** — the send is recorded exactly like a success
+  (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
+  confirm it" (the warning rides the existing Warning event, so no contract change) (P6-F002).
+  Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
+  unmined set is reloaded from the ledger at startup — a fresh process starts with an empty
+  registry); drop after 48 h if never seen (user is told).
 
 ### 5.10 Reorgs
 
@@ -795,6 +830,13 @@ Coin flags, independent of tx state: `Immature` (coinbase < 100 conf), `FutureLo
 until_time }` (spendable when either passes), `Asset { id, amount, unique_range }` (0 RTM; never used as
 an RTM input), `Frozen` (user coin control).
 
+**Status words the user reads** (owned by the VM; Michael 11-19; P6-BADGE-1/2): until six
+confirmations a payment reads **Unconfirmed n/6**, then bare **Confirmed** — Final is the
+internal state, never a user-facing word. A payment an InstantSend lock covered reads
+**Confirmed** from its first block, with a lock icon beside the badge; the fact is the ledger's
+`instant_locked` flag, which survives Confirmed, Final and a restart (P6-BADGE-1). Unverified,
+Conflicted and Dropped keep their words.
+
 ### 6.4 Balances shown
 
 - **Available** = Confirmed + Final + Instant (incoming) + own unconfirmed change. With InstantSend off
@@ -809,6 +851,11 @@ an RTM input), `Frozen` (user coin control).
   `FutureLocked`, `Immature`, `Frozen` or `Unverified` coins.
 - Fee presets: Economy 1,000 / Normal 2,000 / Priority 5,000 sat/kB (Raptoreum has no fee market at
   current volume; presets are revisited if mempool pressure appears). Custom fee allowed ≥ min relay.
+  Hard ceiling (P6-F005): no rate above 1,000 sat/vB is accepted — every draft path (send, max,
+  sweep, asset) and the stored rate via `set_settings` refuse it with a typed error; the CLI
+  refuses an over-ceiling `--fee-rate` before Core starts, and separately refuses a draft whose
+  miner fee exceeds 1 RTM without `--allow-high-fee` (a usage refusal — the Core ceiling is hard
+  and cannot be overridden).
 - Change to a fresh internal-chain address; no change below dust (3,000 sat/kB rule) — add it to the fee instead.
 
 ### 6.6 Building and signing
@@ -869,7 +916,10 @@ First-run onboarding has one plain screen listing these with toggles.
 
 One primary action per screen; amounts large and legible; every RTM-specific concept (Instant, Final,
 Future, Asset) gets a one-line explanation on first sight; no modal dead-ends; keyboard-first on
-desktop; dark and light themes; animations 150–200 ms, never blocking input.
+desktop; dark and light themes; animations 150–200 ms, never blocking input. The Activity status
+legend (what Unconfirmed/Confirmed/InstantSend mean) lives behind an info icon beside the Activity
+title — hidden by default, shown on a press, hidden again on a second press or Escape
+(P6-BADGE-2, Michael 11-19).
 
 ### 7.2 Screens
 
@@ -877,7 +927,7 @@ desktop; dark and light themes; animations 150–200 ms, never blocking input.
 |---|---|
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
 | Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
-| Activity | Filterable list; status badges Unverified/Pending/Instant/Confirmed n/Final; futures countdowns; asset rows |
+| Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
 | Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs, label, explorer link (opt-in) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |
 | Receive | QR, address, copy, new address, label, amount request → URI |
@@ -957,6 +1007,10 @@ rest and auto-lock), supply-chain compromise, **and our own build process** (LLM
   2000, PMT depth bounded), no panics on malformed data (fuzzed).
 - Signatures re-verified after signing; built txs re-parsed before confirm.
 - No `unsafe` outside `rl-ghostrider` (and `rl-bls` only if the FFI fallback is chosen).
+- File permissions: on Unix the data dir, the per-chain dir and `wallets/` are created `0700`, and
+  `wallet.sqlite` (and `-wal`/`-shm`) and `gui.toml` are `0600`; `wallet.sqlite` is re-checked on
+  open (a too-permissive file is fixed and one line is logged) (P6-F006; stated in
+  `docs/THREAT-MODEL.md` §5.5).
 
 ### 8.3 Supply chain
 
@@ -992,7 +1046,9 @@ minisign signature, built from a tagged commit.
 4. Regtest end-to-end via `raptor-lite-cli --json` against a real `raptoreumd` with smartnodes (§9.3).
 5. Mainnet read-only suite and the gated spend suite (§9.4).
 6. Headless UI tests (P5+).
-7. Benchmarks: measured against the §2.3 targets and reported.
+7. Benchmarks: measured against the §2.3 targets and reported; a steady-state measurement (disk,
+   speed) is taken in the process that reached steady state — never from a separate probe or a
+   restarted process (P6-F017a).
 
 ### 9.2 Golden vectors (`test-vectors/`, locked by `test-vectors/LOCK.sha256`)
 

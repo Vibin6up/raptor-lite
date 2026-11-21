@@ -1,8 +1,8 @@
 # Raptor Lite — User Guide
 
 Raptor Lite is a desktop wallet for the Raptoreum (RTM) network. It is a **light wallet**: it
-verifies the blocks itself (GhostRider proof-of-work, checkpoints, the smartnode list and
-ChainLocks) instead of running a full node, so it stays up to date in seconds and uses very
+verifies the blocks itself (GhostRider proof-of-work, checkpoints, the smartnode list, and
+ChainLocks when the network produces them) instead of running a full node, so it stays up to date in seconds and uses very
 little disk. A **Slint** graphical app and a **command-line tool** (`rl-cli`) share the same
 wallet. This guide covers both, and prefers the GUI.
 
@@ -32,9 +32,28 @@ published for each release.
 
 ### Windows
 
-- **Installer** — an NSIS installer (`.exe`) that puts the GUI and `rl-cli` on your machine.
+- **Installer** — an NSIS installer (`.exe`) that puts the GUI and `rl-cli` on your machine. It
+  is not code-signed, so Windows SmartScreen will warn you on first run; verify your download
+  (below) before you run it.
 - **Portable zip** — a `x86_64-pc-windows-gnu` zip; unzip it anywhere and run the GUI or
   `rl-cli` from that folder. No installer is needed.
+
+### Verify your download
+
+Every release is checksummed and signed (minisign). Point the tool at the release directory
+(the unpacked zip, or the `dist/` directory of a source build):
+
+```
+tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned]
+```
+
+It checks `SHA256SUMS` over every artifact, verifies each `.minisig` against the public key you
+pass (or `packaging/minisign.pub` — the committed release key), and prints the key id so you can
+match it against the published key. A key planted inside the release directory is ignored.
+Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
+signature failed, coverage is incomplete, or signatures exist but no usable key verifies them;
+`2` missing `SHA256SUMS` or an invalid key; `3` checksums ok but **not signed** — an unsigned
+release is refused unless you pass `--allow-unsigned`.
 
 ### Data directory
 
@@ -63,8 +82,9 @@ On first launch the app walks you through three steps.
 3. **Verify.** The app asks for three of the words by their grid position. Type them to confirm
    you recorded them correctly.
 
-If you want to attach a BIP39 passphrase to the seed, add it on the create step (the CLI takes
-`--passphrase`).
+The **create** step has no passphrase field: a BIP39 passphrase at creation is CLI-only
+(`rl-cli create` takes `--passphrase-file`). The **restore** screen does offer a passphrase
+field for a mnemonic.
 
 You can leave onboarding at any point with a confirmation dialog; the wallet already exists and
 its words can be shown again from Settings → Security.
@@ -182,10 +202,14 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 ![Review](../reports/p5-shots/send-review-light-1024x700.png)
 
 Press **Next** and the **review sheet** shows the amount, the fee, the change and the total.
-Confirm to broadcast. The transaction goes out to your peers (the first two receive it, a third
-is asked to relay it back as an echo) and appears in **Activity** as pending until confirmed.
+Confirm to broadcast: the transaction is written to two peers and a third — left unwritten —
+must relay it back as an echo; a sender's rejection fails the send. Until the network confirms
+it, the payment appears in **Activity** (below). A send that no peer echoes within 30 s is still
+recorded as unconfirmed, and the app warns: "Sent — waiting for the network to confirm it" —
+check Activity before sending again.
 
-Sub-dust amounts are refused before anything is written. A wrong vault password is a hard error.
+A sub-dust amount is refused before anything is drafted — you get an error, and nothing is
+broadcast. A wrong vault password likewise stops the send as a hard error; nothing is written.
 
 From the command line:
 ```
@@ -214,6 +238,27 @@ From the command line:
 rl-cli future send --to <ADDR> --amount <SAT> --after-blocks 1000 --password-file pw.txt --yes
 rl-cli future list
 ```
+
+---
+
+## Activity
+
+**Activity** is the wallet's transaction history: every payment in and out, searchable,
+filterable and paged.
+
+Each row carries a status word:
+
+- **Unconfirmed n/6** — the payment's confirmation count, growing toward six.
+- **Confirmed** — six confirmations deep, every header PoW-verified.
+- **Unverified** — one peer reported the payment and no second peer has relayed it yet.
+- **Conflicted** — a double-spend of the same coins was seen.
+- **Dropped** — an unconfirmed send that never reached a block (48 h).
+
+A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
+lock icon beside the badge; the network produces no such locks on mainnet today, so you will
+not see the icon there. "Final" is not a word you will read — it is the wallet's internal name
+for a payment confirmed six deep. The legend explaining the statuses sits behind the **info
+icon** beside the Activity title: a press shows it, a second press or Escape hides it.
 
 ---
 
@@ -257,7 +302,10 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
-Settings has three pages plus a general section (currency, explorer links, theme).
+Settings has three pages plus a general section (currency, explorer links, theme). The general
+section also has a **Colour scheme** choice beside Light/Dark: **Raptoreum Classic** (the
+raptoreum.com palette — the default), **Blue**, and **Ink**. Picking one applies at once and
+is saved in `gui.toml` as `scheme`.
 
 ### Network and peers
 
@@ -303,13 +351,20 @@ are `fiat-price`, `update-check`, `ipfs-previews` (`ask` only applies to `ipfs-p
 
 ## Backup
 
-**The 24 words are the backup.** There is no file export and no cloud backup. Write the words
-down in a safe place; anyone who has the words (and, if you set one, the passphrase) can restore
-your wallet. You can re-show the words at any time under **Settings → Security** with your
-password.
+**The 24 words are the backup** — for the coins on addresses the words derive. There is no
+file export and no cloud backup. Write the words down in a safe place; anyone who has the words
+(and, if you set one, the passphrase) can restore your wallet. You can re-show the words at any
+time under **Settings → Security** with your password.
+
+**Keys you imported are not covered by the words.** Keys brought in with `rl-cli import` (a WIF)
+or as the non-HD keys of a `dumpwallet` restore are not derived from the words: they live only
+in the wallet's vault, and there is no export for them. If you keep receiving on such an
+address, keep the original WIF or dump file — or move the coins with **sweep** to an address
+the words do cover. A restore from the words alone will not bring imported coins back.
 
 Store your data directory separately if you want a convenience copy of cached chain data — but
-restoring it does **not** recover keys. Only the words do.
+restoring it does **not** recover keys. The words recover the keys the words derive; imported
+keys come back only if you kept their WIF or dump file.
 
 ---
 
@@ -321,8 +376,13 @@ lock it manually.
 ![Lock](../reports/p5-shots/lock-light-1024x700.png)
 
 While locked, the app shows only the **Wallet locked** screen; enter your password to **Unlock**.
-Your keys stay encrypted at rest, so the data directory on disk is not readable without the
-password.
+
+What the vault password protects at rest: the seed words and private keys (the vault blob in
+`wallet.sqlite`) are encrypted. What it does not protect: the account xpub (every address the
+wallet will ever have), the transaction history, labels and contacts are plain SQLite, readable
+without the password. On Unix the data directory is created `0700` and `wallet.sqlite` and
+`gui.toml` are `0600`, so another local user on the same machine cannot read them; on Windows
+`%APPDATA%` is per-user already.
 
 ---
 
@@ -330,9 +390,11 @@ password.
 
 ### No peers / not syncing
 
-- The wallet finds peers in this order: peers it has used before, the smartnode list, a curated
-  seed list shipped in the binary, the DNS seed, then gossip. It always keeps at least two
-  distinct /16 networks among outbound peers.
+- The wallet finds peers in tiers: peers it has talked to before (best score first), then the
+  curated seed list shipped in the binary, then peers it knows of but has never handshaken. If
+  you pass `--connect` endpoints, those are used alone. Once the smartnode list is known,
+  smartnode addresses are preferred. It always keeps at least two distinct /16 networks among
+  outbound peers.
 - Check **Settings → Network** for the live connection count, and run `rl-cli status` to see the
   tip and sync progress and `rl-cli peers` to see connected peers and /16 diversity.
 - Behind a firewall? Set a **SOCKS5 proxy** (Tor works) — with a proxy set, no connection goes
@@ -385,7 +447,7 @@ release yourself.
 |---|---|
 | `--data-dir <PATH>` | Data directory (defaults as described in *Install*). |
 | `--network <mainnet\|regtest>` | Network; mainnet's canonical name is `main`. Default `mainnet`. |
-| `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the first two receive the tx and a third is asked for the relay echo, so pass at least three. |
+| `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
 | `-V, --version` / `-h, --help` | Version / help. |
