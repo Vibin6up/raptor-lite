@@ -1207,33 +1207,135 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 
 /// Start the GUI from the AppImage and require it to stay up 10 s with no
 /// error on stderr (a `timeout` kill at 10 s is the pass).
+///
+/// Two P6-G-F2 refinements, both keeping the 10 s and the scan intact:
+/// - A dead mainnet seed in the committed seed list prints a per-peer
+///   network line on EVERY start — normal operation (the driver rotates to
+///   the next peer and the sync completes), not a GUI failure. The scan
+///   (`smoke_line_fails`) exempts exactly the p2p layer's per-peer shapes.
+/// - A clean early exit (code 0, no failing line) means the display
+///   platform closed the window before 10 s: the GUI never closes its own
+///   window — the close handler only runs on a platform close request — so
+///   the cause is the display (the WSLg session reset the reviewer saw).
+///   The smoke retries the full 10 s run once; any other early exit fails
+///   at once, and a second clean early exit still fails (with both
+///   attempts' stderr).
 fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
     let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
-    let mut cmd = Command::new("timeout");
-    cmd.arg("10")
-        .arg(appimage)
-        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
-        .env("DISPLAY", display)
-        .current_dir(cwd);
-    let (code, _stdout, stderr) = run_capture(&mut cmd)?;
-    remove_dir(cwd.join("squashfs-root"));
-    if code != 124 {
+    let mut early_stderr: Option<String> = None;
+    for attempt in 1..=2 {
+        if attempt == 2 {
+            println!(
+                "dist: smoke retry — the display platform closed the GUI window \
+                 before 10 s (clean exit, no error on stderr); rerunning the 10 s check"
+            );
+        }
+        let mut cmd = Command::new("timeout");
+        cmd.arg("10")
+            .arg(appimage)
+            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+            .env("DISPLAY", display)
+            .current_dir(cwd);
+        let (code, _stdout, stderr) = run_capture(&mut cmd)?;
+        remove_dir(cwd.join("squashfs-root"));
+        let errors = smoke_bad_lines(&stderr);
+        if code == 124 {
+            if !errors.is_empty() {
+                return Err(format!(
+                    "smoke: GUI stderr reported errors:\n{}",
+                    errors.join("\n")
+                ));
+            }
+            println!("dist: smoke ok — GUI stayed up 10 s on {display}, no error on stderr");
+            return Ok(());
+        }
+        // A code-0 early exit with no failing line is the only tolerated
+        // early exit (see the doc): the platform closed the window, so
+        // rerun the full 10 s check once.
+        if code == 0 && errors.is_empty() && attempt == 1 {
+            early_stderr = Some(stderr);
+            continue;
+        }
+        let extra = early_stderr
+            .as_deref()
+            .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
+            .unwrap_or_default();
         return Err(format!(
-            "smoke: GUI exited with code {code} before the 10 s mark\n{stderr}"
+            "smoke: GUI exited with code {code} before the 10 s mark\n{stderr}{extra}"
         ));
     }
-    let errors: Vec<&str> = stderr
-        .lines()
-        .filter(|l| l.to_lowercase().contains("error") || l.contains("panic"))
-        .collect();
-    if !errors.is_empty() {
-        return Err(format!(
-            "smoke: GUI stderr reported errors:\n{}",
-            errors.join("\n")
-        ));
+    Err("smoke: no attempt produced a verdict (unreachable)".into())
+}
+
+/// The smoke scan (P6-G-F2): the lines of `stderr` that fail it.
+fn smoke_bad_lines(stderr: &str) -> Vec<&str> {
+    stderr.lines().filter(|l| smoke_line_fails(l)).collect()
+}
+
+/// One stderr line fails the smoke when it mentions `panic` (always — even
+/// inside a per-peer line) or `error` (case-insensitive) without being one
+/// of the p2p layer's per-peer network lines: a seed refusing a connect is
+/// normal operation, while panics, Slint errors, start failures and failed
+/// Core starts carry no per-peer shape and still fail.
+fn smoke_line_fails(line: &str) -> bool {
+    if line.contains("panic") {
+        return true;
     }
-    println!("dist: smoke ok — GUI stayed up 10 s on {display}, no error on stderr");
-    Ok(())
+    if !line.to_lowercase().contains("error") {
+        return false;
+    }
+    !per_peer_network_line(line)
+}
+
+/// Is `line` one of the p2p layer's per-peer network lines? Each shape is
+/// a concrete endpoint (`host:port`) right after a known per-peer head, as
+/// printed by `rl-spv`'s sync driver and live pass: `live: {ep}: {err}`
+/// (the handshake worker), `live: fork probe {ep}: {err}`, `batch: {ep} …
+/// (… fetch failed: {err} — next peer)`, `extend: {ep}: … fetch failed (…)
+/// — next peer`, `window: {ep}: … fetch failed (…) — next peer` and
+/// `live scan: peer {ep}: {err}` / `live mempool: peer {ep}: {err}`.
+fn per_peer_network_line(line: &str) -> bool {
+    // The handshake worker's per-peer line: `live: {ep}: {err}`.
+    if endpoint_after(line, "live: ") {
+        return true;
+    }
+    // The fork-probe per-peer line: `live: fork probe {ep}: {err} — peer
+    // casts no vote`.
+    if endpoint_after(line, "live: fork probe ") {
+        return true;
+    }
+    // Per-peer fetch failures in the sync driver / live extend / tip
+    // window (`… fetch failed: {err} — next peer`).
+    if line.contains("fetch failed")
+        && (endpoint_after(line, "batch: ")
+            || endpoint_after(line, "extend: ")
+            || endpoint_after(line, "window: "))
+    {
+        return true;
+    }
+    // The live scan's / mempool's per-peer fetch line:
+    // `live scan: peer {ep}: {err}`.
+    endpoint_after(line, "live scan: peer ") || endpoint_after(line, "live mempool: peer ")
+}
+
+/// Is the first token right after `head` a concrete endpoint (`host:port`)?
+/// A trailing `:` (the separator before the message body in
+/// `live: {ep}: {err}`) is allowed.
+fn endpoint_after(line: &str, head: &str) -> bool {
+    let Some(rest) = line.strip_prefix(head) else {
+        return false;
+    };
+    let Some(space) = rest.find(' ') else {
+        return false;
+    };
+    let mut token = &rest[..space];
+    if let Some(stripped) = token.strip_suffix(':') {
+        token = stripped;
+    }
+    let Some((host, port)) = token.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty() && matches!(port.len(), 1..=5) && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `dpkg-deb --info` and `--contents`: both product binaries must be in the
@@ -1488,5 +1590,73 @@ mod tests {
             assert!(!name.contains('/'));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn smoke_scan_rule_per_peer_passes_real_errors_fail() {
+        // The dead-seed shape printed on every GUI start (the committed
+        // crates/rl-p2p/seeds/mainnet.json).
+        assert!(!smoke_line_fails(
+            "live: 151.244.85.158:10226: frame error: I/O error: Connection refused (os error 111)"
+        ));
+        // Per-peer fetch failures in the sync driver.
+        assert!(!smoke_line_fails(
+            "batch: 151.244.85.158:10226 headers=0 bytes=0 ms=12 (fetch failed: frame error: I/O error: Connection refused (os error 111) — next peer)"
+        ));
+        assert!(!smoke_line_fails(
+            "batch: lbdn.raptoreum.com:10226 headers=1 bytes=0 ms=30 (base-header fetch failed: I/O error: Connection timed out (os error 110) — next peer)"
+        ));
+        // Per-peer fetch failures in the live extend / tip window.
+        assert!(!smoke_line_fails(
+            "extend: 151.244.85.158:10226: anchor fetch failed (frame error: I/O error: Connection refused (os error 111)) — next peer"
+        ));
+        assert!(!smoke_line_fails(
+            "window: 62.171.166.173:10226: batch fetch failed (I/O error: Connection reset by peer (os error 104) — 25 ms) — next peer"
+        ));
+        // The live scan's / mempool's per-peer fetch lines.
+        assert!(!smoke_line_fails(
+            "live scan: peer 151.244.85.158:10226: I/O error: Connection refused (os error 111)"
+        ));
+        assert!(!smoke_line_fails(
+            "live mempool: peer 151.244.85.158:10226: frame error: I/O error: Connection refused (os error 111)"
+        ));
+        // A per-peer line without an error word never fails either.
+        assert!(!smoke_line_fails(
+            "live: 62.171.166.173:10226: handshake failed (see the worker's log line)"
+        ));
+        assert!(!smoke_line_fails("live: pass 1: handshaking 8 peers"));
+
+        // Panics always fail — even in a per-peer shape.
+        assert!(smoke_line_fails(
+            "thread 'live-1' panicked at crates/rl-spv/src/live/mod.rs:1: task panicked"
+        ));
+        assert!(smoke_line_fails(
+            "live: 151.244.85.158:10226: panic in the handshake worker"
+        ));
+
+        // Real errors still fail: a task join error (no endpoint after the
+        // head), a local-store failure, startup and Slint errors, and a
+        // line that only mentions a peer further in.
+        assert!(smoke_line_fails(
+            "live: a handshake task did not finish: task panicked at src/main.rs:42"
+        ));
+        assert!(smoke_line_fails(
+            "live: phase-freshness: reading sync_tip failed: I/O error: interrupted (os error 4)"
+        ));
+        assert!(smoke_line_fails(
+            "raptor-lite: bootstrap failed: Core start failed: I/O error: connection refused"
+        ));
+        assert!(smoke_line_fails(
+            "failed to show the window: slint platform error"
+        ));
+        assert!(smoke_line_fails(
+            "sync: warning: peer 151.244.85.158:10226 refused the fetch: I/O error"
+        ));
+
+        // The whole-scan helper agrees line by line.
+        let stderr = "batch: ok line\nlive: 151.244.85.158:10226: frame error: I/O error: Connection refused (os error 111)\nraptor-lite: boot failed: error\n";
+        let bad = smoke_bad_lines(stderr);
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].starts_with("raptor-lite:"));
     }
 }
