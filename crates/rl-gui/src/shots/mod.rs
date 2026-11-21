@@ -2288,7 +2288,7 @@ impl World {
         let diag = app.global::<rl_gui::Assets>();
         let target_id = id.clone();
         let target_name = name.to_string();
-        let res = self.pump("asset row", ASSET_ROW_WAIT_SECS, move |_| {
+        let res = self.pump("asset row", asset_row_wait_secs(), move |_| {
             (0..probe.get_rows().row_count()).any(|i| {
                 probe
                     .get_rows()
@@ -2455,7 +2455,7 @@ impl World {
         let target_id = id.clone();
         let target_name = nft_name.clone();
         if self
-            .pump("nft row", ASSET_ROW_WAIT_SECS, move |_| {
+            .pump("nft row", asset_row_wait_secs(), move |_| {
                 (0..probe.get_rows().row_count()).any(|i| {
                     probe
                         .get_rows()
@@ -2797,4 +2797,31 @@ pub fn scheme() -> rl_gui::config::Scheme {
         .ok()
         .and_then(|v| rl_gui::config::Scheme::from_name(v.trim()))
         .unwrap_or(rl_gui::config::Scheme::Classic)
+}
+
+/// The asset-row wait: `RL_SHOTS_ASSET_WAIT_SECS` when it holds a number, else
+/// [`ASSET_ROW_WAIT_SECS`] (P6-WALK0, Claude 11-20). A run that does not need the
+/// asset rows (a card that touches no asset screen) sets a short wait, so the
+/// asset scenes fail fast instead of pumping the whole budget.
+fn asset_row_wait_secs() -> u64 {
+    asset_wait_from(std::env::var("RL_SHOTS_ASSET_WAIT_SECS").ok().as_deref())
+}
+
+fn asset_wait_from(v: Option<&str>) -> u64 {
+    v.and_then(|s| s.trim().parse().ok())
+        .unwrap_or(ASSET_ROW_WAIT_SECS)
+}
+
+#[cfg(test)]
+mod asset_wait_tests {
+    use super::{ASSET_ROW_WAIT_SECS, asset_wait_from};
+
+    #[test]
+    fn the_asset_wait_override_takes_a_number_and_falls_back_otherwise() {
+        assert_eq!(asset_wait_from(None), ASSET_ROW_WAIT_SECS);
+        assert_eq!(asset_wait_from(Some("30")), 30);
+        assert_eq!(asset_wait_from(Some(" 45 ")), 45);
+        assert_eq!(asset_wait_from(Some("soon")), ASSET_ROW_WAIT_SECS);
+        assert_eq!(asset_wait_from(Some("")), ASSET_ROW_WAIT_SECS);
+    }
 }
