@@ -1,0 +1,17 @@
+# P6-UI2d — Futures, the Assets list and the Address book (worker-gpu1; new
+# tree from main @ 619d5c0b)
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+# Scope note (disclosed in completion + card comment): the row-string change
+# (ranges -> caption/status, amounts gain the ticker/"units" suffix) breaks
+# compilation of this live test's row helper; updated the field references and
+# the one row-amount expectation ("25" -> "25 <ticker>", the number pinned
+# unchanged). Assertions not weakened.
+crates/rl-gui/tests/ui_assets_live.rs
+.cards/P6-UI2d.*
+RETRY-NOTES-p6-ui2d-lists.md

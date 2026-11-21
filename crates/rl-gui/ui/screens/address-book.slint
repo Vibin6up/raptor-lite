@@ -11,7 +11,7 @@
 // tokens only (Claude 11-10).
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitAddressInput, KitIconButton, KitListRow } from "../components/kit.slint";
+import { KitButton, KitAddressInput, KitIconButton } from "../components/kit.slint";
 
 /// One book row (the VM builds the model — src/vm/address_book.rs): the
 /// contact name, the display address and the row's index (the row actions
@@ -215,42 +215,84 @@ export component AddressBookScreen inherits Rectangle {
             // binding 1.18.1 flags a layoutinfo -> layout-cache-ortho binding
             // loop. Cross-axis stretch gives each row exactly the content box
             // (16..1008 at 1024).
+            //
+            // ui-design-pass part 2: a row sits in the SAME container as
+            // Activity's cells (Theme.surface fill, r-md radius, no border —
+            // activity.slint's cells draw none either), "Send" is a small
+            // SECONDARY BUTTON (before: rust text inside the KitListRow, no
+            // shape), and a long name ends in an ellipsis before the action
+            // column (the texts box takes the width the actions leave —
+            // `overflow: elide` truncates inside it).
             if !AddressBook.form-open:
             row-list := VerticalLayout {
                 spacing: Theme.s2;
                 alignment: start;
                 cross-axis-alignment: stretch;
 
-                for item in AddressBook.rows : row := HorizontalLayout {
-                spacing: Theme.s2;
-                cross-axis-alignment: center;
+                for item in AddressBook.rows : row := Rectangle {
+                height: Theme.s8;
+                background: Theme.surface;
+                border-radius: Theme.r-md;
 
-                list-row := KitListRow {
-                    title: item.label;
-                    subtitle: item.address;
-                    trailing: "Send";
-                    horizontal-stretch: 1;
-                    disabled: AddressBook.busy;
-                    clicked => {
-                        AddressBook.use-clicked(item.index);
+                row-inner := HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: Theme.s3;
+                    padding-right: Theme.s3;
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    texts := VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: Theme.s1 / 2;
+
+                        name-t := Text {
+                            text: item.label;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: item.label;
+                        }
+
+                        addr-t := Text {
+                            text: item.address;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "Contact address";
+                        }
                     }
-                }
 
-                row-edit-b := KitIconButton {
-                    icon: "✎";
-                    accessible-text: "Edit " + item.label;
-                    disabled: AddressBook.busy;
-                    clicked => {
-                        AddressBook.edit-clicked(item.index);
+                    send-b := KitButton {
+                        secondary: true;
+                        text: "Send";
+                        disabled: AddressBook.busy;
+                        clicked => {
+                            AddressBook.use-clicked(item.index);
+                        }
                     }
-                }
 
-                row-delete-b := KitIconButton {
-                    icon: "✕";
-                    accessible-text: "Delete " + item.label;
-                    disabled: AddressBook.busy;
-                    clicked => {
-                        AddressBook.delete-clicked(item.index);
+                    row-edit-b := KitIconButton {
+                        icon: "✎";
+                        accessible-text: "Edit " + item.label;
+                        disabled: AddressBook.busy;
+                        clicked => {
+                            AddressBook.edit-clicked(item.index);
+                        }
+                    }
+
+                    row-delete-b := KitIconButton {
+                        icon: "✕";
+                        accessible-text: "Delete " + item.label;
+                        disabled: AddressBook.busy;
+                        clicked => {
+                            AddressBook.delete-clicked(item.index);
+                        }
                     }
                 }
                 }
