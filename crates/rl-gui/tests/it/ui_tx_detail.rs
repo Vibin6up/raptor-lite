@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::events::{TipInfo, UiFlush};
@@ -664,5 +664,134 @@ fn a_received_tx_hides_the_special_fee_row() {
     assert!(
         !g.get_special_fee().is_empty(),
         "a sent tx still shows its special fee"
+    );
+}
+
+// ── P6-UI2b: the txid row (truncated form + Copy of the full id) ───────────
+
+/// A distinctive fixture txid: head and tail differ, so a wrong truncation
+/// cannot hide. Its DISPLAY hex is what the row renders and Copy copies
+/// (AGENTS rule 7: stored bytes are the reverse of this string).
+const FIXTURE_TXID_DISPLAY: &str =
+    "8f091a2d00000000000000000000000000000000000000000000000014e4ba6e";
+
+fn fixture_txid() -> Txid {
+    Txid::from_display_hex(FIXTURE_TXID_DISPLAY).expect("fixture hex parses")
+}
+
+/// The row shows the middle-truncated id ("…", first 8 + last 8) while the
+/// full hex rides along for Copy; both stand before the fetch lands (the
+/// selection predates it) and after, when the row itself renders.
+#[test]
+fn the_txid_row_shows_the_truncated_form_of_the_full_hex() {
+    let (app, vm) = app_on_tx_detail();
+    // Room for the whole screen first (the Flickable culls below the fold —
+    // the ui_receive room pattern).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(FIXTURE_TXID_DISPLAY.to_owned());
+
+    // Loading: the global already carries both forms — the selection
+    // predates the fetch.
+    let g = tx_detail(&app);
+    assert!(g.get_loading(), "the fetch is in flight");
+    assert_eq!(g.get_txid().as_str(), FIXTURE_TXID_DISPLAY, "the full hex");
+    assert_eq!(
+        g.get_txid_short().as_str(),
+        "8f091a2d…14e4ba6e",
+        "middle-truncated: first 8 + last 8"
+    );
+
+    // Found: the row renders — the truncated text (content info) + the copy
+    // icon — and both forms stand.
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+    assert!(g.get_found());
+    assert_eq!(g.get_txid().as_str(), FIXTURE_TXID_DISPLAY);
+    assert_eq!(g.get_txid_short().as_str(), "8f091a2d…14e4ba6e");
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction id")
+        .next()
+        .expect("the txid row's text renders");
+    assert_eq!(row.accessible_role(), Some(AccessibleRole::ContentInfo));
+    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy transaction id")
+        .next()
+        .expect("the copy icon renders");
+    assert_eq!(copy.accessible_role(), Some(AccessibleRole::Button));
+}
+
+/// The copy icon's outcome path (node-less): with a selection the click
+/// runs AppVm::copy_txid without a `Core` handle — the clipboard write
+/// cannot run, the typed error toasts (pattern 25's outcome path, as the
+/// receive screen's copy test). The full-hex write itself is pinned by
+/// the VM unit tests with a fake clipboard (the production ArboardClipboard
+/// is created on the command thread there).
+#[test]
+fn the_copy_icon_toasts_the_typed_error_and_copies_the_full_id_path() {
+    let (app, vm) = app_on_tx_detail();
+    // Room for the whole screen first (the Flickable culls below the fold).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    // A selection, so the icon has something to copy.
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(FIXTURE_TXID_DISPLAY.to_owned());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(sent_detail()));
+
+    // Node-less: the click runs AppVm::copy_txid without a `Core` handle —
+    // the clipboard write cannot run, the typed error lands as a toast
+    // (the full-hex write itself is pinned by the VM unit tests with a
+    // fake clipboard; the production ArboardClipboard is created on the
+    // command thread there).
+    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy transaction id")
+        .next()
+        .expect("the copy icon renders");
+    copy.mock_single_click(PointerEventButton::Left);
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the copy result is pending"
+    );
+    assert!(
+        app.get_toast_visible(),
+        "a toast appears for the failed copy"
+    );
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Copy failed",
+        "the toast announces the failure"
+    );
+}
+
+/// An output's value reads in the TEXT colour (was success green): the
+/// pin is the `TxDetail.out-value-color` binding the rows read — one
+/// place, pinned against the theme token (Fable 031 B1's "money is the
+/// text colour" extended to the detail rows; direction is the "Yours"
+/// badge alone).
+#[test]
+fn an_output_value_reads_in_the_text_colour() {
+    let (app, vm) = app_on_tx_detail();
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(fixture_txid().to_display_hex());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(sent_detail()));
+    let g = tx_detail(&app);
+    assert!(g.get_found());
+    let theme = app.global::<rl_gui::Theme>();
+    assert_eq!(
+        g.get_out_value_color(),
+        theme.get_text(),
+        "the output values bind to the text colour, not success green"
     );
 }

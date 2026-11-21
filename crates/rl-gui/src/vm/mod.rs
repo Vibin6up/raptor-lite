@@ -345,6 +345,9 @@ pub enum VmResult {
     /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
     /// clipboard write ran on the command thread.
     ReceiveCopy(Result<(), ClipboardError>),
+    /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
+    /// FULL txid write ran on the command thread.
+    TxidCopy(Result<(), ClipboardError>),
     /// The `Core::address_book` load landed (P5-B2-2 decision 2): the saved
     /// name + address pairs (book order). A corrupt book panics on the
     /// command thread — `flatten_result` turns that into a typed error here.
@@ -507,6 +510,7 @@ impl fmt::Debug for VmResult {
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
             Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
             Self::BookWrite(res) => write!(f, "BookWrite({res:?})"),
@@ -2128,6 +2132,23 @@ impl AppVm {
                         });
                     }
                 },
+                VmResult::TxidCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Transaction id copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("txid copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
                 VmResult::AddressBook(res) => {
                     self.sections.address_book.dirty = true;
                     self.apply_address_book(res);
@@ -3430,6 +3451,51 @@ impl AppVm {
                     Err(e) => Err(ClipboardError::new(e.to_string())),
                 };
                 let _ = tx.send(VmResult::ReceiveCopy(res));
+            },
+        );
+    }
+
+    /// The tx-detail txid row's copy press (P6-UI2b, pattern 25): the FULL
+    /// txid goes to the clipboard THROUGH the Clipboard trait on the command
+    /// thread; the outcome lands as [`VmResult::TxidCopy`] (a toast). With no
+    /// handle (node-less UI tests) the copy cannot run — a typed error toasts.
+    pub fn copy_txid(&mut self) {
+        let Some(h) = self.handle.clone() else {
+            let _ = self
+                .results_tx
+                .send(VmResult::TxidCopy(Err(ClipboardError::new(
+                    "clipboard unavailable",
+                ))));
+            return;
+        };
+        // The full display hex is computed HERE (UI thread, cheap — the
+        // clipboard write itself still runs on the command thread). Nothing
+        // selected: a typed error (the row is hidden then anyway).
+        let Some(txid) = self.tx_detail.txid() else {
+            let _ = self
+                .results_tx
+                .send(VmResult::TxidCopy(Err(ClipboardError::new(
+                    "no transaction selected",
+                ))));
+            return;
+        };
+        let text = txid.to_display_hex();
+        let tx = self.results_tx.clone();
+        h.call(
+            move |_core, _rt| {
+                // The clipboard object is created HERE, on the command
+                // thread (headless: a typed error → a toast, never a panic).
+                let mut cb = ArboardClipboard::new()?;
+                cb.copy_text(&text)
+            },
+            move |res| {
+                // Flatten the transport error into the clipboard error: the
+                // screen only needs one typed outcome (a toast either way).
+                let res: Result<(), ClipboardError> = match res {
+                    Ok(inner) => inner,
+                    Err(e) => Err(ClipboardError::new(e.to_string())),
+                };
+                let _ = tx.send(VmResult::TxidCopy(res));
             },
         );
     }
@@ -4996,6 +5062,14 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<TxDetailGlobal>()
         .on_cancel_label_clicked(move || {
             with_vm(&v, |vm| vm.on_tx_label_cancel());
+        });
+    // Tx detail txid row (P6-UI2b): the copy icon fires copy-txid-requested —
+    // the FULL txid to the clipboard (pattern 25; AppVm::copy_txid runs the
+    // write on the command thread and toasts the outcome).
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_copy_txid_requested(move || {
+            with_vm(&v, |vm| vm.copy_txid());
         });
     // Assets (P5-A4-1): a row tap opens the asset detail (the data is
     // already in the VM — no fetch). The detail's send form + send-requested
