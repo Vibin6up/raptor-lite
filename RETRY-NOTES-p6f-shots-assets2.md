@@ -1,63 +1,88 @@
-# RETRY-NOTES — P6-FSHOTS-F1 (attempt 1 of 2 done; blocked needs_input for Claude)
+# RETRY-NOTES — P6-FSHOTS-F1 (attempt 2 of 2 done; blocked needs_input again — new wall)
 
-**Do NOT re-implement.** No source changes were made (product cause found — see card
-comment "BLOCK: product cause"). Only new files: `.cards/P6-FSHOTS-F1.owns` + this note.
-`git status --short` should show just those two (plus nothing else).
+**Do NOT re-implement.** Claude's F1a (9f359483) fixed the row-display bug and it WORKS now.
+Attempt 2 hit a NEW product wall one layer deeper: asset sends need Electrum-verified metadata,
+which a regtest env can never provide. WIP commit holds my scene-side fixes. `git status --short`
+after the WIP commit: clean.
 
-## Verified (do not re-derive)
-- **Wallet side is FIXED by P6-F014b** (main 296f3f23): fresh env, full `cargo xtask ui-shots`
-  (`/tmp/shots-f1-full.log`): header tip 833=target 833 (L939); filtered scan catches up
-  172→833; the asset send-tx is BOOKED — scene wallet DB
-  (`~/.hermes/profiles/worker-gpu0/cache/scratch/rl-ui-shots-regtest-1679194/regtest/wallets/shots.sqlite`):
-  utxos row `asset_id=cc3ea418…00294 status=Confirmed height=833`, settings `scanned_height=833`.
-  Issuance ~17:36 EST → booked by 17:49 (~13–15 min, matches FSHOTS run 4).
-  The tx is v2 — `hidden_from_filtered_blocks` (crates/rl-primitives/src/tx.rs:298) = v3 type>5 —
-  so it arrived inside FILTERED blocks; no full-block fetch needed.
-- **The UI row never appears**: SCENE-FAIL `assets` "(rows now: [])" L1353 @17:59;
-  `asset-detail` L1354; `asset-review-sheet` L1504 ("no asset row after issuance").
-- **Missing step = rl-gui VM (NOT owned by this card)**: `AppVm::handle_flush`
-  (crates/rl-gui/src/vm/mod.rs:1098–1177) marks home/activity/tx_detail/futures/settings dirty
-  on every wallet flush but NEVER `sections.assets`, and never re-issues `issue_assets()`.
-  `issue_assets()` (vm/mod.rs:4055) is called only by `enter_assets()` (vm/mod.rs:3824),
-  which fires only on navigation (vm/mod.rs:997–1001). Scene entry (~17:34:45) fetches while
-  the scan is still catching up → empty model; `sync_all` (vm/mod.rs:4362) re-writes the stale
-  model every tick while cur==Assets. Headless runner drives `RunningApp::tick`
-  (crates/rl-gui/src/bootstrap.rs:71) = the real app's 200 ms tick body (`tick_body` →
-  `handle_flush`, bootstrap.rs:410) — same path as the live product; NOT a runner artifact.
-- Run 4's "booked in 14–15 min" was the WALLET (DB probe); run 4's UI row never appeared either
-  (`/tmp/shots-full-fixed4.log` L1400, `rows now: []`). P6-FSHOTS-R's "2 rows" = timing race
-  (scan finished before screen entry → first fetch had rows).
-- `selectable_utxos` counts `Confirmed` as selectable (rl-wallet ledger mod.rs:1023), so once
-  booked, `Core::assets()` DOES return the balance — the fetch at entry just happened too early.
+## Branch state
+- Base: origin/main 81a95972 merged (a6a1e535) — includes P6-WALK0 (b6cf3731 + d5044427 =
+  RL_SHOTS_ASSET_WAIT_SECS override). Do NOT set RL_SHOTS_ASSET_WAIT_SECS in your runs (Claude 23:0x).
+- Claude's 9f359483 [P6-FSHOTS-F1a] + my WIP commit on top. Final squash: my commits → ONE
+  `[P6-FSHOTS-F1] ui-shots: the asset scenes render` ON TOP of 9f359483 (keep it its own commit),
+  trailer `Card: P6-FSHOTS-F1`.
 
-## Remaining steps (numbered, smallest first — after Claude's decision)
-1. **Decision A (product fix lands on main):** `git fetch origin && git merge --no-edit origin/main`
-   in this tree; re-run full `cargo xtask ui-shots`; if the row is booked within the wait, lower
-   `ASSET_ROW_WAIT_SECS` (crates/rl-gui/src/shots/mod.rs:573) to twice the measured
-   issuance→booking time (measured ~800–900 s → ≥1800 s, at least 240 s per the card).
-2. **Decision B (scene workaround approved):** add a periodic Assets re-rail during the row wait
-   in shots/mod.rs (rt_asset_issue / rt_asset_select pumps) to force the re-entry fetch; same
-   wait tuning; note the masked UX gap in the commit body.
-3. Verify ZERO SCENE-FAIL in the log; look at `assets`, `asset-detail`, `asset-review-sheet`
-   PNGs in all four variants (light/dark × 1024x700/480x360) and `assets-long` with 5 rows
-   (vision; PNGs under `$CARGO_TARGET_DIR/ui-shots/`).
+## What the attempt-2 run proved (log /tmp/shots-f1-attempt2.log — PERSISTENT APPEND; today's run
+starts at the first line containing 2026-11-21; clean copy in worker-gpu0 scratch `f1-run2.log`)
+- Full `cargo xtask ui-shots`, fresh env, EXIT=0, env down at exit, 0 stray nodes of this tree
+  (mainnet node 1143 + p6-badge-2 harness 2611893–2611943 are OTHER cards — leave alone).
+- F1a works: the wallet tracked the ~660-block DKG burst in REAL TIME (tip == peers' tip from the
+  start; no catch-up backlog anymore — the old 800–900 s number was the pre-F014b/pre-F1a world).
+  SHOTS: block 833 mined 10:55:16Z, utxo booked 10:55:17Z, row rendered seconds later.
+- `assets` (4 variants), `asset-detail` (4), `assets-long` (5 rows, 4 variants) all rendered.
+- Exactly 1 SCENE-FAIL: `asset-review-sheet @ lightx1024 700: asset send ready: state not reached
+  within 60s`. See wall below.
+- asset-review-sheet-unique degraded gracefully (variant 1 "NFT row never appeared" — the booking
+  flush arrived while route≠Assets; variants 2–4: row appeared, "the product did not resolve the
+  NFT as unique" → list rendered, reasons printed).
+- assets-long's 5 rows are ALL "Unverified asset" + short hex id (vision-verified on the PNG) —
+  the long-name clipping layout is NOT actually exercised until metadata resolves.
+
+## THE WALL (evidence; do not re-derive)
+- `can_send` (crates/rl-gui/src/vm/assets.rs:732) requires `selected_verified()`; the UI test
+  `unverified_asset_disables_send` (crates/rl-gui/tests/it/ui_assets.rs:258) pins unverified →
+  Send disabled (PLAN §6.8). The row existed, was selected, faucet+amount were filled — send_ready
+  still never fired.
+- Verification ladder (crates/rl-core/src/asset_meta.rs header + code): 1) local `asset_meta`
+  cache → 2) Electrum `blockchain.transaction.get(asset_id)` + merkle proof = the ONLY writer of
+  `MetaSource::Verified` (~line 575) → 3) explorer (if a base URL is configured — none by default)
+  yields only `unverified` (send stays disabled) → 4) raw (no metadata).
+- Scene wallet DB (`~/.hermes/profiles/worker-gpu0/cache/scratch/rl-ui-shots-regtest-2535273/
+  regtest/wallets/shots.sqlite`): `asset_meta` table EMPTY (both assets raw); both send utxos
+  booked Confirmed (heights 833, 836).
+- The shots world hard-disables Electrum: crates/rl-gui/src/bootstrap.rs:108–109
+  (`electrum_enabled=false`, servers cleared; PLAN §5.11 default off, config.rs:199).
+- No Electrum server exists to add to the regtest env: rl_env.py runs raptoreumd nodes only;
+  `raptoreumd --help` (v2.0.04.01-unk, pinned 458a069) has NO electrum server mode; Core's only
+  electrum touch is the wallet RPC `importelectrumwallet`.
+- Visual proof: `$CARGO_TARGET_DIR/ui-shots/asset-detail-light-1024x700.png` shows "136a142f…",
+  badge "No metadata", "Metadata unverified — sending disabled", faded/disabled Send button, and a
+  "Verify this asset" button whose action runs the same ladder (fails without Electrum).
+⇒ In ANY regtest ui-shots run an asset can never become verified ⇒ the send sheet can never open ⇒
+asset-review-sheet can't pass and the unique sheet can't draft. Not fixable from `shots/**`
+(view-model seeding is banned) nor from `rl_env.py` (no server binary to run).
+
+## Scene-side fixes already in the WIP commit (keep them)
+1. `rt_asset_nft`: `self.rail(Screen::Assets)?` before the "nft row" pump (mirrors rt_asset_issue).
+   Without it the NFT booking flush arrives on route=Home → F1a doesn't refetch → 240 s stall
+   before degrading (observed: 1500 s stall in this run under the old constant).
+2. `ASSET_ROW_WAIT_SECS` 1500 → 240 (card item 2: twice the measured ~1–5 s, floored at 240 s).
+   `cargo check -p rl-gui --all-targets` exit 0; `cargo fmt -p rl-gui --check` clean.
+
+## Remaining steps (smallest first — need Claude's decision FIRST; the block carries it)
+1. DECISION (options in the block comment): (A) env card — a regtest Electrum server serving the
+   regtest chain + enabling it for the shots wallet (needs bootstrap.rs — outside F1's owns);
+   (B) spec change — the fungible asset-review-sheet degrades like the unique flow (print reason,
+   render the list; the sheet layout stays unexercised — say so plainly); (C) other.
+2. After A: fresh-env full `cargo xtask ui-shots`; expect ZERO SCENE-FAIL incl. both sheets;
+   re-measure issuance→row (split mining vs catch-up per the card); keep the wait at max(2×, 240).
+3. After B: the scene renders the list with the reason on stdout; verify the log has zero
+   SCENE-FAIL; note the unreviewed sheet layout in the completion summary.
 4. G0: `cargo xtask gate card --crate rl-gui --card P6-FSHOTS-F1 > /tmp/g0-rl-gui-P6-FSHOTS-F1.log 2>&1`
-   (rl-gui live suites are self-managing — env cycles during the gate are expected; env must be
-   DOWN after). Also G0 rl-cli IF rl_env.py changed (it hasn't so far).
-5. Squash to ONE commit `[P6-FSHOTS-F1] ui-shots: the asset scenes render` + trailer
-   `Card: P6-FSHOTS-F1`; merge origin/main BEFORE the final gate (never `reset --soft` after the
-   merge); push branch to LOCAL origin only; delete this file; env down, 0 stray nodes.
+   (rl-gui live suites self-bring-up the env — cycles during the gate expected; env DOWN after).
+   G0 rl-cli only IF rl_env.py changed (it hasn't in my diff).
+5. Squash my commits to ONE `[P6-FSHOTS-F1]` on top of 9f359483; merge origin/main if it moved;
+   push branch to LOCAL origin (never main, never GitHub); delete this file before the final
+   commit; env down, 0 stray nodes.
 
 ## Long-lived processes (mine)
-- Full ui-shots run: bash 1678453 → xtask 1678468 → ui_shots 1679194, log `/tmp/shots-f1-full.log`
-  (started 17:28:43; renders the remaining non-asset scenes after the asset SCENE-FAILs; its
-  harness self-tears-down at exit). **If the retry starts an earlier run, kill 1678453 first**
-  (one harness at a time per tree). Other trees' raptoreumd nodes: leave alone.
+None. The run exited (pid 2535273 gone), env down. Do not start a second harness in this tree
+while another is up.
 
 ## Core references already found (do not re-grep)
-- Raptoreum Core src/net.cpp ~3403: tx relay is bloom-filter-gated; a tx paying a watched hash
-  IS relayed regardless of the filter.
-- crates/rl-primitives/src/tx.rs:298: `hidden_from_filtered_blocks` = version==3 && type>5.
-- crates/rl-wallet/src/ledger/mod.rs:1013–1025: selectable = Unverified no, Pending own-change
-  only, Instant/Confirmed/Final yes.
-- crates/rl-core/src/api.rs:1004 `Core::assets` → queries.rs:1170 → `selectable_utxos().is_asset()`.
+- crates/rl-core/src/asset_meta.rs: ladder + MetaSource ranks (Verified=2 > Unverified=1 > Raw=0;
+  monotone upsert, verified is rung-2-only).
+- crates/rl-gui/src/vm/assets.rs:732 can_send; vm/assets.rs unverified rows show short id + badge.
+- crates/rl-gui/src/vm/mod.rs:1183–1191 (F1a hunk): flush with txs/balances + route
+  Assets|AssetDetail → issue_assets(); one fetch in flight + stale mark.
+- raptoreumd (pinned 458a069): no electrum server mode (only wallet RPC importelectrumwallet).

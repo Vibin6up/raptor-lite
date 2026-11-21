@@ -563,14 +563,16 @@ const DEAD_ENDPOINT: (&str, u16) = ("127.0.0.1", 10226);
 /// appear. The condition wait exits the moment the row is present, so a healthy
 /// run pays nothing extra. The budget exists for the cold-start case: on a fresh
 /// env the harness pre-mines ~630 DKG blocks before the asset scenes, so the
-/// wallet's scan has a ~659-block backlog to work through after the DKG batch;
-/// the asset UTXO books only once the scan reaches that block. The scan is
-/// cadence-gated by the wallet's live rounds (observed: ~14–15 min to chew the
-/// backlog — P6-FSHOTS run 4 booked the SHOTS row at scanned_height=833, seconds
-/// after a 900 s window had closed), so the budget sits well past that. The
-/// first asset scene pays the catch-up; later scenes find their rows within the
-/// same budget because the scan is already near the tip.
-const ASSET_ROW_WAIT_SECS: u64 = 1500;
+/// wallet's scan can have a ~659-block backlog to work through; the asset UTXO
+/// books only once the scan reaches that block.
+///
+/// P6-FSHOTS-F1 attempt 2 (fresh env, with P6-F014b's concurrent full-block
+/// catch-up and P6-FSHOTS-F1a's flush refetch): the wallet tracks the DKG burst
+/// in real time (header tip at its peers' from the start — no backlog builds),
+/// so issuance → row measured ~1–5 s (SHOTS: block 833 mined 10:55:16, utxo
+/// booked 10:55:17, row rendered seconds later; the NFT row on the next Assets
+/// fetch). Per the card the wait is twice the measured time, floored at 240 s.
+const ASSET_ROW_WAIT_SECS: u64 = 240;
 
 /// How a [`World`]'s Core reaches the network.
 #[derive(Clone)]
@@ -2446,6 +2448,12 @@ impl World {
             }
             Err(e) => return Err(e),
         };
+        // Rail to Assets before waiting for the row (mirrors rt_asset_issue):
+        // the booking flush only refetches the asset rows while an Assets
+        // screen is shown (P6-FSHOTS-F1a) — from the scene's entry route the
+        // NFT row would never appear and this pump would stall a full
+        // ASSET_ROW_WAIT_SECS before degrading.
+        self.rail(Screen::Assets)?;
         let app = self.app()?;
         let a = app.global::<rl_gui::Assets>();
         // Wait for THIS issuance's row by name (a reused env's earlier-run rows
