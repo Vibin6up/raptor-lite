@@ -117,16 +117,23 @@ export component SettingsScreen inherits Rectangle {
 
         // The form scrolls (home.slint's rows pattern): the column carries
         // an explicit content height, so the Flickable scrolls instead of
-        // compressing the sections at the minimum window.
+        // compressing the sections at the minimum window. P6-UI2e (finding
+        // 019): the Flickable used to size to its content (~400 px) and the
+        // screen sat in a narrow left column — a `width: parent.width` on
+        // the content loops in a content-sized Flickable (P5-B3-1), so the
+        // width is explicit from the SCREEN root's width, never the content,
+        // and the column stretches its children across it.
         form-flick := Flickable {
             vertical-stretch: 1;
+            width: parent.width - 2 * Theme.s4;
 
             form-col := VerticalLayout {
                 width: parent.width;
-                // No explicit cross-axis alignment: in 1.18.1 an explicit
-                // `cross-axis-alignment` suppresses stretch distribution —
-                // the default lets the cards fill the column's width (which
-                // the widest row defines).
+                // P6-UI2e: the section cards, chip rows and headings all
+                // fill the column's width (the home/settings-network
+                // pattern) — before, each child sized itself and the rows
+                // sat at mixed widths under a narrow Flickable.
+                cross-axis-alignment: stretch;
                 spacing: Theme.s3;
                 // The column is exactly its content (the Flickable scrolls
                 // it); `preferred-height` tracks the real card/row sizes —
@@ -134,53 +141,84 @@ export component SettingsScreen inherits Rectangle {
                 // section's cards grow.
                 height: self.preferred-height;
 
-                // ── Pages (P5-FX-002a item 4) ──────────────────────────────
+                // ── Pages (P5-FX-002a item 4; P6-UI2e: one card) ───────────
                 // The settings root links to its three pages: Network and
                 // peers, Security, About. Forward navigation — the VM
                 // pushes the routes (src/vm/mod.rs's wire()); Escape pops
-                // back here. One row per page (KitListRow's click).
-                section-pages := Text {
-                    text: "Pages";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Pages";
-                }
+                // back here. P6-UI2e (ui-design-pass Part 2): the "Pages"
+                // heading goes — the three rows sit in ONE card, divided by
+                // muted lines (the send-review divider pattern), so they
+                // read as one group instead of three loose rows under a
+                // word.
+                pages-card := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-color: Theme.border;
+                    border-width: 1px;
 
-                page-network := KitListRow {
-                    title: "Network and peers";
-                    subtitle: "Nodes, Electrum and the proxy";
-                    trailing: "→";
-                    clicked => {
-                        Settings.page-selected(0);
-                    }
-                }
+                    VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
 
-                page-security := KitListRow {
-                    title: "Security";
-                    subtitle: "Password, words and auto-lock";
-                    trailing: "→";
-                    clicked => {
-                        Settings.page-selected(1);
-                    }
-                }
+                        page-network := KitListRow {
+                            title: "Network and peers";
+                            subtitle: "Nodes, Electrum and the proxy";
+                            trailing: "→";
+                            clicked => {
+                                Settings.page-selected(0);
+                            }
+                        }
 
-                page-about := KitListRow {
-                    title: "About";
-                    subtitle: "Version and update check";
-                    trailing: "→";
-                    clicked => {
-                        Settings.page-selected(2);
+                        pages-divider-1 := Rectangle {
+                            height: Theme.s1;
+                            background: Theme.muted;
+                            opacity: 0.4;
+                        }
+
+                        page-security := KitListRow {
+                            title: "Security";
+                            subtitle: "Password, words and auto-lock";
+                            trailing: "→";
+                            clicked => {
+                                Settings.page-selected(1);
+                            }
+                        }
+
+                        pages-divider-2 := Rectangle {
+                            height: Theme.s1;
+                            background: Theme.muted;
+                            opacity: 0.4;
+                        }
+
+                        page-about := KitListRow {
+                            title: "About";
+                            subtitle: "Version and update check";
+                            trailing: "→";
+                            clicked => {
+                                Settings.page-selected(2);
+                            }
+                        }
                     }
                 }
 
                 // ── Currency (decision 2: the fixed list) ──────────────────
-                section-currency := Text {
-                    text: "Currency";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-currency := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-currency := Text {
+                        text: "Currency";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Currency";
+                    }
                 }
 
                 // Ten chips in two choice rows (P5-FX-029); the selected one
@@ -220,11 +258,22 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 // ── General ─────────────────────────────────────────────────
-                section-general := Text {
-                    text: "General";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-general := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-general := Text {
+                        text: "General";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "General";
+                    }
                 }
 
                 explorer-toggle := KitToggle {
@@ -233,11 +282,22 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 // ── Theme (decision 2: applied at once) ─────────────────────
-                section-theme := Text {
-                    text: "Theme";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-theme := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-theme := Text {
+                        text: "Theme";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Theme";
+                    }
                 }
 
                 theme-row := KitChipRow {
@@ -250,11 +310,22 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 // ── Colour scheme (P6-THEMES: applied at once) ──────────────
-                section-scheme := Text {
-                    text: "Colour scheme";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-scheme := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-scheme := Text {
+                        text: "Colour scheme";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Colour scheme";
+                    }
                 }
 
                 scheme-row := KitChipRow {
@@ -272,13 +343,22 @@ export component SettingsScreen inherits Rectangle {
                 // one-line privacy note; the save round-trips through
                 // `Core::set_settings` (read-modify-write — only the three
                 // service fields change).
-                section-services := Text {
-                    text: "Services";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Services";
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-services := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-services := Text {
+                        text: "Services";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Services";
+                    }
                 }
 
                 // ── Show RTM prices ──────────────────────────────────────────────
@@ -353,13 +433,22 @@ export component SettingsScreen inherits Rectangle {
                 // 5): the chip row, like Currency and Theme above — each
                 // option's caption is preserved as the line under the row
                 // (the SELECTED option's caption).
-                section-ipfs := Text {
-                    text: "IPFS asset previews";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "IPFS asset previews";
+                // P6-UI2e: the full `s6` sits above the heading on the
+                // wrapper layout — in 1.18.1 `padding-top` is ignored on a
+                // plain item (it only affects layout elements).
+                head-ipfs := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-ipfs := Text {
+                        text: "IPFS asset previews";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "IPFS asset previews";
+                    }
                 }
 
                 ipfs-note-t := Text {

@@ -104,6 +104,26 @@ fn pump() {
 }
 
 #[test]
+fn settings_root_has_no_pages_heading_and_keeps_the_three_nav_rows() {
+    let dir = temp_dir("no-pages");
+    let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir));
+    // P6-UI2e: the redundant "Pages" heading went — the three navigation
+    // rows are the section itself, one card with dividers. Nothing on the
+    // screen may carry that label anymore.
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Pages").count(),
+        0,
+        "the Pages heading is gone"
+    );
+    for row in ["Network and peers", "Security", "About"] {
+        let r = by_label(&app, row, AccessibleRole::ListItem);
+        assert!(r.absolute_position().x >= 0.0, "{row} renders");
+    }
+    // The Currency heading stays — it labels the picker below it.
+    let _ = by_label(&app, "Currency", AccessibleRole::Text);
+}
+
+#[test]
 fn currency_picker_round_trips_and_theme_switches_at_once() {
     let dir = temp_dir("currency");
     let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
