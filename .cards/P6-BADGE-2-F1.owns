@@ -21,6 +21,7 @@ crates/rl-cli/tests/follow_regtest.rs
 crates/rl-cli/tests/it/cli.rs
 crates/rl-gui/src/shots/activity_legend.rs
 crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/activity_long.rs
 RETRY-NOTES-p6-badge-2.md
 .cards/P6-BADGE-2.owns
 .cards/P6-BADGE-2.*
