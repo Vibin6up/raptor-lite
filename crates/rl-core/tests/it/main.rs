@@ -29,6 +29,7 @@ mod fast_restore;
 mod fee_ceiling;
 mod fetch_many_endpoints;
 mod first_round;
+mod fork_rescan_crash;
 mod futures_outgoing;
 mod futures_triggers;
 mod header_prune_cover;
