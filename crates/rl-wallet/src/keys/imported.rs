@@ -13,7 +13,10 @@
 //! `non_secure_erase` in their `Drop` impls. P6-F006 item 3: the imported
 //! account's map is keyed by a public hash160 (not a scalar copy), so the
 //! only secret material in the account lives in value `SecretKey`s, which
-//! are wiped in place before the map drops.
+//! are wiped in place before the map drops. P6-G08: that key is the
+//! hash160 of the key's public key in its IMPORTED form (the 33-byte or
+//! 65-byte serialization its address hashes), so a key imported in both
+//! compression forms keeps one entry per form.
 
 use std::fmt;
 
@@ -112,19 +115,23 @@ impl Eq for ImportedKey {}
 /// The "imported" pseudo-account: a flat set of ingested keys with no
 /// derivation (spec 13 §"Imported keys").
 ///
-/// P6-F006 item 3: the map is keyed by a **public** value — the hash160 of
-/// the key's uncompressed public key — so no second copy of the secret
-/// scalar lives in the map's storage (a `BTreeMap` key cannot be wiped in
-/// place, which is why the old scalar-bytes key leaked on drop). Every
+/// P6-F006 item 3: the map is keyed by a **public** value — so no second
+/// copy of the secret scalar lives in the map's storage (a `BTreeMap` key
+/// cannot be wiped in place, which is why the old scalar-bytes key leaked
+/// on drop). P6-G08: that key is the hash160 of the key's public key in
+/// its **imported form** (P4F-4) — the 33-byte serialization when the WIF
+/// carries the compression flag, the 65-byte one otherwise — i.e. the
+/// exact bytes the key's address hashes. A key imported in both forms
+/// therefore keeps one entry PER form, each spendable on its own address;
+/// re-ingesting the same key in the same form updates its entry. Every
 /// stored scalar now lives only in a value's `SecretKey`, which is erased
 /// in place on drop (P6-W1).
 #[derive(Clone)]
 pub struct ImportedAccount {
-    /// hash160(uncompressed pubkey) → key. A public, flag-independent
-    /// function of the scalar: re-ingesting the same key with the other
-    /// compression flag upserts (replaces the flag) instead of adding a
-    /// second entry, and iteration order is restored in `keys()` (Debug is
-    /// manual below: it redacts the raw bytes).
+    /// hash160(pubkey in imported form) → key. A public value, distinct
+    /// across the two compression forms (P6-G08); iteration order is
+    /// restored in `keys()` (Debug is manual below: it redacts the raw
+    /// bytes).
     keys: std::collections::BTreeMap<Hash160, ImportedKey>,
 }
 
@@ -150,9 +157,11 @@ impl ImportedAccount {
     /// account.ingest(&bytes, compressed)?;
     /// ```
     ///
-    /// Upsert semantics: re-ingesting the same key (with any flag) replaces
-    /// its stored flag, mirroring Core's `importprivkey` behaviour. Typed
-    /// errors: wrong length / zero / out-of-range scalar →
+    /// Keying (P6-G08): the map key is the hash160 of the key in its
+    /// IMPORTED form — same key + same form re-ingests as an update (one
+    /// entry); the other form is a second entry, each on its own address
+    /// (Core keeps pre-HD keys in the form they were imported in, P4F-4).
+    /// Typed errors: wrong length / zero / out-of-range scalar →
     /// [`KeyError::PrivateKey`].
     #[inline]
     pub fn ingest(&mut self, key: &[u8], compressed: bool) -> Result<&ImportedKey, KeyError> {
@@ -167,21 +176,30 @@ impl ImportedAccount {
             // the scalar bytes are deliberately not echoed back.
             KeyError::PrivateKey("invalid key scalar (zero or out of range)")
         })?;
-        // Map key = the hash160 of the key's UNCOMPRESSED public key: a
-        // public, flag-independent function of the scalar (P6-F006 item 3).
-        // Keying by it stores no secret in the map slot, and upserting on it
-        // keeps re-ingesting the same key (with any flag) as ONE entry —
-        // Core `importprivkey` behaviour. `entry` hands the stored key back
-        // directly; no second lookup.
-        let pkh = Hash160::of(
-            &secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret)
-                .serialize_uncompressed(),
-        );
-        let stored = self
-            .keys
-            .entry(pkh)
-            .or_insert_with(|| ImportedKey { secret, compressed });
-        stored.compressed = compressed;
+        // Map key = the hash160 of the key in its IMPORTED form (P6-G08):
+        // public either way (P6-F006 item 3 — no secret bytes in the slot),
+        // and distinct across the two forms, so both forms of the same
+        // scalar keep separate entries (each spends its own address).
+        let pk = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret);
+        let pkh = if compressed {
+            Hash160::of(&pk.serialize())
+        } else {
+            Hash160::of(&pk.serialize_uncompressed())
+        };
+        let stored = match self.keys.entry(pkh) {
+            // Same key + same form: re-ingest is an update — replace the
+            // stored entry (identical scalar and flag; the replaced value
+            // wipes in place on drop, P6-W1).
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                *o.get_mut() = ImportedKey { secret, compressed };
+                o.into_mut()
+            }
+            // New key — or the OTHER form of an already-stored scalar: a
+            // second entry (P6-G08).
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(ImportedKey { secret, compressed })
+            }
+        };
         Ok(stored)
     }
 
@@ -197,11 +215,12 @@ impl ImportedAccount {
         self.keys.is_empty()
     }
 
-    /// True if a key with these exact bytes is present.
+    /// True if a key with these exact bytes is present — in EITHER form.
     ///
-    /// The map is keyed by a public hash160 (P6-F006 item 3), so membership
-    /// derives that key from the scalar. An invalid scalar (zero or
-    /// out-of-range) can never be stored, so it answers `false`.
+    /// The map is keyed by the hash160 of the key in its imported form
+    /// (P6-G08), so membership derives the key's two form hashes from the
+    /// scalar. An invalid scalar (zero or out-of-range) can never be
+    /// stored, so it answers `false`.
     #[inline]
     pub fn contains(&self, key: &[u8]) -> bool {
         let Ok(key32) = <[u8; 32]>::try_from(key) else {
@@ -210,25 +229,25 @@ impl ImportedAccount {
         let Ok(secret) = SecretKey::from_slice(&key32) else {
             return false;
         };
-        let pkh = Hash160::of(
-            &secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret)
-                .serialize_uncompressed(),
-        );
-        self.keys.contains_key(&pkh)
+        let pk = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &secret);
+        self.keys.contains_key(&Hash160::of(&pk.serialize()))
+            || self
+                .keys
+                .contains_key(&Hash160::of(&pk.serialize_uncompressed()))
     }
 
     /// Iterate the imported keys (deterministic order).
     ///
-    /// Order is the scalar bytes ascending — the vault's WIF order that
-    /// `persist_imported_addresses` uses for `derivation_index`. The map is
-    /// now keyed by a public hash160 (P6-F006 item 3), so `keys()` restores
-    /// the scalar order by sorting the values; the 32-byte comparison keys
-    /// are transient (comparison only), not a second stored copy of a
-    /// scalar.
+    /// Order is the scalar bytes ascending, the uncompressed form before
+    /// the compressed one when both are stored (P6-G08) — the vault's WIF
+    /// order that `persist_imported_addresses` uses for `derivation_index`.
+    /// The map is keyed by a public hash160 (P6-F006 item 3), so `keys()`
+    /// restores that order by sorting the values; the comparison keys are
+    /// transient (comparison only), not a second stored copy of a scalar.
     #[inline]
     pub fn keys(&self) -> impl Iterator<Item = &ImportedKey> {
         let mut v: Vec<&ImportedKey> = self.keys.values().collect();
-        v.sort_by_key(|k| k.bytes());
+        v.sort_by_key(|k| (k.bytes(), k.is_compressed()));
         v.into_iter()
     }
 
@@ -310,20 +329,31 @@ mod tests {
         );
     }
 
+    /// P6-G08: the map key is the hash160 of the key in its imported form —
+    /// same key + same form re-ingests as an update (one entry); the other
+    /// form adds a second entry (each form spendable on its own address).
     #[test]
-    fn ingest_upserts_flag() {
+    fn ingest_same_form_updates_other_form_adds() {
         let mut acc = ImportedAccount::new();
-        acc.ingest(&KEY_BYTES, false).expect("ingest");
-        let k = acc.ingest(&KEY_BYTES, true).expect("upsert");
+        acc.ingest(&KEY_BYTES, false).expect("ingest uncompressed");
+        let k = acc.ingest(&KEY_BYTES, false).expect("re-ingest same form");
+        assert!(!k.is_compressed());
+        assert_eq!(acc.len(), 1, "same key + same form stays one entry");
+
+        let k = acc.ingest(&KEY_BYTES, true).expect("ingest other form");
         assert!(k.is_compressed());
-        assert_eq!(acc.len(), 1);
+        assert_eq!(acc.len(), 2, "the other form is a second entry");
+        // membership matches either form
+        assert!(acc.contains(&KEY_BYTES));
     }
 
-    /// P4F-4: an uncompressed WIF registers under its OWN (uncompressed)
-    /// address, not the compressed form's. Vector: the deterministic
-    /// `'C'×32` key from `test-vectors/dumpwallet/legacy_wif.txt`, whose
-    /// Core-generated dump line (`# addr=`) verifies the COMPRESSED address;
-    /// the uncompressed one is the same key serialized 65-byte (0x04-prefixed)
+    /// P4F-4 (P6-G08): an uncompressed WIF registers under its OWN
+    /// (uncompressed) address, not the compressed form's — and as of P6-G08
+    /// the two forms of the same scalar are SEPARATE entries, each
+    /// spendable on its own address. Vector: the deterministic `'C'×32` key
+    /// from `test-vectors/dumpwallet/legacy_wif.txt`, whose Core-generated
+    /// dump line (`# addr=`) verifies the COMPRESSED address; the
+    /// uncompressed one is the same key serialized 65-byte (0x04-prefixed)
     /// and hashed — what Core's pre-HD wallets pay.
     #[test]
     fn uncompressed_wif_gets_its_own_address() {
@@ -333,16 +363,22 @@ mod tests {
 
         acc.ingest(&C_KEY, true).expect("ingest compressed");
         // Dump-verified (Core, 458a069): the `# addr=` of the 0x43×32 WIF.
-        let compressed = acc.keys().next().expect("key");
+        let compressed = acc
+            .keys()
+            .find(|k| k.is_compressed())
+            .expect("compressed entry");
         assert_eq!(compressed.public_key_bytes().len(), 33);
         let compressed_addr = compressed.address(&params).expect("addr");
         assert_eq!(compressed_addr, "RDwVL9GMJBKofJM4sA7T8aMwRnd3seDzBC");
 
-        // Re-ingest with the flag cleared (the upsert Core mirrors): the
-        // same scalar now lives under its OWN uncompressed form.
+        // The same scalar imported in the uncompressed form: a SECOND
+        // entry (P6-G08), living under its OWN uncompressed address.
         acc.ingest(&C_KEY, false).expect("ingest uncompressed");
-        let uncompressed = acc.keys().next().expect("key");
-        assert!(!uncompressed.is_compressed());
+        assert_eq!(acc.len(), 2, "both forms are separate entries");
+        let uncompressed = acc
+            .keys()
+            .find(|k| !k.is_compressed())
+            .expect("uncompressed entry");
         let ser = uncompressed.public_key_bytes();
         assert_eq!(ser.len(), 65);
         assert_eq!(ser[0], 0x04, "uncompressed serialization is 0x04-prefixed");
