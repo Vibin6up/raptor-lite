@@ -1,0 +1,8 @@
+# P6-M6 (Claude subagent, by hand, Michael 20:38): Windows no console + log file
+crates/rl-gui/src/main.rs
+# the new log module main.rs declares (re-launch, size cap, rotation)
+crates/rl-gui/src/log_file.rs
+crates/rl-gui/Cargo.toml
+xtask/src/dist.rs
+docs/USER-GUIDE.md
+.cards/P6-M6.*
