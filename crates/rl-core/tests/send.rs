@@ -673,6 +673,207 @@ async fn wrong_password_keeps_the_draft() {
 }
 
 // ---------------------------------------------------------------------------
+// P6-M4b (FINDINGS M4): fee included — the typed amount is the TOTAL sent
+// (payment + miner fee); the fee comes out of the recipient's output.
+// (Asset sends carry no `SendAmount` at all — `AssetSendRequest::amount`
+// is base units — so they cannot request the option; the only path that
+// can carry it is `draft_send`, which refuses it together with a future
+// wrapper.)
+
+// The exact arithmetic: `inputs − change == total` (the round number
+// leaves the wallet), the recipient output carries `total − fee`, and the
+// change is `inputs − total`.
+#[tokio::test]
+async fn fee_included_total_leaves_and_recipient_pays_the_fee() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("feetotal").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 2 * 100_000_000),
+        100,
+        Hash256::of(b"feetotal-block"),
+    );
+    let dest = core.receive_address(None).await;
+    const TOTAL: u64 = 100_000_000; // 1 RTM — a round number for human eyes
+    let d = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::FeeIncluded(TOTAL),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("fee-included draft: {e}"));
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    let fee = d.miner_fee_sats;
+    assert!(fee > 0);
+    // Change present (the coin overshoots): the typed total is what
+    // leaves the wallet…
+    assert_eq!(d.change_index, Some(1), "{d:?}");
+    let change = d.outputs.last().unwrap().value_sats.unwrap();
+    assert_eq!(inputs - change, TOTAL, "the typed total is what leaves");
+    // …the recipient gets total − fee (paid out of the recipient output),
+    // and the balance holds.
+    let payment = d.outputs.first().unwrap().value_sats.unwrap();
+    assert_eq!(payment, TOTAL - fee, "{d:?}");
+    assert!(payment >= 546, "recipient share below dust: {payment}");
+    assert_eq!(change, inputs - TOTAL, "{d:?}");
+    assert_eq!(inputs, payment + change + fee);
+    // The draft reports all three numbers (recipient, fee, total).
+    assert!(
+        d.warnings.iter().any(|w| w == &format!(
+            "fee included: total {TOTAL} sat = recipient {payment} sat + fee {fee} sat (the fee comes out of the recipient's output)")),
+        "warnings: {:?}",
+        d.warnings
+    );
+    core.shutdown().await;
+}
+
+// The exact-match case: a coin of exactly the typed total funds it — no
+// change output, the fee rides entirely on the recipient output. (The
+// same input FAILS a plain send: selection needs total + fee.)
+#[tokio::test]
+async fn fee_included_exact_match_no_change() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("feeexact").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    const TOTAL: u64 = 100_000_000;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, TOTAL),
+        100,
+        Hash256::of(b"feeexact-block"),
+    );
+    let dest = core.receive_address(None).await;
+    let d = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::FeeIncluded(TOTAL),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("fee-included draft: {e}"));
+    assert_eq!(d.outputs.len(), 1, "{d:?}");
+    assert_eq!(d.change_index, None, "{d:?}");
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    assert_eq!(inputs, TOTAL, "{d:?}");
+    let payment = d.outputs.first().unwrap().value_sats.unwrap();
+    assert_eq!(payment + d.miner_fee_sats, TOTAL, "{d:?}");
+    assert!(payment >= 546, "recipient share below dust: {payment}");
+    core.shutdown().await;
+}
+
+// A recipient share (`total − fee`) below dust is a typed error: the fee
+// of even a minimal two-output tx exceeds the headroom of 600 − 546 at
+// every legal rate (min relay 1,000 sat/kB), so this is refused at the
+// selection outcome, before any state is touched.
+#[tokio::test]
+async fn fee_included_recipient_share_below_dust_is_refused() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("feedust").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 5 * 100_000_000),
+        100,
+        Hash256::of(b"feedust-block"),
+    );
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::FeeIncluded(600),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("recipient share") && m.contains("below the dust threshold")),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+// Futures refuse the option: the total is payment + MINER fee, and the
+// future's special fee (spork 22, `fee × COIN`) would sit on top of it —
+// the typed amount could no longer be the total sent.
+#[tokio::test]
+async fn fee_included_refuses_a_future_wrapper() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("feefuture").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::FeeIncluded(1_000_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                long_lock: LongLockOverride::None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("refuse a future wrapper")),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn fee_included_insufficient_funds_is_typed() {
+    let _lock = lock().await;
+    let (core, _dir) = start_wallet("feepoor").await;
+    core.unlock(SecretString::new("pw".to_string()))
+        .await
+        .unwrap();
+    let dest = core.receive_address(None).await;
+    let e = core
+        .draft_send(SendRequest {
+            to: dest,
+            amount: SendAmount::FeeIncluded(1_000_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CoreError::InsufficientFunds {
+                available_sats: 0,
+                ..
+            }
+        ),
+        "unexpected error: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
 // P4-B5-1 (Fable F11): imported keys can spend; sweep moves them all
 
 /// A WIF-only wallet (no HD keychain): restored from a WIF and already

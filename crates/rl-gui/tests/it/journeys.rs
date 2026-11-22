@@ -695,6 +695,7 @@ impl ReviewDoor for FakeDoor {
     ) {
         let required_sats = match req.amount {
             SendAmount::Sats(sats) => sats,
+            SendAmount::FeeIncluded(sats) => sats, // the total (fee rides in it)
             // The form's spendable line is the only available number
             // node-less; journey 4 sends a fixed amount.
             SendAmount::Max => SPENDABLE_SATS,
