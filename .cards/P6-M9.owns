@@ -1,5 +1,6 @@
 # P6-M9 (Claude subagent, by hand, Michael 21:42): tx-detail copy icons, input addresses, honest fee (on the pre-merged P6-M13)
 # scope granted by Claude 21:5x: rl-core tx_detail dropped a foreign input's scriptSig (queries.rs + its test); the copy wiring lives in AppVm (mod.rs: copy_tx_address + its wire only)
+# Batch B (Michael 21:5x): owns = the branch union MT1b + M9 + T1
 crates/rl-gui/ui/screens/tx-detail.slint
 crates/rl-gui/src/vm/tx_detail.rs
 crates/rl-gui/tests/it/ui_tx_detail.rs
@@ -7,3 +8,18 @@ crates/rl-core/src/queries.rs
 crates/rl-core/tests/it/queries.rs
 crates/rl-gui/src/vm/mod.rs
 .cards/P6-M9.*
+# P6-MT1b: main-screen scrollbars + tx-detail scroll
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/main.rs
+.cards/P6-MT1b.*
+# P6-T1: the restore-cancel test waits for the result
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+.cards/P6-T1.*
