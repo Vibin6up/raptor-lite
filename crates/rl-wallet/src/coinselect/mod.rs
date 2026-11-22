@@ -366,6 +366,118 @@ pub fn select_future(
     select_impl(coins, target, fee_rate, change, extra)
 }
 
+/// Select coins to fund a fee-included send (P6-M4b): `total` is the TOTAL
+/// sent — the payment plus the miner fee — and the fee comes out of the
+/// recipient's output (the recipient gets `total − fee`), so exactly
+/// `total` leaves the wallet and the change (`inputs − total`) comes back.
+/// Selection therefore covers `total` itself — never `total + fee`:
+///
+///   * branch-and-bound first: a subset summing EXACTLY to `total` (no fee
+///     term — with no change output the fee is paid entirely out of the
+///     recipient output, `inputs = total`); the fee is then sized for that
+///     subset's one-output tx;
+///   * otherwise the largest-first fallback takes coins until the surplus
+///     over `total` reaches [`DUST_P2PKH`]: the change output carries
+///     `inputs − total`, the fee is sized for the final two-output tx and
+///     comes out of the recipient output, and `inputs − change = total`;
+///   * no prefix reaching `total + dust` exists (and no exact match was
+///     found) → [`SelectError::InsufficientFunds`] with `required`
+///     `total + dust`: a sub-dust surplus cannot be absorbed into the fee,
+///     because the typed total must be what leaves the wallet.
+///
+/// `change` has the same meaning as for [`select`] (the internal-chain
+/// address index the change output goes to; `None` disables change
+/// outputs — then only an exact match can succeed, and any surplus is
+/// refused as [`SelectError::OvershootWithoutChange`]). Same errors as
+/// [`select`]. The caller still refuses a recipient share (`total − fee`)
+/// below dust — this function sizes the fee for the final tx but does not
+/// know the recipient script's dust threshold.
+pub fn select_fee_included(
+    coins: &[Coin],
+    total: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+) -> Result<Selection, SelectError> {
+    let mut spendable: Vec<Coin> = coins.iter().filter(|c| c.is_spendable()).cloned().collect();
+    spendable.sort_by(|a, b| {
+        b.amount_sat
+            .cmp(&a.amount_sat)
+            .then_with(|| a.outpoint.txid.cmp(&b.outpoint.txid))
+            .then_with(|| a.outpoint.vout.cmp(&b.outpoint.vout))
+    });
+
+    // Exact match (no change): a subset summing exactly to `total`. The
+    // search runs at a zero fee rate so the required sum is `total`
+    // itself — the fee rides on top, paid from the recipient output, so
+    // adding an input must not raise the requirement (a constant
+    // requirement only prunes tighter, never looser).
+    if let Some(sel) = branch_and_bound(&spendable, total, FeeRate(0), 0) {
+        let size = p2pkh_tx_size(sel.coins.len(), 1);
+        return Ok(Selection {
+            coins: sel.coins,
+            inputs_sat: sel.inputs_sat,
+            fee_sat: fee_for_size(fee_rate, size),
+            size_bytes: size,
+            change_sat: 0,
+            change_index: None,
+            dropped_change_sat: 0,
+        });
+    }
+
+    // Two outputs (payment + change): the smallest prefix whose surplus
+    // over `total` reaches dust — the change output is legal from there,
+    // and `inputs − change = total` no matter how large the surplus is.
+    if let Some(idx) = change {
+        let (k, sum) = prefix_surplus(&spendable, total, DUST_P2PKH);
+        if sum >= total.saturating_add(DUST_P2PKH) {
+            let size = p2pkh_tx_size(k, 2);
+            return Ok(Selection {
+                coins: spendable[..k].to_vec(),
+                inputs_sat: sum,
+                fee_sat: fee_for_size(fee_rate, size),
+                size_bytes: size,
+                change_sat: sum - total,
+                change_index: Some(idx),
+                dropped_change_sat: 0,
+            });
+        }
+        // No exact match and no legal change output: a real shortfall.
+        // `required` is the minimum feasible total (an exact match was
+        // already searched for — it needs exactly `total`; a change send
+        // needs `total + dust`).
+        return Err(SelectError::InsufficientFunds {
+            required: total.saturating_add(DUST_P2PKH),
+            available: sum,
+        });
+    }
+
+    // Change disabled: only an exact match succeeds (already searched for
+    // above). Any surplus — dust or not — has nowhere to go: absorbing it
+    // into the fee would make more than the typed total leave the wallet.
+    let (_k, sum) = prefix_surplus(&spendable, total, 1);
+    if sum < total {
+        return Err(SelectError::InsufficientFunds {
+            required: total,
+            available: sum,
+        });
+    }
+    Err(SelectError::OvershootWithoutChange {
+        excess_sat: sum - total,
+    })
+}
+
+/// The largest-first prefix whose surplus over `total` reaches
+/// `surplus_min` (or all spendable coins taken): the count and the sum.
+fn prefix_surplus(spendable: &[Coin], total: u64, surplus_min: u64) -> (usize, u64) {
+    let mut sum: u64 = 0;
+    let mut k = 0usize;
+    while k < spendable.len() && sum.saturating_sub(total) < surplus_min {
+        sum = sum.saturating_add(spendable[k].amount_sat);
+        k += 1;
+    }
+    (k, sum)
+}
+
 /// Shared core of [`select`] and [`select_future`]: `extra` is the number
 /// of payload bytes (plus their varint prefix) added to every tx-size
 /// estimate, so the fee covers them.

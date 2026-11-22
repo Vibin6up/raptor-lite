@@ -857,6 +857,9 @@ Conflicted and Dropped keep their words.
   miner fee exceeds 1 RTM without `--allow-high-fee` (a usage refusal — the Core ceiling is hard
   and cannot be overridden).
 - Change to a fresh internal-chain address; no change below dust (3,000 sat/kB rule) — add it to the fee instead.
+- Fee included (Michael 11-21): the recipient's output pays the fee; the typed amount is the
+  total sent (`SendAmount::FeeIncluded`, CLI `send --fee-included`). Refused with a future wrapper;
+  a recipient share below dust is a typed error.
 
 ### 6.6 Building and signing
 

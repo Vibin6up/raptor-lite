@@ -13,7 +13,9 @@
 //! on `TxChanged`, never collapsed). `fiat_price` lands through
 //! [`HomeVm::set_fiat`] (decision 1: fiat only when a price was returned).
 
-use rl_core::api::{Balances, FiatPrice, SyncProgress, TxSummary};
+use std::cell::Cell;
+
+use rl_core::api::{Balances, FiatPrice, SyncPhase, SyncProgress, TxSummary};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -73,6 +75,15 @@ pub struct HomeVm {
     /// paused scan exits to `SteadyState`, so without the flag the pill
     /// would read "Synced" for a paused wallet (Fable 020 item 4).
     paused_scan: bool,
+    /// P6-M15 (Michael 11-21): the wallet has reached a settled steady
+    /// state this session — `SteadyState` at the target with nothing
+    /// running (no step, pause, retry, error or uncovered range). From then
+    /// on the per-block round at the tip keeps the pill on "Synced"
+    /// ([`format::sync_pill`]'s `steady_seen`). A `Cell` because the pill is
+    /// formatted from `&self` ([`sync_to_global`]), where the runtime's step
+    /// is read; it never clears (a wallet that falls behind shows "Syncing"
+    /// through the block gap, not through this flag).
+    steady_seen: Cell<bool>,
 }
 
 impl HomeVm {
@@ -172,6 +183,43 @@ impl HomeVm {
         self.paused_scan = paused;
     }
 
+    /// The sync pill's `(text, syncing, detail)` for the latest progress and
+    /// the runtime's current step (`rl_core::spv::spv_sync_step` in the app;
+    /// tests pass their own) — "Syncing 0 %" before any progress. Latches
+    /// the session's first settled steady state first (P6-M15), so the
+    /// round after it already counts as routine.
+    #[must_use]
+    pub fn sync_pill(&self, step: Option<&str>) -> (String, bool, String) {
+        let Some(s) = self.sync.as_ref() else {
+            return ("Syncing 0 %".to_owned(), true, String::new());
+        };
+        if s.phase == SyncPhase::SteadyState
+            && step.is_none()
+            && !self.paused_scan
+            && s.next_retry_secs.is_none()
+            && format::routine_round(
+                s.phase,
+                s.height,
+                s.target_height,
+                s.uncovered_below,
+                s.last_error.as_deref(),
+            )
+        {
+            self.steady_seen.set(true);
+        }
+        format::sync_pill(
+            s.phase,
+            s.height,
+            s.target_height,
+            s.uncovered_below,
+            s.last_error.as_deref(),
+            s.next_retry_secs,
+            self.paused_scan,
+            step,
+            self.steady_seen.get(),
+        )
+    }
+
     /// The rows' relative times need a re-format this tick (P5-FX-012 item
     /// 4): true once per minute. The 200 ms tick (`AppVm::on_auto_lock_tick`)
     /// calls it with [`unix_now`] and re-syncs the `Home` global when it
@@ -255,33 +303,16 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     // pill's REAL state — the phase percent, a retry countdown with the
     // error in the detail line, the "incomplete: …" fact, or "Scan paused"
     // on the SAME flag that raises Home's banner; `"Synced · #h"` only in
-    // SteadyState with no pause and no uncovered range.
-    match vm.sync() {
-        Some(s) => {
-            // P6-F014b (finding 014 item 5): the honest step — while a
-            // full-block pass runs, the runtime's slot names it and the
-            // pill shows it instead of a finished-looking percentage.
-            let step = rl_core::spv::spv_sync_step();
-            let (text, syncing, detail) = format::sync_pill(
-                s.phase,
-                s.height,
-                s.target_height,
-                s.uncovered_below,
-                s.last_error.as_deref(),
-                s.next_retry_secs,
-                vm.paused_scan(),
-                step.as_deref(),
-            );
-            g.set_sync_text(SharedString::from(text));
-            g.set_sync_detail(SharedString::from(detail));
-            g.set_syncing(syncing);
-        }
-        None => {
-            g.set_sync_text(SharedString::from("Syncing 0 %"));
-            g.set_sync_detail(SharedString::new());
-            g.set_syncing(true);
-        }
-    }
+    // SteadyState with no pause and no uncovered range — and, after the
+    // session's first settled steady state, through the routine round at
+    // the tip (P6-M15). P6-F014b (finding 014 item 5): the honest step —
+    // while a full-block pass runs behind the tip, the runtime's slot names
+    // it instead of a finished-looking percentage.
+    let step = rl_core::spv::spv_sync_step();
+    let (text, syncing, detail) = vm.sync_pill(step.as_deref());
+    g.set_sync_text(SharedString::from(text));
+    g.set_sync_detail(SharedString::from(detail));
+    g.set_syncing(syncing);
     // P5-FX-004b (Michael D5): the paused-scan banner.
     g.set_scan_paused(vm.paused_scan());
     // Decision 3: the five newest rows (already sorted + capped by the VM).
@@ -475,5 +506,80 @@ mod tests {
         // A wall clock that steps backwards never re-fires (no reformat
         // churn on a time sync).
         assert!(!vm.tick_times(1_300)); // still minute 22
+    }
+
+    fn progress(phase: SyncPhase, height: u32, target: u32) -> UiFlush {
+        UiFlush {
+            sync: Some(SyncProgress {
+                phase,
+                height,
+                target_height: target,
+                peers: 3,
+                eta_secs: None,
+                last_error: None,
+                next_retry_secs: None,
+                uncovered_below: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// P6-M15 (Michael 11-21): the session's first settled steady state
+    /// latches; from then on the per-block round at the tip reads Synced
+    /// (the height following the scan), and a real gap reads Syncing.
+    #[test]
+    fn sync_pill_latches_the_first_settled_steady_state() {
+        let mut vm = HomeVm::new();
+        assert_eq!(vm.sync_pill(None).0, "Syncing 0 %", "no progress yet");
+        // Startup near the tip, not settled yet: Syncing as before.
+        vm.apply_flush(&progress(SyncPhase::Scanning, 999, 1_000));
+        assert_eq!(
+            vm.sync_pill(None),
+            ("Syncing 100 %".into(), true, String::new())
+        );
+        // Settled at the tip.
+        vm.apply_flush(&progress(SyncPhase::SteadyState, 1_000, 1_000));
+        assert_eq!(
+            vm.sync_pill(None),
+            ("Synced · #1,000".into(), false, String::new())
+        );
+        // A new block: the header round, then the scan round.
+        vm.apply_flush(&progress(SyncPhase::Headers, 1_000, 1_001));
+        assert_eq!(vm.sync_pill(None).0, "Synced · #1,000");
+        vm.apply_flush(&progress(SyncPhase::Scanning, 1_001, 1_001));
+        assert_eq!(
+            vm.sync_pill(Some("checking 2 withheld transactions")),
+            ("Synced · #1,001".into(), false, String::new()),
+            "a step at the tip stays Synced"
+        );
+        // Back from sleep, 30 blocks behind: Syncing again.
+        vm.apply_flush(&progress(SyncPhase::Scanning, 1_001, 1_031));
+        assert!(vm.sync_pill(None).0.starts_with("Syncing "));
+        assert!(vm.sync_pill(None).1, "the dot is the syncing colour");
+    }
+
+    /// P6-M15: a steady state that is still working (a step running) or
+    /// paused does not latch — startup keeps the honest step / "Scan
+    /// paused" until the wallet really settles.
+    #[test]
+    fn sync_pill_does_not_latch_a_busy_or_paused_steady_state() {
+        let mut vm = HomeVm::new();
+        vm.apply_flush(&progress(SyncPhase::SteadyState, 1_000, 1_000));
+        assert_eq!(
+            vm.sync_pill(Some("verifying the last 720 blocks")).0,
+            "Verifying the last 720 blocks",
+            "the startup catch-up still names its work"
+        );
+        vm.set_paused_scan(true);
+        assert_eq!(vm.sync_pill(None).0, "Scan paused");
+        vm.set_paused_scan(false);
+        // Neither latched: a round near the tip still reads Syncing.
+        vm.apply_flush(&progress(SyncPhase::Scanning, 999, 1_000));
+        assert_eq!(vm.sync_pill(None).0, "Syncing 100 %");
+        // Settling for real latches it.
+        vm.apply_flush(&progress(SyncPhase::SteadyState, 1_000, 1_000));
+        assert_eq!(vm.sync_pill(None).0, "Synced · #1,000");
+        vm.apply_flush(&progress(SyncPhase::Scanning, 1_000, 1_002));
+        assert_eq!(vm.sync_pill(None).0, "Synced · #1,000");
     }
 }
