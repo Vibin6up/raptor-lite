@@ -32,7 +32,7 @@ fn missing_file_is_the_default() {
     assert!(!cfg.electrum_enabled);
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
-    assert!(!cfg.explorer_links);
+    assert!(cfg.explorer_links, "finding 019: explorer links default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -98,7 +98,7 @@ fn missing_keys_fall_back_to_defaults() {
     assert!(cfg.electrum_servers.is_empty());
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
-    assert!(!cfg.explorer_links);
+    assert!(cfg.explorer_links, "finding 019: explorer links default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -285,5 +285,23 @@ fn save_with_no_file_writes_a_fresh_one() {
     assert_eq!(loaded.network, Chain::Mainnet);
     assert_eq!(loaded.peer_limit, 8);
     assert!(loaded.connect.is_empty(), "a fresh file has no connect");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 019: a fresh `gui.toml` (no keys) has explorer links on and the
+/// one-time notice unseen; both keys round trip through `save`.
+#[test]
+fn explorer_keys_default_and_round_trip() {
+    let dir = temp_dir("explorer-keys");
+    std::fs::write(dir.join("gui.toml"), "theme = \"light\"\n").expect("write");
+    let mut cfg = GuiConfig::load(&dir).expect("loads");
+    assert!(cfg.explorer_links, "links on without the key");
+    assert!(!cfg.explorer_notice_seen, "the notice not yet seen");
+    cfg.explorer_links = false;
+    cfg.explorer_notice_seen = true;
+    cfg.save().expect("save");
+    let back = GuiConfig::load(&dir).expect("reload");
+    assert!(!back.explorer_links);
+    assert!(back.explorer_notice_seen);
     let _ = std::fs::remove_dir_all(&dir);
 }

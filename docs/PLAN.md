@@ -933,7 +933,7 @@ Windows: Raptor Lite draws its own title bar (Michael 11-21); Linux keeps the na
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
 | Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
 | Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
-| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs, label, explorer link (opt-in) |
+| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |
 | Receive | QR, address, copy, new address, label, amount request → URI |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |

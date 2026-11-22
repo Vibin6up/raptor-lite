@@ -1,9 +1,9 @@
 //! Tx detail screen UI test (P5-B1-3, PLAN §7.2): the confirmed / instant /
 //! final examples render their badge; a tx at height 100 under tip 102 shows
 //! "3 of 6" toward Final; an unknown txid shows "not found"; the explorer
-//! link is hidden while gui.toml `explorer_links` is off and appears when on
-//! (mainnet); tapping an activity row opens the detail (the route flips to
-//! `Screen::TxDetail`).
+//! links follow the Settings switch at once and open only after the one-time
+//! notice (P6-V13, finding 019); tapping an activity row opens the detail
+//! (the route flips to `Screen::TxDetail`).
 //!
 //! Node-less: the screen never talks to a `Core` itself — the detail arrives
 //! through the pump's `VmResult`s, so the tests feed it straight into the
@@ -33,7 +33,9 @@ fn txid(n: u8) -> Txid {
     Txid::from_stored(b)
 }
 
-/// A detail whose summary carries `status` at `height` (tip-102 test rows).
+/// A detail whose summary carries `status` at `height` (tip-102 test rows):
+/// a +0.5 RTM receive — a foreign coin in (P6-V13: so rl-core knows no fee,
+/// as for every incoming payment), the payment out.
 fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
     TxDetail {
         summary: TxSummary {
@@ -48,8 +50,8 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],
             address: None,
-            value_sats: Some(100_000_000),
-            is_ours: true,
+            value_sats: None,
+            is_ours: false,
             asset: None,
         }],
         outputs: vec![ScriptView {
@@ -59,7 +61,7 @@ fn detail(status: TxStatus, height: Option<u32>) -> TxDetail {
             is_ours: false,
             asset: None,
         }],
-        miner_fee_sats: Some(10_000),
+        miner_fee_sats: None,
         special_fee_sats: None,
     }
 }
@@ -143,10 +145,10 @@ fn unconfirmed_row_folds_the_count_into_the_badge() {
         "the net amount renders"
     );
     assert_eq!(g.get_label().as_str(), "alice", "the label renders");
-    assert!(
-        !g.get_miner_fee().as_str().is_empty(),
-        "the fee line renders"
-    );
+    // P6-V13 (finding 018, replaces "the fee line renders"): a receive's fee
+    // is unknown — no fee card at all.
+    assert_eq!(g.get_miner_fee().as_str(), "");
+    assert!(!g.get_has_fee());
 }
 
 // ── 2. the instant and final examples carry their badges ───────────────────
@@ -204,42 +206,356 @@ fn unknown_txid_is_not_found() {
     assert!(!g.get_loading(), "the fetch is done");
 }
 
-// ── 4. the explorer link follows gui.toml `explorer_links` ─────────────────
+// ── 4. P6-V13 (finding 019): explorer links ───────────────────────────────
 
+/// The explorer link labels the screen renders.
+const TX_LINK: &str = "Open transaction in the explorer";
+
+/// The address link label for `a`.
+fn addr_link(a: &Address) -> String {
+    format!(
+        "Open address {} in the explorer",
+        a.display(&Params::MAINNET)
+    )
+}
+
+/// The element labelled `label` with role Button, if it renders.
+fn button(app: &rl_gui::App, label: &str) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+}
+
+/// Click the Button labelled `label` (asserting it renders).
+fn click(app: &rl_gui::App, label: &str) {
+    button(app, label)
+        .unwrap_or_else(|| panic!("no button \"{label}\" renders"))
+        .mock_single_click(PointerEventButton::Left);
+}
+
+/// The notice card renders.
+fn notice_up(app: &rl_gui::App) -> bool {
+    ElementHandle::find_by_accessible_label(app, "Explorer notice")
+        .next()
+        .is_some()
+}
+
+/// A temp data dir holding `gui_toml` (removed by the caller).
+fn temp_data_dir(tag: &str, gui_toml: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rl-v13-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("gui.toml"), gui_toml).expect("gui.toml");
+    dir
+}
+
+/// The recorded browser launches (the opener seam — no browser starts).
+type Launches = Rc<std::cell::RefCell<Vec<rl_gui::vm::tx_detail::BrowserCommand>>>;
+
+/// The app on `initial` with gui.toml loaded from `dir` the way bootstrap
+/// does it (`set_gui_settings` + `apply_gui_config`), a recording browser
+/// opener, and a window tall enough for every row.
+fn app_with_config(
+    initial: Screen,
+    dir: &std::path::Path,
+) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>, Launches) {
+    let cfg = rl_gui::config::GuiConfig::load(dir).expect("gui.toml loads");
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1400.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        initial,
+    )));
+    let launches: Launches = Rc::default();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        v.set_gui_settings(cfg.network, cfg.explorer_links);
+        v.apply_gui_config(cfg);
+        let sink = launches.clone();
+        v.set_browser_opener(Box::new(move |c| {
+            sink.borrow_mut().push(c.clone());
+            Ok(())
+        }));
+    }
+    vm::wire(&app, &vm);
+    (app, vm, launches)
+}
+
+/// Open the received payment with foreign inputs on the detail screen.
+fn open_received(vm: &Rc<Mutex<AppVm>>) {
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(txid(2).to_display_hex());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(received_with_foreign_inputs()));
+}
+
+/// The last argument of each recorded launch (the URL).
+fn launched_urls(l: &Launches) -> Vec<String> {
+    l.borrow()
+        .iter()
+        .map(|c| c.args.last().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// Bug 1: the Settings switch reaches an open transaction at once — flip
+/// the switch element, open a transaction: the links are there; flip it
+/// back: they are gone. No restart. (Before, the tx detail read the value
+/// once at startup.)
 #[test]
-fn explorer_link_follows_the_setting() {
-    let (app, vm) = app_on_tx_detail();
-    let vm = vm.clone();
+fn the_settings_switch_shows_and_hides_the_links_without_a_restart() {
+    let dir = temp_data_dir("switch", "explorer_links = false\n");
+    let (app, vm, _l) = app_with_config(Screen::Settings, &dir);
+    let switch = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Explorer links")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+            .expect("the Explorer links switch")
+    };
 
-    // The setting defaults off: the link stays hidden.
-    vm.lock()
-        .expect("vm lock")
-        .apply_tx_detail(Some(detail(TxStatus::Final, Some(100))));
+    // Off in gui.toml: a transaction shows no links.
+    open_received(&vm);
+    assert!(button(&app, TX_LINK).is_none(), "off: no txid link");
+
+    // Settings: flip the switch on (a real click), back to the detail.
+    // The detail's Back control returns to Settings (the screen it opened over).
+    click(&app, "Back");
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    switch().mock_single_click(PointerEventButton::Left);
+    open_received(&vm);
+    assert!(button(&app, TX_LINK).is_some(), "on: the txid is a link");
     assert!(
-        tx_detail(&app).get_explorer_url().as_str().is_empty(),
-        "the link is hidden while the setting is off"
+        button(&app, &addr_link(&addr(1))).is_some(),
+        "on: an output address is a link"
     );
 
-    // On, mainnet: the link appears (the public mainnet explorer).
-    vm.lock()
-        .expect("vm lock")
-        .set_gui_settings(Chain::Mainnet, true);
-    let url = tx_detail(&app).get_explorer_url();
+    // Flip it off again: the links go.
+    click(&app, "Back");
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    switch().mock_single_click(PointerEventButton::Left);
+    open_received(&vm);
+    assert!(button(&app, TX_LINK).is_none(), "off again: no txid link");
+    assert!(button(&app, &addr_link(&addr(1))).is_none());
+    // The plain id text is back in its place.
     assert!(
-        url.as_str()
-            .starts_with("https://explorer.raptoreum.com/tx/"),
-        "the mainnet explorer link, got: {}",
-        url.as_str()
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction id")
+            .next()
+            .is_some()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // On, but regtest has no public explorer: the link stays hidden.
+/// A fresh gui.toml (no key): the links are on (Michael 11-22); regtest
+/// shows none.
+#[test]
+fn links_are_on_by_default_and_regtest_shows_none() {
+    let dir = temp_data_dir("default", "theme = \"light\"\n");
+    let (app, vm, _l) = app_with_config(Screen::TxDetail, &dir);
+    open_received(&vm);
+    assert!(button(&app, TX_LINK).is_some(), "on by default");
+    // One link per address row: the P2PKH input and both outputs.
+    for a in [addr(0), addr(1), addr(2)] {
+        assert!(button(&app, &addr_link(&a)).is_some(), "{a:?} is a link");
+    }
     vm.lock()
         .expect("vm lock")
         .set_gui_settings(Chain::Regtest, true);
+    open_received(&vm);
+    assert!(button(&app, TX_LINK).is_none(), "regtest: no explorer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The one-time notice: the first click shows it and opens nothing; Cancel
+/// closes it; Open opens the held link and persists "seen"; later clicks
+/// open at once. Every step clicks the real elements.
+#[test]
+fn the_first_link_click_shows_the_notice_once() {
+    let dir = temp_data_dir("notice", "");
+    let (app, vm, launches) = app_with_config(Screen::TxDetail, &dir);
+    open_received(&vm);
+
+    click(&app, TX_LINK);
+    assert!(notice_up(&app), "the first click shows the notice");
     assert!(
-        tx_detail(&app).get_explorer_url().as_str().is_empty(),
-        "regtest has no public explorer"
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Explorer notice text")
+            .next()
+            .is_some()
     );
+    assert!(launches.borrow().is_empty(), "nothing opened yet");
+
+    click_id(&app, "notice-cancel-b");
+    assert!(!notice_up(&app), "Cancel closes it");
+    assert!(launches.borrow().is_empty(), "Cancel opens nothing");
+
+    click(&app, &addr_link(&addr(1)));
+    assert!(notice_up(&app), "not accepted yet: it asks again");
+    click_id(&app, "notice-open-b");
+    assert!(!notice_up(&app));
+    assert_eq!(
+        launched_urls(&launches),
+        vec![format!(
+            "https://explorer.raptoreum.com/address/{}",
+            addr(1).display(&Params::MAINNET)
+        )],
+        "Open opened the clicked address"
+    );
+    let saved = rl_gui::config::GuiConfig::load(&dir).expect("reload");
+    assert!(saved.explorer_notice_seen, "gui.toml remembers the notice");
+
+    // Later: straight to the browser.
+    click(&app, TX_LINK);
+    assert!(!notice_up(&app), "never again");
+    assert_eq!(
+        launched_urls(&launches).last().map(String::as_str),
+        Some(format!("https://explorer.raptoreum.com/transaction/{}", txid(2)).as_str())
+    );
+    // The command is the platform launcher, never a shell.
+    for c in launches.borrow().iter() {
+        assert!(!c.program.contains("cmd"), "no shell: {}", c.program);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A notice accepted in an earlier run (gui.toml) does not come back.
+#[test]
+fn an_accepted_notice_stays_accepted_across_runs() {
+    let dir = temp_data_dir("seen", "explorer_notice_seen = true\n");
+    let (app, vm, launches) = app_with_config(Screen::TxDetail, &dir);
+    open_received(&vm);
+    click(&app, TX_LINK);
+    assert!(!notice_up(&app));
+    assert_eq!(launches.borrow().len(), 1, "opened at once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Accessibility: the links are buttons with names; the plain id text and
+/// the copy icons stay.
+#[test]
+fn the_links_are_named_buttons_beside_the_copy_icons() {
+    let dir = temp_data_dir("a11y", "");
+    let (app, vm, _l) = app_with_config(Screen::TxDetail, &dir);
+    open_received(&vm);
+    let link = button(&app, TX_LINK).expect("the txid link");
+    assert_eq!(link.accessible_role(), Some(AccessibleRole::Button));
+    assert!(button(&app, "Copy transaction id").is_some(), "copy stays");
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Copy output address").count(),
+        2,
+        "the output copy icons stay"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-V13 (finding 018): the fee card ─────────────────────────────────────
+
+/// The fee card is absent for a receive (no empty gap: the inputs heading
+/// sits one column spacing under the time line) and present for an own
+/// send.
+#[test]
+fn the_fee_card_shows_only_with_a_known_fee() {
+    let (app, vm) = app_on_tx_detail();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1400.0,
+        }));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(TxStatus::Confirmed, Some(100))));
+    let card =
+        || ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::fee-card").next();
+    assert!(card().is_none(), "a receive has no fee card");
+    // No gap where the card was: the label block follows the time line at
+    // one column spacing (s3).
+    let time = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction time")
+        .next()
+        .expect("the time line");
+    let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Label caption")
+        .next()
+        .expect("the label row");
+    let gap = label.absolute_position().y - (time.absolute_position().y + time.size().height);
+    let s3 = app.global::<rl_gui::Theme>().get_s3();
+    assert!(
+        (gap - s3).abs() <= 1.0,
+        "the label row sits {gap:.1} px under the time line (want {s3:.0})"
+    );
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(sent_detail()));
+    assert!(card().is_some(), "an own send shows its fee card");
+    assert_eq!(tx_detail(&app).get_miner_fee().as_str(), "0.0001 RTM");
+}
+
+// ── P6-V13 (finding 017): grouped inputs ───────────────────────────────────
+
+/// Michael's receive: 11 coins from one sender ⇒ one row "×11 inputs", one
+/// copy icon, the heading "Inputs (11)", and the count text fits at 480 px.
+#[test]
+fn eleven_inputs_from_one_address_render_as_one_row_that_fits() {
+    let (app, vm) = app_on_tx_detail();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 1400.0,
+        }));
+    let mut d = received_with_foreign_inputs();
+    d.inputs = vec![d.inputs[0].clone(); 11];
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(txid(2).to_display_hex());
+    vm.lock().expect("vm lock").apply_tx_detail(Some(d));
+    for _ in 0..4 {
+        flush();
+    }
+    let g = tx_detail(&app);
+    assert_eq!(g.get_inputs_title().as_str(), "Inputs (11)");
+    let ids = |id: &str| -> Vec<ElementHandle> {
+        ElementHandle::find_by_element_id(app.as_ref(), &format!("TxDetailScreen::{id}")).collect()
+    };
+    let (rows, icons, values) = (ids("input-row"), ids("copy-in-b"), ids("val-t"));
+    assert_eq!(rows.len(), 1, "one row for the one address");
+    assert_eq!(icons.len(), 1, "one copy icon");
+    assert_eq!(values.len(), 1);
+    let label = format!("{}, 11 inputs", addr(0).display(&Params::MAINNET));
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), &label)
+            .next()
+            .is_some(),
+        "the row reads \"<address>, 11 inputs\""
+    );
+    let (rp, rs) = (rows[0].absolute_position(), rows[0].size());
+    let (vp, vs) = (values[0].absolute_position(), values[0].size());
+    let (ip, is) = (icons[0].absolute_position(), icons[0].size());
+    assert!(
+        vs.width >= 40.0,
+        "the count text is drawn whole ({:.1} px)",
+        vs.width
+    );
+    assert!(
+        vp.x + vs.width <= rp.x + rs.width + 0.5 && vp.x >= ip.x + is.width,
+        "the count text ({:.1}..{:.1}) fits between the icon and the row edge ({:.1})",
+        vp.x,
+        vp.x + vs.width,
+        rp.x + rs.width
+    );
+}
+
+/// Click the screen element `id` (a KitButton by its element id — the
+/// notice's buttons; their labels repeat elsewhere in the app).
+fn click_id(app: &rl_gui::App, id: &str) {
+    ElementHandle::find_by_element_id(app, &format!("TxDetailScreen::{id}"))
+        .next()
+        .unwrap_or_else(|| panic!("no {id} renders"))
+        .mock_single_click(PointerEventButton::Left);
 }
 
 // ── 5. tapping an activity row opens the detail ────────────────────────────
@@ -715,6 +1031,13 @@ fn the_txid_row_shows_the_truncated_form_of_the_full_hex() {
     assert!(g.get_found());
     assert_eq!(g.get_txid().as_str(), FIXTURE_TXID_DISPLAY);
     assert_eq!(g.get_txid_short().as_str(), "8f091a2d…14e4ba6e");
+    // P6-V13: with explorer links on (the default) the id is the link.
+    let link = button(&app, TX_LINK).expect("the txid link renders");
+    assert_eq!(link.accessible_role(), Some(AccessibleRole::Button));
+    // Links off: the plain id text (content info) takes its place.
+    vm.lock()
+        .expect("vm lock")
+        .set_gui_settings(Chain::Mainnet, false);
     let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction id")
         .next()
         .expect("the txid row's text renders");
@@ -887,8 +1210,10 @@ fn every_address_row_has_a_copy_icon_that_copies_the_full_address() {
     let second = inputs.row_data(1).expect("input 1");
     assert_eq!(second.address.as_str(), "Unknown script");
     assert_eq!(second.copy_address.as_str(), "", "nothing to copy");
-    // An incoming payment's fee was the sender's (FINDINGS M12).
-    assert_eq!(g.get_miner_fee().as_str(), "Paid by the sender");
+    // P6-V13 (finding 018, reverses M12's "Paid by the sender"): an
+    // incoming payment's fee is unknown — no fee card.
+    assert_eq!(g.get_miner_fee().as_str(), "");
+    assert!(!g.get_has_fee());
 
     // One copy icon per row WITH an address: 1 input (not the unknown
     // script), both outputs.

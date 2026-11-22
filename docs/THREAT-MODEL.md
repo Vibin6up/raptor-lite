@@ -22,6 +22,7 @@ names the PLAN section or the code it rests on.
 | Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
 | Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
+| The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
 | Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |
 | Our own build process | Code written by LLMs under gate control (PLAN §8.1, §13) |

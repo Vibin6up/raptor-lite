@@ -1,7 +1,8 @@
 //! `gui.toml` (PLAN §4.6 `<data>/gui.toml`, P5-A1-1): the GUI-side settings —
 //! `network`, `peer_limit`, `socks5`, `electrum { enabled, servers }`,
 //! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2), `explorer_links`
-//! (default off) and `connect` (default unset — the normal seeds + address
+//! (default on, finding 019), `explorer_notice_seen` (default false) and
+//! `connect` (default unset — the normal seeds + address
 //! book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
@@ -137,8 +138,12 @@ pub struct GuiConfig {
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
     pub auto_lock_minutes: u32,
-    /// Whether the history rows open explorer links (default off).
+    /// Whether the tx detail's txid and addresses are explorer links
+    /// (finding 019, Michael 11-22: default on).
     pub explorer_links: bool,
+    /// The one-time explorer notice was accepted (default false: the first
+    /// click on an explorer link shows it).
+    pub explorer_notice_seen: bool,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
@@ -189,7 +194,8 @@ impl std::error::Error for ConfigError {}
 
 impl GuiConfig {
     /// Every key at its default, for `data_dir` (PLAN §5.3 peer slots 8;
-    /// §5.11 Electrum off; §6.2 auto-lock 10 min; explorer links off).
+    /// §5.11 Electrum off; §6.2 auto-lock 10 min; explorer links on, the
+    /// notice not yet seen — finding 019).
     pub fn defaults(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
@@ -201,7 +207,8 @@ impl GuiConfig {
             theme: Theme::Light,
             scheme: Scheme::Classic,
             auto_lock_minutes: 10,
-            explorer_links: false,
+            explorer_links: true,
+            explorer_notice_seen: false,
             connect: Vec::new(),
         }
     }
@@ -270,6 +277,10 @@ impl GuiConfig {
         cfg.auto_lock_minutes = parse_auto_lock(&value)?;
         cfg.explorer_links = value
             .get("explorer_links")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true);
+        cfg.explorer_notice_seen = value
+            .get("explorer_notice_seen")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
         cfg.connect = parse_connect(&value)?;
@@ -367,6 +378,10 @@ impl GuiConfig {
         table.insert(
             "explorer_links".into(),
             toml::Value::Boolean(self.explorer_links),
+        );
+        table.insert(
+            "explorer_notice_seen".into(),
+            toml::Value::Boolean(self.explorer_notice_seen),
         );
         let raw = toml::to_string(&toml::Value::Table(table))
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
