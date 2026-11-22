@@ -45,7 +45,9 @@ serde = { version = "1" }
 # listed rustls+socks stack. (deps-check compares version+features; the
 # default-features flag is mirrored here so the two files agree.)
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
-slint = { version = "=1.18.1" }
+# P6-M16 (card-named feature): `unstable-winit-030` — the winit accessor (drag_window /
+# drag_resize_window) for the Windows title bar; adds no crate (winit is in the lock).
+slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
 slint-build = { version = "=1.18.1" }
 i-slint-backend-testing = { version = "=1.18.1" }
 qrcode = { version = "0.14" }
