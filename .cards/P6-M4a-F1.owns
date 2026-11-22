@@ -1,0 +1,10 @@
+# P6-M4a-F1 (Claude, by hand): fix on the M4a branch; owns = the branch union (M4a + this card):
+# wire_next_review re-registers the amount edit and the fiat toggle (P6-M4a-R finding 1) + its test.
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_components.rs
+docs/USER-GUIDE.md
+.cards/P6-M4a.*
+.cards/P6-M4a-F1.*

@@ -193,7 +193,11 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 
 - **Available** shows how much you can spend right now.
 - **Address** — paste a destination address or a `raptoreum:` payment URI.
-- **Amount (RTM)** — the amount; a **Max** button fills the spendable amount. A **Fiat** toggle
+- **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
+  spendable amount: while it is on, the box is read-only and shows what the recipient gets
+  after the fee (the fee and the total — your spendable balance — appear under the box).
+  If you type more than you can spend, the error names both amounts and offers
+  **Send all instead**. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.
