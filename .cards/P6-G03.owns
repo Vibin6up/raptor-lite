@@ -1,0 +1,5 @@
+# P6-G03 (broadcast: per-peer roles, one peer's inv or reject no longer decides)
+crates/rl-spv/src/broadcast.rs
+docs/PLAN.md
+.cards/P6-G03.*
+.cards/P6-G03.owns
