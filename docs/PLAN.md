@@ -568,6 +568,15 @@ broadcast without `confirm`. The same API is what a future `uniffi` mobile bindi
 `SendAmount::{Sats(u64), Max}`; Core sizes Max. The constants `FINALITY_DEPTH` (6) and `FEE_PRESETS_SAT_PER_VB`
 ([1, 2, 5]) are exported so the GUI copies no wallet numbers (P5-C1).
 
+**v1 additions (Michael 11-22, fable-findings-v1).** Card P6-V00 adds every new v1 `CoreError` variant at once,
+each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `PasswordProblem` = `Empty`,
+`AllWhitespace`, `TooShort` (< 12), `TooLong` (> 256), `NoUpper`, `NoLower`, `NoDigit`, `NoSpecial`, `Common`,
+`ContainsWalletName`), `AlreadyRunning` (012), `TxTooLarge { coins }` (026), `FeeTooLow` (004),
+`UniqueIdsNotHeld { ids }` (027), `SecondFactorRequired`, `SecondFactorWrong`, `SecondFactorWait { seconds }` and
+`ClockOff` (066), `SpendingWindowClosed` (011) and `WalletFileChanged` (047). The additive Core calls to come, one
+card each: the receive address list (015), encrypted backup (065A), input consolidation (039), two-step unlock
+(066) with the spending window (011), and the single-instance lock (012).
+
 ---
 
 ## 5. Sync and verification
