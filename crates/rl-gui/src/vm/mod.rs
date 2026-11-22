@@ -3520,6 +3520,39 @@ impl AppVm {
         );
     }
 
+    /// A tx-detail input/output row's copy press (P6-M9, the txid row's
+    /// pattern): the row's FULL address (the VM put it in the row) goes to
+    /// the clipboard THROUGH the Clipboard trait on the command thread; the
+    /// outcome lands as [`VmResult::ReceiveCopy`] ("Address copied" / "Copy
+    /// failed"). With no handle (node-less UI tests) or no address the copy
+    /// cannot run — a typed error toasts.
+    pub fn copy_tx_address(&mut self, address: String) {
+        let handle = self.handle.clone().filter(|_| !address.is_empty());
+        let Some(h) = handle else {
+            let _ = self
+                .results_tx
+                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
+                    "clipboard unavailable or no address",
+                ))));
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |_core, _rt| {
+                // Created on the command thread (headless: a typed error).
+                let mut cb = ArboardClipboard::new()?;
+                cb.copy_text(&address)
+            },
+            move |res| {
+                let res: Result<(), ClipboardError> = match res {
+                    Ok(inner) => inner,
+                    Err(e) => Err(ClipboardError::new(e.to_string())),
+                };
+                let _ = tx.send(VmResult::ReceiveCopy(res));
+            },
+        );
+    }
+
     /// An amount field change (P5-B2-1b decision 2): the VM stores the raw
     /// text, re-validates it against the send form's RTM rules and re-encodes
     /// the QR — the `raptoreum:` URI while a valid amount stands, the bare
@@ -5117,6 +5150,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<TxDetailGlobal>()
         .on_copy_txid_requested(move || {
             with_vm(&v, |vm| vm.copy_txid());
+        });
+    // P6-M9: an input/output row's copy icon (its FULL address).
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_copy_address_requested(move |a| {
+            with_vm(&v, |vm| vm.copy_tx_address(a.to_string()));
         });
     // Assets (P5-A4-1): a row tap opens the asset detail (the data is
     // already in the VM — no fetch). The detail's send form + send-requested

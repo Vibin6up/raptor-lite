@@ -795,3 +795,216 @@ fn an_output_value_reads_in_the_text_colour() {
         "the output values bind to the text colour, not success green"
     );
 }
+
+// ── P6-M9: copy icons on the address rows ──────────────────────────────────
+
+/// A fake clipboard (pattern 25's seam): records what it was asked to copy.
+#[derive(Default)]
+struct FakeClipboard {
+    copied: Vec<String>,
+}
+
+impl rl_gui::clipboard::Clipboard for FakeClipboard {
+    fn copy_text(&mut self, text: &str) -> Result<(), rl_gui::clipboard::ClipboardError> {
+        self.copied.push(text.to_owned());
+        Ok(())
+    }
+}
+
+/// Michael's receive shape (FINDINGS M9/M12): a foreign P2PKH input (rl-core
+/// named its address from the scriptSig; no value), a foreign input whose
+/// script names no address, the payer's change and our receiving output.
+fn received_with_foreign_inputs() -> TxDetail {
+    TxDetail {
+        inputs: vec![
+            ScriptView {
+                script: vec![0x47, 0x30, 0x44],
+                address: Some(addr(0)),
+                value_sats: None,
+                is_ours: false,
+                asset: None,
+            },
+            ScriptView {
+                script: vec![0x00, 0x47, 0x30],
+                address: None,
+                value_sats: None,
+                is_ours: false,
+                asset: None,
+            },
+        ],
+        outputs: vec![
+            ScriptView {
+                script: vec![0x76, 0xa9],
+                address: Some(addr(1)),
+                value_sats: Some(40_000_000),
+                is_ours: false,
+                asset: None,
+            },
+            ScriptView {
+                script: vec![0x76, 0xa9],
+                address: Some(addr(2)),
+                value_sats: Some(50_000_000),
+                is_ours: true,
+                asset: None,
+            },
+        ],
+        miner_fee_sats: None,
+        ..received_detail()
+    }
+}
+
+/// The app on a loaded `received_with_foreign_inputs` detail, tall enough
+/// for every row (the Flickable culls below the fold).
+fn app_on_foreign_inputs() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    let (app, vm) = app_on_tx_detail();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1400.0,
+        }));
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(txid(2).to_display_hex());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(received_with_foreign_inputs()));
+    assert!(tx_detail(&app).get_found());
+    (app, vm)
+}
+
+#[test]
+fn every_address_row_has_a_copy_icon_that_copies_the_full_address() {
+    use slint::Model;
+    let (app, _vm) = app_on_foreign_inputs();
+    let g = tx_detail(&app);
+
+    // The rows as the VM formatted them: the P2PKH input shows its address
+    // without an amount; only the address-less input reads "Unknown script".
+    let inputs = g.get_inputs();
+    let first = inputs.row_data(0).expect("input 0");
+    assert_eq!(first.address.as_str(), addr(0).display(&Params::MAINNET));
+    assert_eq!(first.value.as_str(), "", "no amount: no previous output");
+    let second = inputs.row_data(1).expect("input 1");
+    assert_eq!(second.address.as_str(), "Unknown script");
+    assert_eq!(second.copy_address.as_str(), "", "nothing to copy");
+    // An incoming payment's fee was the sender's (FINDINGS M12).
+    assert_eq!(g.get_miner_fee().as_str(), "Paid by the sender");
+
+    // One copy icon per row WITH an address: 1 input (not the unknown
+    // script), both outputs.
+    let in_icons: Vec<_> =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Copy input address").collect();
+    let out_icons: Vec<_> =
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Copy output address").collect();
+    assert_eq!(in_icons.len(), 1, "the address-less input has no icon");
+    assert_eq!(out_icons.len(), 2, "every output address row has one");
+    for icon in in_icons.iter().chain(&out_icons) {
+        assert_eq!(icon.accessible_role(), Some(AccessibleRole::Button));
+    }
+
+    // The FakeClipboard seam (pattern 25): the screen's callback goes to a
+    // fake instead of the command thread's arboard; each click hands over
+    // the row's FULL address (the row text elides, the copy never does).
+    let fake = Rc::new(std::cell::RefCell::new(FakeClipboard::default()));
+    let sink = fake.clone();
+    g.on_copy_address_requested(move |a| {
+        use rl_gui::clipboard::Clipboard;
+        sink.borrow_mut().copy_text(&a).expect("the fake copies");
+    });
+    for icon in in_icons.iter().chain(&out_icons) {
+        icon.mock_single_click(PointerEventButton::Left);
+    }
+    assert_eq!(
+        fake.borrow().copied,
+        vec![
+            addr(0).display(&Params::MAINNET),
+            addr(1).display(&Params::MAINNET),
+            addr(2).display(&Params::MAINNET),
+        ],
+        "each click copied its row's full address, in row order"
+    );
+}
+
+/// The production wiring's failure path (node-less: no `Core` handle, so
+/// AppVm::copy_tx_address cannot reach a clipboard): the click toasts the
+/// typed error — never a panic.
+#[test]
+fn an_address_copy_that_fails_toasts_copy_failed() {
+    let (app, vm) = app_on_foreign_inputs();
+    let icon = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy output address")
+        .next()
+        .expect("an output copy icon");
+    icon.mock_single_click(PointerEventButton::Left);
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the copy result is pending"
+    );
+    assert!(
+        app.get_toast_visible(),
+        "a toast appears for the failed copy"
+    );
+    assert_eq!(app.get_toast_message().as_str(), "Copy failed");
+}
+
+/// At the minimum width the copy icon fits every row: inside the row (the
+/// 32 px icon in the 48 px row), left of the value, and the value inside
+/// the row's right edge — with the "Yours" chip and an eight-decimal amount
+/// (the widest row: Michael's receive had such values).
+#[test]
+fn the_copy_icon_fits_each_row_at_minimum_width() {
+    let (app, vm) = app_on_tx_detail();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 1400.0,
+        }));
+    let mut d = sent_detail();
+    d.inputs[0].value_sats = Some(274_997_288);
+    d.outputs[1].value_sats = Some(274_997_288);
+    vm.lock()
+        .expect("vm lock")
+        .open_tx_detail(txid(3).to_display_hex());
+    vm.lock().expect("vm lock").apply_tx_detail(Some(d));
+
+    let ids = |id: &str| -> Vec<ElementHandle> {
+        ElementHandle::find_by_element_id(app.as_ref(), &format!("TxDetailScreen::{id}")).collect()
+    };
+    for (row_id, icon_id, value_id, n) in [
+        ("input-row", "copy-in-b", "val-t", 1),
+        ("output-row", "copy-out-b", "out-val-t", 2),
+    ] {
+        let (rows, icons, values) = (ids(row_id), ids(icon_id), ids(value_id));
+        assert_eq!(rows.len(), n, "{row_id} count");
+        assert_eq!(icons.len(), n, "one {icon_id} per row");
+        assert_eq!(values.len(), n, "one {value_id} per row");
+        for ((row, icon), value) in rows.iter().zip(&icons).zip(&values) {
+            let (rp, rs) = (row.absolute_position(), row.size());
+            let (ip, is) = (icon.absolute_position(), icon.size());
+            let (vp, vs) = (value.absolute_position(), value.size());
+            assert!(
+                ip.x >= rp.x && ip.y >= rp.y - 0.5 && ip.y + is.height <= rp.y + rs.height + 0.5,
+                "{icon_id} at ({:.1},{:.1}) {:.1}x{:.1} sits inside its row ({:.1},{:.1}) {:.1}x{:.1}",
+                ip.x,
+                ip.y,
+                is.width,
+                is.height,
+                rp.x,
+                rp.y,
+                rs.width,
+                rs.height
+            );
+            assert!(
+                ip.x + is.width <= vp.x,
+                "{icon_id} (right {:.1}) stays left of the value (left {:.1})",
+                ip.x + is.width,
+                vp.x
+            );
+            assert!(
+                vp.x + vs.width <= rp.x + rs.width,
+                "{value_id} (right {:.1}) stays inside the row (right {:.1})",
+                vp.x + vs.width,
+                rp.x + rs.width
+            );
+        }
+    }
+}

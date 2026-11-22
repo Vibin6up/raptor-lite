@@ -8,7 +8,7 @@
 // which opens the SAME review sheet + confirm path as the send flow.
 // All formatting happens in src/vm/assets.rs (PLAN §7 rule 1: binds only).
 import { Theme } from "../theme.slint";
-import { KitBadge, KitButton, BadgeStatus } from "../components/kit.slint";
+import { KitBadge, KitButton, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
 import { KitPageHeader } from "../components/page-header.slint";
@@ -100,7 +100,7 @@ export global AssetDetail {
 // selected asset's details, or the empty state when nothing is selected.
 export component AssetDetailScreen inherits Rectangle {
     background: Theme.bg;
-    Flickable {
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
         column := VerticalLayout {
@@ -527,5 +527,15 @@ export component AssetDetailScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the screen's
+    // right edge — shown while the detail is taller than the window.
+    scroll-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: flick.y;
+        viewport-height: flick.height;
+        content-height: flick.content-height;
+        viewport-y <=> flick.content-y;
     }
 }

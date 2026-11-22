@@ -181,6 +181,38 @@ fn script_addr_enum(script: &[u8]) -> Option<Address> {
     }
 }
 
+/// The address a standard P2PKH spend reveals (P6-M9, FINDINGS M12). A
+/// light wallet has no previous output for a FOREIGN input, but Core's
+/// P2PKH `scriptSig` is exactly `<sig> <pubkey>` — two direct pushes, a DER
+/// signature (`0x30 …` + sighash byte) and a 33-byte compressed (`02`/`03`)
+/// or 65-byte uncompressed (`04`) public key — and the coin it spends paid
+/// `hash160(pubkey)`. Anything else (P2SH, multisig, coinbase, an empty or
+/// malformed script) has no address here: `None`.
+fn p2pkh_spender(script_sig: &[u8]) -> Option<Address> {
+    let (sig, rest) = direct_push(script_sig)?;
+    let (key, rest) = direct_push(rest)?;
+    if !rest.is_empty() || sig.first() != Some(&0x30) {
+        return None;
+    }
+    let key_ok = match key.len() {
+        33 => key[0] == 0x02 || key[0] == 0x03,
+        65 => key[0] == 0x04,
+        _ => false,
+    };
+    key_ok.then(|| Address::p2pkh(Hash160::of(key)))
+}
+
+/// One direct push at the head of `script` (opcodes `0x01..=0x4b`: the
+/// opcode is the length) → `(data, rest)`; any other opcode → `None`.
+fn direct_push(script: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (&op, rest) = script.split_first()?;
+    let n = usize::from(op);
+    if !(1..=0x4b).contains(&n) || rest.len() < n {
+        return None;
+    }
+    Some(rest.split_at(n))
+}
+
 /// `(received, spent)` for a tx — mirrors the ledger's `amounts_for`:
 /// received = everything the tx pays our addresses (its own `utxos` rows),
 /// spent = the value of the tracked coins it consumes.
@@ -816,9 +848,13 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
             }
             None => {
                 all_inputs_known = false;
+                // P6-M9: a foreign input carries its own `scriptSig` (the
+                // api doc's input script); a standard P2PKH spend also
+                // names its address. Its value stays unknown (no previous
+                // output in a light wallet).
                 inputs.push(ScriptView {
-                    script: Vec::new(),
-                    address: None,
+                    script: inp.script_sig.clone(),
+                    address: p2pkh_spender(&inp.script_sig),
                     value_sats: None,
                     is_ours: false,
                     asset: None,
@@ -2225,5 +2261,114 @@ mod tests {
         let sum = summary_for(&ledger, &locked_id).expect("summary");
         assert!(sum.instant_locked, "summary_for carries the fact");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── P6-M9: a foreign input's address from its P2PKH scriptSig ─────────
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// The secp256k1 generator G (private key 1), compressed and
+    /// uncompressed: its hash160s are the well-known Bitcoin vectors
+    /// (1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH / 1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm),
+    /// so the expected key hashes do not come from the code under test.
+    const G_COMPRESSED: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const G_UNCOMPRESSED: &str = "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\
+                                  483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+
+    /// A 71-byte DER-shaped signature + SIGHASH_ALL (the bytes are never
+    /// verified here — only the push shape matters).
+    fn der_sig() -> Vec<u8> {
+        let mut sig = vec![0x30, 0x44, 0x02, 0x20];
+        sig.extend([0x11; 32]);
+        sig.extend([0x02, 0x20]);
+        sig.extend([0x22; 32]);
+        sig.push(0x01);
+        sig
+    }
+
+    /// `<sig> <pubkey>` as two direct pushes (Core's P2PKH spend).
+    fn p2pkh_sig_script(key: &[u8]) -> Vec<u8> {
+        let sig = der_sig();
+        let mut s = vec![u8::try_from(sig.len()).expect("short sig")];
+        s.extend(&sig);
+        s.push(u8::try_from(key.len()).expect("short key"));
+        s.extend(key);
+        s
+    }
+
+    #[test]
+    fn a_compressed_key_spend_names_its_address() {
+        let addr = p2pkh_spender(&p2pkh_sig_script(&unhex(G_COMPRESSED))).expect("an address");
+        let want: [u8; 20] = unhex("751e76e8199196d454941c45d1b3a323f1433bd6")
+            .try_into()
+            .expect("20 bytes");
+        assert_eq!(addr, Address::p2pkh(Hash160::from_stored(want)));
+        // The mainnet form (prefix 60), computed outside the codebase.
+        assert_eq!(
+            addr.display(&Params::MAINNET),
+            "RKxTdfmtxtfLDKZBgx6SvNkBtNu9jRYnLh"
+        );
+    }
+
+    #[test]
+    fn an_uncompressed_key_spend_names_its_address() {
+        let addr = p2pkh_spender(&p2pkh_sig_script(&unhex(G_UNCOMPRESSED))).expect("an address");
+        let want: [u8; 20] = unhex("91b24bf9f5288532960ac687abb035127b1d28a5")
+            .try_into()
+            .expect("20 bytes");
+        assert_eq!(addr, Address::p2pkh(Hash160::from_stored(want)));
+        assert_eq!(
+            addr.display(&Params::MAINNET),
+            "RNZZecHLuoqUzNc9oE8ErkPFV1zJdvDBAH"
+        );
+    }
+
+    #[test]
+    fn a_non_standard_script_sig_has_no_address() {
+        let key = unhex(G_COMPRESSED);
+        // A P2SH-style spend: OP_0 <sig> <redeem script> — not two pushes
+        // of sig + key.
+        let mut multisig = vec![0x00];
+        multisig.extend(p2pkh_sig_script(&key));
+        assert_eq!(p2pkh_spender(&multisig), None, "OP_0 first");
+        // A trailing opcode after the key.
+        let mut trailing = p2pkh_sig_script(&key);
+        trailing.push(0xac);
+        assert_eq!(p2pkh_spender(&trailing), None, "bytes after the key");
+        // A key of the wrong length / prefix.
+        assert_eq!(
+            p2pkh_spender(&p2pkh_sig_script(&key[..32])),
+            None,
+            "32 bytes is no key"
+        );
+        let mut bad_prefix = key.clone();
+        bad_prefix[0] = 0x04;
+        assert_eq!(
+            p2pkh_spender(&p2pkh_sig_script(&bad_prefix)),
+            None,
+            "a 33-byte key must start 02/03"
+        );
+        // The first push is not a DER signature.
+        let mut not_der = p2pkh_sig_script(&key);
+        not_der[1] = 0x31;
+        assert_eq!(p2pkh_spender(&not_der), None, "no DER signature");
+        // A truncated push (the length byte runs past the end).
+        let cut = &p2pkh_sig_script(&key)[..50];
+        assert_eq!(p2pkh_spender(cut), None, "truncated");
+        // A lone signature (a P2PK spend): one push only.
+        let sig = der_sig();
+        let mut p2pk = vec![u8::try_from(sig.len()).expect("short sig")];
+        p2pk.extend(&sig);
+        assert_eq!(p2pkh_spender(&p2pk), None, "P2PK has no key push");
+    }
+
+    #[test]
+    fn an_empty_script_sig_has_no_address() {
+        assert_eq!(p2pkh_spender(&[]), None);
     }
 }

@@ -2,6 +2,11 @@
 //! status word ("Unconfirmed n/6" → "Confirmed", P6-BADGE-2), inputs/outputs,
 //! label and an opt-in explorer link.
 //!
+//! P6-M9 (FINDINGS M9/M12): every row with an address carries the full
+//! address for its copy icon; a foreign input shows the address its P2PKH
+//! scriptSig names (rl-core derives it) without an amount; an incoming
+//! payment's fee line reads "Paid by the sender".
+//!
 //! The VM holds the selected txid plus the `Core::tx_detail` result (and the
 //! latest tip for the status word) and renders it into the `TxDetail` global
 //! via [`sync_to_global`]. Formatting is unit-tested here; no logic lives in
@@ -24,10 +29,16 @@ pub const MAINNET_EXPLORER_BASE: &str = "https://explorer.raptoreum.com";
 /// One script side of the detail (an input or output), formatted for display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptRowView {
-    /// The display address, or "Unknown script"/"Data (OP_RETURN)" when the
-    /// script has none (P5-B1-F2 finding 4).
+    /// The display address, or what the script is when it has none
+    /// ([`script_label`]: "Unknown script", "Data (OP_RETURN)", "Empty
+    /// script" — P5-B1-F2 finding 4).
     pub address: String,
-    /// The formatted value, or "—" when the wallet cannot price the side.
+    /// P6-M9: the FULL display address the row's copy icon copies — ""
+    /// when the script has no address (the icon hides).
+    pub copy_address: String,
+    /// The formatted value; "" for an address with no known value (a
+    /// foreign input: a light wallet has no previous output, P6-M9); "—"
+    /// when the side has neither.
     pub value: String,
     /// Whether this wallet is the (known) holder of the script.
     pub ours: bool,
@@ -61,7 +72,8 @@ pub struct DetailView {
     pub amount: String,
     /// The absolute time of the tx ("Jan 12, 2026, 14:30", UTC) or "—".
     pub time: String,
-    /// The miner-fee line ("" = unknown/none).
+    /// The miner-fee line ([`miner_fee_line`]: the fee, "Paid by the
+    /// sender", "Unknown", or "" for a zero fee).
     pub miner_fee: String,
     /// The special-fee line (futures/assets, "" = none).
     pub special_fee: String,
@@ -146,6 +158,23 @@ pub fn fee_breakdown(miner: Option<u64>, special: Option<u64>) -> (String, Strin
     (miner, special)
 }
 
+/// The miner-fee line (P6-M9, FINDINGS M12). An incoming payment (net +)
+/// was paid for by its sender — the fee is the sender's, and its inputs'
+/// values are unknown to a light wallet — so it reads "Paid by the
+/// sender". An own send shows its real fee; one whose fee cannot be
+/// computed (a foreign input among ours) reads "Unknown", never a bare
+/// label. A zero fee stays "" (as [`fee_breakdown`]).
+#[must_use]
+pub fn miner_fee_line(net_sats: i64, miner: Option<u64>) -> String {
+    if net_sats > 0 {
+        return "Paid by the sender".to_owned();
+    }
+    match miner {
+        Some(fee) => fee_breakdown(Some(fee), None).0,
+        None => "Unknown".to_owned(),
+    }
+}
+
 /// The txid row's display form (P6-UI2b): middle-truncated — the first 8
 /// and last 8 characters, the dropped middle behind "…" ("8f091a2d…14e4ba6e").
 /// A hex id has no word boundaries of interest and is ASCII, so byte slices
@@ -161,20 +190,27 @@ pub fn short_id(hex: &str) -> String {
 }
 
 /// One script side of the detail, formatted (an address-less script renders
-/// "Unknown script"/"Data (OP_RETURN)" via [`script_label`], a missing value
-/// "—").
+/// what it is via [`script_label`]). P6-M9: an address with no known value
+/// — a foreign input, whose address rl-core reads from its P2PKH scriptSig
+/// — shows no amount (""); a side with neither keeps "—". The full address
+/// rides along for the row's copy icon.
 #[must_use]
 pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
+    let address = view
+        .address
+        .as_ref()
+        .map(|a| a.display(params_for(network)));
+    let value = match (view.value_sats, &address) {
+        (Some(v), _) => format::amount_string(v),
+        (None, Some(_)) => String::new(),
+        (None, None) => "—".to_owned(),
+    };
     ScriptRowView {
-        address: view
-            .address
-            .as_ref()
-            .map(|a| a.display(params_for(network)))
+        address: address
+            .clone()
             .unwrap_or_else(|| script_label(&view.script).to_owned()),
-        value: view
-            .value_sats
-            .map(format::amount_string)
-            .unwrap_or_else(|| "—".to_owned()),
+        copy_address: address.unwrap_or_default(),
+        value,
         ours: view.is_ours,
         asset: view
             .asset
@@ -192,14 +228,15 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
 
 /// The label for a script that has no decoded address (P5-B1-F2 finding 4):
 /// an OP_RETURN output (`script[0] == 0x6a` — Core's `OP_RETURN = 0x6a`,
-/// src/script/script.h:84) is data, every other address-less script is
-/// unknown. A bare "—" reads as a missing value, so the row shows what it is.
+/// src/script/script.h:84) is data; P6-M9: an empty script is empty (only a
+/// script the wallet cannot read is "Unknown script"). A bare "—" reads as
+/// a missing value, so the row shows what it is.
 #[must_use]
 pub fn script_label(script: &[u8]) -> &'static str {
-    if script.first() == Some(&0x6a) {
-        "Data (OP_RETURN)"
-    } else {
-        "Unknown script"
+    match script.first() {
+        None => "Empty script",
+        Some(&0x6a) => "Data (OP_RETURN)",
+        Some(_) => "Unknown script",
     }
 }
 
@@ -330,7 +367,11 @@ impl TxDetailVm {
             };
         };
         let s = &d.summary;
-        let (miner_fee, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
+        let (_, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
+        // P6-M9: an incoming payment's fee is the sender's ("Paid by the
+        // sender"); an own send keeps its real fee ("Unknown" if a foreign
+        // input hides it).
+        let miner_fee = miner_fee_line(s.net_sats, d.miner_fee_sats);
         // Fable 031 (B5): no special-fee row on a RECEIVED tx — the fee is
         // charged to the sender's tx, so ours shows nothing ("" hides the
         // row). A sent tx keeps it.
@@ -500,6 +541,7 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
             .into_iter()
             .map(|r| ScriptRow {
                 address: SharedString::from(r.address),
+                copy_address: SharedString::from(r.copy_address),
                 value: SharedString::from(r.value),
                 ours: r.ours,
                 asset: SharedString::from(r.asset),
@@ -511,6 +553,7 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
             .into_iter()
             .map(|r| ScriptRow {
                 address: SharedString::from(r.address),
+                copy_address: SharedString::from(r.copy_address),
                 value: SharedString::from(r.value),
                 ours: r.ours,
                 asset: SharedString::from(r.asset),
@@ -616,10 +659,126 @@ mod tests {
     }
 
     #[test]
+    fn an_incoming_payment_s_fee_is_paid_by_the_sender() {
+        // P6-M9 (FINDINGS M12): the Fee card said "Miner fee" with no
+        // amount on a receive — the fee is the sender's, unknown here.
+        assert_eq!(miner_fee_line(1_000_000_000, None), "Paid by the sender");
+        // Whatever the ledger computed, a net-positive tx's fee was paid
+        // by its sender.
+        assert_eq!(miner_fee_line(1, Some(10_000)), "Paid by the sender");
+        // Through the view: Michael's +10 RTM receive, 11 foreign inputs.
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            inputs: vec![foreign_p2pkh_input(); 11],
+            ..labelled_detail(None)
+        }));
+        assert_eq!(vm.view().miner_fee, "Paid by the sender");
+    }
+
+    #[test]
+    fn an_own_send_keeps_its_real_fee() {
+        assert_eq!(miner_fee_line(-50_000_000, Some(10_000)), "0.0001 RTM");
+        // A send whose fee cannot be computed (a foreign input among ours)
+        // says so — never a bare "Miner fee" label.
+        assert_eq!(miner_fee_line(-50_000_000, None), "Unknown");
+        // A zero fee stays hidden, as before.
+        assert_eq!(miner_fee_line(-1, Some(0)), "");
+        // Through the view: our coin in, the payee + change out.
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                net_sats: -1_100,
+                ..labelled_detail(None).summary
+            },
+            inputs: vec![script(true, true, Some(2_000))],
+            outputs: vec![
+                script_at(PAYEE_TEST_ADDR, false, Some(1_000)),
+                script(true, true, Some(900)),
+            ],
+            miner_fee_sats: Some(100),
+            special_fee_sats: None,
+        }));
+        assert_eq!(vm.view().miner_fee, "0.000001 RTM");
+    }
+
+    /// A foreign P2PKH input as rl-core reports it (P6-M9): its scriptSig
+    /// (a DER-shaped signature push + a 33-byte key push), the address that
+    /// key names, no value (no previous output in a light wallet).
+    fn foreign_p2pkh_input() -> ScriptView {
+        let mut script_sig = vec![71, 0x30];
+        script_sig.extend([0x11; 70]);
+        script_sig.push(33);
+        script_sig.push(0x02);
+        script_sig.extend([0x33; 32]);
+        ScriptView {
+            script: script_sig,
+            address: Some(Address::parse(PAYEE_TEST_ADDR, &Params::MAINNET).expect("test address")),
+            value_sats: None,
+            is_ours: false,
+            asset: None,
+        }
+    }
+
+    #[test]
+    fn a_p2pkh_input_shows_its_address_without_an_amount() {
+        // P6-M9 (FINDINGS M12): each input read "Unknown script —".
+        let r = script_row(&foreign_p2pkh_input(), Chain::Mainnet);
+        assert_eq!(r.address, PAYEE_TEST_ADDR, "the address its key names");
+        assert_eq!(r.value, "", "no amount: the previous output is unknown");
+        assert_eq!(r.copy_address, PAYEE_TEST_ADDR, "the copy icon's text");
+        assert!(!r.ours);
+        // Through the view, every one of the 11 inputs.
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            inputs: vec![foreign_p2pkh_input(); 11],
+            ..labelled_detail(None)
+        }));
+        let v = vm.view();
+        assert_eq!(v.inputs.len(), 11);
+        assert!(
+            v.inputs
+                .iter()
+                .all(|r| r.address == PAYEE_TEST_ADDR && r.value.is_empty()),
+            "no input reads \"Unknown script —\""
+        );
+    }
+
+    #[test]
+    fn a_non_p2pkh_input_is_an_unknown_script() {
+        // A foreign input whose scriptSig names no address (a P2SH spend:
+        // OP_0 <sig> <redeem script>): only now "Unknown script".
+        let v = ScriptView {
+            script: vec![0x00, 0x47, 0x30, 0x44],
+            address: None,
+            value_sats: None,
+            is_ours: false,
+            asset: None,
+        };
+        let r = script_row(&v, Chain::Mainnet);
+        assert_eq!(r.address, "Unknown script");
+        assert_eq!(r.value, "—", "neither an address nor a value");
+        assert_eq!(r.copy_address, "", "nothing to copy: no icon");
+        // An empty script is not "unknown": it is empty.
+        let r = script_row(
+            &ScriptView {
+                script: Vec::new(),
+                ..v
+            },
+            Chain::Mainnet,
+        );
+        assert_eq!(r.address, "Empty script");
+        assert_eq!(r.copy_address, "");
+    }
+
+    #[test]
     fn row_forms() {
         // An RTM row: the display address and the formatted value.
         let r = script_row(&script(true, true, Some(50_000_000)), Chain::Mainnet);
         assert!(r.address.starts_with('R'));
+        assert_eq!(r.copy_address, MAINNET_TEST_ADDR, "the full address");
         assert_eq!(r.value, "0.5 RTM");
         assert!(r.ours);
         assert_eq!(r.asset, "");
@@ -641,7 +800,7 @@ mod tests {
         assert_eq!(script_label(&[0x6a]), "Data (OP_RETURN)");
         assert_eq!(script_label(&[0x6a, 0x04]), "Data (OP_RETURN)");
         assert_eq!(script_label(&[0x76, 0x41]), "Unknown script");
-        assert_eq!(script_label(&[]), "Unknown script");
+        assert_eq!(script_label(&[]), "Empty script");
     }
 
     #[test]
@@ -704,7 +863,8 @@ mod tests {
         assert_eq!(v.badge, BadgeStatus::Confirmed);
         assert_eq!(v.badge_label, "Confirmed"); // the word, no count
         assert_eq!(v.amount, "+0.5 RTM");
-        assert_eq!(v.miner_fee, "0.0001 RTM");
+        // P6-M9: a received tx's fee was the sender's.
+        assert_eq!(v.miner_fee, "Paid by the sender");
         assert_eq!(v.special_fee, "");
         assert_eq!(v.label, "alice");
         assert_eq!(v.inputs.len(), 1);
