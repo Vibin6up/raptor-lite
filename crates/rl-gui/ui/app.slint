@@ -14,7 +14,7 @@ export { Theme } from "theme.slint"; // …and business logic gets it: app.globa
 import { SendForm } from "screens/send.slint"; // P5-FX-007: the mirrors bind it
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
 export { SendReview } from "screens/send-review.slint"; // the VM reaches it: app.global::<SendReview>()
-import { KitToast, NavRail, KitMenuButton } from "components/kit.slint";
+import { KitToast, NavRail, KitMenuButton, KitTitleBar, KitWindowEdges } from "components/kit.slint";
 import { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the rail/menu state
 export { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the VM reaches it
 import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P5-FX-002a
@@ -83,13 +83,25 @@ export global AutoLock {
 
 export component App inherits Window {
     title: "Raptor Lite";
+    // P6-M16 (FINDINGS M16): the app icon on every platform — the taskbar and the
+    // window show it (the same art as packaging/windows/raptor-lite.ico).
+    icon: @image-url("../../../packaging/linux/raptor-lite.png");
+    // P6-M16 (FINDINGS M16, Michael 11-21, option B): on Windows the app draws its own
+    // slim title bar instead of the system frame. Rust sets this at startup
+    // (src/window.rs: on for cfg(windows)); Linux keeps its native title bar, and with
+    // it off neither the bar nor the resize edges are in the tree.
+    in property<bool> own-title-bar: false;
+    no-frame: root.own-title-bar;
+    // The title bar's height: the screens and the toast start below it, and the
+    // window grows by it so the content keeps its design and minimum sizes.
+    out property<length> chrome-h: root.own-title-bar ? Theme.s6 : 0px;
     min-width: Theme.min-width;
-    min-height: Theme.min-height;
+    min-height: Theme.min-height + root.chrome-h;
     // P6-MT1a (M1): open at the design size. A fresh install (Windows) used to
     // come up at the 480×360 minimum — the only size the window advertised.
     // The design tokens are the single source for the size (theme.slint).
     preferred-width: Theme.design-width;
-    preferred-height: Theme.design-height;
+    preferred-height: Theme.design-height + root.chrome-h;
     background: Theme.bg;
     default-font-family: "Inter";
     // The ONE std-widget this app uses (Activity's virtualized ListView —
@@ -128,8 +140,20 @@ export component App inherits Window {
     // 32 + 2×8 = 48 px = Theme.s8).
     in property<length> topbar-h: (root.rail-screen && !root.rail-shown) ? Theme.s8 : 0px;
 
+    // P6-M16: the title bar's requests; src/window.rs wires each (Slint's own
+    // minimize/maximize, the system close request, the OS move/resize seam).
+    callback minimize-window;
+    callback toggle-maximize-window;
+    callback close-window;
+    callback drag-window;
+    // A press on a resize edge: "n", "s", "e", "w", "ne", "nw", "se", "sw".
+    callback resize-window(string);
+
     // Test mirrors (PLAN §7): read the app state through out properties.
     out property<int> route-mirror: Router.route;
+    // P6-M16: the frame and the icon (the icon decodes: its pixel width).
+    out property<bool> no-frame-mirror: root.no-frame;
+    out property<int> icon-width-mirror: root.icon.width;
     out property<bool> can-go-back-mirror: Router.can-go-back;
     out property<bool> toast-visible: toast.shown;
     out property<string> toast-message: toast.current-message;
@@ -179,8 +203,10 @@ export component App inherits Window {
     // card later edits only its own two files (ui/screens/<name>.slint +
     // src/vm/<name>.rs) — the router never conflicts between parallel lanes.
     scope := FocusScope {
+        // P6-M16: below the title bar (chrome-h is 0 without it).
+        y: root.chrome-h;
         width: 100%;
-        height: 100%;
+        height: parent.height - root.chrome-h;
         focus-on-tab-navigation: false;
 
         // P5-FX-007 (Fable 007): the ONE window-level key hook. The capture
@@ -307,11 +333,49 @@ export component App inherits Window {
     // The toast overlay floats above the screens (the kit chip is centred and
     // sized to its message; the root is invisible — toast.slint).
     toast := KitToast {
+        y: root.chrome-h;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.chrome-h;
         dismiss-after-ticks: root.toast-ticks;
         dismissed => {
             Toasts.dismissed();
+        }
+    }
+
+    // P6-M16: the Windows title bar (only when Rust turned it on — never on Linux).
+    // The middle button follows the window's own `maximized` state, which the winit
+    // backend keeps in step with the OS (Win+Up, snap, a double-click on the bar).
+    if root.own-title-bar : title-bar := KitTitleBar {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: root.chrome-h;
+        logo: root.icon;
+        title: root.title;
+        maximized: root.maximized;
+        minimize => {
+            root.minimize-window();
+        }
+        toggle-maximize => {
+            root.toggle-maximize-window();
+        }
+        close => {
+            root.close-window();
+        }
+        drag => {
+            root.drag-window();
+        }
+    }
+
+    // P6-M16: the resize edges of the frameless window, over everything (only the
+    // thin bands take input), while the window can be resized (not maximized).
+    if root.own-title-bar && !root.maximized : window-edges := KitWindowEdges {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        resize(edge) => {
+            root.resize-window(edge);
         }
     }
 

@@ -24,6 +24,7 @@ import { KitCountdown } from "countdown.slint";
 import { NavRail, KitMenuButton } from "nav-rail.slint"; // P5-FX-002a
 import { KitPageHeader } from "page-header.slint"; // P6-UI2a
 import { KitScrollbar } from "scrollbar.slint"; // P6-MT1a
+import { KitTitleBar } from "title-bar.slint"; // P6-M16
 
 export { KitButton } from "button.slint";
 export { KitChip, KitChipRow } from "chip.slint";
@@ -46,10 +47,13 @@ export { NavRail, KitMenuButton } from "nav-rail.slint"; // P5-FX-002a
 export { KitPageHeader } from "page-header.slint"; // P6-UI2a
 export { KitScrollbar } from "scrollbar.slint"; // P6-MT1a
 export { KitIcon } from "icons.slint"; // P6-M13: vector icons (KitIconButton draws one)
+export { KitTitleBar, KitWindowEdges } from "title-bar.slint"; // P6-M16: Windows window chrome
 
 // Kit 1 gallery: one instance of every component, for `cargo xtask ui-shots --screen
 // kit-1` (light and dark, large and minimum window). Pure presentation — no data flows
-// in, so this is a layout over the components, not a screen.
+// in, so this is a layout over the components, not a screen. P6-M16: the Windows title
+// bar runs across the top, as in the Windows app (src/shots/kit_1.rs hovers its close
+// button so the still frame shows the red close).
 export component KitGallery inherits Window {
     title: "Raptor Lite — component kit 1";
     min-width: Theme.min-width;
@@ -60,9 +64,18 @@ export component KitGallery inherits Window {
     public function set-dark(d: bool) { Theme.dark = d; }
     public function set-scheme(s: int) { Theme.scheme = s; }
 
-    VerticalLayout {
+    // P6-M16: the title bar (forced on here; the App shows it on Windows only).
+    title-bar := KitTitleBar {
+        x: 0;
+        y: 0;
         width: parent.width;
-        height: parent.height;
+        logo: @image-url("../../../../packaging/linux/raptor-lite.png");
+    }
+
+    gallery-col := VerticalLayout {
+        y: title-bar.height;
+        width: parent.width;
+        height: parent.height - title-bar.height;
         padding: Theme.s4;
         spacing: Theme.s2;
 
@@ -156,8 +169,8 @@ export component KitGallery inherits Window {
     }
 
     demo-bar := KitScrollbar {
-        x: demo-flick.x + demo-flick.width - self.width;
-        y: demo-flick.y;
+        x: gallery-col.x + demo-flick.x + demo-flick.width - self.width;
+        y: gallery-col.y + demo-flick.y;
         width: Theme.scrollbar-width;
         height: demo-flick.height;
         viewport-y <=> demo-flick.content-y;

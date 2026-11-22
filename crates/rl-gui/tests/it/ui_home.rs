@@ -710,3 +710,64 @@ fn home_send_is_primary_receive_is_secondary() {
         );
     }
 }
+
+/// P6-M15 (Michael 11-21, FINDINGS.md M15): at the tip the wallet checks
+/// each new block — a header round, then a scan round. Once it has settled,
+/// the pill stays green on "Synced · #h" through those rounds (the height
+/// following the blocks) instead of flipping to a purple "Syncing 100 %";
+/// a real gap still reads "Syncing".
+#[test]
+fn sync_pill_stays_synced_through_a_routine_round_at_the_tip() {
+    let (app, vm) = app_on_home();
+    let home = || app.global::<rl_gui::Home>();
+    let round = |phase, height, target| UiFlush {
+        sync: Some(SyncProgress {
+            phase,
+            height,
+            target_height: target,
+            peers: 3,
+            eta_secs: None,
+            last_error: None,
+            next_retry_secs: None,
+            uncovered_below: None,
+        }),
+        ..Default::default()
+    };
+
+    // Settled at the tip (the fake snapshot is SteadyState at 1,458,817).
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&snapshot_to_flush(fake_snapshot(Balances::default())));
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
+    assert!(!home().get_syncing());
+
+    // A new block lands: the header round…
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&round(SyncPhase::Headers, 1_458_817, 1_458_818));
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,817");
+    assert!(
+        !home().get_syncing(),
+        "the dot stays the success colour during the header round"
+    );
+    // …then the scan round reaches it.
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&round(SyncPhase::Scanning, 1_458_818, 1_458_818));
+    assert_eq!(home().get_sync_text().as_str(), "Synced · #1,458,818");
+    assert!(
+        !home().get_syncing(),
+        "the dot stays the success colour during the scan round"
+    );
+    assert_eq!(home().get_sync_detail().as_str(), "");
+
+    // Back from sleep, well behind: Syncing with the real percentage.
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&round(SyncPhase::Scanning, 729_409, 1_458_818));
+    assert_eq!(home().get_sync_text().as_str(), "Syncing 50 %");
+    assert!(
+        home().get_syncing(),
+        "behind: the dot is the syncing colour"
+    );
+}

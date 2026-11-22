@@ -194,6 +194,14 @@ pub fn bootstrap_with_send_door(
     app.global::<crate::Theme>()
         .set_dark(cfg.theme == Theme::Dark);
     app.global::<crate::Theme>().set_scheme(cfg.scheme.index());
+    // P6-M16: Windows draws its own title bar (frameless window; move/resize through
+    // the winit accessor, close through the close handler below); Linux keeps its
+    // native bar.
+    crate::window::setup(
+        &app,
+        crate::window::OWN_TITLE_BAR,
+        Rc::new(crate::window::WinitMover),
+    );
 
     // The app VM (P5-A1-2): the router stack, the toast queue and the
     // lock/auto-lock state. The first route comes from the wallet's state

@@ -13,6 +13,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitField, KitButton } from "../components/kit.slint";
+import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { ListView } from "std-widgets.slint";
 
 /// The security screen's view state (the VM writes; the fields read and
@@ -69,13 +70,11 @@ export component SettingsSecurityScreen inherits Rectangle {
         // room at 1024x700.
         spacing: Theme.s2;
 
-        title-t := Text {
-            text: "Security";
-            color: Theme.text;
-            font-size: Theme.t-page;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Security";
+        // P6-MT1c (FINDINGS M14): the page header — Back (to the Settings
+        // root, the same handler as Escape: Nav.back → AppVm::escape) + the
+        // title (the old `title-t` Text; same text and label).
+        header := KitPageHeader {
+            title: "Security";
         }
 
         hint-t := Text {
@@ -426,5 +425,17 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the form's Flickable — at the screen's right edge (the s4 page margin),
+    // level with the viewport, shown while the form is taller than it (the
+    // 24-word grid still fits 1024x700, so no bar there).
+    form-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: form-flick.y;
+        viewport-height: form-flick.height;
+        content-height: form-flick.content-height;
+        viewport-y <=> form-flick.content-y;
     }
 }

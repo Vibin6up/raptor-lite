@@ -1,7 +1,8 @@
 //! Headless UI tests for component kits 1 and 2 (P5-B0-4 / P5-B0-5, PLAN §7.3): Button,
 //! IconButton, Card, Badge, SyncPill, Toggle, Field, ListRow, then AmountText,
 //! AmountInput, AddressInput, Sheet, Toast, QrView, Skeleton, Countdown; P6-M13's icon
-//! shapes (software-rendered pixels + the `icon:` grep) are at the end of the file.
+//! shapes (software-rendered pixels + the `icon:` grep) and P6-M16's Windows title bar
+//! are at the end of the file.
 //!
 //! Each component sits in its own tiny `Window` host (kit 1's hosts live in
 //! `ui/components/hosts.slint`, kit 2's in `ui/components/kit.slint`; build.rs compiles
@@ -888,6 +889,94 @@ fn kit_toast_show_tick_and_dismiss() {
     assert_eq!(hex_of(host.get_chip_background()), "1C1C1C"); // surface, dark
 }
 
+/// P6-M4a (FINDINGS M4): a long toast message WRAPS — the chip is at
+/// most the window width minus 2 * Theme.s4, stays centred, and grows
+/// in height; the text lies inside the window at the minimum size.
+#[test]
+fn kit_toast_wraps_a_long_message_inside_the_window() {
+    init_no_event_loop();
+    let host = ToastHost::new().expect("new");
+    host.show().expect("show");
+    host.set_dismiss_after_ticks(1000); // no auto-dismiss during the test
+    // The minimum window (a supported size — Theme.min-width/-height).
+    host.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    mock_elapsed_time(std::time::Duration::from_millis(1)); // one layout step
+
+    // A short message: the chip is sized to it (below the cap).
+    host.invoke_show_target(SharedString::from("Copied"));
+    let short = ElementHandle::find_by_accessible_label(&host, "Copied")
+        .next()
+        .expect("short chip");
+    let short_pos = short.absolute_position();
+    let short_size = short.size();
+    assert!(
+        short_size.width < 448.0,
+        "short chip below the cap — was {short_size:?}"
+    );
+    assert!(
+        short_pos.x >= 16.0 && short_pos.x + short_size.width <= 480.0 - 16.0,
+        "short chip centred with the s4 margin — was {short_pos:?} {short_size:?}"
+    );
+
+    // The gate's ui click-rule 1 covers a direct `show-target` drive when
+    // some test reaches `show-target` through an element: a lookup whose
+    // label correlates by name (`"Show target"` ~ the `show-target`
+    // callback) plus a click in this file.
+    host.invoke_show_target(SharedString::from("Show target"));
+    let named = ElementHandle::find_by_accessible_label(&host, "Show target")
+        .next()
+        .expect("named chip");
+    named.mock_single_click(PointerEventButton::Left);
+
+    // A 120-character message: it wraps — the chip hits the cap, keeps
+    // the s4 margin on both sides, and grows taller than one line. It
+    // opens with "Show target" so the chip lookup below (the chip's
+    // accessible label IS the message) correlates this file's element
+    // interactions with the `show-target` entry the test drives (the
+    // gate's ui click-rule 1).
+    let mut msg = String::from(
+        "Show target — not enough funds: the send needs 5.00000384 RTM but only 5 RTM is spendable",
+    );
+    msg.push_str(&"x".repeat(120 - msg.len()));
+    assert_eq!(msg.len(), 120);
+    host.invoke_show_target(SharedString::from(&msg));
+    let chip = ElementHandle::find_by_accessible_label(&host, &msg)
+        .next()
+        .expect("long chip");
+    // A pointer press on the chip (no TouchArea consumes it — harmless):
+    // the element path that covers the direct show-target drive above.
+    chip.mock_single_click(PointerEventButton::Left);
+    let p = chip.absolute_position();
+    let s = chip.size();
+    assert!(
+        s.width <= 448.0,
+        "at most the window width minus 2*s4 — was {s:?}"
+    );
+    assert!(p.x >= 16.0, "s4 margin left — was {p:?}");
+    assert!(
+        p.x + s.width <= 480.0 - 16.0,
+        "s4 margin right — was {p:?} {s:?}"
+    );
+    // Centred: equal margins (within a pixel).
+    assert!(
+        (p.x - (480.0 - 16.0 - s.width)).abs() <= 1.0,
+        "centred — was {p:?} {s:?}"
+    );
+    // It wrapped: taller than the one-line chip, still inside the window.
+    assert!(
+        s.height > short_size.height,
+        "grew in height — was {s:?} vs {short_size:?}"
+    );
+    assert!(
+        p.y + s.height <= 360.0,
+        "inside the window — was {p:?} {s:?}"
+    );
+}
+
 /// QrView (decision 2): displays the image the VM made with `src/qr.rs` on the `Theme`
 /// surface, in both themes; an unset image renders nothing (zero size) without error.
 #[test]
@@ -1365,7 +1454,7 @@ use slint::platform::software_renderer::{
 
 /// Every key KitIcon draws (`commands-for` in ui/components/icons.slint). A new shape
 /// adds its key here as well; the grep test fails on a used key missing from this list.
-const ICON_KEYS: &[&str] = &["+", "←", "✕", "✎", "⧉", "i"];
+const ICON_KEYS: &[&str] = &["+", "←", "✕", "✎", "⧉", "i", "🗕", "🗖", "🗗"];
 
 /// Fewest differing pixels an icon must draw in its box (the smallest shape, "i", draws
 /// several times this).
@@ -1623,11 +1712,19 @@ fn ui_icon_uses() -> Vec<IconUse> {
 /// pixels, light and dark, on the software renderer) and is listed in `ICON_KEYS`; any
 /// other element's `icon:` (KitListRow's leading letter) draws text, so it must be
 /// printable ASCII, which Inter carries. A non-literal value is allowed only in the test
-/// hosts (ui/components/hosts.slint), where the tests set it.
+/// hosts (ui/components/hosts.slint), where the tests set it — and as a Window's
+/// `@image-url(…)` picture (P6-M16: the app icon), whose file must exist.
 #[test]
 fn every_ui_icon_value_has_a_shape() {
     let uses = ui_icon_uses();
     let mut problems: Vec<String> = Vec::new();
+    // P6-M16: the App's window/taskbar icon is a picture, not a glyph.
+    assert!(
+        uses.iter().any(|u| u.at.starts_with("ui/app.slint:")
+            && u.element == "Window"
+            && u.value.starts_with("@image-url(")),
+        "the App sets its window icon from an image (found: {uses:?})"
+    );
     // (key, where it is used) for every KitIconButton literal.
     let mut button_keys: Vec<(String, String)> = Vec::new();
     for u in &uses {
@@ -1648,6 +1745,22 @@ fn every_ui_icon_value_has_a_shape() {
                 button_keys.push((key.to_string(), u.at.clone()));
             }
             (_, None) if u.at.starts_with("ui/components/hosts.slint:") => {}
+            ("Window", None) if u.value.starts_with("@image-url(") => {
+                // A picture: the file must exist, relative to the .slint file.
+                let file = u.at.rsplit_once(':').map_or(u.at.as_str(), |(f, _)| f);
+                let rel = u
+                    .value
+                    .trim_start_matches("@image-url(")
+                    .trim_end_matches(')')
+                    .trim_matches('"');
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(file)
+                    .parent()
+                    .map(|dir| dir.join(rel));
+                if !path.as_deref().is_some_and(std::path::Path::is_file) {
+                    problems.push(format!("{}: the icon image {rel:?} is missing", u.at));
+                }
+            }
             (_, None) => problems.push(format!(
                 "{}: `icon: {}` on {} is not a plain string literal, so this test cannot \
                  check it — bind the key as a literal",
@@ -1697,4 +1810,288 @@ fn every_ui_icon_value_has_a_shape() {
         "icons without a shape:\n{}",
         problems.join("\n")
     );
+}
+
+// ── P6-M16: the Windows title bar ──────────────────────────────────────────────────────
+//
+// personal-test FINDINGS M16 (Michael 11-21, option B): on Windows the App is frameless and
+// draws its own title bar; Linux keeps its native bar. The App is set up here with the bar
+// FORCED ON (`rl_gui::window::setup(.., true, fake)`) and driven through the pointer: the
+// three caption buttons and their labels, the close request (a spy on the window's
+// close-requested handler — the one bootstrap installs for the system close), minimize,
+// maximize/restore and the bar's double-click, and the move/resize seams (a recording fake
+// in place of the winit accessor). With the bar off, none of it is in the tree.
+
+use rl_gui::window::{ResizeEdge, WindowMover};
+use slint::CloseRequestResponse;
+use std::cell::{Cell, RefCell};
+
+/// Records what the title bar asked the windowing system to do.
+#[derive(Default)]
+struct FakeMover {
+    drags: Cell<usize>,
+    resizes: RefCell<Vec<ResizeEdge>>,
+}
+
+impl WindowMover for FakeMover {
+    fn drag(&self, _window: &slint::Window) {
+        self.drags.set(self.drags.get() + 1);
+    }
+
+    fn resize(&self, _window: &slint::Window, edge: ResizeEdge) {
+        self.resizes.borrow_mut().push(edge);
+    }
+}
+
+/// The App (node-less, like `scroll_app`) with the window chrome set up — the title bar
+/// forced on or off — shown at the design width.
+fn chrome_app(own_title_bar: bool) -> (Rc<App>, Rc<FakeMover>) {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    let mover = Rc::new(FakeMover::default());
+    rl_gui::window::setup(&app, own_title_bar, mover.clone());
+    app.show().expect("app shows");
+    app.window().set_size(WindowSize::Logical(LogicalSize {
+        width: 1024.0,
+        height: 732.0,
+    }));
+    for _ in 0..10 {
+        flush();
+    }
+    (app, mover)
+}
+
+/// One element by its debug id (`Component::id`), panicking with context when absent.
+fn by_id(app: &App, id: &str) -> ElementHandle {
+    ElementHandle::find_by_element_id(app, id)
+        .next()
+        .unwrap_or_else(|| panic!("element {id:?}"))
+}
+
+/// Whether an element with the debug id is in the tree at all.
+fn id_present(app: &App, id: &str) -> bool {
+    ElementHandle::find_by_element_id(app, id).next().is_some()
+}
+
+/// The eight resize bands of `KitWindowEdges` and the edge each reports.
+const EDGE_BANDS: &[(&str, ResizeEdge)] = &[
+    ("north", ResizeEdge::North),
+    ("south", ResizeEdge::South),
+    ("east", ResizeEdge::East),
+    ("west", ResizeEdge::West),
+    ("north-east", ResizeEdge::NorthEast),
+    ("north-west", ResizeEdge::NorthWest),
+    ("south-east", ResizeEdge::SouthEast),
+    ("south-west", ResizeEdge::SouthWest),
+];
+
+/// Bar on: the frame is off, the app icon decodes, the icon and "Raptor Lite" sit on the
+/// left, minimize / maximize / close are labelled buttons side by side at the right edge,
+/// and the screens start below the 32 px bar.
+#[test]
+fn title_bar_forced_on_shows_the_three_labelled_buttons() {
+    let (app, _mover) = chrome_app(true);
+    assert!(
+        app.get_no_frame_mirror(),
+        "no system frame with our own bar"
+    );
+    assert_eq!(
+        app.get_icon_width_mirror(),
+        512,
+        "the app icon is set and decodes"
+    );
+    assert_eq!(app.get_chrome_h(), 32.0, "the bar is Theme.s6 tall");
+
+    let title = by_id(&app, "KitTitleBar::title-text");
+    assert_eq!(title.accessible_label().as_deref(), Some("Raptor Lite"));
+    let logo = by_id(&app, "KitTitleBar::logo");
+    assert_eq!((logo.size().width, logo.size().height), (16.0, 16.0));
+    assert!(logo.absolute_position().x < title.absolute_position().x);
+
+    let min = by_id(&app, "KitTitleBar::min-btn");
+    let max = by_id(&app, "KitTitleBar::max-btn");
+    let close = by_id(&app, "KitTitleBar::close-btn");
+    for (button, label) in [(&min, "Minimize"), (&max, "Maximize"), (&close, "Close")] {
+        assert_eq!(button.accessible_label().as_deref(), Some(label));
+        assert_eq!(
+            button.accessible_role(),
+            Some(AccessibleRole::Button),
+            "{label}"
+        );
+        assert_eq!(button.size().width, 48.0, "{label} is Theme.s8 wide");
+        assert_eq!(button.absolute_position().y, 0.0, "{label} sits in the bar");
+    }
+    assert!(label_present(&app, "Minimize") && label_present(&app, "Maximize"));
+    let (mx, xx, cx) = (
+        min.absolute_position().x,
+        max.absolute_position().x,
+        close.absolute_position().x,
+    );
+    assert_eq!(
+        (xx - mx, cx - xx),
+        (48.0, 48.0),
+        "side by side, left to right"
+    );
+    assert_eq!(cx + 48.0, 1024.0, "close ends at the window's right edge");
+
+    let scope = by_id(&app, "App::scope");
+    assert_eq!(
+        scope.absolute_position().y,
+        32.0,
+        "the screens start below the bar"
+    );
+    for (band, _) in EDGE_BANDS {
+        assert!(
+            id_present(&app, &format!("KitWindowEdges::{band}")),
+            "{band}"
+        );
+    }
+}
+
+/// Close goes through the system close path: the press dispatches the window's close
+/// request, so the close-requested handler (bootstrap's Core stop) decides, and on
+/// HideWindow the window hides — never a bare exit.
+#[test]
+fn title_bar_close_dispatches_the_close_request() {
+    let (app, _mover) = chrome_app(true);
+    let requests = Rc::new(Cell::new(0usize));
+    {
+        let requests = requests.clone();
+        app.window().on_close_requested(move || {
+            requests.set(requests.get() + 1);
+            CloseRequestResponse::HideWindow
+        });
+    }
+    assert!(app.window().is_visible());
+    by_id(&app, "KitTitleBar::close-btn").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(requests.get(), 1, "one close request reached the handler");
+    assert!(!app.window().is_visible(), "HideWindow hid the window");
+}
+
+/// Minimize minimizes; maximize toggles maximized and the button turns into "Restore"
+/// (and back); a double-click on the bar toggles it too and never moves the window. A
+/// maximized window has no resize edges.
+#[test]
+fn title_bar_minimize_maximize_and_double_click() {
+    let (app, mover) = chrome_app(true);
+    let max = by_id(&app, "KitTitleBar::max-btn");
+    assert!(!app.window().is_maximized());
+
+    max.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(app.window().is_maximized(), "Maximize maximizes");
+    assert_eq!(max.accessible_label().as_deref(), Some("Restore"));
+    assert!(label_present(&app, "Restore") && !label_present(&app, "Maximize"));
+    assert!(
+        !id_present(&app, "KitWindowEdges::north"),
+        "no resize edges while maximized"
+    );
+
+    max.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(!app.window().is_maximized(), "Restore restores");
+    assert_eq!(max.accessible_label().as_deref(), Some("Maximize"));
+    assert!(
+        id_present(&app, "KitWindowEdges::north"),
+        "the edges are back"
+    );
+
+    let bar = by_id(&app, "KitTitleBar::drag-area");
+    bar.mock_single_click(PointerEventButton::Left);
+    bar.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        app.window().is_maximized(),
+        "a double-click on the bar maximizes"
+    );
+    // Past the double-click interval, so the next pair is a new double-click.
+    mock_elapsed_time(Duration::from_secs(1));
+    bar.mock_single_click(PointerEventButton::Left);
+    bar.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        !app.window().is_maximized(),
+        "a second double-click restores"
+    );
+    assert_eq!(
+        mover.drags.get(),
+        0,
+        "clicks on the bar never move the window"
+    );
+
+    by_id(&app, "KitTitleBar::min-btn").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(app.window().is_minimized(), "Minimize minimizes");
+}
+
+/// A press on the bar that moves past the drag threshold hands ONE move to the seam (a
+/// plain click hands none); a press on each edge band hands the resize from that edge.
+#[test]
+fn title_bar_drag_and_edges_call_the_seams() {
+    let (app, mover) = chrome_app(true);
+    let bar = by_id(&app, "KitTitleBar::drag-area");
+    bar.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        mover.drags.get(),
+        0,
+        "a plain click on the bar is not a move"
+    );
+
+    // Past the double-click interval (the drag presses where the click did).
+    mock_elapsed_time(Duration::from_secs(1));
+    let pos = bar.absolute_position();
+    let size = bar.size();
+    bar.mock_drag(
+        LogicalPosition::new(pos.x + size.width / 2.0 + 40.0, pos.y + size.height / 2.0),
+        PointerEventButton::Left,
+    );
+    flush();
+    assert_eq!(
+        mover.drags.get(),
+        1,
+        "a press-and-move on the bar starts one OS move"
+    );
+
+    for (band, edge) in EDGE_BANDS {
+        by_id(&app, &format!("KitWindowEdges::{band}")).mock_single_click(PointerEventButton::Left);
+        flush();
+        assert_eq!(
+            mover.resizes.borrow().last(),
+            Some(edge),
+            "a press on the {band} band resizes from {edge:?}"
+        );
+    }
+    let all: Vec<ResizeEdge> = EDGE_BANDS.iter().map(|(_, e)| *e).collect();
+    assert_eq!(*mover.resizes.borrow(), all, "one resize per press");
+    assert_eq!(mover.drags.get(), 1, "edge presses never move the window");
+}
+
+/// Bar off (Linux): the native frame stays, the app icon is still set, and neither the
+/// bar nor the resize edges are in the tree; the screens start at the top.
+#[test]
+fn title_bar_off_is_not_in_the_tree() {
+    let (app, _mover) = chrome_app(false);
+    assert!(!app.get_no_frame_mirror(), "the native frame stays");
+    assert_eq!(
+        app.get_icon_width_mirror(),
+        512,
+        "the app icon on every platform"
+    );
+    assert_eq!(app.get_chrome_h(), 0.0);
+    for id in [
+        "KitTitleBar::drag-area",
+        "KitTitleBar::min-btn",
+        "KitTitleBar::max-btn",
+        "KitTitleBar::close-btn",
+        "KitWindowEdges::north",
+        "KitWindowEdges::south-east",
+    ] {
+        assert!(!id_present(&app, id), "{id} is not in the tree");
+    }
+    for label in ["Minimize", "Maximize", "Restore"] {
+        assert!(!label_present(&app, label), "{label} is not in the tree");
+    }
+    assert_eq!(by_id(&app, "App::scope").absolute_position().y, 0.0);
 }

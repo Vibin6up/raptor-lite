@@ -13,7 +13,7 @@
 // form on submit — same handling as the create screen (P5-A2-1). The only
 // word oracle is Core::check_words; rl-gui never parses BIP39 itself.
 import { Theme } from "../theme.slint";
-import { KitButton, KitChipRow, KitField } from "../components/kit.slint";
+import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
 /// The restore screen's view state (the VM writes; the form reads).
@@ -663,6 +663,19 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the steps Flickable — at the screen's right edge (the Flickable spans
+    // the screen's width), level with the body's viewport (the fixed footer
+    // sits below it, outside the scroll), shown while the form is taller
+    // than the viewport.
+    steps-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: steps-scroll.y;
+        viewport-height: steps-scroll.height;
+        content-height: steps-scroll.content-height;
+        viewport-y <=> steps-scroll.content-y;
     }
 
     // P6-UI2f: the birthday month list, a PopupWindow opened from the select

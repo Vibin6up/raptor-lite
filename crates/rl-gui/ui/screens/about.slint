@@ -8,6 +8,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
+import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { AboutSlint } from "std-widgets.slint";
 
 /// The About screen's view state (the VM writes; nothing here is input).
@@ -34,115 +35,161 @@ export component AboutScreen inherits Rectangle {
     VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
+        // P6-MT1c: no `alignment: start` — in 1.18.1 it hands every child its
+        // preferred height (P5-B1-2), so the Flickable below would shrink to
+        // its content instead of filling the space under the header (the
+        // onboarding-services pattern, P6-MT1a). The column inside the
+        // Flickable keeps the top-packed look.
         cross-axis-alignment: stretch;
         padding: Theme.s4;
         spacing: Theme.s3;
 
-        title-t := Text {
-            text: "About";
-            color: Theme.text;
-            font-size: Theme.t-page;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "About";
+        // P6-MT1c (FINDINGS M14): the page header — Back (to the Settings
+        // root, the same handler as Escape: Nav.back → AppVm::escape; before,
+        // About could only be left through the menu) + the title (the old
+        // `title-t` Text; same text and label).
+        header := KitPageHeader {
+            title: "About";
         }
 
-        name-t := Text {
-            text: "Raptor Lite";
-            color: Theme.text;
-            font-size: Theme.t-title;
-            font-weight: 600;
-        }
+        // P6-MT1c (FINDINGS M1): the page scrolls. At 480x360 the column
+        // below the header (name, version, the release card once a check
+        // reports one, the button, the licenses and the Slint badge) is
+        // taller than the space left, so it sits in a Flickable (the
+        // settings.slint form pattern: the width explicit from the SCREEN
+        // root, never the content; the column exactly its content) with the
+        // kit scrollbar beside it; at 1024x700 it fits and the bar hides.
+        about-flick := Flickable {
+            vertical-stretch: 1;
+            width: parent.width - 2 * Theme.s4;
 
-        version-t := Text {
-            text: "Version \{About.version}";
-            color: Theme.muted;
-            font-size: Theme.t-body;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "version";
-        }
-
-        // The latest release: the tag (+ "update available" when it is
-        // newer) and the release-notes link — the link line renders ONLY
-        // for a verified github.com releases URL of this repo (decision 4;
-        // the VM gates `release-notes-url` before it gets here). The height
-        // is the content formula (the house pattern from settings-network;
-        // a bare Rectangle's preferred-height is 0).
-        if About.update-tag != "":
-            update-card := Rectangle {
-                // No explicit width: the layout's cross-axis stretch gives
-                // the card the padded content width (P5-B3-F1 finding 1 —
-                // the old `parent.width` binding ran the card to the
-                // window's right edge, its corners cut off).
-                height: Theme.t-body // tag line
-                    + (About.release-notes-url != ""
-                        ? Theme.t-caption + Theme.s2 // notes line
-                        : 0)
-                    + Theme.s6; // inner top+bottom
-                background: Theme.surface;
-                border-radius: Theme.r-md;
-
-                VerticalLayout {
-                    x: Theme.s4;
-                    y: Theme.s3;
-                    width: parent.width - Theme.s8;
-                    spacing: Theme.s2;
-
-                    tag-t := Text {
-                        text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
-                        color: Theme.text;
-                        font-size: Theme.t-body;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: "latest release";
-                    }
-
-                    if About.release-notes-url != "":
-                        notes-t := Text {
-                            text: About.release-notes-url;
-                            color: Theme.accent-text;
-                            font-size: Theme.t-caption;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "release notes";
-                        }
-                }
-            }
-
-        // OUTSIDE the card on purpose: the button triggers the check, so it
-        // must exist before any update is known (and after a failed check
-        // hides the card again).
-        check-btn := KitButton {
-            text: "Check for updates";
-            disabled: About.checking;
-            clicked => {
-                About.check-updates-requested();
-            }
-        }
-
-        licenses-t := Text {
-            text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
-            color: Theme.muted;
-            font-size: Theme.t-caption;
-            wrap: TextWrap.word-wrap;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "licenses";
-        }
-
-        // The "Made with Slint" badge (PLAN §7.6): the std-widget renders the
-        // logo + link itself (it opens slint.dev on click); the theme's
-        // color scheme is already mirrored into Palette by app.slint.
-        slint-badge := Rectangle {
-            horizontal-stretch: 1;
-            height: self.preferred-height;
-            background: Theme.surface;
-            border-radius: Theme.r-md;
-
-            badge := AboutSlint {
-                x: 0;
+            about-col := VerticalLayout {
+                // Top-aligned: a Flickable centres a child shorter than its
+                // viewport (send-review.slint's content-col), and at
+                // 1024x700 the column is shorter than the page.
                 y: 0;
                 width: parent.width;
-                height: parent.height;
+                height: self.preferred-height;
+                alignment: start;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s3;
+
+                name-t := Text {
+                    text: "Raptor Lite";
+                    color: Theme.text;
+                    font-size: Theme.t-title;
+                    font-weight: 600;
+                }
+
+                version-t := Text {
+                    text: "Version \{About.version}";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "version";
+                }
+
+                // The latest release: the tag (+ "update available" when it is
+                // newer) and the release-notes link — the link line renders ONLY
+                // for a verified github.com releases URL of this repo (decision 4;
+                // the VM gates `release-notes-url` before it gets here). The height
+                // is the content formula (the house pattern from settings-network;
+                // a bare Rectangle's preferred-height is 0).
+                if About.update-tag != "":
+                    update-card := Rectangle {
+                        // No explicit width: the layout's cross-axis stretch gives
+                        // the card the padded content width (P5-B3-F1 finding 1 —
+                        // the old `parent.width` binding ran the card to the
+                        // window's right edge, its corners cut off).
+                        height: Theme.t-body // tag line
+                            + (About.release-notes-url != ""
+                                ? Theme.t-caption + Theme.s2 // notes line
+                                : 0)
+                            + Theme.s6; // inner top+bottom
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+
+                        VerticalLayout {
+                            x: Theme.s4;
+                            y: Theme.s3;
+                            width: parent.width - Theme.s8;
+                            spacing: Theme.s2;
+
+                            tag-t := Text {
+                                text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: "latest release";
+                            }
+
+                            if About.release-notes-url != "":
+                                notes-t := Text {
+                                    text: About.release-notes-url;
+                                    color: Theme.accent-text;
+                                    font-size: Theme.t-caption;
+                                    accessible-role: AccessibleRole.text;
+                                    accessible-label: "release notes";
+                                }
+                        }
+                    }
+
+                // OUTSIDE the card on purpose: the button triggers the check, so it
+                // must exist before any update is known (and after a failed check
+                // hides the card again).
+                check-btn := KitButton {
+                    text: "Check for updates";
+                    disabled: About.checking;
+                    clicked => {
+                        About.check-updates-requested();
+                    }
+                }
+
+                licenses-t := Text {
+                    text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "licenses";
+                }
+
+                // The "Made with Slint" badge (PLAN §7.6): the std-widget renders the
+                // logo + link itself (it opens slint.dev on click); the theme's
+                // color scheme is already mirrored into Palette by app.slint.
+                // P6-MT1c: the box takes the badge's own content height (its
+                // `min-height` = its top-packed layout: padding, logo, version
+                // lines; its preferred height is "100% of the parent", no use
+                // here). It was `self.preferred-height` — 0 for a Rectangle
+                // whose child is placed by hand — so the badge drew past a
+                // 0-tall box; inside the Flickable that left it out of the
+                // scroll range (cut at the viewport's bottom, never reachable).
+                // The surface fill and radius never showed on a 0-tall box;
+                // they go, so the badge looks exactly as before instead of
+                // gaining a new card.
+                slint-badge := Rectangle {
+                    horizontal-stretch: 1;
+                    height: badge.min-height;
+
+                    badge := AboutSlint {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the page Flickable — at the screen's right edge (the s4 page margin),
+    // level with the viewport, shown while the column is taller than it.
+    about-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: about-flick.y;
+        viewport-height: about-flick.height;
+        content-height: about-flick.content-height;
+        viewport-y <=> about-flick.content-y;
     }
 }

@@ -756,6 +756,10 @@ fn windows() -> Result<(), String> {
         );
     }
 
+    // 2b. P6-M6: the GUI exe must be a GUI-subsystem exe — a console exe
+    //     opens a console window full of diagnostics beside the app.
+    check_gui_subsystem(&gui_bin)?;
+
     // 3. Stage the zip contents under <out>/windows-stage/ (exes, the
     //    LICENSES/ folder, and the installer icon — the icon is for makensis,
     //    not the zip).
@@ -822,6 +826,79 @@ fn zip_name(version: &str) -> String {
 
 fn setup_name(version: &str) -> String {
     format!("raptor-lite-{version}-setup.exe")
+}
+
+/// PE optional-header `Subsystem` values (winnt.h `IMAGE_SUBSYSTEM_*`).
+const PE_SUBSYSTEM_GUI: u16 = 2;
+const PE_SUBSYSTEM_CONSOLE: u16 = 3;
+
+/// How much of the exe `check_gui_subsystem` reads: the headers sit in the
+/// first few hundred bytes (`e_lfanew` is 0x80 for mingw-ld output); a
+/// header past this fails closed as truncated.
+const PE_HEAD_BYTES: u64 = 4096;
+
+fn le_u16(b: &[u8], at: usize) -> Option<u16> {
+    let s = b.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn le_u32(b: &[u8], at: usize) -> Option<u32> {
+    let s = b.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// The `Subsystem` field of a PE image (P6-M6): `e_lfanew` at 0x3C points at
+/// the `PE\0\0` signature, the 20-byte COFF header follows, and `Subsystem`
+/// sits 68 bytes into the optional header in both PE32 (magic 0x10b) and
+/// PE32+ (0x20b).
+fn pe_subsystem(b: &[u8]) -> Result<u16, String> {
+    if b.get(0..2) != Some(b"MZ".as_slice()) {
+        return Err("not a PE image (no MZ header)".into());
+    }
+    let pe = le_u32(b, 0x3c).ok_or("truncated DOS header")? as usize;
+    if b.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0".as_slice()) {
+        return Err(format!("no PE signature at e_lfanew {pe:#x}"));
+    }
+    let opt = pe + 4 + 20;
+    let magic = le_u16(b, opt).ok_or("truncated optional header")?;
+    if magic != 0x10b && magic != 0x20b {
+        return Err(format!("unknown optional-header magic {magic:#x}"));
+    }
+    le_u16(b, opt + 68).ok_or_else(|| "truncated optional header (no Subsystem)".into())
+}
+
+/// The verdict on rl-gui.exe's head: GUI (2) passes with the line `dist`
+/// prints; console (3) or anything else fails.
+fn gui_subsystem_verdict(name: &str, head: &[u8]) -> Result<String, String> {
+    match pe_subsystem(head).map_err(|e| format!("{name}: {e}"))? {
+        PE_SUBSYSTEM_GUI => Ok(format!(
+            "dist: {name} subsystem ok — GUI ({PE_SUBSYSTEM_GUI}), no console window"
+        )),
+        PE_SUBSYSTEM_CONSOLE => Err(format!(
+            "{name}: PE subsystem is console ({PE_SUBSYSTEM_CONSOLE}), expected GUI \
+             ({PE_SUBSYSTEM_GUI}): the app would open a console window (P6-M6 — rl-gui's \
+             windows_subsystem attribute)"
+        )),
+        other => Err(format!(
+            "{name}: PE subsystem is {other}, expected GUI ({PE_SUBSYSTEM_GUI}) (P6-M6)"
+        )),
+    }
+}
+
+/// `dist windows` step 2b (P6-M6): the GUI exe opens no console window.
+fn check_gui_subsystem(exe: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(exe)
+        .and_then(|f| f.take(PE_HEAD_BYTES).read_to_end(&mut head))
+        .map_err(|e| format!("read {}: {e}", exe.display()))?;
+    let name = exe
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    println!("{}", gui_subsystem_verdict(&name, &head)?);
+    Ok(())
 }
 
 // --- DLL imports
@@ -1659,5 +1736,94 @@ mod tests {
         let bad = smoke_bad_lines(stderr);
         assert_eq!(bad.len(), 1);
         assert!(bad[0].starts_with("raptor-lite:"));
+    }
+
+    /// A minimal synthetic PE head (P6-M6): `MZ`, `e_lfanew` = 0x80, the PE
+    /// signature, a zeroed COFF header, then the optional header's magic and
+    /// `Subsystem` field.
+    fn synthetic_pe(magic: u16, subsystem: u16) -> Vec<u8> {
+        let pe = 0x80usize;
+        let opt = pe + 4 + 20;
+        let mut b = vec![0u8; opt + 96];
+        b[0..2].copy_from_slice(b"MZ");
+        b[0x3c..0x40].copy_from_slice(&(pe as u32).to_le_bytes());
+        b[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        b[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+        b[opt + 68..opt + 70].copy_from_slice(&subsystem.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn pe_subsystem_reads_the_optional_header_field() {
+        assert_eq!(pe_subsystem(&synthetic_pe(0x20b, 2)), Ok(2), "PE32+ GUI");
+        assert_eq!(
+            pe_subsystem(&synthetic_pe(0x20b, 3)),
+            Ok(3),
+            "PE32+ console"
+        );
+        assert_eq!(pe_subsystem(&synthetic_pe(0x10b, 2)), Ok(2), "PE32 GUI");
+    }
+
+    #[test]
+    fn pe_subsystem_fails_closed_on_a_malformed_head() {
+        let good = synthetic_pe(0x20b, 2);
+        let mut no_mz = good.clone();
+        no_mz[0] = b'X';
+        assert!(pe_subsystem(&no_mz).unwrap_err().contains("MZ"));
+        let mut no_sig = good.clone();
+        no_sig[0x80] = b'X';
+        assert!(pe_subsystem(&no_sig).unwrap_err().contains("PE signature"));
+        let mut far = good.clone();
+        far[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(pe_subsystem(&far).is_err(), "e_lfanew past the end");
+        assert!(
+            pe_subsystem(&synthetic_pe(0x107, 2))
+                .unwrap_err()
+                .contains("magic")
+        );
+        assert!(
+            pe_subsystem(&good[..0x80 + 24 + 68])
+                .unwrap_err()
+                .contains("Subsystem")
+        );
+        assert!(pe_subsystem(&good[..0x3d]).is_err(), "truncated DOS header");
+        assert!(pe_subsystem(b"").is_err());
+    }
+
+    #[test]
+    fn dist_refuses_a_console_gui_exe() {
+        let ok = gui_subsystem_verdict("rl-gui.exe", &synthetic_pe(0x20b, 2)).unwrap();
+        assert_eq!(
+            ok,
+            "dist: rl-gui.exe subsystem ok — GUI (2), no console window"
+        );
+        let e = gui_subsystem_verdict("rl-gui.exe", &synthetic_pe(0x20b, 3)).unwrap_err();
+        assert!(
+            e.starts_with("rl-gui.exe: PE subsystem is console (3)"),
+            "{e}"
+        );
+        let e = gui_subsystem_verdict("rl-gui.exe", &synthetic_pe(0x20b, 10)).unwrap_err();
+        assert!(e.contains("subsystem is 10"), "{e}");
+        let e = gui_subsystem_verdict("rl-gui.exe", b"not an exe").unwrap_err();
+        assert!(e.starts_with("rl-gui.exe: not a PE image"), "{e}");
+    }
+
+    #[test]
+    fn check_gui_subsystem_reads_the_file_head() {
+        let dir = std::env::temp_dir().join(format!("xtask-pe-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gui = dir.join("rl-gui.exe");
+        let mut bytes = synthetic_pe(0x20b, 2);
+        bytes.resize(PE_HEAD_BYTES as usize * 2, 0xcc); // more than the head read
+        std::fs::write(&gui, &bytes).unwrap();
+        assert_eq!(check_gui_subsystem(&gui), Ok(()));
+        std::fs::write(&gui, synthetic_pe(0x20b, 3)).unwrap();
+        assert!(
+            check_gui_subsystem(&gui)
+                .unwrap_err()
+                .contains("console (3)")
+        );
+        assert!(check_gui_subsystem(&dir.join("missing.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

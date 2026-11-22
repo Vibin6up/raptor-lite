@@ -13,7 +13,7 @@
 // three formats — the typed Core error is the oracle (malformed input →
 // the error line, the form comes back with everything kept).
 import { Theme } from "../theme.slint";
-import { KitButton, KitField, KitListRow } from "../components/kit.slint";
+import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
 
 /// The import screen's view state (the VM writes; the form reads).
 export global OnboardingImport {
@@ -91,9 +91,14 @@ export component OnboardingImportScreen inherits FocusScope {
 
         // The steps scroll in a small window (min 480×360): the Flickable's
         // viewport is the space left below the title (P5-A2-2 shape).
+        // P6-MT1c: it STRETCHES into that space (onboarding-restore's
+        // steps-scroll) — the old `height: parent.height` made the viewport
+        // as tall as the whole screen, so it ran a title's height past the
+        // window bottom and the scrolled-to Import button (and the new bar's
+        // track) ended below the window.
         steps-scroll := Flickable {
             width: parent.width;
-            height: parent.height;
+            vertical-stretch: 1;
 
             VerticalLayout {
                 // Explicit width (the viewport): without it the layout's
@@ -308,5 +313,17 @@ export component OnboardingImportScreen inherits FocusScope {
                 }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the steps Flickable — at the screen's right edge (the Flickable spans
+    // the screen's width), level with the viewport, shown while the form is
+    // taller than it.
+    steps-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: steps-scroll.y;
+        viewport-height: steps-scroll.height;
+        content-height: steps-scroll.content-height;
+        viewport-y <=> steps-scroll.content-y;
     }
 }

@@ -1,6 +1,7 @@
 //! Kit 1 screen (`kit-1` in the P5-T2 registry): the kit-1 gallery — one instance of
 //! every kit 1 component (P5-B0-4), rendered in light and dark at the large and minimum
-//! window sizes.
+//! window sizes. P6-M16: with the Windows title bar across the top, its close button
+//! hovered.
 //!
 //! `KitGallery` comes from the generated module: build.rs compiles
 //! `ui/components/hosts.slint` last, which re-exports the gallery from
@@ -33,6 +34,13 @@ pub fn render(
     gallery.invoke_set_scheme(super::scheme().index());
     gallery.show()?;
     window.set_size(slint::PhysicalSize::new(width, height));
+    // P6-M16: hover the title bar's close button (the bar's right-most 48 px, 32 px tall —
+    // Theme.s8 × Theme.s6) so the still frame shows its red hover look.
+    gallery
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(width as f32 - 24.0, 16.0),
+        })?;
     gallery.window().request_redraw();
     slint::platform::update_timers_and_animations();
     let mut buf = vec![PremultipliedRgbaColor::default(); (width * height) as usize];

@@ -857,6 +857,9 @@ Conflicted and Dropped keep their words.
   miner fee exceeds 1 RTM without `--allow-high-fee` (a usage refusal — the Core ceiling is hard
   and cannot be overridden).
 - Change to a fresh internal-chain address; no change below dust (3,000 sat/kB rule) — add it to the fee instead.
+- Fee included (Michael 11-21): the recipient's output pays the fee; the typed amount is the
+  total sent (`SendAmount::FeeIncluded`, CLI `send --fee-included`). Refused with a future wrapper;
+  a recipient share below dust is a typed error.
 
 ### 6.6 Building and signing
 
@@ -920,6 +923,8 @@ desktop; dark and light themes; animations 150–200 ms, never blocking input. T
 legend (what Unconfirmed/Confirmed/InstantSend mean) lives behind an info icon beside the Activity
 title — hidden by default, shown on a press, hidden again on a second press or Escape
 (P6-BADGE-2, Michael 11-19).
+
+Windows: Raptor Lite draws its own title bar (Michael 11-21); Linux keeps the native one.
 
 ### 7.2 Screens
 
