@@ -1,5 +1,10 @@
-# P6-M10 (Claude subagent, by hand, Michael 21:42): Send address picker + known-address label (on the pre-merged M4a/M4b/M4c)
+# P6-M10 (Claude subagent, by hand, Michael 21:42): Send address picker + known-address label.
+# Batch with P6-M4c (Michael 21:5x: one review for both): owns = the branch union (M4c + M10) + the guide line.
 crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/send-review.slint
 crates/rl-gui/src/vm/send.rs
 crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+docs/USER-GUIDE.md
+.cards/P6-M4c.*
 .cards/P6-M10.*

@@ -192,7 +192,10 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 ![Send](../reports/p5-shots/send-light-1024x700.png)
 
 - **Available** shows how much you can spend right now.
-- **Address** — paste a destination address or a `raptoreum:` payment URI.
+- **Address** — paste a destination address or a `raptoreum:` payment URI. The **Address book** button on the
+  label row lists your saved addresses (with a search box once the list is long): pick one to fill the address
+  and its label. An address you paste that is already in your book fills an empty **Label** with its saved
+  name; a label you typed is never overwritten.
 - **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
   spendable amount: while it is on, the box is read-only and shows what the recipient gets
   after the fee (the fee and the total — your spendable balance — appear under the box).
