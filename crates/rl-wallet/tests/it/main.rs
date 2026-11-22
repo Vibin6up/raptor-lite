@@ -24,6 +24,7 @@ mod assets_held;
 mod builder;
 mod coinselect;
 mod coinselect_locked_props;
+mod consolidate;
 mod fee_monotonic_props;
 mod future_build;
 mod future_spend;
