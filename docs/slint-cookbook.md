@@ -1639,4 +1639,76 @@ shows the bar (`demo-flick` / `demo-bar`).*
 
 ---
 
-*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a; pattern 29 landed in P5-FX-031b; pattern 30 landed in P6-MT1a.*
+## Pattern 31 — icons are vector shapes, never font characters (P6-M13)
+
+**Rule: no icon depends on a glyph outside Inter.** The app bundles Inter only. A
+character Inter lacks ("✎", "✕", "⧉" — the address book's edit/delete and tx-detail's
+copy buttons) renders on Linux through a system fallback font and as an empty box on
+Windows, which has no fallback (personal-test FINDINGS M13). Arrows, "≈" and ASCII are
+in Inter; anything else that is an icon is a shape.
+
+`KitIcon` (`ui/components/icons.slint`, exported from `kit.slint`) strokes one `Path`
+per key: `commands-for(key)` returns SVG path data in a 24 × 24 view box, drawn as a
+2 px (`Theme.s1 / 2`) round-capped stroke in the colour the caller passes (a Theme
+token). The key is the glyph the button used to draw, so screens keep
+`icon: "✎"` and nothing else changes. `KitIconButton` draws a `KitIcon` instead of a
+`Text`; an unknown key draws **nothing** (no text fallback — on Linux a fallback would
+hide the missing shape again).
+
+```slint
+// icons.slint — one branch per icon (keep the strokes inside 3..21 so they stay in the box):
+pure function commands-for(k: string) -> string {
+    if (k == "✕") {
+        return "M 6 6 L 18 18 M 18 6 L 6 18";       // delete / close
+    }
+    if (k == "⧉") {
+        return "M 9 9 L 19 9 L 19 19 L 9 19 Z M 15 9 L 15 5 L 5 5 L 5 15 L 9 15"; // copy
+    }
+    // …
+    return "";
+}
+
+shape := Path {
+    width: parent.width;
+    height: parent.height;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: root.commands-for(root.key);   // a bound string is parsed at run time
+    fill: transparent;
+    stroke: root.color;
+    stroke-width: Theme.s1 / 2;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// A screen — unchanged:
+row-edit-b := KitIconButton { icon: "✎"; accessible-text: "Edit " + item.label; }
+// A bare icon (e.g. a title-bar control inside your own TouchArea):
+KitIcon { key: "✕"; color: Theme.muted; }
+```
+
+**Adding an icon** (P6-M16's minimize/maximize/close come this way): one branch in
+`commands-for`, the key in `ICON_KEYS` in `tests/it/ui_components.rs`, then use it.
+
+**Pitfalls:**
+- Do not draw an icon with `Text`, and do not add an icon font: a font is a new asset
+  and still fails for the next glyph someone picks.
+- `stroke-width` is a logical length and does not scale with the view box; the shapes
+  are drawn 1:1 (24 px box, 24-unit view box).
+- Bind `icon:` to a string **literal** on screens: the grep test cannot check an
+  expression (only the test hosts in `hosts.slint` may bind one).
+- `KitListRow`'s `icon` is a different thing — a leading letter drawn as text — so it
+  must stay printable ASCII (the grep test checks that too).
+
+*Driven by: `crates/rl-gui/tests/it/ui_components.rs` —
+`kit_icons_draw_inside_their_box_in_every_scheme_and_mode` (every key on the software
+renderer, light and dark, Classic/Blue/Ink: ink inside the 24 px box, none outside it,
+some pixels in the icon colour; an unknown key draws nothing),
+`every_ui_icon_value_has_a_shape` (greps every `icon:` under `ui/`: each KitIconButton
+literal must draw and be in `ICON_KEYS`; other elements' values printable ASCII; no
+non-literal outside `hosts.slint`), and `kit_icon_button_render_click_keyboard_disabled`
+(the button's icon is `KitIcon::shape`, not text).*
+
+---
+
+*Part 1 (patterns 1–12) landed in P5-B0-2; part 2 (patterns 13–25) landed in P5-B0-3; pattern 26 landed in P5-A4-1b; pattern 27 landed in P5-FX-029; pattern 28 landed in P5-FX-002a; pattern 29 landed in P5-FX-031b; pattern 30 landed in P6-MT1a; pattern 31 landed in P6-M13.*
