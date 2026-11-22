@@ -241,8 +241,18 @@ pub fn sync_text(
 /// finished-looking percentage (`"Syncing 100 %"` while the blocks are
 /// still being fetched). It beats the plain phase text but never the
 /// paused / retry states (no work runs in those).
+///
+/// P6-M15 (Michael 11-21, FINDINGS.md M15): `steady_seen` = the wallet has
+/// reached a settled steady state this session (`HomeVm` latches it). From
+/// then on a [`routine_round`] — the per-block check at the tip — keeps the
+/// pill green on `"Synced · #h"` (the height moving as blocks land): no
+/// step and no percentage, so a new block every ~2 minutes never flips it
+/// to a purple "Syncing 100 %". "Syncing n %" (or the step) is only for a
+/// wallet that is really behind, or has not settled yet this session. Two
+/// states only — no third word (decided with Michael). Pause and retry
+/// still win; an uncovered range is never a routine round.
 #[must_use]
-#[allow(clippy::too_many_arguments)] // P6-F014b: the step suffix is the 8th
+#[allow(clippy::too_many_arguments)] // P6-F014b step (8th), P6-M15 latch (9th)
 pub fn sync_pill(
     phase: SyncPhase,
     height: u32,
@@ -252,6 +262,7 @@ pub fn sync_pill(
     next_retry_secs: Option<u64>,
     scan_paused: bool,
     step: Option<&str>,
+    steady_seen: bool,
 ) -> (String, bool, String) {
     if scan_paused {
         // Paused wins: nothing is progressing — a retry countdown cannot
@@ -272,6 +283,14 @@ pub fn sync_pill(
             last_error.unwrap_or_default().to_owned(),
         );
     }
+    if steady_seen && routine_round(phase, height, target, uncovered_below, last_error) {
+        // P6-M15: a routine round at the tip — still synced.
+        return (
+            format!("Synced · #{}", group_digits(u64::from(height))),
+            false,
+            String::new(),
+        );
+    }
     if let Some(step) = step {
         // Work is running: name it (the leading letter capitalized —
         // the slot's wording is sentence-style for the CLI line).
@@ -284,6 +303,30 @@ pub fn sync_pill(
     }
     let (text, syncing) = sync_text(phase, height, target, uncovered_below);
     (text, syncing, String::new())
+}
+
+/// P6-M15: how many blocks the scanned height may trail the best known
+/// target in a [`routine_round`] — one block lands every ~2 minutes, and a
+/// second may arrive while the round for the first is still running.
+pub const ROUTINE_ROUND_BLOCKS: u32 = 2;
+
+/// P6-M15: a round the wallet runs at the tip, not a catch-up — any phase
+/// but `Idle`, the scanned height at most [`ROUTINE_ROUND_BLOCKS`] behind
+/// the target, no failing phase and no uncovered range. ([`sync_pill`]
+/// checks pause and retry before it; `HomeVm` latches the first settled
+/// steady state that makes these rounds count.)
+#[must_use]
+pub fn routine_round(
+    phase: SyncPhase,
+    height: u32,
+    target: u32,
+    uncovered_below: Option<u64>,
+    last_error: Option<&str>,
+) -> bool {
+    phase != SyncPhase::Idle
+        && target.saturating_sub(height) <= ROUTINE_ROUND_BLOCKS
+        && uncovered_below.is_none()
+        && last_error.is_none()
 }
 
 /// The fiat line under Available (decision 1): `"≈ $12.34"` for the whole
@@ -739,6 +782,7 @@ mod tests {
                 Some(42),
                 true,
                 None,
+                false,
             ),
             (
                 "Scan paused".to_owned(),
@@ -758,7 +802,8 @@ mod tests {
                 None,
                 None,
                 true,
-                None
+                None,
+                false
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
@@ -773,6 +818,7 @@ mod tests {
                 Some(42),
                 false,
                 None,
+                false,
             ),
             (
                 "Retrying in 42 s".to_owned(),
@@ -791,7 +837,8 @@ mod tests {
                 None,
                 None,
                 false,
-                None
+                None,
+                false
             ),
             (
                 "incomplete: history below 1458000 not scanned yet".to_owned(),
@@ -809,7 +856,8 @@ mod tests {
                 None,
                 None,
                 false,
-                None
+                None,
+                false
             ),
             ("Syncing 62 %".to_owned(), true, String::new()),
             "624 of 1000 is a real 62 %"
@@ -823,7 +871,8 @@ mod tests {
                 None,
                 None,
                 false,
-                None
+                None,
+                false
             ),
             ("Synced · #500".to_owned(), false, String::new()),
         );
@@ -846,7 +895,8 @@ mod tests {
                 None,
                 None,
                 false,
-                Some("verifying the last 720 blocks")
+                Some("verifying the last 720 blocks"),
+                false
             ),
             (
                 "Verifying the last 720 blocks".to_owned(),
@@ -864,7 +914,8 @@ mod tests {
                 None,
                 None,
                 false,
-                Some("checking 1,720 withheld transactions")
+                Some("checking 1,720 withheld transactions"),
+                false
             ),
             (
                 "Checking 1,720 withheld transactions".to_owned(),
@@ -883,7 +934,8 @@ mod tests {
                 None,
                 None,
                 true,
-                Some("verifying the last 720 blocks")
+                Some("verifying the last 720 blocks"),
+                false
             ),
             ("Scan paused".to_owned(), false, String::new()),
         );
@@ -897,7 +949,8 @@ mod tests {
                 Some("peers unreachable"),
                 Some(7),
                 false,
-                Some("verifying the last 720 blocks")
+                Some("verifying the last 720 blocks"),
+                false
             ),
             (
                 "Retrying in 7 s".to_owned(),
@@ -915,9 +968,154 @@ mod tests {
                 None,
                 None,
                 false,
-                None
+                None,
+                false
             ),
             ("Syncing 60 %".to_owned(), true, String::new()),
+        );
+    }
+
+    /// P6-M15 (Michael 11-21, FINDINGS.md M15): once the wallet has settled
+    /// this session, the per-block round at the tip keeps the pill green on
+    /// "Synced · #h" (the height moving with the blocks); "Syncing" only
+    /// when it is really behind or has not settled yet.
+    #[test]
+    fn sync_pill_stays_synced_through_a_routine_round() {
+        let pill = |phase, height, target, step, steady_seen| {
+            sync_pill(
+                phase,
+                height,
+                target,
+                None,
+                None,
+                None,
+                false,
+                step,
+                steady_seen,
+            )
+        };
+        let synced = |h: &str| (format!("Synced · #{h}"), false, String::new());
+        // A fresh start, behind: Syncing with the real percentage.
+        assert_eq!(
+            pill(SyncPhase::Scanning, 624, 1_000, None, false),
+            ("Syncing 62 %".to_owned(), true, String::new()),
+        );
+        // Near the tip but not settled yet this session: still Syncing
+        // (999 of 1000 rounds to the "Syncing 100 %" Michael saw).
+        assert_eq!(
+            pill(SyncPhase::Scanning, 999, 1_000, None, false),
+            ("Syncing 100 %".to_owned(), true, String::new()),
+        );
+        // Settled, then one new block: the header round and the scan round
+        // both read Synced, the height following the scan.
+        assert_eq!(
+            pill(SyncPhase::Headers, 1_458_817, 1_458_818, None, true),
+            synced("1,458,817"),
+        );
+        assert_eq!(
+            pill(SyncPhase::Scanning, 1_458_818, 1_458_818, None, true),
+            synced("1,458,818"),
+        );
+        // Exactly ROUTINE_ROUND_BLOCKS behind is still routine…
+        assert_eq!(
+            pill(SyncPhase::Scanning, 998, 1_000, None, true),
+            synced("998"),
+        );
+        // …one more is behind: Syncing again (after sleep, offline).
+        assert_eq!(
+            pill(SyncPhase::Scanning, 997, 1_000, None, true),
+            ("Syncing 100 %".to_owned(), true, String::new()),
+        );
+        assert_eq!(
+            pill(SyncPhase::Scanning, 900, 1_000, None, true),
+            ("Syncing 90 %".to_owned(), true, String::new()),
+        );
+        // A step at the tip (a full-block check of the new block) stays
+        // Synced; behind, the step still names the work.
+        assert_eq!(
+            pill(
+                SyncPhase::Scanning,
+                800,
+                800,
+                Some("checking 3 withheld transactions"),
+                true
+            ),
+            synced("800"),
+        );
+        assert_eq!(
+            pill(
+                SyncPhase::Scanning,
+                1_200,
+                2_000,
+                Some("verifying the last 720 blocks"),
+                true
+            ),
+            (
+                "Verifying the last 720 blocks".to_owned(),
+                true,
+                String::new()
+            ),
+        );
+        // Idle is never a routine round.
+        assert_eq!(
+            pill(SyncPhase::Idle, 0, 0, None, true),
+            ("Syncing 0 %".to_owned(), true, String::new()),
+        );
+    }
+
+    /// P6-M15: pause, retry and the incomplete range still win over a
+    /// routine round (the restore page reuses these words unchanged).
+    #[test]
+    fn sync_pill_routine_round_never_hides_pause_retry_or_incomplete() {
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                500,
+                500,
+                None,
+                None,
+                None,
+                true,
+                None,
+                true
+            ),
+            ("Scan paused".to_owned(), false, String::new()),
+        );
+        assert_eq!(
+            sync_pill(
+                SyncPhase::Scanning,
+                500,
+                501,
+                None,
+                Some("peers unreachable"),
+                Some(42),
+                false,
+                None,
+                true
+            ),
+            (
+                "Retrying in 42 s".to_owned(),
+                true,
+                "peers unreachable".to_owned()
+            ),
+        );
+        assert_eq!(
+            sync_pill(
+                SyncPhase::SteadyState,
+                900,
+                900,
+                Some(1_458_000),
+                None,
+                None,
+                false,
+                None,
+                true
+            ),
+            (
+                "incomplete: history below 1458000 not scanned yet".to_owned(),
+                true,
+                String::new()
+            ),
         );
     }
 }
