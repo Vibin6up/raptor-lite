@@ -172,7 +172,12 @@ fn too_much_amount_shows_the_error_and_blocks_next() {
     let amt = find(&app, "Amount (RTM)");
     amt.set_accessible_value("2");
     let g = app.global::<SendForm>();
-    assert_eq!(g.get_amount_error().as_str(), "More than your balance (1)");
+    // P6-M4a (FINDINGS M4): the full sentence — it wraps under the box in
+    // the window instead of clipping at the edge.
+    assert_eq!(
+        g.get_amount_error().as_str(),
+        "Not enough funds: the send needs 2 RTM but only 1 RTM is spendable"
+    );
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
 
     // Back inside the balance: valid again.
@@ -193,7 +198,8 @@ fn max_disables_the_field_and_sends_sendamount_max() {
     find(&app, "Amount (RTM)").set_accessible_value("2"); // over the balance
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
 
-    find(&app, "Max").mock_single_click(PointerEventButton::Left);
+    // P6-M4a (FINDINGS M4): a real kit switch ("Send all"), not grey text.
+    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
     let g = app.global::<SendForm>();
     assert!(g.get_max());
     assert!(
@@ -211,6 +217,136 @@ fn max_disables_the_field_and_sends_sendamount_max() {
         vm.lock().unwrap().build_request().expect("request").amount,
         SendAmount::Max
     );
+}
+
+/// Send all (FINDINGS M11): while on, the read-only box shows what the
+/// recipient gets AFTER the fee (from a preview draft — nothing is
+/// broadcast), and the fee + total line sits under the box (the total
+/// IS the spendable balance). Headless: the preview lands through the
+/// VM (production fires it through the door on each relevant edit).
+#[test]
+fn send_all_shows_the_after_fee_amount_and_lines() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+
+    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    let g = app.global::<SendForm>();
+    assert!(g.get_max());
+    assert!(
+        !find(&app, "Amount (RTM)")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the box is read-only while Send all is on"
+    );
+    // Pending: the preview hasn't landed — the box is idle ("…" placeholder).
+    assert_eq!(g.get_amount_value().as_str(), "");
+
+    // The preview draft lands (a draft — nothing is broadcast).
+    vm.lock().unwrap().begin_sweep_preview();
+    vm.lock().unwrap().apply_sweep_preview(3_840, 499_996_160);
+    push(&app, &vm);
+    assert_eq!(
+        app.global::<SendForm>().get_amount_value().as_str(),
+        "4.9999616",
+        "the after-fee amount shows in the read-only box"
+    );
+    // The fee + total line under the box (total = the spendable balance).
+    assert!(
+        find(&app, "Fee: 0.0000384 RTM · Total: 5 RTM").is_valid(),
+        "the fee + total line is visible"
+    );
+    // The request still sweeps — Core sizes it.
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Max
+    );
+}
+
+/// The funds error (FINDINGS M4): at the minimum window the message WRAPS
+/// inside the window (window width − 2 * s4), and when a sweep would still
+/// pay above dust it offers "Send all instead" — a click turns Send all
+/// on (the error clears, the box takes the after-fee amount).
+#[test]
+fn funds_error_wraps_in_the_window_and_offers_send_all() {
+    let (app, vm) = setup(Chain::Regtest);
+    // The minimum window (Theme.min-width/-height — a supported size).
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    // 5.00000384 RTM > the 5 RTM balance (the FINDINGS M4 repro shape).
+    find(&app, "Amount (RTM)").set_accessible_value("5.00000384");
+
+    // The full message renders — wrapped, inside the window.
+    let err = find(
+        &app,
+        "Not enough funds: the send needs 5.00000384 RTM but only 5 RTM is spendable",
+    );
+    let p = err.absolute_position();
+    let s = err.size();
+    assert!(p.x >= 16.0, "left margin (2*s4 cap) — was {p:?}");
+    assert!(
+        p.x + s.width <= 480.0 - 16.0,
+        "right edge inside the window — was {p:?} {s:?}"
+    );
+    assert!(s.width <= 448.0, "at most the window width minus 2*s4");
+    // 85 characters at t-caption is far longer than one 448 px line:
+    // it wrapped (multi-line height, not a single clipped line).
+    assert!(
+        s.height >= 26.0,
+        "wrapped to more than one line — was {s:?}"
+    );
+    assert!(
+        p.y >= 0.0 && p.y + s.height <= 360.0,
+        "the error sits inside the window — was {p:?} {s:?}"
+    );
+
+    // The preview lands (production fires the draft on the edit): the
+    // over-balance error now offers Send all (the sweep pays above dust).
+    vm.lock().unwrap().begin_sweep_preview();
+    vm.lock().unwrap().apply_sweep_preview(3_840, 499_996_160);
+    push(&app, &vm);
+    assert!(
+        app.global::<SendForm>().get_offer_send_all(),
+        "the offer is on"
+    );
+    let offer = find(&app, "Send all instead");
+    assert!(offer.is_valid());
+
+    // A click on the offer turns Send all on: the error clears, the box
+    // goes read-only with the after-fee amount, and the offer is gone.
+    offer.mock_single_click(PointerEventButton::Left);
+    let g = app.global::<SendForm>();
+    assert!(g.get_max(), "Send all is on");
+    assert_eq!(g.get_amount_error().as_str(), "", "the error clears");
+    assert!(!g.get_offer_send_all(), "the offer is moot");
+    assert_eq!(
+        g.get_amount_value().as_str(),
+        "4.9999616",
+        "the after-fee amount"
+    );
+    absent(&app, "Send all instead");
+}
+
+/// An amount within the balance shows no error and no offer (the
+/// "Send all instead" line is specific to the funds error).
+#[test]
+fn amount_within_balance_shows_no_error_or_offer() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    fill_valid(&app); // 1 RTM ≤ balance
+
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_amount_error().as_str(), "");
+    assert!(!g.get_offer_send_all());
+    absent(&app, "Send all instead");
 }
 
 /// Each preset's exact rate lands in the request (decision 3): economy 1,
@@ -652,6 +788,65 @@ fn production_wiring_reaches_the_review_sheet() {
     assert!(find(&app, "Review send").is_valid(), "the sheet title");
 }
 
+/// P6-M4a-F1 (P6-M4a-R finding 1): through the PRODUCTION wiring
+/// (`vm::wire_send`), typing an amount over the balance fires the Send-all
+/// preview draft at once — the "Send all instead" offer needs the sweep's
+/// fee, and before the fix only another change (Send all, preset, address,
+/// balance) ever fired it, so the offer stayed hidden in the running app.
+/// The fake door never answers headless: the preview lands through the
+/// same public VM calls the event-loop closure makes.
+#[test]
+fn production_wiring_over_balance_edit_fires_the_send_all_preview() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+
+    set_spendable(&app, &send_vm, 500_000_000); // 5 RTM
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    for _ in 0..5 {
+        flush();
+    }
+    assert!(fake.requests().is_empty(), "nothing fires before the error");
+
+    // 5.00000384 RTM > the 5 RTM balance: the over-balance error.
+    find(&app, "Amount (RTM)").set_accessible_value("5.00000384");
+    for _ in 0..5 {
+        flush();
+    }
+    let g = app.global::<SendForm>();
+    assert!(!g.get_amount_error().is_empty(), "the funds error shows");
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the amount edit fired the sweep preview");
+    assert_eq!(reqs[0].amount, SendAmount::Max, "the preview is a sweep");
+
+    // The preview lands (the event-loop closure's calls): the offer shows.
+    {
+        let mut s = send_vm.lock().unwrap();
+        s.apply_sweep_preview(3_840, 500_000_000 - 3_840);
+        send::sync(&app, &mut s);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(g.get_offer_send_all(), "\"Send all instead\" is offered");
+    assert!(find(&app, "Send all instead").is_valid());
+}
+
 /// The custom fee reaches the request through the production wiring
 /// (P5-FX-009): the field reports every edit to the VM, and the Next
 /// request carries exactly that rate (before: a typed custom fee was
@@ -813,16 +1008,16 @@ fn label_reaches_the_request_and_is_saved_on_confirm() {
     assert_eq!(fake.labels().len(), 1, "non-empty only — nothing saved");
 }
 
-/// With Max on, a pasted URI that carries an amount turns Max OFF
+/// With Send all on, a pasted URI that carries an amount turns it OFF
 /// (P5-FX-009): the payer asked for a specific amount — the request must
 /// send it, not sweep the balance.
 #[test]
 fn uri_amount_turns_max_off() {
     let (app, vm) = setup(Chain::Regtest);
 
-    // Max on: the amount field goes idle and the request sweeps.
+    // Send all on: the amount field goes idle and the request sweeps.
     find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Max").mock_single_click(PointerEventButton::Left);
+    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
     assert!(app.global::<SendForm>().get_max());
     assert_eq!(
         vm.lock().unwrap().build_request().expect("request").amount,

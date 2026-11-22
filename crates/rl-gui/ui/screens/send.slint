@@ -1,14 +1,14 @@
 // Send screen (P5-A3-1, PLAN §7.2): the form — address (paste, raptoreum:
-// URI), amount (RTM/fiat toggle, Max), fee preset, label. The review step
-// is a Sheet over this screen (pattern 13) built by P5-A3-2; `send-review`
-// exists as its own route for the keyboard flow.
+// URI), amount (RTM/fiat toggle, Send all), fee preset, label. The review
+// step is a Sheet over this screen (pattern 13) built by P5-A3-2;
+// `send-review` exists as its own route for the keyboard flow.
 //
 // Layout + bindings only (PLAN §7 rule 1): the form state lives in the
 // `SendForm` global (the lock screen's pattern — src/vm/lock.rs ↔ the `Lock`
 // global): the view model (src/vm/send.rs) owns validation — address
 // parsing (mainnet vs regtest per the network), the RTM/fiat amount rules,
-// Max, the fee presets and the Next gate — and pushes the result state
-// here; the screen reports raw text through the global's callbacks.
+// Send all, the fee presets and the Next gate — and pushes the result
+// state here; the screen reports raw text through the global's callbacks.
 // Theme tokens only (PLAN §7); base kit components, no std-widgets.
 
 import { Theme } from "../theme.slint";
@@ -52,9 +52,18 @@ export global SendForm {
     // Label + balance ("" until the snapshot lands) + the Next gate.
     in property<string> spendable-text: "";
     in property<bool> next-enabled: false;
+    // P6-M4a (FINDINGS M4): the over-balance error's offer is on — the
+    // "Send all instead" text button under the amount box.
+    in property<bool> offer-send-all: false;
+    // P6-M4a (FINDINGS M11): the fee + total line shown under the box
+    // while Send all is on ("" = off — the line stays collapsed).
+    in property<string> sweep-lines: "";
 
     // Raw text / user actions up to the VM (it owns all validation).
     callback address-edited(text: string);
+    // The spendable line landed/changed (P6-M4a: a sweep preview fired
+    // for the current inputs is stale once the balance moved).
+    callback spendable-text-changed();
     callback amount-edited(text: string);
     callback label-edited(text: string);
     callback custom-rate-edited(text: string);
@@ -118,11 +127,13 @@ export component SendScreen inherits Rectangle {
 
             // Amount (RTM or fiat; the error line comes from the VM).
             // P6-UI2a: the label row carries the balance — "Available … RTM"
-            // (body 600, right-aligned — the number the form depends on) with
-            // "Max" as a small text button beside it (same callback and label
-            // as before; moved from the top right, where it sat away from the
-            // amount it changes). The fiat toggle sits on this row (it used
-            // to float alone under the field).
+            // (body 600, right-aligned — the number the form depends on).
+            // P6-M4a (FINDINGS M4): the "Max" word button left this row —
+            // small grey text that read as disabled. The "Send all" toggle
+            // sits under the box (sendall-group, below), and the amount
+            // error WRAPS under the box instead of clipping at the field's
+            // single line. The fiat toggle stays on this row (it used to
+            // float alone under the field).
             amt-row := HorizontalLayout {
                 spacing: Theme.s3;
                 // Main axis stays at the default stretch: amt-wrap
@@ -144,8 +155,17 @@ export component SendScreen inherits Rectangle {
                         width: parent.width;
                         label: SendForm.fiat-mode ? "Amount (fiat)" : "Amount (RTM)";
                         value <=> SendForm.amount-value;
-                        error: SendForm.amount-error;
-                        placeholder: "0.00";
+                        // P6-M4a: the error no longer rides the field's
+                        // single-line slot (a long message clipped at the
+                        // window edge — FINDINGS M4); sendall-group's
+                        // err-wrap shows it word-wrapped below the box.
+                        // While Send all is on the box is read-only and
+                        // shows what the recipient gets after the fee.
+                        error: "";
+                        // While Send all is on and the preview hasn't
+                        // landed, the box shows "…" (not "0.00" — FINDINGS
+                        // M11: a lit toggle with a 0.00 box read as broken).
+                        placeholder: SendForm.max ? "…" : "0.00";
                         disabled: SendForm.max;
                         text-edited(t) => {
                             SendForm.amount-edited(t);
@@ -154,13 +174,13 @@ export component SendScreen inherits Rectangle {
 
                     // Right-aligned on the field's label row: the band above
                     // the box is the label line (t-label) + s2 — 20 px tall.
-                    avail-max := HorizontalLayout {
+                    avail-band := HorizontalLayout {
                         x: parent.width - self.width;
                         y: 0;
                         height: Theme.s4 + Theme.s1;
                         spacing: Theme.s2;
-                        // The layout fills the row: `end` packs the pair against
-                        // the box's right edge (P6-UI2a-R finding 1).
+                        // The layout fills the row: `end` packs the label
+                        // against the box's right edge (P6-UI2a-R finding 1).
                         alignment: end;
 
                         avail-t := Text {
@@ -177,45 +197,6 @@ export component SendScreen inherits Rectangle {
                                 ? "no balance yet"
                                 : "available " + SendForm.spendable-text + " RTM";
                         }
-
-                        max-b := FocusScope {
-                            // A small text button (P6-UI2a): the word only —
-                            // no fill, no outline (a KitButton is `control-h`
-                            // high and would spill into the input box in this
-                            // 20 px band). Same callback and label as before;
-                            // the selected look rides on the text colour.
-                            width: max-t.width + Theme.s2;
-                            height: parent.height;
-
-                            key-pressed(event) => {
-                                if (event.text == Key.Space || event.text == Key.Return) {
-                                    SendForm.max = !SendForm.max;
-                                    SendForm.max-toggled(SendForm.max);
-                                    return accept;
-                                }
-                                return reject;
-                            }
-
-                            max-t := Text {
-                                accessible-role: none;
-                                text: "Max";
-                                color: SendForm.max ? Theme.accent-text : Theme.muted;
-                                font-size: Theme.t-body;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-
-                            touch := TouchArea {
-                                width: parent.width;
-                                height: parent.height;
-                                accessible-role: AccessibleRole.button;
-                                accessible-label: "Max";
-                                clicked => {
-                                    SendForm.max = !SendForm.max;
-                                    SendForm.max-toggled(SendForm.max);
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -226,6 +207,97 @@ export component SendScreen inherits Rectangle {
                     disabled: !SendForm.fiat-available;
                     changed => {
                         SendForm.fiat-toggled(self.checked);
+                    }
+                }
+            }
+
+            // P6-M4a (FINDINGS M4/M11): under the amount box, one 0-spacing
+            // group (a 0-height layout child still takes its spacing slot in
+            // 1.18.1 — the fiat-group pattern):
+            //   1. the amount error, WORD-WRAPPED (it clipped at the window
+            //      edge in the field's single line — M4);
+            //   2. the over-balance offer "Send all instead" (an accent text
+            //      button — turns Send all on);
+            //   3. the "Send all" control — a real kit toggle (the grey
+            //      "Max" word read as disabled — M4);
+            //   4. the fee + total line, shown while Send all is on (the
+            //      total IS the spendable balance — M11; the after-fee
+            //      amount itself shows in the read-only box above).
+            sendall-group := VerticalLayout {
+                spacing: 0;
+
+                err-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.amount-error != "";
+                    height: SendForm.amount-error == "" ? 0 : Theme.s2 * 2 + err-t.height;
+                    err-t := Text {
+                        x: 0;
+                        y: Theme.s2;
+                        width: parent.width;
+                        text: SendForm.amount-error;
+                        wrap: word-wrap;
+                        color: Theme.danger;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: SendForm.amount-error;
+                    }
+                }
+
+                offer-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.offer-send-all;
+                    height: SendForm.offer-send-all ? Theme.s1 + Theme.s4 : 0;
+                    offer-t := Text {
+                        x: 0;
+                        y: Theme.s1;
+                        text: "Send all instead";
+                        color: Theme.accent-text;
+                        font-size: Theme.t-caption;
+                        font-weight: 600;
+                        accessible-role: none;
+                    }
+                    offer-touch := TouchArea {
+                        x: 0;
+                        y: Theme.s1;
+                        width: offer-t.width;
+                        height: Theme.s4;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: SendForm.offer-send-all ? "Send all instead" : "";
+                        clicked => {
+                            // Turn Send all on — the toggle's two-way binding
+                            // reflects it; the VM gets `max-toggled`.
+                            SendForm.max = true;
+                            SendForm.max-toggled(true);
+                        }
+                    }
+                }
+
+                toggle-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    height: Theme.s2 * 2 + sa-toggle.height;
+                    sa-toggle := KitToggle {
+                        x: 0;
+                        y: Theme.s2;
+                        label: "Send all";
+                        checked <=> SendForm.max;
+                        changed => {
+                            SendForm.max-toggled(self.checked);
+                        }
+                    }
+                }
+
+                fee-total-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.max;
+                    height: SendForm.max ? Theme.s2 + Theme.s4 : 0;
+                    fee-total-t := Text {
+                        x: 0;
+                        y: Theme.s2;
+                        text: SendForm.sweep-lines;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: SendForm.max ? SendForm.sweep-lines : "";
                     }
                 }
             }

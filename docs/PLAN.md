@@ -924,6 +924,8 @@ legend (what Unconfirmed/Confirmed/InstantSend mean) lives behind an info icon b
 title — hidden by default, shown on a press, hidden again on a second press or Escape
 (P6-BADGE-2, Michael 11-19).
 
+Windows: Raptor Lite draws its own title bar (Michael 11-21); Linux keeps the native one.
+
 ### 7.2 Screens
 
 | Screen | Contents |

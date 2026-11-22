@@ -1,0 +1,24 @@
+# P6-M16 (Claude subagent, by hand, Michael 20:38): Windows title bar + app icon (on the pre-merged P6-M13)
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/title-bar.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/icons.slint
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/window.rs
+# the one `pub mod window;` line the new window.rs needs (outside the card's Owns list)
+crates/rl-gui/src/lib.rs
+Cargo.toml
+Cargo.lock
+THIRD_PARTY_LICENSES.html
+# deps-check: the card-named slint feature listed in the allowlist (card Do 4; outside the card's Owns list)
+deps-allowlist.toml
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/src/shots/kit_1.rs
+docs/PLAN.md
+# pre-merged swarm/p6-m13-icons (under review): its other files show in the diff to main
+# until main has P6-M13 (not changed by this card)
+crates/rl-gui/ui/components/icon-button.slint
+docs/slint-cookbook.md
+.cards/P6-M13.owns
+.cards/P6-M16.*

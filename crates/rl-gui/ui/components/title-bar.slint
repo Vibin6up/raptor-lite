@@ -1,0 +1,297 @@
+// Windows title bar (P6-M16, personal-test FINDINGS M16 — Michael 11-21, option B): on
+// Windows the App draws no system frame (`no-frame`), so this slim bar is the window's
+// caption — the app icon and name on the left; minimize, maximize/restore and close on
+// the right, as KitIcon shapes (P6-M13). Linux keeps its native title bar: the App never
+// instantiates these components there.
+//
+// Pure presentation, like the rest of the kit: the bar and the edges REPORT what the user
+// did; the App forwards each report to a callback that src/window.rs handles (Slint's own
+// minimize/maximize calls, the system close request, and the OS move/resize through a
+// seam the tests fake).
+//
+// - KitTitleBar: a move starts only once a press on the bar has travelled past
+//   Theme.s1 (Windows' drag threshold), so a plain click and a double-click never move
+//   the window — the double-click toggles maximize. Close turns red on hover.
+// - KitWindowEdges: a thin grab band along each edge and a square at each corner; a press
+//   reports which one ("n", "s", "e", "w", "ne", "nw", "se", "sw").
+//
+// Base elements, KitIcon and theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitIcon } from "icons.slint";
+
+// One caption button: a Theme.s8-wide hit box (Windows' caption buttons are 46 px) the
+// height of the bar, a KitIcon in the middle. `danger` paints the hover red (close).
+component TitleBarButton {
+    in property<string> key;
+    in property<string> label;
+    in property<bool> danger: false;
+    callback clicked;
+    // The hover/press fill and the icon colour (test mirrors).
+    out property<color> fill: !touch.has-hover && !touch.pressed ? transparent
+        : root.danger ? Theme.danger : Theme.border;
+    // On the red fill the icon takes the page colour: Theme.danger is dark in the light
+    // palettes and light in the dark ones, so `bg` keeps the cross readable in both.
+    out property<color> icon-color: root.danger && (touch.has-hover || touch.pressed)
+        ? Theme.bg : Theme.text;
+
+    width: Theme.s8;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    hover-fill := Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.fill;
+    }
+
+    glyph := KitIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        key: root.key;
+        color: root.icon-color;
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component KitTitleBar {
+    // The app icon (App passes its own window `icon`).
+    in property<image> logo;
+    in property<string> title: "Raptor Lite";
+    // The window is maximized: the middle button shows "Restore".
+    in property<bool> maximized: false;
+    callback minimize;
+    callback toggle-maximize;
+    callback close;
+    // A press on the bar travelled past the drag threshold: start the OS window move.
+    callback drag;
+
+    height: Theme.s6;
+
+    bar-fill := Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.surface;
+    }
+
+    bottom-line := Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    // The move handle: the whole bar, behind the icon, the name and the buttons.
+    drag-area := TouchArea {
+        width: 100%;
+        height: 100%;
+        // One move per press (reset on every press).
+        property<bool> drag-started: false;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                self.drag-started = false;
+            }
+        }
+        moved => {
+            if (self.pressed && !self.drag-started
+                && (abs(self.mouse-x - self.pressed-x) > Theme.s1
+                    || abs(self.mouse-y - self.pressed-y) > Theme.s1)) {
+                self.drag-started = true;
+                root.drag();
+            }
+        }
+        double-clicked => {
+            root.toggle-maximize();
+        }
+    }
+
+    // The app icon. The art (packaging/linux/raptor-lite.png) is a rounded square on
+    // OPAQUE black corners (no alpha), so the bar shows its centre only — 1/12 of the
+    // side cut from each edge clears the corners — and rounds that with the clip (the
+    // GPU renderers do; the software renderer draws the tile square).
+    logo-box := Rectangle {
+        x: Theme.s3;
+        y: (parent.height - self.height) / 2;
+        width: Theme.s4;
+        height: Theme.s4;
+        border-radius: Theme.r-sm;
+        clip: true;
+
+        logo := Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.logo;
+            source-clip-x: self.source.width / 12;
+            source-clip-y: self.source.height / 12;
+            source-clip-width: self.source.width - 2 * self.source-clip-x;
+            source-clip-height: self.source.height - 2 * self.source-clip-y;
+            image-fit: fill;
+        }
+    }
+
+    title-text := Text {
+        x: logo-box.x + logo-box.width + Theme.s2;
+        width: min-btn.x - self.x - Theme.s2;
+        height: parent.height;
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.t-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    min-btn := TitleBarButton {
+        x: parent.width - 3 * self.width;
+        y: 0;
+        height: parent.height - 1px;
+        key: "🗕";
+        label: "Minimize";
+        clicked => {
+            root.minimize();
+        }
+    }
+
+    max-btn := TitleBarButton {
+        x: parent.width - 2 * self.width;
+        y: 0;
+        height: parent.height - 1px;
+        key: root.maximized ? "🗗" : "🗖";
+        label: root.maximized ? "Restore" : "Maximize";
+        clicked => {
+            root.toggle-maximize();
+        }
+    }
+
+    close-btn := TitleBarButton {
+        x: parent.width - self.width;
+        y: 0;
+        height: parent.height - 1px;
+        key: "✕";
+        label: "Close";
+        danger: true;
+        clicked => {
+            root.close();
+        }
+    }
+}
+
+// The resize grab bands of a frameless window: laid over the whole window (only the bands
+// take input; everything between them passes through). The App shows it while the
+// window is not maximized.
+export component KitWindowEdges {
+    // A press on a band or corner: "n", "s", "e", "w", "ne", "nw", "se", "sw".
+    callback resize(string);
+
+    // The band along each edge and the corner squares.
+    property<length> band: Theme.s1;
+    property<length> corner: Theme.s3;
+
+    north := TouchArea {
+        x: root.corner;
+        y: 0;
+        width: parent.width - 2 * root.corner;
+        height: root.band;
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("n");
+            }
+        }
+    }
+    south := TouchArea {
+        x: root.corner;
+        y: parent.height - root.band;
+        width: parent.width - 2 * root.corner;
+        height: root.band;
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("s");
+            }
+        }
+    }
+    west := TouchArea {
+        x: 0;
+        y: root.corner;
+        width: root.band;
+        height: parent.height - 2 * root.corner;
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("w");
+            }
+        }
+    }
+    east := TouchArea {
+        x: parent.width - root.band;
+        y: root.corner;
+        width: root.band;
+        height: parent.height - 2 * root.corner;
+        mouse-cursor: ew-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("e");
+            }
+        }
+    }
+    // Corners: a square at each, so a diagonal resize is easy to hit.
+    north-west := TouchArea {
+        x: 0;
+        y: 0;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("nw");
+            }
+        }
+    }
+    north-east := TouchArea {
+        x: parent.width - root.corner;
+        y: 0;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("ne");
+            }
+        }
+    }
+    south-west := TouchArea {
+        x: 0;
+        y: parent.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("sw");
+            }
+        }
+    }
+    south-east := TouchArea {
+        x: parent.width - root.corner;
+        y: parent.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.resize("se");
+            }
+        }
+    }
+}
