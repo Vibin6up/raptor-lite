@@ -97,6 +97,13 @@ pub(crate) struct CoreRuntime {
     /// through [`Self::spend_secs_left`], which also applies the lock state
     /// and the "ask again" switch (see [`crate::lock_state`]).
     pub(crate) spend_window: Option<crate::lock_state::SpendWindow>,
+    /// P6-V17b (finding 066): a two-step unlock setup that was started and
+    /// not yet confirmed. Memory only; dropped (and wiped) on lock.
+    pub(crate) pending_setup: Option<crate::second_factor::PendingSetup>,
+    /// P6-V17b: this run's copy of a running wrong-code wait, as a
+    /// monotonic deadline (the saved one is wall-clock time, which a clock
+    /// set forward would shorten).
+    pub(crate) code_wait_mono: Option<std::time::Duration>,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
@@ -195,6 +202,8 @@ impl CoreRuntime {
             watch_only,
             file_changed: false,
             spend_window: None,
+            pending_setup: None,
+            code_wait_mono: None,
             db,
             wallet_name,
             events,
@@ -456,14 +465,12 @@ impl CoreRuntime {
 
     /// Unlock: password → B1's vault load → the derived material held in
     /// process memory for as long as the wallet stays unlocked.
+    ///
+    /// P6-V17b (finding 066): the password alone. A wallet with two-step
+    /// unlock on answers `SecondFactorRequired` and stays locked — see
+    /// [`Self::unlock_with_code`].
     pub(crate) fn unlock(&mut self, password: &[u8]) -> Result<(), CoreError> {
-        let secrets = self.open_vault(password)?;
-        if secrets.totp_secret().is_some() {
-            // Card P6-V17b wires the code check here. Until it lands no
-            // vault can hold a two-step secret, and this fails closed.
-            return Err(CoreError::SecondFactorRequired);
-        }
-        self.enter_unlocked(secrets, password)
+        self.unlock_with_code(password, None).map(|_| ())
     }
 
     /// Open the vault with `password` and hand back its secrets, changing
@@ -595,6 +602,9 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V17b: a setup in progress dies with the lock (its secret is
+        // wiped on drop); nothing of it was written.
+        self.pending_setup = None;
         // P6-G01 (finding 045): a change_password whose post-commit WAL
         // checkpoint stayed busy (a reader during a sync) left the
         // pre-change envelope in the WAL. The wallet is now locked and the
@@ -628,20 +638,15 @@ impl CoreRuntime {
     /// materialize the keychain — the runtime's unlocked state is
     /// untouched. The returned vec is `Zeroizing` (wiped on drop; no
     /// `Debug` of the material — AGENTS rule 8).
+    ///
+    /// P6-V17b (finding 066): the password alone. A wallet with two-step
+    /// unlock on answers `SecondFactorRequired` — see
+    /// [`Self::export_words_with_code`].
     pub(crate) fn export_words(
-        &self,
+        &mut self,
         password: &[u8],
     ) -> Result<Zeroizing<Vec<String>>, CoreError> {
-        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let secrets = db.load_vault(password).map_err(map_store)?;
-        if secrets.mnemonic().is_empty() {
-            return Err(CoreError::NoWords);
-        }
-        let words = std::str::from_utf8(secrets.mnemonic())
-            .map_err(|_| CoreError::Other("stored mnemonic is not valid UTF-8".into()))?;
-        Ok(Zeroizing::new(
-            words.split_whitespace().map(str::to_owned).collect(),
-        ))
+        self.export_words_with_code(password, None)
     }
 
     /// Change the wallet password (P5-C1-2 decision 2, closed lane):
@@ -652,14 +657,16 @@ impl CoreRuntime {
     /// in-memory material is unaffected — the same secrets were
     /// re-encrypted, so an unlocked runtime keeps working; the next
     /// `unlock` needs the new password.
+    ///
+    /// P6-V17b (finding 066): the passwords alone. A wallet with two-step
+    /// unlock on answers `SecondFactorRequired` and nothing changes — see
+    /// [`Self::change_password_with_code`].
     pub(crate) fn change_password(
-        &self,
+        &mut self,
         old_password: &[u8],
         new_password: &[u8],
     ) -> Result<(), CoreError> {
-        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        db.change_password(old_password, new_password)
-            .map_err(map_store)
+        self.change_password_with_code(old_password, new_password, None)
     }
 
     /// Rebuild the in-memory material from freshly loaded vault secrets.

@@ -607,6 +607,50 @@ changes.
   `lock()` also closes the window and drops every draft, so a draft made before a lock is never confirmable
   after the next unlock.
 
+**Two-step unlock (2FA) (P6-V17b; finding 066; Michael 11-22).** Additive again.
+
+```rust
+    pub async fn unlock_with_code(&self, password: SecretString, code: Option<SecretString>) -> Result<LockStatus, CoreError>;
+    pub async fn export_words_with_code(&self, password: SecretString, code: Option<SecretString>)
+        -> Result<Zeroizing<Vec<String>>, CoreError>;
+    pub async fn change_password_with_code(&self, old: SecretString, new: SecretString, code: Option<SecretString>)
+        -> Result<(), CoreError>;
+    pub async fn begin_second_factor_setup(&self) -> Result<SecondFactorSetup, CoreError>;   // key, QR text, reset code
+    pub async fn cancel_second_factor_setup(&self);
+    pub async fn confirm_second_factor_setup(&self, password: SecretString, code: SecretString) -> Result<LockStatus, CoreError>;
+    pub async fn disable_second_factor(&self, password: SecretString, code: SecretString) -> Result<LockStatus, CoreError>;
+    pub async fn reset_second_factor_with_words(&self, password: SecretString, words: SecretString,
+        passphrase: Option<SecretString>) -> Result<(), CoreError>;
+    pub async fn reset_second_factor_with_code(&self, password: SecretString, reset_code: SecretString) -> Result<(), CoreError>;
+```
+
+- **What it is.** TOTP (RFC 6238: SHA-1, 6 digits, 30 s; the step before and after are accepted). A rule the app
+  enforces after the password has opened the vault: it protects this app on this computer; a copy of the wallet
+  file plus the password still opens the wallet. The GUI says so under the title, always.
+- **When a code is asked.** At every unlock, and to open each spending window (the code alone). Always, even
+  inside an open window: show words, change password, backup and export, turning "Ask again before sending"
+  off, turning two-step unlock off. `unlock`, `export_words` and `change_password` keep their signatures and
+  answer `SecondFactorRequired` on a wallet with it on.
+- **Order of every check.** The password first (`WrongPassword` says nothing about the code); no code =
+  `SecondFactorRequired`, no strike; a wait running = `SecondFactorWait`; then the code. A code works once, for
+  every purpose (one saved last step). A right code that was already used is `SecondFactorWait` with the seconds
+  to the next one and no strike. `SecondFactorWait` reads "Wait N seconds, then enter a new code."
+- **Wrong codes** are counted on disk before the answer goes out: 4 free, then 30 s doubling to 15 minutes; a
+  restart does not reset it.
+- **`ClockOff`** only ever replaces `SecondFactorWrong`, after a code failed, and only when the newest stored
+  block time points at the clock: the PC more than 2 minutes behind it, or more than 1 hour ahead of it while
+  synced (a block's age is normal; there is no peer clock to compare with).
+- **Setup** holds the new secret in memory only, for 5 minutes; the confirm call takes the password and a code
+  and does the one vault write. Abandoned, locked or timed out: nothing was written.
+- **Lost authenticator.** No list of recovery codes. A wallet with recovery words: the password and the words
+  (plus the BIP39 passphrase) turn it off; the words must give the vault's own seed. A wallet made only from
+  imported keys: setup shows one reset code (24 Base32 characters; only its hash is stored, in the vault), and
+  the password plus that code turn it off. A reset does not unlock, counts failures like wrong codes, answers
+  every failure with the same `SecondFactorWrong`, and is recorded in the vault
+  (`LockStatus::second_factor_reset`) until two-step unlock is on again.
+- `CoreRuntime::authorize(password, code)` is the one gate for later calls that hand out secrets (the encrypted
+  backup, exports).
+
 ---
 
 ## 5. Sync and verification

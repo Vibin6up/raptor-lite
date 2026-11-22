@@ -30,6 +30,8 @@ use crate::api::{
 };
 use crate::broadcast::Broadcaster;
 use crate::lock_state::{LockStatus, ResetKind, SPEND_WINDOW_SECS, SpendProof, test_clock};
+use crate::second_factor::test_seam;
+use crate::totp::{self, TotpSecret};
 use crate::{Address, Chain, Params};
 
 /// A published BIP39 vector (test data), for the wallets restored here.
@@ -55,6 +57,7 @@ async fn guard() -> tokio::sync::MutexGuard<'static, ()> {
     crate::core::test_reset();
     test_clock::reset();
     test_clock::freeze();
+    test_seam::set_clock_reference(None);
     g
 }
 
@@ -656,6 +659,1116 @@ async fn sleep_closes_the_window_and_a_clock_set_back_does_not_hold_it() {
     assert_eq!(
         w.core.confirm_unlocked(d.id).await.unwrap_err(),
         CoreError::SpendingWindowClosed
+    );
+    w.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-V17b: two-step unlock (finding 066)
+
+/// The code the authenticator shows right now (on the test clock).
+fn code_now(secret: &TotpSecret) -> SecretString {
+    let step = totp::step_at(crate::lock_state::now().wall);
+    SecretString::new(format!("{:06}", secret.code_at_step(step)))
+}
+
+/// Six digits that are not a valid code now (nor one step either side).
+fn wrong_code(secret: &TotpSecret) -> SecretString {
+    let step = totp::step_at(crate::lock_state::now().wall);
+    let valid: Vec<u32> = (step - 1..=step + 1)
+        .map(|s| secret.code_at_step(s))
+        .collect();
+    let mut c = 123_456u32;
+    while valid.contains(&c) {
+        c += 1;
+    }
+    SecretString::new(format!("{c:06}"))
+}
+
+/// A code works once: move the clock to the next one.
+fn next_code() {
+    test_clock::advance(30);
+}
+
+/// Turn two-step unlock on through the public calls and return the secret
+/// (read back from the setup key, as an authenticator app would).
+async fn enable(core: &Core) -> TotpSecret {
+    let setup = core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    let status = core
+        .confirm_second_factor_setup(pw(), code_now(&secret))
+        .await
+        .unwrap_or_else(|e| panic!("confirm setup: {e}"));
+    assert!(status.second_factor);
+    next_code();
+    secret
+}
+
+fn plain(dir: &Path) -> rl_store::SecondFactorState {
+    WalletDb::open(wallet_path(dir))
+        .unwrap()
+        .second_factor_state()
+        .unwrap()
+}
+
+fn vault(dir: &Path) -> VaultSecrets {
+    WalletDb::open(wallet_path(dir))
+        .unwrap()
+        .load_vault(PASSWORD.as_bytes())
+        .unwrap()
+}
+
+fn vault_nonce(dir: &Path) -> Vec<u8> {
+    WalletDb::open(wallet_path(dir))
+        .unwrap()
+        .conn()
+        .query_row("SELECT nonce FROM vault WHERE id = 1", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// A wallet made only from an imported key (no recovery words).
+async fn imported_wallet(tag: &str) -> Wallet {
+    let dir = fresh_dir(tag);
+    let core = Core::start(cfg(&dir)).unwrap();
+    let wif = rl_primitives::address::wif_encode(&[1u8; 32], true, &Params::REGTEST);
+    core.restore_wallet(RestoreWallet {
+        name: NAME.into(),
+        password: pw(),
+        source: RestoreSource::Wif(wif),
+        birthday: None,
+    })
+    .await
+    .unwrap();
+    Wallet::wire(core, dir)
+}
+
+/// Setup: the key and the QR text come back once; only a correct code plus
+/// the password turns it on; a wrong code is no strike; the secret is then
+/// in the vault and the hint row says so.
+#[tokio::test]
+async fn setup_turns_two_step_unlock_on_only_with_a_code_and_the_password() {
+    let _g = guard().await;
+    let w = Wallet::new("setup").await;
+
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    assert!(
+        setup
+            .otpauth_uri
+            .starts_with("otpauth://totp/Raptor%20Lite:locktest?secret="),
+        "the QR content names the wallet"
+    );
+    assert_eq!(setup.setup_key.split(' ').count(), 8, "Base32 in fours");
+    assert!(
+        setup.reset_code.is_none(),
+        "a wallet with words has no reset code"
+    );
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    assert!(!w.status().second_factor, "nothing is on before the code");
+    assert!(vault(&w.dir).totp_secret().is_none());
+
+    // A wrong code: refused, not counted (the secret is on the screen).
+    assert_eq!(
+        w.core
+            .confirm_second_factor_setup(pw(), wrong_code(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 0);
+    // The right code but a wrong password: nothing written.
+    assert_eq!(
+        w.core
+            .confirm_second_factor_setup(wrong_pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(vault(&w.dir).totp_secret().is_none());
+    assert!(!w.status().second_factor);
+
+    let status = w
+        .core
+        .confirm_second_factor_setup(pw(), code_now(&secret))
+        .await
+        .unwrap();
+    assert!(status.second_factor);
+    assert_eq!(status.reset_kind, ResetKind::Words);
+    assert_eq!(vault(&w.dir).totp_secret(), Some(secret.as_bytes()));
+    assert!(vault(&w.dir).reset_hash().is_none());
+    let p = plain(&w.dir);
+    assert!(p.enabled);
+    assert_eq!(p.reset_kind, Some(ResetKind::Words));
+    assert!(p.last_step.is_some(), "the setup code is used up");
+
+    // Already on: a second setup is refused; so is confirming again.
+    assert!(matches!(
+        w.core.begin_second_factor_setup().await.unwrap_err(),
+        CoreError::Other(_)
+    ));
+    next_code();
+    assert!(matches!(
+        w.core
+            .confirm_second_factor_setup(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+    w.done().await;
+}
+
+/// A setup that is abandoned, locked away or timed out leaves two-step
+/// unlock off and the vault row untouched.
+#[tokio::test]
+async fn an_abandoned_setup_writes_nothing() {
+    let _g = guard().await;
+    let w = Wallet::new("abandon").await;
+    let nonce = vault_nonce(&w.dir);
+
+    // Cancelled.
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    w.core.cancel_second_factor_setup().await;
+    assert!(matches!(
+        w.core
+            .confirm_second_factor_setup(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+
+    // Locked in the middle.
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    w.core.lock().await;
+    w.core.unlock(pw()).await.unwrap();
+    assert!(matches!(
+        w.core
+            .confirm_second_factor_setup(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+
+    // Timed out (the setup page closes after five minutes).
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    test_clock::advance(300);
+    assert!(matches!(
+        w.core
+            .confirm_second_factor_setup(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+    // A locked wallet cannot start one.
+    w.core.lock().await;
+    assert_eq!(
+        w.core.begin_second_factor_setup().await.unwrap_err(),
+        CoreError::WalletLocked
+    );
+
+    assert_eq!(
+        vault_nonce(&w.dir),
+        nonce,
+        "the vault row was never rewritten"
+    );
+    assert!(vault(&w.dir).totp_secret().is_none());
+    assert!(!plain(&w.dir).enabled);
+    w.core.unlock(pw()).await.unwrap();
+    assert!(!w.status().second_factor);
+    w.done().await;
+}
+
+/// With two-step unlock on, the password alone does not unlock — also
+/// when the plain hint row was deleted (Core answers from the vault). The
+/// password is judged first and a wrong one says nothing about the code.
+#[tokio::test]
+async fn unlock_needs_the_code_and_the_password_comes_first() {
+    let _g = guard().await;
+    let w = Wallet::new("unlock2fa").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+    assert!(
+        w.status().second_factor,
+        "the lock screen shows the code field"
+    );
+
+    assert_eq!(
+        w.core.unlock(pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert!(!w.status().unlocked, "the wallet stays locked");
+    assert_eq!(
+        w.core.unlock_with_code(pw(), None).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    let blank = Some(SecretString::new("   ".into()));
+    assert_eq!(
+        w.core.unlock_with_code(pw(), blank).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert_eq!(plain(&w.dir).failed, 0, "a missing code is no strike");
+
+    // The hint deleted: nothing is bypassed, and the hint comes back.
+    {
+        let db = WalletDb::open(wallet_path(&w.dir)).unwrap();
+        db.conn().execute("DELETE FROM second_factor", []).unwrap();
+    }
+    assert!(!w.status().second_factor, "the hint is gone");
+    assert_eq!(
+        w.core.unlock(pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert!(!w.status().unlocked);
+    assert!(w.status().second_factor, "healed from the vault");
+
+    // A wrong password with the right code: WrongPassword, the code unused.
+    let code = code_now(&secret);
+    assert_eq!(
+        w.core
+            .unlock_with_code(wrong_pw(), Some(code.clone()))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    // A wrong code: one strike, still locked.
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 1);
+    assert!(!w.status().unlocked);
+    // A malformed code is a wrong code.
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(SecretString::new("12345".into())))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 2);
+
+    // The right password and the (still unused) right code.
+    let status = w.core.unlock_with_code(pw(), Some(code)).await.unwrap();
+    assert!(status.unlocked);
+    assert_eq!(
+        status.spend_secs_left,
+        Some(300),
+        "the unlock opens the window"
+    );
+    assert_eq!(plain(&w.dir).failed, 0, "a right code clears the strikes");
+    w.done().await;
+}
+
+/// A code works once. Using a still-valid code again is not a strike: it
+/// answers with the seconds to wait for the next one.
+#[tokio::test]
+async fn a_used_code_is_refused_without_a_strike() {
+    let _g = guard().await;
+    let w = Wallet::new("replay").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+
+    let code = code_now(&secret);
+    w.core
+        .unlock_with_code(pw(), Some(code.clone()))
+        .await
+        .unwrap();
+    w.core.lock().await;
+    match w.core.unlock_with_code(pw(), Some(code.clone())).await {
+        Err(CoreError::SecondFactorWait { seconds }) => {
+            assert!(
+                (1..=30).contains(&seconds),
+                "until the next code: {seconds}"
+            )
+        }
+        other => panic!("a used code must answer Wait, got {other:?}"),
+    }
+    assert!(!w.status().unlocked);
+    assert_eq!(plain(&w.dir).failed, 0, "a used code is not a strike");
+    assert_eq!(w.status().code_wait_secs, 0, "and starts no wait");
+
+    // The same code for another purpose: also used up.
+    next_code();
+    let code = code_now(&secret);
+    w.core
+        .unlock_with_code(pw(), Some(code.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.core
+            .export_words_with_code(pw(), Some(code))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    next_code();
+    w.core
+        .export_words_with_code(pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    w.done().await;
+}
+
+/// Five wrong codes start a 30-second wait; the wait is on disk, so a
+/// restart does not reset it, and a right code does not shortcut it.
+#[tokio::test]
+async fn wrong_codes_start_a_wait_that_survives_a_restart() {
+    let _g = guard().await;
+    let w = Wallet::new("throttle").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+
+    for n in 1..=4 {
+        assert_eq!(
+            w.core
+                .unlock_with_code(pw(), Some(wrong_code(&secret)))
+                .await
+                .unwrap_err(),
+            CoreError::SecondFactorWrong,
+            "wrong code {n}"
+        );
+    }
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 30 },
+        "the fifth wrong code starts the wait"
+    );
+    assert_eq!(w.status().code_wait_secs, 30, "readable while locked");
+    // During the wait even the right code is not looked at...
+    assert!(matches!(
+        w.core
+            .unlock_with_code(pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 1..=30 }
+    ));
+    // ...a wrong password still says so first...
+    assert_eq!(
+        w.core
+            .unlock_with_code(wrong_pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    // ...and setting the wall clock forward does not shorten it in this run.
+    test_clock::shift_wall(1_000);
+    assert!(matches!(
+        w.core
+            .unlock_with_code(pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    test_clock::shift_wall(-1_000);
+
+    // Restart the app: still waiting.
+    let w = w.restart().await;
+    assert!(w.status().code_wait_secs > 0, "the wait is saved on disk");
+    assert!(matches!(
+        w.core
+            .unlock_with_code(pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    assert!(!w.status().unlocked);
+
+    // After the wait a right code works and clears the count.
+    test_clock::advance(30);
+    w.core
+        .unlock_with_code(pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    assert_eq!(plain(&w.dir).failed, 0);
+    w.core.lock().await;
+    next_code();
+    // The next wrong code is strike one again, not a wait.
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    // The sixth in a row would wait 60 s: 5 more make it 6 with this one.
+    for _ in 0..3 {
+        let _ = w
+            .core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await;
+    }
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 30 }
+    );
+    test_clock::advance(30);
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 60 },
+        "the wait doubles"
+    );
+    w.done().await;
+}
+
+/// The code window through Core: the current step and one either side are
+/// accepted, two steps away is refused.
+#[tokio::test]
+async fn codes_one_step_either_side_are_accepted() {
+    let _g = guard().await;
+    let w = Wallet::new("steps").await;
+    let secret = enable(&w.core).await;
+    let step_code = |offset: i64| {
+        let step = totp::step_at(crate::lock_state::now().wall)
+            .checked_add_signed(offset)
+            .unwrap();
+        SecretString::new(format!("{:06}", secret.code_at_step(step)))
+    };
+    for (offset, ok) in [(-2i64, false), (2, false), (-1, true), (1, true)] {
+        w.core.lock().await;
+        let res = w.core.unlock_with_code(pw(), Some(step_code(offset))).await;
+        assert_eq!(res.is_ok(), ok, "offset {offset}: {res:?}");
+        // Leave room for the next case: a later step was just accepted.
+        test_clock::advance(120);
+    }
+    w.done().await;
+}
+
+/// With two-step unlock on a code opens the spending window and the
+/// password does not — not through `open_spending_window`, and not through
+/// the old `confirm(draft, password)`, which also can no longer unlock.
+#[tokio::test]
+async fn a_code_opens_the_window_and_the_password_does_not() {
+    let _g = guard().await;
+    let w = Wallet::new("codewindow").await;
+    let secret = enable(&w.core).await;
+    test_clock::advance(SPEND_WINDOW_SECS);
+    assert_eq!(w.status().spend_secs_left, None);
+    let d = w.draft().await;
+
+    assert_eq!(
+        w.core
+            .open_spending_window(SpendProof::Password(pw()))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert_eq!(
+        w.core.confirm(d.id, pw()).await.unwrap_err(),
+        CoreError::SpendingWindowClosed,
+        "the password does not open a window"
+    );
+    assert_eq!(w.status().spend_secs_left, None);
+    assert_eq!(w.sent(), 0);
+    assert_eq!(
+        w.core
+            .open_spending_window(SpendProof::Code(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(w.status().spend_secs_left, None);
+
+    // The code alone, no password: the window opens and the kept draft goes.
+    let s = w
+        .core
+        .open_spending_window(SpendProof::Code(code_now(&secret)))
+        .await
+        .unwrap();
+    assert_eq!(s.spend_secs_left, Some(300));
+    w.core.confirm_unlocked(d.id).await.unwrap();
+    // Inside the window the old confirm still sends (password checked).
+    let d = w.draft().await;
+    w.core.confirm(d.id, pw()).await.unwrap();
+    assert_eq!(w.sent(), 2);
+    // A second window inside the same 30 seconds waits for the next code.
+    assert!(matches!(
+        w.core
+            .open_spending_window(SpendProof::Code(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+
+    // Locked: the old confirm cannot unlock with the password alone.
+    w.core.lock().await;
+    assert_eq!(
+        w.core.confirm(d.id, pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert!(
+        !w.status().unlocked,
+        "confirm must not unlock a two-step wallet"
+    );
+    w.done().await;
+}
+
+/// Showing the words, changing the password, turning "ask again" off and
+/// turning two-step unlock off always need a code — even inside an open
+/// spending window.
+#[tokio::test]
+async fn sensitive_actions_need_a_code_even_inside_an_open_window() {
+    let _g = guard().await;
+    let w = Wallet::new("sensitive").await;
+    let secret = enable(&w.core).await;
+    w.core
+        .open_spending_window(SpendProof::Code(code_now(&secret)))
+        .await
+        .unwrap();
+    next_code();
+    assert!(w.status().spend_secs_left.is_some(), "the window is open");
+
+    // Show words.
+    assert_eq!(
+        w.core.export_words(pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert_eq!(
+        w.core
+            .export_words_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(
+        w.core
+            .export_words_with_code(wrong_pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    let words = w
+        .core
+        .export_words_with_code(pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    assert_eq!(words.join(" "), WORDS);
+    next_code();
+
+    // The switch.
+    assert_eq!(
+        w.core.set_ask_again(false, pw(), None).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert!(w.status().ask_again);
+    // A wrong code refuses the change, and its strike is saved although
+    // the vault update it sat in was rolled back.
+    assert_eq!(
+        w.core
+            .set_ask_again(false, pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 1, "the strike survives the rollback");
+    assert!(w.status().ask_again && vault(&w.dir).ask_again());
+    let s = w
+        .core
+        .set_ask_again(false, pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    assert!(!s.ask_again);
+    next_code();
+    // Turning it back on needs the password only.
+    assert!(
+        w.core
+            .set_ask_again(true, pw(), None)
+            .await
+            .unwrap()
+            .ask_again
+    );
+
+    // Change password.
+    let new_pw = || SecretString::new("Qm4!zT8#rLw2$".to_string());
+    assert_eq!(
+        w.core.change_password(pw(), new_pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert_eq!(
+        w.core
+            .change_password_with_code(pw(), new_pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 1, "the strike survives the rollback");
+    assert_eq!(
+        w.core
+            .change_password_with_code(wrong_pw(), new_pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(
+        vault(&w.dir).totp_secret().is_some(),
+        "nothing changed so far"
+    );
+    w.core
+        .change_password_with_code(pw(), new_pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    next_code();
+    w.core.lock().await;
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword,
+        "the old password is gone"
+    );
+    // Two-step unlock survived the password change.
+    assert_eq!(
+        w.core.unlock(new_pw()).await.unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    w.core
+        .unlock_with_code(new_pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    next_code();
+    w.core
+        .change_password_with_code(new_pw(), pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    next_code();
+
+    // Turn two-step unlock off.
+    assert_eq!(
+        w.core
+            .disable_second_factor(pw(), wrong_code(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 1, "the strike survives the rollback");
+    // Five wrong codes in a row here wait like anywhere else.
+    for _ in 0..3 {
+        let _ = w
+            .core
+            .disable_second_factor(pw(), wrong_code(&secret))
+            .await;
+    }
+    assert_eq!(
+        w.core
+            .disable_second_factor(pw(), wrong_code(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 30 }
+    );
+    assert!(matches!(
+        w.core
+            .disable_second_factor(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    test_clock::advance(30);
+    assert_eq!(
+        w.core
+            .disable_second_factor(wrong_pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(w.status().second_factor);
+    let s = w
+        .core
+        .disable_second_factor(pw(), code_now(&secret))
+        .await
+        .unwrap();
+    assert!(!s.second_factor);
+    assert_eq!(s.second_factor_reset, None, "turned off, not reset");
+    assert!(vault(&w.dir).totp_secret().is_none());
+    assert_eq!(plain(&w.dir), rl_store::SecondFactorState::default());
+    // Off again: everything works with the password alone, as before.
+    w.core.lock().await;
+    w.core.unlock(pw()).await.unwrap();
+    assert_eq!(w.core.export_words(pw()).await.unwrap().join(" "), WORDS);
+    assert!(matches!(
+        w.core
+            .disable_second_factor(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+    w.done().await;
+}
+
+/// A wallet without two-step unlock is untouched by all of this: a code
+/// passed along is ignored, and a stray hint is put right.
+#[tokio::test]
+async fn a_wallet_without_two_step_unlock_behaves_as_before() {
+    let _g = guard().await;
+    let w = Wallet::new("plain2fa").await;
+    {
+        let db = WalletDb::open(wallet_path(&w.dir)).unwrap();
+        db.set_second_factor_hint(true, Some(ResetKind::Code))
+            .unwrap();
+    }
+    w.core.lock().await;
+    assert!(
+        w.status().second_factor,
+        "the planted hint shows a code field"
+    );
+    let any = Some(SecretString::new("000000".into()));
+    let s = w.core.unlock_with_code(pw(), any).await.unwrap();
+    assert!(s.unlocked && !s.second_factor);
+    assert!(!plain(&w.dir).enabled, "the hint follows the vault");
+    w.core.lock().await;
+    w.core.unlock(pw()).await.unwrap();
+    assert_eq!(w.core.export_words(pw()).await.unwrap().join(" "), WORDS);
+    let d = w.draft().await;
+    w.core.confirm(d.id, pw()).await.unwrap();
+    w.done().await;
+}
+
+/// Lost authenticator, a wallet with recovery words: the password and the
+/// words turn two-step unlock off. The wallet stays as it is (and locked);
+/// the reset is recorded until two-step unlock is on again. Either input
+/// wrong gives the same error and one strike.
+#[tokio::test]
+async fn reset_with_the_recovery_words() {
+    let _g = guard().await;
+    let w = Wallet::new("resetwords").await;
+    let _secret = enable(&w.core).await;
+    w.core.lock().await;
+    let words = || SecretString::new(WORDS.to_string());
+    let other_words = || {
+        SecretString::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon about"
+                .to_string(),
+        )
+    };
+
+    // Wrong words, right password.
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_words(pw(), other_words(), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 1);
+    // Right words, wrong password: the same error, one more strike.
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_words(wrong_pw(), words(), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(plain(&w.dir).failed, 2);
+    // Not words at all, a passphrase the wallet does not have, a reset
+    // code on a words wallet: all the same failure.
+    for res in [
+        w.core
+            .reset_second_factor_with_words(pw(), SecretString::new("not words".into()), None)
+            .await,
+        w.core
+            .reset_second_factor_with_words(pw(), words(), Some(SecretString::new("x".into())))
+            .await,
+        w.core
+            .reset_second_factor_with_code(
+                pw(),
+                SecretString::new("ABCD EFGH IJKL MNOP QRST UVWX".into()),
+            )
+            .await,
+    ] {
+        match res {
+            Err(CoreError::SecondFactorWrong) | Err(CoreError::SecondFactorWait { .. }) => {}
+            other => panic!("expected the one failure, got {other:?}"),
+        }
+    }
+    assert_eq!(plain(&w.dir).failed, 5);
+    assert!(
+        w.status().code_wait_secs > 0,
+        "failed resets wait like wrong codes"
+    );
+    assert!(matches!(
+        w.core
+            .reset_second_factor_with_words(pw(), words(), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    assert!(vault(&w.dir).totp_secret().is_some(), "still on");
+    test_clock::advance(30);
+
+    // The right password and the right words.
+    w.core
+        .reset_second_factor_with_words(pw(), words(), None)
+        .await
+        .unwrap();
+    assert!(!w.status().unlocked, "a reset does not unlock");
+    assert!(!w.status().second_factor);
+    assert!(vault(&w.dir).totp_secret().is_none());
+    assert_eq!(plain(&w.dir), rl_store::SecondFactorState::default());
+
+    // The password alone unlocks again; nothing else changed.
+    w.core.unlock(pw()).await.unwrap();
+    let s = w.status();
+    let (when, how) = s.second_factor_reset.expect("the reset is recorded");
+    assert_eq!(how, ResetKind::Words);
+    assert!(when > 1_600_000_000);
+    assert_eq!(w.core.export_words(pw()).await.unwrap().join(" "), WORDS);
+
+    // The record stays until two-step unlock is on again.
+    let w = w.restart().await;
+    w.core.unlock(pw()).await.unwrap();
+    assert!(w.status().second_factor_reset.is_some());
+    let _ = enable(&w.core).await;
+    assert_eq!(w.status().second_factor_reset, None);
+    assert!(vault(&w.dir).second_factor_reset().is_none());
+    w.done().await;
+}
+
+/// A wallet with a BIP39 passphrase resets only with the words AND the
+/// passphrase: the words must give the vault's own seed.
+#[tokio::test]
+async fn reset_with_words_needs_the_passphrase_of_a_passphrase_wallet() {
+    let _g = guard().await;
+    let dir = fresh_dir("resetpass");
+    let core = Core::start(cfg(&dir)).unwrap();
+    let passphrase = || Some(SecretString::new("TREZOR".to_string()));
+    core.restore_wallet(RestoreWallet {
+        name: NAME.into(),
+        password: pw(),
+        source: RestoreSource::Mnemonic {
+            words: WORDS.into(),
+            passphrase: passphrase(),
+        },
+        birthday: None,
+    })
+    .await
+    .unwrap();
+    let w = Wallet::wire(core, dir);
+    let _secret = enable(&w.core).await;
+    w.core.lock().await;
+    let words = || SecretString::new(WORDS.to_string());
+
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_words(pw(), words(), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong,
+        "the words without the passphrase are another wallet"
+    );
+    w.core
+        .reset_second_factor_with_words(pw(), words(), passphrase())
+        .await
+        .unwrap();
+    assert!(!w.status().second_factor);
+    w.done().await;
+}
+
+/// Lost authenticator, a wallet made only from imported keys: setup shows
+/// one reset code and stores only its hash; the password and that code
+/// turn two-step unlock off. The words reset does not apply.
+#[tokio::test]
+async fn reset_with_the_reset_code_of_an_imported_key_wallet() {
+    let _g = guard().await;
+    let w = imported_wallet("resetcode").await;
+    assert_eq!(w.status().reset_kind, ResetKind::Code);
+
+    let setup = w.core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    let reset_code = setup
+        .reset_code
+        .clone()
+        .expect("a wallet without words gets one reset code");
+    assert_eq!(reset_code.len(), 29, "24 characters in groups of four");
+    w.core
+        .confirm_second_factor_setup(pw(), code_now(&secret))
+        .await
+        .unwrap();
+    next_code();
+    let v = vault(&w.dir);
+    assert!(v.reset_hash().is_some(), "only its hash is stored");
+    assert_eq!(plain(&w.dir).reset_kind, Some(ResetKind::Code));
+    // Neither the code nor its Base32 bytes rest in the file.
+    let file = std::fs::read(wallet_path(&w.dir)).unwrap();
+    let compact = reset_code.replace(' ', "");
+    assert!(!file.windows(compact.len()).any(|x| x == compact.as_bytes()));
+
+    w.core.lock().await;
+    assert_eq!(w.status().reset_kind, ResetKind::Code);
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_code(
+                pw(),
+                SecretString::new("AAAA AAAA AAAA AAAA AAAA AAAA".into())
+            )
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_code(wrong_pw(), SecretString::new(reset_code.to_string()))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_words(pw(), SecretString::new(WORDS.to_string()), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong,
+        "no words in this wallet"
+    );
+    assert_eq!(plain(&w.dir).failed, 3);
+
+    // Typed in lower case with hyphens: the same code.
+    let typed = reset_code.to_lowercase().replace(' ', "-");
+    w.core
+        .reset_second_factor_with_code(pw(), SecretString::new(typed))
+        .await
+        .unwrap();
+    assert!(!w.status().second_factor && !w.status().unlocked);
+    w.core.unlock(pw()).await.unwrap();
+    assert_eq!(
+        w.status().second_factor_reset.map(|(_, how)| how),
+        Some(ResetKind::Code)
+    );
+
+    // Each new setup makes a new code; the old one is dead.
+    let setup2 = w.core.begin_second_factor_setup().await.unwrap();
+    let secret2 = TotpSecret::from_base32(&setup2.setup_key).unwrap();
+    assert_ne!(
+        setup2.reset_code.as_ref().map(|c| c.as_str()),
+        Some(reset_code.as_str())
+    );
+    w.core
+        .confirm_second_factor_setup(pw(), code_now(&secret2))
+        .await
+        .unwrap();
+    w.core.lock().await;
+    assert_eq!(
+        w.core
+            .reset_second_factor_with_code(pw(), SecretString::new(reset_code.to_string()))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    w.done().await;
+}
+
+/// A reset on a wallet whose two-step unlock is off has nothing to do, and
+/// restoring from the words always gives a wallet with it off.
+#[tokio::test]
+async fn restoring_from_words_gives_a_wallet_without_two_step_unlock() {
+    let _g = guard().await;
+    let w = Wallet::new("restore-a").await;
+    let _secret = enable(&w.core).await;
+    assert!(w.status().second_factor);
+    w.done().await;
+
+    // The same words, restored into a new wallet file: no code anywhere.
+    let w = Wallet::new("restore-b").await;
+    assert!(!w.status().second_factor);
+    w.core.lock().await;
+    w.core.unlock(pw()).await.unwrap();
+    assert!(matches!(
+        w.core
+            .reset_second_factor_with_words(pw(), SecretString::new(WORDS.to_string()), None)
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+    w.done().await;
+}
+
+/// The clock message replaces "wrong code" only after a code failed, and
+/// only when the block time really points at the clock: the PC behind the
+/// newest block, or more than an hour ahead of a synced tip. A right code
+/// never sees it.
+#[tokio::test]
+async fn the_clock_message_only_after_a_wrong_code() {
+    let _g = guard().await;
+    let w = Wallet::new("clock").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+    let pc = || crate::lock_state::now().wall;
+    let attempt = |code: SecretString| w.core.unlock_with_code(pw(), Some(code));
+
+    // The PC two hours behind the newest block.
+    test_seam::set_clock_reference(Some((Some(pc() + 7_200), false)));
+    assert_eq!(
+        attempt(wrong_code(&secret)).await.unwrap_err(),
+        CoreError::ClockOff
+    );
+    // The PC two hours ahead of a synced tip.
+    test_seam::set_clock_reference(Some((Some(pc() - 7_200), true)));
+    assert_eq!(
+        attempt(wrong_code(&secret)).await.unwrap_err(),
+        CoreError::ClockOff
+    );
+    assert_eq!(plain(&w.dir).failed, 2, "it is still a strike");
+    // A 30-minute-old tip is normal: the code was simply wrong.
+    test_seam::set_clock_reference(Some((Some(pc() - 1_800), true)));
+    assert_eq!(
+        attempt(wrong_code(&secret)).await.unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    // Not synced and a three-day-old tip: no claim about the clock.
+    test_seam::set_clock_reference(Some((Some(pc() - 3 * 86_400), false)));
+    assert_eq!(
+        attempt(wrong_code(&secret)).await.unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    // A right code is accepted whatever the block time says.
+    test_seam::set_clock_reference(Some((Some(pc() + 7_200), false)));
+    attempt(code_now(&secret)).await.unwrap();
+    assert_eq!(plain(&w.dir).failed, 0);
+    test_seam::set_clock_reference(None);
+    w.done().await;
+}
+
+/// No block time known (a fresh wallet that never synced): a wrong code is
+/// a wrong code. This runs on the real reference, without the test seam.
+#[tokio::test]
+async fn without_a_block_time_a_wrong_code_is_just_wrong() {
+    let _g = guard().await;
+    let w = Wallet::new("noclockref").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    // With the ledger's own record saying the newest block is two hours in
+    // the PC's future, the real reference is used.
+    {
+        let db = WalletDb::open(wallet_path(&w.dir)).unwrap();
+        let future = crate::lock_state::now().wall + 7_200;
+        db.settings_set("ledger.header_times", &format!("100:5,101:{future}"))
+            .unwrap();
+    }
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::ClockOff
     );
     w.done().await;
 }

@@ -35,12 +35,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use rl_store::ResetKind;
-use rl_store::StoreError;
 use rl_store::second_factor::CODE_WAIT_MAX_SECS;
 
 use crate::api::{CoreError, DraftId, SecretString};
 use crate::broadcast::Broadcaster;
-use crate::core::map_store;
 use crate::wallet_runtime::CoreRuntime;
 use rl_primitives::tx::RawTx;
 
@@ -339,9 +337,12 @@ impl CoreRuntime {
             return Ok(self.lock_status());
         }
         if self.second_factor_on() {
-            // Card P6-V17b wires the code check here. Until it lands no
-            // vault can hold a two-step secret, and this fails closed.
-            return Err(CoreError::SecondFactorRequired);
+            match proof {
+                SpendProof::Password(_) => return Err(CoreError::SecondFactorRequired),
+                // The code alone, checked against the unlocked vault's
+                // secret: no password, no KDF run.
+                SpendProof::Code(code) => self.check_unlocked_code(code.as_str())?,
+            }
         } else {
             match proof {
                 SpendProof::Password(password) => {
@@ -446,22 +447,8 @@ impl CoreRuntime {
         }
         // One vault update: the password opens it (it never says anything
         // about the code), the code is judged where one is needed, then the
-        // one write.
-        let _ = code; // card P6-V17b checks it; see below
-        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let written: Result<Result<(), CoreError>, StoreError> = db.update_vault(password, |s| {
-            if !on && s.totp_secret().is_some() {
-                // Card P6-V17b wires the code check here. Until it lands
-                // no vault can hold a two-step secret: fail closed.
-                return Err(CoreError::SecondFactorRequired);
-            }
-            s.set_ask_again(on);
-            Ok(())
-        });
-        written.map_err(map_store)??;
-        if let Some(s) = self.secrets_mut() {
-            s.set_ask_again(on);
-        }
+        // one write (and the secrets in memory follow it).
+        self.write_ask_again(on, password, code)?;
         self.spend_window = None;
         Ok(self.lock_status())
     }

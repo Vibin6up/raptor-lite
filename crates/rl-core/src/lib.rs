@@ -18,6 +18,7 @@ mod lock_state;
 #[cfg(test)]
 mod lock_tests;
 mod queries;
+mod second_factor;
 mod send;
 pub mod spv;
 pub mod totp;

@@ -35,6 +35,8 @@ pub type SecretString = Zeroizing<String>;
 
 // P6-V17a (finding 011): the lock state, the spending window and its proof.
 pub use crate::lock_state::{LockStatus, ResetKind, SPEND_WINDOW_SECS, SpendProof};
+// P6-V17b (finding 066): what a two-step unlock setup shows once.
+pub use crate::second_factor::SecondFactorSetup;
 
 // ---------------------------------------------------------------------------
 // GUI read-only constants (P5-C1-1 decision 5): the GUI reads these and
@@ -166,10 +168,12 @@ pub enum CoreError {
     /// Unlock needs the second-step code as well as the password
     /// (finding 066, v1).
     SecondFactorRequired,
-    /// The second-step code was wrong (finding 066, v1).
+    /// The second-step code was wrong (finding 066, v1). Also the one
+    /// answer of a failed reset, whichever of its inputs was wrong.
     SecondFactorWrong,
-    /// Too many wrong second-step codes; try again after `seconds`
-    /// (finding 066, v1).
+    /// No code is looked at for `seconds`: too many wrong second-step
+    /// codes, or the code typed was right but already used (a code works
+    /// once; the seconds then run to the next one) (finding 066, v1).
     SecondFactorWait {
         /// Seconds until the next try is allowed.
         seconds: u64,
@@ -309,7 +313,10 @@ impl std::fmt::Display for CoreError {
             }
             CoreError::SecondFactorWrong => write!(f, "That code is not right. Try again."),
             CoreError::SecondFactorWait { seconds } => {
-                write!(f, "Too many wrong codes. Try again in {seconds} seconds.")
+                // One wording for both uses (P6-V17b): a wait after wrong
+                // codes, and a right code that was already used.
+                let unit = if *seconds == 1 { "second" } else { "seconds" };
+                write!(f, "Wait {seconds} {unit}, then enter a new code.")
             }
             CoreError::ClockOff => write!(f, "Check this computer's date and time."),
             CoreError::SpendingWindowClosed => {
@@ -1061,8 +1068,39 @@ impl Core {
     }
 
     /// Unlock the vault for keychain operations.
+    ///
+    /// P6-V17b (finding 066): the password alone. A wallet with two-step
+    /// unlock on answers `SecondFactorRequired` and stays locked — use
+    /// [`Self::unlock_with_code`]. P6-V17a: a successful unlock also opens
+    /// the 5-minute spending window.
     pub async fn unlock(&self, _password: SecretString) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| rt.unlock(_password.as_bytes()))
+    }
+
+    /// Unlock with the password and, when two-step unlock (2FA) is on, a
+    /// current authenticator code (P6-V17b, finding 066; Michael 11-22).
+    ///
+    /// The password is judged first: a wrong one is `WrongPassword` and
+    /// says nothing about the code. Then, with two-step unlock on: no code
+    /// is `SecondFactorRequired` (no strike); a wrong one is
+    /// `SecondFactorWrong` — or `ClockOff` when the block time points at
+    /// this computer's clock — and counts; from the fifth wrong code in a
+    /// row, and for a right code that was already used, the answer is
+    /// `SecondFactorWait { seconds }`. A wallet without two-step unlock
+    /// ignores `code`. The wrong-code counter is saved on disk, so a
+    /// restart does not reset it.
+    ///
+    /// Two-step unlock is a rule this app enforces after the password has
+    /// opened the vault. It protects this app on this computer; someone
+    /// with a copy of the wallet file and the password can still open it.
+    pub async fn unlock_with_code(
+        &self,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<LockStatus, CoreError> {
+        crate::core::with_runtime(|rt| {
+            rt.unlock_with_code(password.as_bytes(), code.as_ref().map(|c| c.as_str()))
+        })
     }
 
     /// Lock the vault (drops in-memory key material).
@@ -1096,6 +1134,23 @@ impl Core {
         crate::core::with_runtime(|rt| rt.export_words(&pw))
     }
 
+    /// [`Self::export_words`] for a wallet with two-step unlock on
+    /// (P6-V17b, finding 066): the password and a current code, every
+    /// time — also while the wallet is unlocked and inside an open
+    /// spending window. Without two-step unlock `code` is ignored.
+    /// [`Self::export_words`] itself answers `SecondFactorRequired` on
+    /// such a wallet.
+    pub async fn export_words_with_code(
+        &self,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<Zeroizing<Vec<String>>, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.export_words_with_code(&pw, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
     /// Change the wallet password (P5-C1-2 decision 2, closed lane):
     /// verify `old`, then re-encrypt the vault blob under `new` with a
     /// fresh nonce in ONE database transaction (PLAN §6.2) — a wrong old
@@ -1110,6 +1165,111 @@ impl Core {
         let o = Zeroizing::new(old.as_bytes().to_vec());
         let n = Zeroizing::new(new.as_bytes().to_vec());
         crate::core::with_runtime(|rt| rt.change_password(&o, &n))
+    }
+
+    /// [`Self::change_password`] for a wallet with two-step unlock on
+    /// (P6-V17b, finding 066): the old password, then a current code,
+    /// checked between the old-password check and the commit — a wrong old
+    /// password says nothing about the code, and a refused code changes
+    /// nothing. Two-step unlock survives the change. Without two-step
+    /// unlock `code` is ignored; [`Self::change_password`] itself answers
+    /// `SecondFactorRequired` on such a wallet.
+    pub async fn change_password_with_code(
+        &self,
+        old: SecretString,
+        new: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<(), CoreError> {
+        let o = Zeroizing::new(old.as_bytes().to_vec());
+        let n = Zeroizing::new(new.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.change_password_with_code(&o, &n, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
+    /// Start turning two-step unlock (2FA) on (P6-V17b, finding 066): make
+    /// the authenticator secret and hand back what the setup page shows
+    /// once — the setup key, the QR content and, for a wallet without
+    /// recovery words, the one reset code. Nothing is written: the secret
+    /// is held in memory for five minutes, until
+    /// [`Self::confirm_second_factor_setup`], a lock or
+    /// [`Self::cancel_second_factor_setup`]. The wallet must be unlocked
+    /// and two-step unlock off. No password here: it is asked once, at the
+    /// confirm, which is the call that writes.
+    pub async fn begin_second_factor_setup(&self) -> Result<SecondFactorSetup, CoreError> {
+        crate::core::with_runtime(|rt| rt.begin_second_factor_setup())
+    }
+
+    /// Drop a setup that was started and not confirmed (the page was left).
+    pub async fn cancel_second_factor_setup(&self) {
+        let _ = crate::core::with_runtime(|rt| {
+            rt.pending_setup = None;
+            Ok(())
+        });
+    }
+
+    /// Finish the setup: only a correct `code` from the new secret turns
+    /// two-step unlock on, and only the `password` writes it into the
+    /// vault (P6-V17b). A wrong code is `SecondFactorWrong` and no strike;
+    /// a wrong password is `WrongPassword`; either leaves the setup open
+    /// for another try. From then on every unlock asks for a code.
+    pub async fn confirm_second_factor_setup(
+        &self,
+        password: SecretString,
+        code: SecretString,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.confirm_second_factor_setup(&pw, code.as_str()))
+    }
+
+    /// Turn two-step unlock off: the password and a current code
+    /// (P6-V17b). To move to a new phone, turn it off and set it up again.
+    pub async fn disable_second_factor(
+        &self,
+        password: SecretString,
+        code: SecretString,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.disable_second_factor(&pw, code.as_str()))
+    }
+
+    /// Lost the authenticator, a wallet with recovery words (P6-V17b;
+    /// Michael 11-22): the password and the words (plus the BIP39
+    /// passphrase if the wallet has one) turn two-step unlock off. The
+    /// words must give this wallet's own seed; they add no weakness, since
+    /// they already control the wallet. The wallet stays as it is — labels,
+    /// history, settings — and locked: unlock with the password next.
+    ///
+    /// Any failure (wrong password, wrong words, a wallet without words)
+    /// is the same `SecondFactorWrong` and one strike, counted and delayed
+    /// like a wrong code; nothing says which input was wrong. The reset is
+    /// recorded ([`LockStatus::second_factor_reset`]) until two-step
+    /// unlock is on again.
+    pub async fn reset_second_factor_with_words(
+        &self,
+        password: SecretString,
+        words: SecretString,
+        passphrase: Option<SecretString>,
+    ) -> Result<(), CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        let passphrase = passphrase.unwrap_or_default();
+        crate::core::with_runtime(|rt| {
+            rt.reset_second_factor_with_words(&pw, words.as_str(), passphrase.as_str())
+        })
+    }
+
+    /// Lost the authenticator, a wallet made only from imported keys
+    /// (P6-V17b; Michael 11-22): the password and the one reset code shown
+    /// at setup turn two-step unlock off. Only the code's hash is stored,
+    /// inside the vault; each new setup makes a new code. Same rules as
+    /// [`Self::reset_second_factor_with_words`].
+    pub async fn reset_second_factor_with_code(
+        &self,
+        password: SecretString,
+        reset_code: SecretString,
+    ) -> Result<(), CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.reset_second_factor_with_code(&pw, reset_code.as_str()))
     }
 
     // queries
