@@ -7,8 +7,10 @@
 //!   `[u8 version = 2][u32 LE m_kib][u32 LE t][u32 LE p][16-byte KDF salt]
 //!   [ciphertext]`, where the ciphertext is XChaCha20-Poly1305 over the
 //!   serialized secrets (payload: `[u8 payload version][len+mnemonic]
-//!   [len+passphrase][count][len+WIF...]`) and the 29-byte header is the
-//!   AEAD associated data.
+//!   [len+passphrase][count][len+WIF...]`, then payload version 2's tagged
+//!   extensions: the bound account xpub, the "ask again" flag, the
+//!   two-step unlock secret, reset-code hash and reset record) and the
+//!   29-byte header is the AEAD associated data.
 //!
 //! The wallet password is stretched with Argon2id (m = 64 MiB, t = 3,
 //! p = 1 — PLAN §6.2, ADR-0005) into the 32-byte key, using the
@@ -27,4 +29,4 @@ pub use kdf::{
     ARGON2_MEMORY_KIB, ARGON2_PARALLELISM, ARGON2_TIME, KEY_LEN, KdfParams, SALT_LEN,
     measure_unlock,
 };
-pub use secrets::VaultSecrets;
+pub use secrets::{PAYLOAD_VERSION, RESET_HASH_LEN, TOTP_SECRET_LEN, VaultSecrets};

@@ -422,3 +422,268 @@ fn flipped_header_byte_fails_typed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- P6-V16b: payload version 2, update_vault, change_password_gated ----
+
+/// Test bytes standing in for an authenticator secret and a reset hash.
+const TOTP: [u8; 20] = [0xC3; 20];
+const RESET_HASH: [u8; 32] = [0x3C; 32];
+const XPUB: &str = "xpub-fixture-not-a-real-key";
+
+/// The whole vault row (nonce, blob) as stored.
+fn stored_row(db: &WalletDb) -> (Vec<u8>, Vec<u8>) {
+    let row = db
+        .conn()
+        .query_row("SELECT nonce, blob FROM vault WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        });
+    match row {
+        Ok(row) => row,
+        Err(e) => panic!("read the vault row: {e}"),
+    }
+}
+
+/// A vault written with the lighter test KDF (the update path must keep
+/// whatever parameters the envelope records, and the tests stay fast).
+fn light_vault(tag: &str) -> (std::path::PathBuf, WalletDb) {
+    let dir = testing::temp_dir(tag);
+    let light = rl_store::vault::KdfParams {
+        m_kib: 8_192,
+        t: 1,
+        p: 1,
+    };
+    let made = WalletDb::create(dir.join("wallet.sqlite")).and_then(|db| {
+        db.store_vault_with_params(PASSWORD, &fixture(), &light)?;
+        Ok(db)
+    });
+    match made {
+        Ok(db) => (dir, db),
+        Err(e) => panic!("create a wallet db with a light-KDF vault: {e}"),
+    }
+}
+
+/// The new fields survive a store and a load: the stored payload is
+/// version 2 and carries every extension.
+#[test]
+fn vault_round_trip_carries_the_version_2_fields() {
+    let dir = testing::temp_dir("v2-roundtrip");
+    let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+    let mut s = fixture();
+    s.set_account_xpub(Some(XPUB.to_owned()));
+    s.set_ask_again(false);
+    s.set_second_factor(&TOTP, Some(&RESET_HASH));
+    s.set_second_factor_reset(Some((1_800_000_000, rl_store::ResetKind::Words)));
+    assert_eq!(s.serialize()[0], 2, "payload version 2");
+    db.store_vault(PASSWORD, &s).unwrap();
+
+    let loaded = db.load_vault(PASSWORD).unwrap();
+    assert_secrets_match(&loaded);
+    assert_eq!(loaded.account_xpub(), Some(XPUB));
+    assert!(!loaded.ask_again());
+    assert_eq!(loaded.totp_secret(), Some(&TOTP));
+    assert_eq!(loaded.reset_hash(), Some(&RESET_HASH));
+    assert_eq!(
+        loaded.second_factor_reset(),
+        Some((1_800_000_000, rl_store::ResetKind::Words))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `update_vault` changes the payload in place: the same password opens
+/// it, the header bytes (KDF parameters and salt) are byte-identical, the
+/// nonce is fresh, and the base secrets are untouched.
+#[test]
+fn update_vault_reseals_under_the_same_key_and_header() {
+    let (dir, db) = light_vault("upd-ok");
+    let (nonce_before, blob_before) = stored_row(&db);
+    let header_len = rl_store::vault::HEADER_LEN;
+
+    let out: Result<(), ()> = db
+        .update_vault(PASSWORD, |s| {
+            assert_eq!(
+                s.mnemonic(),
+                MNEMONIC.as_bytes(),
+                "the closure sees the secrets"
+            );
+            s.set_second_factor(&TOTP, None);
+            s.set_account_xpub(Some(XPUB.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, Ok(()));
+
+    let (nonce_after, blob_after) = stored_row(&db);
+    assert_eq!(
+        blob_after[..header_len],
+        blob_before[..header_len],
+        "the header (version, KDF parameters, salt) is copied verbatim"
+    );
+    assert_eq!(
+        header_u32(&blob_after, 1),
+        8_192,
+        "still the vault's own KDF"
+    );
+    assert_ne!(nonce_after, nonce_before, "a fresh nonce on every write");
+    assert_ne!(blob_after, blob_before);
+
+    let loaded = db.load_vault(PASSWORD).unwrap();
+    assert_secrets_match(&loaded);
+    assert_eq!(loaded.totp_secret(), Some(&TOTP));
+    assert_eq!(loaded.account_xpub(), Some(XPUB));
+
+    // A second update sees the first one's result and gets another nonce.
+    let out: Result<(), ()> = db
+        .update_vault(PASSWORD, |s| {
+            assert_eq!(s.totp_secret(), Some(&TOTP));
+            s.clear_second_factor();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, Ok(()));
+    let (nonce_third, _) = stored_row(&db);
+    assert_ne!(nonce_third, nonce_after);
+    assert!(db.load_vault(PASSWORD).unwrap().totp_secret().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wrong password is `Authentication`, the closure never runs, and the
+/// row is byte-identical.
+#[test]
+fn update_vault_with_a_wrong_password_leaves_the_row_untouched() {
+    let (dir, db) = light_vault("upd-badpw");
+    let before = stored_row(&db);
+    let mut ran = false;
+    let err = db
+        .update_vault(b"not-the-password", |s| {
+            ran = true;
+            s.set_ask_again(false);
+            Ok::<(), ()>(())
+        })
+        .unwrap_err();
+    match &err {
+        StoreError::Vault(VaultError::Authentication) => {}
+        other => panic!("expected Authentication, got {other:?}"),
+    }
+    assert!(!ran, "the closure must not run for a wrong password");
+    assert_eq!(stored_row(&db), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The closure's own refusal comes back as the inner error and writes
+/// nothing, even when it changed the secrets before refusing.
+#[test]
+fn update_vault_refused_by_the_closure_writes_nothing() {
+    let (dir, db) = light_vault("upd-refused");
+    let before = stored_row(&db);
+    let out = db
+        .update_vault(PASSWORD, |s| {
+            s.set_second_factor(&TOTP, Some(&RESET_HASH));
+            Err("wrong code")
+        })
+        .unwrap();
+    assert_eq!(out, Err("wrong code"));
+    assert_eq!(stored_row(&db), before, "a refusal must not write");
+    assert!(db.load_vault(PASSWORD).unwrap().totp_secret().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No vault row yet: typed `NotFound`, the closure never runs.
+#[test]
+fn update_vault_without_a_row_is_typed() {
+    let dir = testing::temp_dir("upd-norow");
+    let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+    let err = db.update_vault(PASSWORD, |_| Ok::<(), ()>(())).unwrap_err();
+    match &err {
+        StoreError::Vault(VaultError::NotFound) => {}
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A password change keeps the version 2 fields: two-step unlock, the
+/// switch and the bound xpub survive it.
+#[test]
+fn change_password_carries_the_version_2_fields() {
+    let (dir, db) = light_vault("chpw-v2");
+    let out: Result<(), ()> = db
+        .update_vault(PASSWORD, |s| {
+            s.set_second_factor(&TOTP, Some(&RESET_HASH));
+            s.set_ask_again(false);
+            s.set_account_xpub(Some(XPUB.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, Ok(()));
+
+    const NEW_PASSWORD: &[u8] = b"vault-test-password-2";
+    db.change_password(PASSWORD, NEW_PASSWORD).unwrap();
+    let loaded = db.load_vault(NEW_PASSWORD).unwrap();
+    assert_secrets_match(&loaded);
+    assert_eq!(loaded.totp_secret(), Some(&TOTP));
+    assert_eq!(loaded.reset_hash(), Some(&RESET_HASH));
+    assert!(!loaded.ask_again());
+    assert_eq!(loaded.account_xpub(), Some(XPUB));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The gate runs after the old password opened the vault and sees the
+/// secrets. `false` is `Refused`: the row is byte-identical and the old
+/// password still works. A wrong old password never reaches the gate.
+#[test]
+fn change_password_gated_refuses_without_writing() {
+    let (dir, db) = light_vault("chpw-gate");
+    let out: Result<(), ()> = db
+        .update_vault(PASSWORD, |s| {
+            s.set_second_factor(&TOTP, None);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, Ok(()));
+    let before = stored_row(&db);
+    const NEW_PASSWORD: &[u8] = b"vault-test-password-2";
+
+    // Wrong old password: Authentication, the gate is not asked.
+    let mut asked = 0;
+    let err = db
+        .change_password_gated(b"not-the-old-password", NEW_PASSWORD, &mut |_| {
+            asked += 1;
+            true
+        })
+        .unwrap_err();
+    match &err {
+        StoreError::Vault(VaultError::Authentication) => {}
+        other => panic!("expected Authentication, got {other:?}"),
+    }
+    assert_eq!(asked, 0);
+    assert_eq!(stored_row(&db), before);
+
+    // The gate refuses: Refused, nothing written.
+    let mut saw_secret = false;
+    let err = db
+        .change_password_gated(PASSWORD, NEW_PASSWORD, &mut |s| {
+            saw_secret = s.totp_secret() == Some(&TOTP);
+            false
+        })
+        .unwrap_err();
+    match &err {
+        StoreError::Vault(VaultError::Refused) => {}
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert!(saw_secret, "the gate sees the decrypted secrets");
+    assert_eq!(stored_row(&db), before, "a refused change must not write");
+    assert!(
+        db.load_vault(PASSWORD).is_ok(),
+        "the old password still works"
+    );
+    assert!(db.load_vault(NEW_PASSWORD).is_err());
+
+    // The gate allows: the change goes through.
+    db.change_password_gated(PASSWORD, NEW_PASSWORD, &mut |_| true)
+        .unwrap();
+    assert_eq!(
+        db.load_vault(NEW_PASSWORD).unwrap().totp_secret(),
+        Some(&TOTP)
+    );
+    assert!(db.load_vault(PASSWORD).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

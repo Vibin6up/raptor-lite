@@ -22,6 +22,7 @@ pub mod backup;
 pub mod db;
 pub mod error;
 pub mod migrations;
+pub mod second_factor;
 pub mod vault;
 
 #[doc(hidden)]
@@ -49,4 +50,5 @@ pub mod testing {
 
 pub use db::WalletDb;
 pub use error::{BackupError, StoreError, VaultError};
+pub use second_factor::{ResetKind, SecondFactorState};
 pub use vault::{NONCE_LEN, SALT_LEN, VaultSecrets};

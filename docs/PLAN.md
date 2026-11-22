@@ -820,6 +820,18 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - Vault blob in `wallet.sqlite`: Argon2id (m = 64 MiB, t = 3, p = 1; ADR records the final values and
   measured unlock time < 1 s) → 32-byte key → XChaCha20-Poly1305 over the serialized secrets (mnemonic,
   passphrase, imported WIFs). Fresh 24-byte nonce per write.
+- **Vault payload version 2 (P6-V16b, Michael 11-22; findings 011, 047, 066).** Inside the ciphertext, after the
+  three base fields, come tagged extensions: (1) the default account's xpub, (2) flags, bit 0 = "Ask again before
+  sending" is off, (3) the two-step unlock (TOTP) secret, (4) the hash of the one reset code, (5) the reset record
+  (when and how two-step unlock was last reset). A version 1 payload loads unchanged (no xpub copy, ask again on,
+  two-step unlock off); writes are always version 2; an unknown tag is kept and written back. The envelope (its
+  version byte, KDF parameters, salt) is not touched. An in-place change (`update_vault`) re-seals under the same
+  key with the header copied verbatim and a fresh nonce; a password change can be gated by a caller's check
+  between the old-password check and the commit (`change_password_gated`).
+- **The plain `second_factor` row (migration 9)** holds only what must be read or written without the password:
+  two hints for the lock screen (two-step unlock is on; which reset form), the wrong-code counter with its saved
+  wait (4 free tries, then 30 s doubling to 15 minutes) and the last accepted time step. The vault decides whether
+  two-step unlock is on; deleting or changing this row bypasses nothing.
 - Account xpubs, addresses and history are stored unencrypted so the wallet can sync and display while
   locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
   is needed).

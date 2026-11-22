@@ -147,3 +147,37 @@ pub fn decrypt(
 fn cipher(key: &[u8; KEY_LEN]) -> Result<XChaCha20Poly1305, VaultError> {
     XChaCha20Poly1305::new_from_slice(key).map_err(|e| VaultError::Encryption(e.to_string()))
 }
+
+/// The header bytes of a stored envelope, exactly as stored (P6-V16b): the
+/// AEAD associated data, and what [`encrypt_with_header`] copies when a
+/// vault is re-sealed under the same key.
+pub fn header_bytes(envelope: &[u8]) -> Result<&[u8], VaultError> {
+    if envelope.len() < MIN_ENVELOPE_LEN {
+        return Err(VaultError::Format("envelope too short"));
+    }
+    Ok(&envelope[..HEADER_LEN])
+}
+
+/// Re-seal `plaintext` under the SAME `key`, with the stored `header`
+/// copied verbatim and a fresh random nonce (P6-V16b: an in-place vault
+/// update such as turning two-step unlock on). Nothing is re-derived, so
+/// the envelope keeps the exact KDF parameters, salt and anything else the
+/// header records; only the payload and the nonce change. The header is
+/// the AEAD associated data, as in [`encrypt`].
+pub fn encrypt_with_header(
+    key: &[u8; KEY_LEN],
+    plaintext: &[u8],
+    header: &[u8],
+) -> Result<(Vec<u8>, [u8; NONCE_LEN]), VaultError> {
+    let nonce = random_nonce();
+    let nonce_ref = nonce_array(&nonce)?;
+    let mut buffer = vec![0_u8; plaintext.len() + TAG_LEN];
+    buffer[..plaintext.len()].copy_from_slice(plaintext);
+    cipher(key)?
+        .encrypt_in_place(nonce_ref, header, &mut buffer)
+        .map_err(|_| VaultError::Encryption("in-place encrypt failed".to_string()))?;
+    let mut envelope = Vec::with_capacity(header.len() + buffer.len());
+    envelope.extend_from_slice(header);
+    envelope.extend_from_slice(&buffer);
+    Ok((envelope, nonce))
+}

@@ -113,6 +113,23 @@ impl WalletDb {
         old_password: &[u8],
         new_password: &[u8],
     ) -> Result<(), StoreError> {
+        self.change_password_gated(old_password, new_password, &mut |_| true)
+    }
+
+    /// [`Self::change_password`] with a check of the caller's own between
+    /// the two halves (P6-V16b): `gate` runs after `old_password` has opened
+    /// the vault and before anything is derived or written for the new one.
+    /// It sees the decrypted secrets (rl-core checks the two-step unlock
+    /// code against the secret stored in them). `false` refuses the change:
+    /// [`VaultError::Refused`], the row untouched (the transaction rolls
+    /// back on drop). A wrong old password fails first, with
+    /// `Authentication`, and the gate never runs.
+    pub fn change_password_gated(
+        &self,
+        old_password: &[u8],
+        new_password: &[u8],
+        gate: &mut dyn FnMut(&VaultSecrets) -> bool,
+    ) -> Result<(), StoreError> {
         let tx = self.conn().unchecked_transaction()?;
         let (nonce_bytes, envelope) = read_row(&tx, ROW_ID)?;
         let nonce = parse_nonce(&nonce_bytes)?;
@@ -125,6 +142,9 @@ impl WalletDb {
         let plaintext = Zeroizing::new(blob::decrypt(&envelope, &nonce, &old_key)?);
         let secrets = VaultSecrets::deserialize(&plaintext)?;
         drop(plaintext);
+        if !gate(&secrets) {
+            return Err(StoreError::Vault(VaultError::Refused));
+        }
 
         let new_salt = blob::random_salt();
         let new_key = kdf::derive_key(new_password, &new_salt)?;
@@ -155,6 +175,59 @@ impl WalletDb {
         }
         Ok(())
     }
+
+    /// Change the vault's contents in place, under the password it already
+    /// has (P6-V16b: turning two-step unlock on or off, the "ask again"
+    /// switch, binding the account xpub).
+    ///
+    /// `password` opens the vault (one KDF run; a wrong password is
+    /// [`VaultError::Authentication`] and `f` never runs). `f` may check and
+    /// change the secrets. When it returns `Ok`, the payload is re-sealed
+    /// **under the same key**: the stored header bytes (KDF parameters,
+    /// salt) are copied verbatim, only the nonce is fresh. Nothing is
+    /// re-derived, so the password that opened the vault keeps opening it,
+    /// in exactly the encoding the envelope records. When `f` returns
+    /// `Err`, nothing is written and the error comes back as the inner
+    /// result.
+    ///
+    /// The outer `Err` is a store failure; the inner one is the caller's
+    /// own refusal. After the commit the pre-update envelope is purged from
+    /// the WAL like a password change's (P6-G01): best-effort, retried at
+    /// the next quiet moment when busy.
+    pub fn update_vault<E>(
+        &self,
+        password: &[u8],
+        f: impl FnOnce(&mut VaultSecrets) -> Result<(), E>,
+    ) -> Result<Result<(), E>, StoreError> {
+        let tx = self.conn().unchecked_transaction()?;
+        let (nonce_bytes, envelope) = read_row(&tx, ROW_ID)?;
+        let nonce = parse_nonce(&nonce_bytes)?;
+        let (params, salt) = blob::header(&envelope)?;
+        params.validate()?;
+        let key = kdf::derive_key_with(&params, password, salt)?;
+        let plaintext = Zeroizing::new(blob::decrypt(&envelope, &nonce, &key)?);
+        let mut secrets = VaultSecrets::deserialize(&plaintext)?;
+        drop(plaintext);
+
+        if let Err(refused) = f(&mut secrets) {
+            // The transaction rolls back on drop: the row is untouched.
+            return Ok(Err(refused));
+        }
+
+        let repackaged = Zeroizing::new(secrets.serialize());
+        let header = blob::header_bytes(&envelope)?;
+        let (new_envelope, new_nonce) = blob::encrypt_with_header(&key, &repackaged, header)?;
+        tx.execute(UPSERT_ROW, rusqlite::params![new_nonce, new_envelope])?;
+        tx.commit()?;
+        if !self.settle_checkpoint_after_commit() {
+            eprintln!(
+                "raptor-lite: WAL checkpoint after a vault update is still busy ({path}); \
+                 retrying on lock/drop",
+                path = self.path().display()
+            );
+        }
+        Ok(Ok(()))
+    }
 }
 
 /// Read the vault row; `None`-like state is the typed [`VaultError::NotFound`].
@@ -172,4 +245,74 @@ fn parse_nonce(nonce_bytes: &[u8]) -> Result<[u8; blob::NONCE_LEN], VaultError> 
     let mut nonce = [0_u8; blob::NONCE_LEN];
     nonce.copy_from_slice(nonce_bytes);
     Ok(nonce)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Test data only: short stand-ins, not real words or keys.
+    const PASSWORD: &[u8] = b"store-unit-test-password";
+    const MN: &[u8] = b"alpha beta gamma";
+    const WIF: &[u8] = b"wif-a";
+
+    fn field(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+
+    /// P6-V16b, backward compatibility: a vault row whose payload is
+    /// version 1 (the bytes every wallet wrote before this card, sealed
+    /// here by hand in today's envelope) loads with the defaults, and its
+    /// first `update_vault` writes version 2 without losing a field.
+    #[test]
+    fn a_stored_version_1_payload_loads_and_upgrades_on_update() {
+        let dir = crate::testing::temp_dir("store-v1-payload");
+        let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+
+        // The frozen version 1 layout: version, mnemonic, passphrase, WIFs.
+        let mut v1 = vec![1u8];
+        field(&mut v1, MN);
+        field(&mut v1, b"");
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        field(&mut v1, WIF);
+
+        let light = KdfParams {
+            m_kib: 8_192,
+            t: 1,
+            p: 1,
+        };
+        let salt = blob::random_salt();
+        let key = kdf::derive_key_with(&light, PASSWORD, &salt).unwrap();
+        let (envelope, nonce) = blob::encrypt(&key, &v1, &salt, &light).unwrap();
+        db.conn()
+            .execute(UPSERT_ROW, rusqlite::params![nonce, envelope])
+            .unwrap();
+
+        let loaded = db.load_vault(PASSWORD).unwrap();
+        assert_eq!(loaded.mnemonic(), MN);
+        assert_eq!(loaded.imported_wifs().len(), 1);
+        assert!(loaded.ask_again(), "a version 1 vault asks again");
+        assert!(loaded.totp_secret().is_none(), "and has no second factor");
+        assert_eq!(loaded.account_xpub(), None);
+
+        let out: Result<(), ()> = db
+            .update_vault(PASSWORD, |s| {
+                s.set_account_xpub(Some("xpub-test".to_owned()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(out, Ok(()));
+
+        // The stored payload is now version 2 and nothing was lost.
+        let (nonce_bytes, envelope) = read_row(db.conn(), ROW_ID).unwrap();
+        let nonce = parse_nonce(&nonce_bytes).unwrap();
+        let plain = Zeroizing::new(blob::decrypt(&envelope, &nonce, &key).unwrap());
+        assert_eq!(plain[0], 2, "rewritten as payload version 2");
+        let again = db.load_vault(PASSWORD).unwrap();
+        assert_eq!(again.mnemonic(), MN);
+        assert_eq!(again.imported_wifs()[0].as_slice(), WIF);
+        assert_eq!(again.account_xpub(), Some("xpub-test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
