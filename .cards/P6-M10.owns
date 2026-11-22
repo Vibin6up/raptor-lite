@@ -1,0 +1,5 @@
+# P6-M10 (Claude subagent, by hand, Michael 21:42): Send address picker + known-address label (on the pre-merged M4a/M4b/M4c)
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-M10.*

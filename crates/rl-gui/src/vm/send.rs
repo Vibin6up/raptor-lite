@@ -23,6 +23,12 @@
 //! - **Next** — enabled only with a valid address AND a valid amount
 //!   (decision 4); `SendVm::build_request` produces the frozen
 //!   `SendRequest` P5-A3-2's sheet confirms via `Core::draft_send`.
+//! - **Address book** (P6-M10, FINDINGS M10) — the picker beside the
+//!   address box lists the saved contacts (search once the book is longer
+//!   than the picker's screen); a pick fills address and label. A typed or
+//!   pasted address that is in the book fills an EMPTY Label box with its
+//!   name — never a typed label. The book is read through the door
+//!   (`ReviewDoor::address_book`) each time the screen is shown.
 //!
 //! The balance and the price are pushed in by the caller
 //! (`set_spendable` / `apply_price` — P5-A3-2 wires the `Core` calls);
@@ -176,7 +182,31 @@ pub struct SendVm {
     /// (the over-balance error kind — the "Send all instead" offer
     /// condition, distinct from the other amount errors).
     amount_exceeds_balance: bool,
+    /// P6-M10 (FINDINGS M10): the address book (address → name, book
+    /// order — the address book screen's order), pushed in when the Send
+    /// screen is shown ([`SendVm::apply_book`]; `[]` until it lands).
+    book: Vec<(Address, String)>,
+    /// The label box holds the book's name for the address (filled by the
+    /// known-address rule or a pick), not text the user typed: the next
+    /// address change may replace or clear it. A typed label is never
+    /// touched.
+    label_from_book: bool,
+    /// The VM changed the label (the known-address rule) and [`sync`]
+    /// must push it into the field once.
+    push_label: bool,
+    /// The address-book picker is open.
+    book_open: bool,
+    /// The picker's search text.
+    book_query: String,
+    /// The highlighted picker row (an index into [`SendVm::book_rows`]).
+    book_sel: usize,
+    /// The picker's rows changed and [`sync`] must push them once.
+    push_book: bool,
 }
+
+/// P6-M10: the picker shows this many rows at once; a longer book gets the
+/// search box (the list then scrolls).
+pub const BOOK_ROWS_PER_SCREEN: usize = 4;
 
 /// The inputs a Send-all preview depends on: the destination (the
 /// request must build), the fee rate (the fee size) and the balance (the
@@ -233,6 +263,13 @@ impl SendVm {
             sweep_in_flight: false,
             in_flight_inputs: None,
             amount_exceeds_balance: false,
+            book: Vec::new(),
+            label_from_book: false,
+            push_label: false,
+            book_open: false,
+            book_query: String::new(),
+            book_sel: 0,
+            push_book: true,
         }
     }
 
@@ -242,10 +279,16 @@ impl SendVm {
     /// Set the address field. A `raptoreum:` URI fills address, amount and
     /// label; anything else is parsed as a plain address. Returns the error
     /// line ("" = accepted).
+    ///
+    /// P6-M10 (FINDINGS M10): an address that is in the book shows its
+    /// name in the Label box (the known-address rule: an empty or
+    /// book-filled box only, never a typed label), unless a pasted URI
+    /// named a label.
     pub fn set_address(&mut self, text: &str) -> &str {
         let text = text.trim();
+        let mut uri_label = false;
         if let Some(_tail) = text.strip_prefix("raptoreum:") {
-            self.apply_uri(text);
+            uri_label = self.apply_uri(text);
         } else if text.is_empty() {
             self.address.clear();
             self.address_error.clear();
@@ -256,6 +299,9 @@ impl SendVm {
             self.address = text.to_owned();
             self.address_error.clear();
         }
+        if !uri_label {
+            self.apply_known_label();
+        }
         &self.address_error
     }
 
@@ -264,7 +310,10 @@ impl SendVm {
     /// mode — a URI's amount is RTM) and its `label` fills the label. A URI
     /// that carries an amount turns Max OFF (P5-FX-009: the payer asked for
     /// a specific amount — the request must send it, not a sweep).
-    fn apply_uri(&mut self, uri_text: &str) {
+    /// Returns true when the URI named a label (P6-M10: the book's name
+    /// then stays out of it).
+    fn apply_uri(&mut self, uri_text: &str) -> bool {
+        let mut named = false;
         match uri::parse(uri_text, &self.params) {
             Ok(p) => {
                 self.address = p.address.clone();
@@ -277,6 +326,8 @@ impl SendVm {
                 }
                 if let Some(l) = p.label {
                     self.label = l;
+                    self.label_from_book = false;
+                    named = true;
                 }
                 // The field held the pasted URI — the parsed values must be
                 // pushed in by the next `sync`.
@@ -287,6 +338,7 @@ impl SendVm {
                 self.address_error = e;
             }
         }
+        named
     }
 
     /// The accepted address text ("" = unfilled or invalid).
@@ -310,9 +362,207 @@ impl SendVm {
     /// Only the address is replaced: the rest of the draft (amount,
     /// label, Max, preset) stays as it was — PLAN §7.2 has no
     /// reset-on-entry, so a half-filled send survives a trip elsewhere.
+    /// (P6-M10: an empty Label box takes the contact's name by the
+    /// known-address rule once the book has landed; a typed label stays.)
     pub fn apply_picked(&mut self, recipient: &str) {
         self.set_address(recipient);
         self.uri_filled = true;
+    }
+
+    // ------------------------------------------------------------------
+    // address book (P6-M10, FINDINGS M10)
+
+    /// The address book landed (pushed in when the Send screen is shown —
+    /// [`wire_next_review`]'s `shown` handler loads it through the door).
+    /// The known-address rule runs again for the address already in the
+    /// box (a paste can beat the load), and the picker's rows refresh.
+    pub fn apply_book(&mut self, rows: Vec<(Address, String)>) {
+        self.book = rows;
+        self.push_book = true;
+        self.clamp_book_sel();
+        self.apply_known_label();
+    }
+
+    /// The book's name for `address` (`None` = not in the book, or not a
+    /// valid address on this chain).
+    #[must_use]
+    pub fn book_label(&self, address: &str) -> Option<&str> {
+        let a = Address::parse(address.trim(), &self.params).ok()?;
+        self.book
+            .iter()
+            .find(|(b, _)| *b == a)
+            .map(|(_, l)| l.as_str())
+    }
+
+    /// The known-address rule (FINDINGS M10): an accepted address that is
+    /// in the book fills the Label box with its name when the box is empty
+    /// — or still holds the book's name for an earlier address — and never
+    /// touches a label the user typed. A book-filled label is cleared when
+    /// the address changes to one the book doesn't know (it named the old
+    /// address; saving it on confirm would name the new one wrongly); an
+    /// unknown address leaves an empty or typed label alone.
+    fn apply_known_label(&mut self) {
+        let typed = !self.label_from_book && !self.label.trim().is_empty();
+        if typed {
+            return;
+        }
+        match self.book_label(&self.address).map(str::to_owned) {
+            Some(name) => {
+                if self.label != name {
+                    self.label = name;
+                    self.push_label = true;
+                }
+                self.label_from_book = true;
+            }
+            None if self.label_from_book => {
+                self.label.clear();
+                self.label_from_book = false;
+                self.push_label = true;
+            }
+            None => {}
+        }
+    }
+
+    /// The picker's rows for the current search: `(name, address)` in book
+    /// order, matching the search text case-insensitively in the name or
+    /// the address (an empty search shows every row).
+    #[must_use]
+    pub fn book_rows(&self) -> Vec<(String, String)> {
+        self.book_matches()
+            .into_iter()
+            .map(|i| {
+                let (a, l) = &self.book[i];
+                (l.clone(), a.display(&self.params))
+            })
+            .collect()
+    }
+
+    /// The book indices the search matches (book order).
+    fn book_matches(&self) -> Vec<usize> {
+        let q = self.book_query.trim().to_lowercase();
+        if q.is_empty() {
+            return (0..self.book.len()).collect();
+        }
+        self.book
+            .iter()
+            .enumerate()
+            .filter(|(_, (a, l))| {
+                l.to_lowercase().contains(&q) || a.display(&self.params).to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Keep the highlight on a row that exists (0 for an empty list).
+    fn clamp_book_sel(&mut self) {
+        let n = self.book_matches().len();
+        self.book_sel = self.book_sel.min(n.saturating_sub(1));
+    }
+
+    /// The picker is open.
+    #[must_use]
+    pub fn book_open(&self) -> bool {
+        self.book_open
+    }
+
+    /// Open or close the picker (the address-book button). Opening starts
+    /// with an empty search and the first row highlighted.
+    pub fn toggle_book(&mut self) {
+        if self.book_open {
+            self.close_book();
+        } else {
+            self.book_open = true;
+            self.book_query.clear();
+            self.book_sel = 0;
+            self.push_book = true;
+        }
+    }
+
+    /// Close the picker (Escape, a pick, or the Send screen shown again).
+    pub fn close_book(&mut self) {
+        self.book_open = false;
+    }
+
+    /// The search box is shown once the book is longer than the picker's
+    /// screen ([`BOOK_ROWS_PER_SCREEN`] rows).
+    #[must_use]
+    pub fn book_search_shown(&self) -> bool {
+        self.book.len() > BOOK_ROWS_PER_SCREEN
+    }
+
+    /// The search text changed: the rows filter and the highlight goes
+    /// back to the first match.
+    pub fn set_book_query(&mut self, text: &str) {
+        self.book_query = text.to_owned();
+        self.book_sel = 0;
+        self.push_book = true;
+    }
+
+    /// The search text.
+    #[must_use]
+    pub fn book_query(&self) -> &str {
+        &self.book_query
+    }
+
+    /// The highlighted row (an index into [`SendVm::book_rows`]).
+    #[must_use]
+    pub fn book_sel(&self) -> usize {
+        self.book_sel
+    }
+
+    /// Move the highlight (Up = -1, Down = +1), stopping at the ends.
+    pub fn move_book_sel(&mut self, delta: i32) {
+        let n = self.book_matches().len();
+        if n == 0 {
+            self.book_sel = 0;
+            return;
+        }
+        let step = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        self.book_sel = if delta < 0 {
+            self.book_sel.saturating_sub(step)
+        } else {
+            self.book_sel.saturating_add(step).min(n - 1)
+        };
+    }
+
+    /// Pick row `row` of the picker (pointer, or Enter on the highlight):
+    /// the address is set through the same validation as typing it, and
+    /// the Label box takes the contact's name — the user chose that
+    /// contact, and a different label would rename it in the book when
+    /// the send confirms. The picker closes. Out of range = nothing.
+    pub fn pick_book(&mut self, row: usize) -> bool {
+        let Some(&i) = self.book_matches().get(row) else {
+            return false;
+        };
+        let (address, name) = {
+            let (a, l) = &self.book[i];
+            (a.display(&self.params), l.clone())
+        };
+        self.set_address(&address);
+        self.label = name;
+        self.label_from_book = true;
+        // The fields still hold the old text: the next `sync` pushes the
+        // address and the label (the `apply_picked` pass).
+        self.uri_filled = true;
+        self.book_open = false;
+        true
+    }
+
+    /// Enter in the picker: pick the highlighted row.
+    pub fn choose_book(&mut self) -> bool {
+        self.pick_book(self.book_sel)
+    }
+
+    /// The line the picker shows instead of rows ("" = rows to show).
+    #[must_use]
+    pub fn book_empty_text(&self) -> &'static str {
+        if self.book.is_empty() {
+            "No saved addresses yet"
+        } else if self.book_open && self.book_matches().is_empty() {
+            "No matches"
+        } else {
+            ""
+        }
     }
 
     // ------------------------------------------------------------------
@@ -778,9 +1028,12 @@ impl SendVm {
     // ------------------------------------------------------------------
     // label + next (decision 4)
 
-    /// The label field (the URI's `label` param lands here too).
+    /// The label field (the URI's `label` param lands here too). A label
+    /// edit is the user's own (P6-M10: the known-address rule never
+    /// overwrites it).
     pub fn set_label(&mut self, text: &str) {
         self.label = text.to_owned();
+        self.label_from_book = false;
     }
 
     /// The label text.
@@ -909,6 +1162,29 @@ pub fn sync(app: &App, vm: &mut SendVm) {
         g.set_amount_value(vm.amount().into());
         g.set_label_value(vm.label().into());
         vm.uri_filled = false;
+    }
+    // P6-M10: the known-address rule filled (or cleared) the Label box.
+    if vm.push_label {
+        g.set_label_value(vm.label().into());
+        vm.push_label = false;
+    }
+    // P6-M10: the address-book picker (rows only when they changed — every
+    // field edit syncs, and a fresh model rebuilds the rows).
+    g.set_book_open(vm.book_open());
+    if vm.push_book {
+        let rows = vm.book_rows();
+        let labels: Vec<SharedString> = rows.iter().map(|(l, _)| l.as_str().into()).collect();
+        let addresses: Vec<SharedString> = rows.iter().map(|(_, a)| a.as_str().into()).collect();
+        g.set_book_labels(ModelRc::new(VecModel::from(labels)));
+        g.set_book_addresses(ModelRc::new(VecModel::from(addresses)));
+        vm.push_book = false;
+    }
+    g.set_book_sel(i32::try_from(vm.book_sel()).unwrap_or(i32::MAX));
+    g.set_book_screen_rows(i32::try_from(BOOK_ROWS_PER_SCREEN).unwrap_or(i32::MAX));
+    g.set_book_search_shown(vm.book_search_shown());
+    g.set_book_empty_text(vm.book_empty_text().into());
+    if g.get_book_query().as_str() != vm.book_query() {
+        g.set_book_query(vm.book_query().into());
     }
     // P6-M4c: Fee included took over from Send all and put the total in
     // the box.
@@ -1048,6 +1324,92 @@ pub fn wire(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
         }
         sync(&a, &mut guard);
     });
+    wire_book(app, vm);
+}
+
+/// P6-M10 (FINDINGS M10): the address-book picker's callbacks — the button
+/// opens/closes it, the search filters, arrows move the highlight, Enter
+/// or a row click picks (address + label), Escape closes. Every rule is
+/// the VM's; the screen only reports the key or the row.
+/// [`wire_next_review`] re-registers the two picks so a pick can fire the
+/// Send-all preview like an address edit.
+fn wire_book(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_book_toggled(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.toggle_book();
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_book_closed(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.close_book();
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_book_moved(move |delta: i32| {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.move_book_sel(delta);
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_book_search_edited(move |text: SharedString| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_book_query(text.as_str());
+            sync(&a, &mut guard);
+        });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_book_picked(move |row: i32| {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(row) = usize::try_from(row) {
+            guard.pick_book(row);
+        }
+        sync(&a, &mut guard);
+    });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>().on_book_chosen(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        guard.choose_book();
+        sync(&a, &mut guard);
+    });
+}
+
+/// P6-M10: load the address book through the door (the Send screen was
+/// shown); the rows land on the UI thread through [`apply_book_result`].
+fn load_book(app: &Rc<App>, send_vm: &Arc<Mutex<SendVm>>, door: &Arc<dyn ReviewDoor>) {
+    let weak = app.as_weak();
+    let s = Arc::clone(send_vm);
+    door.address_book(Box::new(move |res| {
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            apply_book_result(&app, &s, res);
+        });
+    }));
+}
+
+/// P6-M10: the address-book load landed (the `invoke_from_event_loop` body
+/// of the `shown` handler's load — the headless UI tests call it
+/// directly): the rows reach the form VM (the picker and the known-address
+/// rule) and the form syncs. A failed load keeps the previous book (the
+/// picker shows what it had; nothing else depends on it).
+pub fn apply_book_result(
+    app: &App,
+    send_vm: &Arc<Mutex<SendVm>>,
+    res: Result<Vec<(Address, String)>, CoreError>,
+) {
+    let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    match res {
+        Ok(rows) => guard.apply_book(rows),
+        Err(e) => tracing::warn!("address book for the Send form failed: {e}"),
+    }
+    sync(app, &mut guard);
 }
 
 // ---------------------------------------------------------------------------
@@ -2294,7 +2656,18 @@ pub trait ReviewDoor: Send + Sync {
     /// label support simply ignores them. Fire-and-forget: the outcome does
     /// not change the confirm flow (the send succeeded either way).
     fn set_label(&self, _address: Address, _label: String) {}
+    /// Load the address book for the Send form (P6-M10, FINDINGS M10: the
+    /// picker and the known-address rule): `Core::address_book`, book
+    /// order; the rows arrive through `on_done` (the GUI wraps it in
+    /// `invoke_from_event_loop`). Default: nothing loads — a door without
+    /// book support leaves the picker empty (the UI test doors that don't
+    /// exercise the book).
+    fn address_book(&self, _on_done: BookDone) {}
 }
+
+/// The address-book load's completion (P6-M10): the book rows (address →
+/// name, book order), or the transport error.
+pub type BookDone = Box<dyn FnOnce(Result<Vec<(Address, String)>, CoreError>) + Send + 'static>;
 
 /// The production door: the process [`CoreHandle`] (PLAN §7.4 — the only
 /// path the UI has into `Core`).
@@ -2365,6 +2738,13 @@ impl ReviewDoor for CoreDoor {
             move |core, rt| rt.block_on(core.set_label(address, Some(label), true)),
             |_| {},
         );
+    }
+
+    /// P6-M10: the Send form's book (read only — the same
+    /// `Core::address_book` the address book screen loads).
+    fn address_book(&self, on_done: BookDone) {
+        self.handle
+            .call(move |core, rt| rt.block_on(core.address_book()), on_done);
     }
 }
 
@@ -2983,6 +3363,48 @@ pub fn wire_next_review(
             });
         });
     }
+    {
+        // P6-M10: a picked contact moves the address — like an address
+        // edit, it may (re)fire the Send-all preview (replaces
+        // `wire_book`'s two pick handlers; same VM call, same sync).
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_book_picked(move |row: i32| {
+            let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+            if let Ok(row) = usize::try_from(row) {
+                guard.pick_book(row);
+            }
+            drop(guard);
+            sync_and_maybe_fire(&a2, &s2, &d2);
+        });
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_book_chosen(move || {
+            let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+            guard.choose_book();
+            drop(guard);
+            sync_and_maybe_fire(&a2, &s2, &d2);
+        });
+    }
+    {
+        // P6-M10 (FINDINGS M10): the Send screen was shown — the picker
+        // starts closed and the book (re)loads through the door, so a
+        // contact saved since (a labelled send's payee, an address book
+        // edit) is known on this visit. The rows land through
+        // `apply_book_result` on the UI thread.
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_shown(move || {
+            let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+            guard.close_book();
+            sync(&a2, &mut guard);
+            drop(guard);
+            load_book(&a2, &s2, &d2);
+        });
+    }
 }
 
 /// P6-M4a: sync the form state after an edit, then (re)fire the
@@ -3244,6 +3666,167 @@ mod tests {
         assert_eq!(vm.label(), "draft");
         assert!(vm.is_max());
         assert_eq!(vm.preset(), FeePreset::Priority);
+    }
+
+    // ── P6-M10 (FINDINGS M10): the known-address rule + the picker ──
+
+    /// Stacy at `REGTEST_ADDR`, Bob at `OTHER_REGTEST_ADDR` (book order).
+    fn book() -> Vec<(Address, String)> {
+        vec![
+            (
+                Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address"),
+                "Stacy #1".to_owned(),
+            ),
+            (
+                Address::parse(OTHER_REGTEST_ADDR, &Params::REGTEST).expect("address"),
+                "Bob".to_owned(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn known_address_fills_an_empty_label() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        assert_eq!(vm.book_label(REGTEST_ADDR), Some("Stacy #1"));
+        vm.set_address(REGTEST_ADDR);
+        assert_eq!(vm.label(), "Stacy #1");
+        assert!(vm.push_label, "sync pushes it into the box");
+        // A paste that beat the book's load gets the name on landing.
+        let mut late = SendVm::new(Chain::Regtest);
+        late.set_address(OTHER_REGTEST_ADDR);
+        assert_eq!(late.label(), "");
+        late.apply_book(book());
+        assert_eq!(late.label(), "Bob");
+    }
+
+    #[test]
+    fn known_address_never_overwrites_a_typed_label() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        vm.set_label("rent");
+        vm.set_address(REGTEST_ADDR);
+        assert_eq!(vm.label(), "rent");
+        vm.apply_book(book());
+        assert_eq!(vm.label(), "rent", "a late landing keeps it too");
+        // The user's own edit over a book-filled name makes it theirs.
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        vm.set_address(REGTEST_ADDR);
+        vm.set_label("Stacy");
+        vm.set_address(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.label(), "Stacy");
+    }
+
+    #[test]
+    fn unknown_address_leaves_the_label_alone() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book()[..1].to_vec()); // Bob is not in this book
+        vm.set_address(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.label(), "");
+        assert!(!vm.push_label);
+        vm.set_label("rent");
+        vm.set_address(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.label(), "rent");
+        // An invalid address (the wrong chain) is never "known" either.
+        vm.set_address(MAINNET_ADDR);
+        assert_eq!(vm.label(), "rent");
+        assert_eq!(vm.book_label(MAINNET_ADDR), None);
+    }
+
+    #[test]
+    fn book_filled_label_follows_the_address() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        vm.set_address(REGTEST_ADDR);
+        assert_eq!(vm.label(), "Stacy #1");
+        // Another known address replaces the book's name (it was not typed).
+        vm.set_address(OTHER_REGTEST_ADDR);
+        assert_eq!(vm.label(), "Bob");
+        // An address the book doesn't know (here: cleared) drops it — the
+        // name belonged to the old address, and the confirm saves the label
+        // for the payee.
+        vm.set_address("");
+        assert_eq!(vm.label(), "");
+    }
+
+    #[test]
+    fn uri_label_wins_over_the_book() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        vm.set_address(&format!("raptoreum:{REGTEST_ADDR}?label=rent"));
+        assert_eq!(vm.label(), "rent");
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        vm.set_address(&format!("raptoreum:{REGTEST_ADDR}?amount=1"));
+        assert_eq!(vm.label(), "Stacy #1", "a URI without a label: the book's");
+    }
+
+    #[test]
+    fn picker_rows_search_highlight_and_pick() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_book(book());
+        assert!(!vm.book_open());
+        vm.toggle_book();
+        assert!(vm.book_open());
+        assert_eq!(
+            vm.book_rows(),
+            [
+                ("Stacy #1".to_owned(), REGTEST_ADDR.to_owned()),
+                ("Bob".to_owned(), OTHER_REGTEST_ADDR.to_owned()),
+            ]
+        );
+        assert!(!vm.book_search_shown(), "two rows fit the picker's screen");
+        assert_eq!(vm.book_empty_text(), "");
+
+        // The highlight stops at the ends.
+        vm.move_book_sel(1);
+        assert_eq!(vm.book_sel(), 1);
+        vm.move_book_sel(5);
+        assert_eq!(vm.book_sel(), 1);
+        vm.move_book_sel(-3);
+        assert_eq!(vm.book_sel(), 0);
+
+        // The search matches the name or the address, case-insensitively.
+        vm.set_book_query("BO");
+        assert_eq!(
+            vm.book_rows(),
+            [("Bob".to_owned(), OTHER_REGTEST_ADDR.to_owned())]
+        );
+        vm.set_book_query(&REGTEST_ADDR[..6]);
+        assert_eq!(vm.book_rows().len(), 1);
+        assert_eq!(vm.book_rows()[0].0, "Stacy #1");
+        vm.set_book_query("zzz");
+        assert!(vm.book_rows().is_empty());
+        assert_eq!(vm.book_empty_text(), "No matches");
+        assert!(!vm.choose_book(), "nothing to pick");
+
+        // A pick fills the address and the label (over a typed one: the
+        // user chose that contact) and closes the picker.
+        vm.set_label("typed");
+        vm.set_book_query("bob");
+        assert!(vm.choose_book());
+        assert_eq!(vm.address(), OTHER_REGTEST_ADDR);
+        assert_eq!(vm.label(), "Bob");
+        assert!(!vm.book_open());
+        assert!(vm.uri_filled, "sync pushes both boxes");
+
+        // Opening again starts over: empty search, first row.
+        vm.toggle_book();
+        assert_eq!(vm.book_query(), "");
+        assert_eq!(vm.book_sel(), 0);
+        assert_eq!(vm.book_rows().len(), 2);
+        assert!(!vm.pick_book(9), "out of range picks nothing");
+
+        // A book longer than the picker's screen gets the search box; an
+        // empty one says so.
+        let mut long = book();
+        long.extend(book());
+        long.push(book()[0].clone());
+        vm.apply_book(long);
+        assert!(vm.book_search_shown());
+        vm.apply_book(Vec::new());
+        assert_eq!(vm.book_empty_text(), "No saved addresses yet");
     }
 
     #[test]

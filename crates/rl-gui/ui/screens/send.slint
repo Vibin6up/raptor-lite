@@ -1,5 +1,6 @@
 // Send screen (P5-A3-1, PLAN §7.2): the form — address (paste, raptoreum:
-// URI), amount (RTM/fiat toggle, Send all), fee preset, label. The review
+// URI, the address-book picker — P6-M10), amount (RTM/fiat toggle, Send
+// all), fee preset, label. The review
 // step is a Sheet over this screen (pattern 13) built by P5-A3-2;
 // `send-review` exists as its own route for the keyboard flow.
 //
@@ -18,6 +19,7 @@ import { KitButton } from "../components/button.slint";
 import { KitChipRow } from "../components/chip.slint";
 import { KitField } from "../components/field.slint";
 import { KitPageHeader } from "../components/page-header.slint";
+import { KitScrollbar } from "../components/scrollbar.slint";
 import { KitToggle } from "../components/toggle.slint";
 
 /// The send form's view state (the VM writes; the fields read/write).
@@ -63,6 +65,21 @@ export global SendForm {
     in property<string> sweep-lines: "";
     // P6-M4c: the line under the switches while Fee included is on.
     in property<string> fee-included-hint: "";
+    // P6-M10 (FINDINGS M10): the address-book picker beside the address
+    // box. The VM owns the rows (name + address, already filtered by the
+    // search), the highlight and open/closed; the screen reports the keys,
+    // the row clicks and the search text.
+    in property<bool> book-open: false;
+    in property<[string]> book-labels: [];
+    in property<[string]> book-addresses: [];
+    in property<int> book-sel: 0;
+    // The picker shows this many rows at once (the VM's
+    // BOOK_ROWS_PER_SCREEN); a longer book gets the search box.
+    in property<int> book-screen-rows: 4;
+    in property<bool> book-search-shown: false;
+    // "No saved addresses yet" / "No matches" ("" = rows to show).
+    in property<string> book-empty-text: "";
+    in-out property<string> book-query: "";
 
     // Raw text / user actions up to the VM (it owns all validation).
     callback address-edited(text: string);
@@ -79,10 +96,150 @@ export global SendForm {
     // Next: the VM builds the request and (from P5-A3-2) confirms via
     // draft_send — until then the app treats it as the sheet trigger.
     callback next-pressed;
+    // P6-M10: the picker — the button, Escape, the arrows (-1 up, +1
+    // down), the search text, a row click (its index in the rows) and
+    // Enter (the highlighted row).
+    callback book-toggled();
+    callback book-closed();
+    callback book-moved(delta: int);
+    callback book-search-edited(text: string);
+    callback book-picked(row: int);
+    callback book-chosen();
+    // The screen became visible (the VM closes the picker and reloads
+    // the address book).
+    callback shown();
+}
+
+// P6-M10: one picker row — the kit list row's look (name over address;
+// the highlighted row = surface fill + an accent bar) with both lines
+// ELIDED at the row's width (a 64-character contact name ran under the
+// scrollbar at 480 px in KitListRow, which never elides). No FocusScope:
+// the picker's keyboard is the list's own (arrows + Enter), not one Tab
+// stop per row.
+component BookRow inherits Rectangle {
+    in property<string> name: "";
+    in property<string> address: "";
+    in property<bool> selected: false;
+    callback clicked;
+
+    height: Theme.s8 + Theme.s4;
+    background: root.selected ? Theme.surface : transparent;
+    border-radius: Theme.r-md;
+
+    select-bar := Rectangle {
+        x: 0;
+        y: Theme.s2;
+        width: Theme.s1;
+        height: root.height - Theme.s4;
+        border-radius: Theme.s1 / 2;
+        background: Theme.accent;
+        visible: root.selected;
+    }
+
+    name-t := Text {
+        x: Theme.s3;
+        y: Theme.s2;
+        width: root.width - Theme.s3 * 2;
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.t-body;
+        font-weight: 500;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    address-t := Text {
+        x: Theme.s3;
+        y: name-t.y + name-t.height + Theme.s1 / 2;
+        width: root.width - Theme.s3 * 2;
+        text: root.address;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: list-item;
+        accessible-checkable: true;
+        accessible-checked: root.selected;
+        accessible-label: root.name;
+        accessible-description: root.address;
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 export component SendScreen inherits Rectangle {
     background: Theme.bg;
+
+    // P6-M10 (FINDINGS M10): the screen was shown — the VM closes the
+    // picker and reloads the address book, so a contact saved since (a
+    // labelled send's payee, an address book edit) is known on this visit.
+    changed visible => {
+        if (self.visible) {
+            SendForm.shown();
+        }
+    }
+
+    // P6-M10: the picker's geometry — one BookRow per contact, at most
+    // `book-screen-rows` of them visible (the list scrolls beyond), the
+    // search box above them once the book is longer (KitField with its
+    // label slot and no error line: s4 + s2 + the box, then an s2 gap).
+    property<length> book-row-h: Theme.s8 + Theme.s4;
+    property<int> book-row-count: SendForm.book-labels.length;
+    property<length> book-search-h: SendForm.book-search-shown
+        ? Theme.s4 + Theme.s2 + Theme.s6 + Theme.s2 + Theme.s2
+        : 0px;
+    property<length> book-list-h: root.book-row-count == 0
+        ? Theme.s7
+        : Math.min(root.book-row-count, SendForm.book-screen-rows) * root.book-row-h;
+    property<length> picker-h: Theme.s2 * 2 + root.book-search-h + root.book-list-h;
+
+    // Open/close the picker (the button: click, Space or Return). Opening
+    // hands the keyboard to it — the search box when shown, else the list.
+    function toggle-book() {
+        SendForm.book-toggled();
+        if (SendForm.book-open) {
+            book-flick.content-y = 0px;
+            if (SendForm.book-search-shown) {
+                book-search.focus();
+            } else {
+                picker-fs.focus();
+            }
+        }
+    }
+
+    // Escape, or a pick: the picker closes and the keyboard goes back to
+    // the button.
+    function close-book() {
+        SendForm.book-closed();
+        book-btn.focus();
+    }
+
+    function pick-book(row: int) {
+        SendForm.book-picked(row);
+        book-btn.focus();
+    }
+
+    function choose-book() {
+        SendForm.book-chosen();
+        if (!SendForm.book-open) {
+            book-btn.focus();
+        }
+    }
+
+    // Keep the highlighted row inside the list's window (arrow keys).
+    function reveal-book-sel() {
+        if (SendForm.book-sel * root.book-row-h + book-flick.content-y < 0px) {
+            book-flick.content-y = -SendForm.book-sel * root.book-row-h;
+        } else if ((SendForm.book-sel + 1) * root.book-row-h + book-flick.content-y > book-flick.height) {
+            book-flick.content-y = book-flick.height - (SendForm.book-sel + 1) * root.book-row-h;
+        }
+    }
 
     // The form scrolls at the minimum window (480x360 — P5-A3-R F1): the
     // fee chips, rate line, Label field and Next sit below the fold there
@@ -121,13 +278,187 @@ export component SendScreen inherits Rectangle {
             }
 
             // Address (paste allowed; a raptoreum: URI fills the form in the VM).
-            addr := KitAddressInput {
-                label: "Address";
-                value <=> SendForm.address-value;
-                error: SendForm.address-error;
-                placeholder: "raptoreum:… or paste";
-                text-edited(t) => {
-                    SendForm.address-edited(t);
+            // P6-M10 (FINDINGS M10): the address box and its address-book
+            // picker share one 0-spacing group — a 0-height layout child
+            // still takes its spacing slot in 1.18.1, so the closed picker
+            // must not be a column child of its own (the fiat-group
+            // pattern).
+            addr-group := VerticalLayout {
+                spacing: 0;
+
+                addr-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    height: addr.height;
+
+                    addr := KitAddressInput {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        label: "Address";
+                        value <=> SendForm.address-value;
+                        error: SendForm.address-error;
+                        placeholder: "raptoreum:… or paste";
+                        text-edited(t) => {
+                            SendForm.address-edited(t);
+                        }
+                    }
+
+                    // The address-book button: an accent text button on the
+                    // field's label row, right-aligned over the box (the
+                    // amount row's "Available" band). Tab reaches it after
+                    // the address box; Space/Return work like a click.
+                    book-btn := FocusScope {
+                        x: parent.width - self.width;
+                        y: 0;
+                        width: book-t.preferred-width;
+                        height: Theme.s4 + Theme.s1;
+                        key-pressed(event) => {
+                            if (event.text == Key.Space || event.text == Key.Return) {
+                                root.toggle-book();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        book-t := Text {
+                            x: 0;
+                            y: 0;
+                            text: "Address book";
+                            color: Theme.accent-text;
+                            font-size: Theme.t-caption;
+                            font-weight: 600;
+                            accessible-role: none;
+                        }
+                        // Keyboard focus: an underline under the words.
+                        book-focus-line := Rectangle {
+                            x: 0;
+                            y: book-t.height;
+                            width: book-t.width;
+                            height: Theme.s1 / 2;
+                            background: Theme.accent-text;
+                            visible: book-btn.has-focus;
+                        }
+                        book-touch := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            accessible-role: AccessibleRole.button;
+                            accessible-label: "Address book";
+                            clicked => {
+                                root.toggle-book();
+                            }
+                        }
+                    }
+                }
+
+                // The picker: the saved contacts (name over address, book
+                // order), collapsed to 0 height while closed (`visible:
+                // false` alone keeps the footprint in 1.18.1 — the
+                // custom-wrap note below). Keyboard: Up/Down move the
+                // highlight, Enter picks it, Escape closes — captured on
+                // the way down, before the search box sees them and before
+                // the window's Escape-goes-back binding.
+                picker-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.book-open;
+                    height: SendForm.book-open ? Theme.s2 + root.picker-h : 0px;
+
+                    picker-fs := FocusScope {
+                        x: 0;
+                        y: Theme.s2;
+                        width: parent.width;
+                        height: root.picker-h;
+                        capture-key-pressed(event) => {
+                            if (event.text == Key.UpArrow) {
+                                SendForm.book-moved(-1);
+                                root.reveal-book-sel();
+                                return accept;
+                            }
+                            if (event.text == Key.DownArrow) {
+                                SendForm.book-moved(1);
+                                root.reveal-book-sel();
+                                return accept;
+                            }
+                            if (event.text == Key.Return) {
+                                root.choose-book();
+                                return accept;
+                            }
+                            if (event.text == Key.Escape) {
+                                root.close-book();
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        // The page colour inside a border: the highlighted
+                        // row's surface fill (BookRow `selected`) shows.
+                        picker-bg := Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            background: Theme.bg;
+                            border-color: picker-fs.has-focus || book-search.has-focus
+                                ? Theme.accent-text
+                                : Theme.border;
+                            border-width: Theme.s1 / 2;
+                            border-radius: Theme.r-md;
+                        }
+
+                        book-search := KitField {
+                            x: Theme.s2;
+                            y: Theme.s2;
+                            width: parent.width - Theme.s2 * 2;
+                            label: "Search";
+                            placeholder: "Name or address";
+                            show-error-line: false;
+                            visible: SendForm.book-search-shown;
+                            value <=> SendForm.book-query;
+                            edited(t) => {
+                                SendForm.book-search-edited(t);
+                                book-flick.content-y = 0px;
+                            }
+                        }
+
+                        book-flick := Flickable {
+                            x: Theme.s2;
+                            y: Theme.s2 + root.book-search-h;
+                            width: parent.width - Theme.s2 * 2;
+                            height: root.book-list-h;
+                            content-width: self.width;
+                            content-height: root.book-row-count * root.book-row-h;
+
+                            for name[i] in SendForm.book-labels: BookRow {
+                                x: 0;
+                                y: i * root.book-row-h;
+                                width: book-flick.width - (book-bar.shown ? book-bar.width + Theme.s1 : 0px);
+                                name: name;
+                                address: SendForm.book-addresses[i];
+                                selected: i == SendForm.book-sel;
+                                clicked => {
+                                    root.pick-book(i);
+                                }
+                            }
+                        }
+
+                        book-bar := KitScrollbar {
+                            x: book-flick.x + book-flick.width - self.width;
+                            y: book-flick.y;
+                            viewport-y <=> book-flick.content-y;
+                            viewport-height: book-flick.height;
+                            content-height: book-flick.content-height;
+                        }
+
+                        book-empty-t := Text {
+                            x: Theme.s3;
+                            y: Theme.s2 + root.book-search-h;
+                            height: root.book-list-h;
+                            text: SendForm.book-empty-text;
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                            vertical-alignment: center;
+                            visible: SendForm.book-empty-text != "";
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: SendForm.book-empty-text;
+                        }
+                    }
                 }
             }
 

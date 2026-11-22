@@ -19,7 +19,7 @@
 //! (P5-A2-3) — mirroring the onboarding UI tests' 1024x900 + flush loop.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount,
     SendRequest,
@@ -30,8 +30,8 @@ use rl_gui::vm::{
     send::{self, FeePreset, ReviewDoor, ReviewVm, SendVm},
 };
 use rl_gui::{App, SendForm};
-use slint::ComponentHandle;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Model};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -574,6 +574,8 @@ struct FakeDoor {
     draft_reqs: Mutex<Vec<SendRequest>>,
     asset_reqs: Mutex<Vec<AssetSendRequest>>,
     labels: Mutex<Vec<(Address, String)>>,
+    // P6-M10: the address-book loads the Send screen asked for.
+    book_loads: Mutex<usize>,
 }
 
 impl FakeDoor {
@@ -613,6 +615,13 @@ impl ReviewDoor for FakeDoor {
 
     fn set_label(&self, address: Address, label: String) {
         self.labels.lock().unwrap().push((address, label));
+    }
+
+    // P6-M10: counted; `on_done` is never run headless — the test applies
+    // the rows through the same public `apply_book_result` the event-loop
+    // closure runs.
+    fn address_book(&self, _on_done: send::BookDone) {
+        *self.book_loads.lock().unwrap() += 1;
     }
 }
 
@@ -1315,4 +1324,239 @@ fn fee_included_row_fits_the_minimum_window() {
             sz.width
         );
     }
+}
+
+// ── P6-M10 (FINDINGS M10): pick a saved address, recognise a known one ──
+
+/// One whole-key press in the window (cookbook pattern 15).
+fn press(app: &App, key: Key) {
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    for _ in 0..2 {
+        flush();
+    }
+}
+
+/// The Send form's "Address book" button (role button — the nav rail's
+/// "Address book" destination is a list item).
+fn book_button(app: &App) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, "Address book")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("the Send form's Address book button")
+}
+
+/// The book the Send screen's load returns: Alice at `REGTEST_ADDR`, Bob
+/// at `OTHER_ADDR` (book order).
+fn book_rows() -> Vec<(Address, String)> {
+    vec![
+        (
+            Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address"),
+            "Alice".to_string(),
+        ),
+        (
+            Address::parse(OTHER_ADDR, &Params::REGTEST).expect("address"),
+            "Bob".to_string(),
+        ),
+    ]
+}
+
+/// The book load lands: the `invoke_from_event_loop` body the headless
+/// backend never runs — the same public `apply_book_result`.
+fn land_book(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>, rows: Vec<(Address, String)>) {
+    send::apply_book_result(app, vm, Ok(rows));
+    for _ in 0..3 {
+        flush();
+    }
+}
+
+/// The picker (FINDINGS M10), through the production wiring
+/// (`vm::wire_send`): showing the Send screen loads the book through the
+/// door; the "Address book" button (pointer) opens the picker with every
+/// contact, name and address; a row click fills the address AND the label
+/// and closes it. By keyboard: Return on the button opens it again, the
+/// arrows move the highlight and Enter picks the highlighted contact.
+#[test]
+fn book_picker_lists_the_entries_and_fills_both_boxes() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+
+    // Showing the Send screen asks the door for the book, once.
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(
+        *fake.book_loads.lock().unwrap(),
+        1,
+        "the Send screen loads the book when shown"
+    );
+    land_book(&app, &send_vm, book_rows());
+
+    // Closed until the button is pressed; the pointer opens it.
+    assert!(!app.global::<SendForm>().get_book_open());
+    absent(&app, "Alice");
+    book_button(&app).mock_single_click(PointerEventButton::Left);
+    for _ in 0..3 {
+        flush();
+    }
+    let g = app.global::<SendForm>();
+    assert!(g.get_book_open(), "the button opens the picker");
+    // Every contact, name over address (book order).
+    let names: Vec<String> = g.get_book_labels().iter().map(|s| s.to_string()).collect();
+    let addrs: Vec<String> = g
+        .get_book_addresses()
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(names, ["Alice", "Bob"]);
+    assert_eq!(addrs, [REGTEST_ADDR, OTHER_ADDR]);
+    assert!(find(&app, "Alice").is_valid(), "Alice's row renders");
+    assert!(find(&app, "Bob").is_valid(), "Bob's row renders");
+    // A short book has no search box.
+    absent(&app, "Search");
+
+    // A row click fills the address and the label, and closes the picker.
+    find(&app, "Bob").mock_single_click(PointerEventButton::Left);
+    for _ in 0..3 {
+        flush();
+    }
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), OTHER_ADDR);
+    assert_eq!(g.get_address_error().as_str(), "");
+    assert_eq!(g.get_label_value().as_str(), "Bob");
+    assert!(!g.get_book_open(), "a pick closes the picker");
+    absent(&app, "Bob");
+    {
+        let v = send_vm.lock().unwrap();
+        assert_eq!(v.address(), OTHER_ADDR);
+        assert_eq!(v.label(), "Bob");
+    }
+
+    // By keyboard: the pick handed the focus back to the button — Return
+    // opens it, Down/Up move the highlight, Enter picks it.
+    press(&app, Key::Return);
+    assert!(
+        app.global::<SendForm>().get_book_open(),
+        "Return on the button opens the picker"
+    );
+    assert_eq!(app.global::<SendForm>().get_book_sel(), 0);
+    press(&app, Key::DownArrow);
+    assert_eq!(app.global::<SendForm>().get_book_sel(), 1, "Down");
+    press(&app, Key::UpArrow);
+    assert_eq!(app.global::<SendForm>().get_book_sel(), 0, "Up");
+    press(&app, Key::Return);
+    let g = app.global::<SendForm>();
+    assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
+    assert_eq!(g.get_label_value().as_str(), "Alice");
+    assert!(!g.get_book_open(), "Enter picks and closes");
+}
+
+/// A pasted address that is in the book fills the EMPTY Label box with
+/// its name (FINDINGS M10: the "Stacy #1" address pasted again showed
+/// nothing) — also when the paste beats the book's load.
+#[test]
+fn pasted_known_address_fills_an_empty_label() {
+    let (app, vm) = setup(Chain::Regtest);
+    land_book(&app, &vm, book_rows());
+
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
+    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "Bob");
+    assert_eq!(vm.lock().unwrap().label(), "Bob");
+
+    // A paste before the book landed: the landing fills the label (a
+    // fresh form VM wired onto the same window, its book not loaded yet).
+    let vm = Arc::new(Mutex::new(SendVm::new(Chain::Regtest)));
+    send::wire(&app, &vm);
+    find(&app, "Label").set_accessible_value("");
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
+    land_book(&app, &vm, book_rows());
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "Alice");
+    assert_eq!(vm.lock().unwrap().label(), "Alice");
+}
+
+/// A label the user typed is kept: a known address (pasted, or the book
+/// landing late) never overwrites it.
+#[test]
+fn typed_label_is_kept_for_a_known_address() {
+    let (app, vm) = setup(Chain::Regtest);
+    land_book(&app, &vm, book_rows());
+
+    find(&app, "Label").set_accessible_value("rent");
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
+    land_book(&app, &vm, book_rows());
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
+    assert_eq!(vm.lock().unwrap().label(), "rent");
+}
+
+/// An address the book doesn't know leaves the label alone: an empty box
+/// stays empty, a typed label stays.
+#[test]
+fn unknown_address_leaves_the_label_alone() {
+    let (app, vm) = setup(Chain::Regtest);
+    // A book with Alice only: `OTHER_ADDR` is unknown.
+    land_book(&app, &vm, book_rows()[..1].to_vec());
+
+    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    assert_eq!(app.global::<SendForm>().get_address_error().as_str(), "");
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
+    assert_eq!(vm.lock().unwrap().label(), "");
+
+    find(&app, "Label").set_accessible_value("rent");
+    find(&app, "Address").set_accessible_value("");
+    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
+    assert_eq!(vm.lock().unwrap().label(), "rent");
+}
+
+/// Escape closes the picker: nothing is picked, and the window's
+/// Escape-goes-back binding does not fire (the picker takes the key on
+/// its way down); with the picker closed, Escape goes back as before.
+#[test]
+fn escape_closes_the_book_picker() {
+    let (app, vm) = setup(Chain::Regtest);
+    let backs = Rc::new(std::cell::Cell::new(0));
+    {
+        let b = backs.clone();
+        app.global::<rl_gui::Router>()
+            .on_escape(move || b.set(b.get() + 1));
+    }
+    land_book(&app, &vm, book_rows());
+
+    book_button(&app).mock_single_click(PointerEventButton::Left);
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(app.global::<SendForm>().get_book_open());
+    press(&app, Key::DownArrow);
+    assert_eq!(app.global::<SendForm>().get_book_sel(), 1);
+
+    press(&app, Key::Escape);
+    let g = app.global::<SendForm>();
+    assert!(!g.get_book_open(), "Escape closes the picker");
+    absent(&app, "Alice");
+    assert_eq!(g.get_address_value().as_str(), "", "nothing was picked");
+    assert_eq!(g.get_label_value().as_str(), "");
+    assert_eq!(
+        backs.get(),
+        0,
+        "Escape closed the picker, it did not go back"
+    );
+
+    press(&app, Key::Escape);
+    assert_eq!(backs.get(), 1, "closed, Escape goes back again");
 }
