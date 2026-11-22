@@ -1,32 +1,43 @@
 #!/usr/bin/env bash
-# verify-release.sh — verify a Raptor Lite release directory (P6-B2c; hardened
-# by P6-F008: an unsigned release no longer passes).
+# verify-release.sh — verify a Raptor Lite release download folder (P6-B2c;
+# hardened by P6-F008: an unsigned release no longer passes; P6-G12: the
+# checksum lists drive every check, unlisted files fail, the lists are signed).
 #
 # Usage: tools/verify-release.sh <dir> [pubkey-file] [--allow-unsigned]
 #
-#   <dir>           directory holding the release artifacts and SHA256SUMS —
-#                   the dist/ dir produced by `cargo xtask dist <platform>`,
-#                   or the unpacked contents of a raptor-lite-*-windows-x86_64.zip.
+#   <dir>           the release download folder: the files you downloaded
+#                   (artifacts, SHA256SUMS-linux / SHA256SUMS-windows /
+#                   SHA256SUMS, and their .minisig signatures) side by side,
+#                   or the dist/ dir of one `cargo xtask dist <platform>` run
+#                   (any other file in it fails as unlisted). Not the
+#                   unpacked zip: it never held a checksum file.
 #   [pubkey-file]   minisign public key to verify against. When omitted,
 #                   packaging/minisign.pub at the repo root is used if present
-#                   (the committed release key — a placeholder until the
-#                   off-box key lands). No other source is trusted: a
-#                   minisign.pub found inside <dir> is ignored, so a planted
-#                   key cannot authorise a release.
+#                   (the committed release key). No other source is trusted:
+#                   a key found inside <dir> is never used (and, being
+#                   unlisted, fails the folder).
 #   [--allow-unsigned]
-#                   accept an unsigned release (checksum step only) with exit
+#                   accept an unsigned release (checksum steps only) with exit
 #                   0; without it an unsigned release exits 3.
 #
 # Steps:
-#   1. sha256sum -c SHA256SUMS over every artifact the dist run wrote sums for.
-#   2. Signatures:
-#        - no *.minisig in <dir> → the release is unsigned: exit 3 unless
+#   1. Checksum files: every one of SHA256SUMS, SHA256SUMS-linux and
+#      SHA256SUMS-windows present in <dir>; none → exit 2.
+#   2. Listed names: every name they list must be a plain file name (not
+#      empty, no '/', '\' or '..'), else exit 1 before any hashing; then
+#      `sha256sum --strict --check` per checksum file.
+#   3. Unlisted files: every file directly in <dir> must be a checksum file, a
+#      listed artifact, or one of those plus .minisig; anything else exits 1
+#      ("unlisted file: …"), also with --allow-unsigned. Sub-folders are
+#      ignored (one line names them).
+#   4. Signatures:
+#        - no .minisig in <dir> → the release is unsigned: exit 3 unless
 #          --allow-unsigned (verdict: "checksums ok, NOT signed");
 #        - otherwise a usable public key is required (the argument, or
 #          packaging/minisign.pub); its key id is printed so the verifier can
-#          match the published key, then every *.minisig is checked with
-#          minisign -V and coverage is required: every artifact listed in
-#          SHA256SUMS must carry a signature.
+#          match the published key. Every checksum file's <sums>.minisig is
+#          required and verified first, then every listed artifact's
+#          .minisig, each with minisign -V.
 #
 # The minisign secret key stays off this box (D4): this script never reads
 # one, and the key id it prints is public information (it is part of the
@@ -34,16 +45,17 @@
 #
 # Exit codes: 0 = ok (checksums pass; signatures verified, or unsigned with
 #             --allow-unsigned),
-#             1 = a checksum failed, a signature failed, signature coverage is
-#                 incomplete, or signatures exist but no key can verify them,
-#             2 = usage / missing SHA256SUMS / missing or invalid key file,
+#             1 = a refused listed name, a checksum failed, an unlisted file,
+#                 a signature missing or failed, or signatures exist but no
+#                 key can verify them,
+#             2 = usage / no checksum file / missing or invalid key file,
 #             3 = checksums ok, NOT signed.
 
 set -euo pipefail
 
 die() { printf 'verify-release: %s\n' "$1" >&2; exit 1; }
 missing() { printf 'verify-release: %s\n' "$1" >&2; exit 2; }
-usage() { printf 'usage: %s <dir> [pubkey-file] [--allow-unsigned]\n' "${0##*/}" >&2; exit 2; }
+usage() { printf 'usage: %s <dir> [pubkey-file] [--allow-unsigned]\n  <dir> = the release download folder (artifacts, SHA256SUMS*, *.minisig)\n' "${0##*/}" >&2; exit 2; }
 
 allow_unsigned=0
 pos=()
@@ -61,11 +73,64 @@ dir=${pos[0]}
 pubkey=${pos[1]:-}
 
 [ -d "$dir" ] || die "not a directory: $dir"
-[ -f "$dir/SHA256SUMS" ] || missing "no SHA256SUMS in $dir (run \`cargo xtask dist <platform>\` first)"
 
-# 1. Checksums — sha256sum -c exits non-zero on any mismatch or missing file.
-( cd "$dir" && sha256sum --strict --check SHA256SUMS )
-printf 'verify-release: SHA256SUMS ok (%s entries)\n' "$(wc -l < "$dir/SHA256SUMS")"
+# 1. Checksum files.
+sums_files=()
+for s in SHA256SUMS SHA256SUMS-linux SHA256SUMS-windows; do
+    if [ -f "$dir/$s" ]; then
+        sums_files+=("$s")
+    fi
+done
+[ "${#sums_files[@]}" -gt 0 ] || missing "no SHA256SUMS, SHA256SUMS-linux or SHA256SUMS-windows in $dir (run \`cargo xtask dist <platform>\` first)"
+
+# 2. Listed names, refused before anything is hashed. A line is
+#    "<hash><space><space or *><name>"; the name is what follows.
+declare -A allowed=()
+listed=()
+for s in "${sums_files[@]}"; do
+    allowed[$s]=1
+    allowed[$s.minisig]=1
+    while IFS= read -r line || [ -n "$line" ]; do
+        name=${line#* }
+        [ "$name" != "$line" ] || name=""
+        case "$name" in
+        ' '* | '*'*) name=${name:1} ;;
+        esac
+        case "$name" in
+        '' | */* | *\\* | *..*) die "refusing listed name: $name (in $s)" ;;
+        esac
+        if [ -z "${allowed[$name]:-}" ]; then
+            listed+=("$name")
+        fi
+        allowed[$name]=1
+        allowed[$name.minisig]=1
+    done < "$dir/$s"
+done
+
+for s in "${sums_files[@]}"; do
+    ( cd "$dir" && sha256sum --strict --check -- "$s" )
+    printf 'verify-release: %s ok (%s entries)\n' "$s" "$(wc -l < "$dir/$s")"
+done
+
+# 3. Unlisted files: everything directly in <dir> must be accounted for.
+shopt -s nullglob dotglob
+subdirs=()
+signed=0
+for p in "$dir"/*; do
+    n=${p##*/}
+    if [ -d "$p" ]; then
+        subdirs+=("$n")
+        continue
+    fi
+    [ -n "${allowed[$n]:-}" ] || die "unlisted file: $n"
+    case "$n" in
+    *.minisig) signed=1 ;;
+    esac
+done
+shopt -u nullglob dotglob
+if [ "${#subdirs[@]}" -gt 0 ]; then
+    printf 'verify-release: ignoring sub-folders: %s\n' "${subdirs[*]}"
+fi
 
 # key_id FILE — prints the minisign key id (keynum) of a public key file as
 # 16 hex digits: the same little-endian number minisign itself prints
@@ -90,7 +155,7 @@ key_id() {
     printf '%s\n' "$rev"
 }
 
-# 2. Public key: the argument, else packaging/minisign.pub at the repo root.
+# 4. Public key: the argument, else packaging/minisign.pub at the repo root.
 #    Never from <dir> itself (see the header).
 key=""
 kid=""
@@ -115,11 +180,9 @@ if [ -n "$key" ]; then
     printf 'verify-release: minisign public key id %s (from %s)\n' "$kid" "$key"
 fi
 
-sigs=$(find "$dir" -maxdepth 1 -name '*.minisig' | sort)
-
-if [ -z "$sigs" ]; then
+if [ "$signed" -eq 0 ]; then
     # Nothing signed: an unsigned release. Checksums are fine; signing is
-    # not (yet) — fail unless explicitly allowed.
+    # not — fail unless explicitly allowed.
     if [ "$allow_unsigned" -eq 1 ]; then
         printf 'verify-release: checksums ok, NOT signed (--allow-unsigned: accepted)\n'
         exit 0
@@ -134,25 +197,28 @@ if [ -z "$key" ]; then
     die "signatures present but no usable public key — pass one as an argument or commit packaging/minisign.pub"
 fi
 
-status=0
-# Coverage: every artifact listed in SHA256SUMS must carry a signature.
-artifacts=$(awk '{print $2}' "$dir/SHA256SUMS")
-while IFS= read -r a; do
-    [ -n "$a" ] || continue
+# verify NAME — minisign -V of <dir>/NAME against <dir>/NAME.minisig.
+verify() {
+    local a=$1
     if [ ! -f "$dir/$a.minisig" ]; then
         printf 'verify-release: %s is NOT signed (no %s.minisig)\n' "$a" "$a" >&2
-        status=1
+        return 1
     fi
-done <<< "$artifacts"
-
-while IFS= read -r sig; do
-    [ -n "$sig" ] || continue
-    artifact=${sig%.minisig}
-    if minisign -V -p "$key" -x "$sig" -m "$artifact"; then
-        printf 'verify-release: signature ok (%s)\n' "$(basename "$sig")"
+    if minisign -V -p "$key" -x "$dir/$a.minisig" -m "$dir/$a"; then
+        printf 'verify-release: signature ok (%s.minisig)\n' "$a"
     else
-        printf 'verify-release: signature FAILED (%s)\n' "$(basename "$sig")" >&2
-        status=1
+        printf 'verify-release: signature FAILED (%s.minisig)\n' "$a" >&2
+        return 1
     fi
-done <<< "$sigs"
+}
+
+# The checksum files first: their content names everything else.
+for s in "${sums_files[@]}"; do
+    verify "$s" || exit 1
+done
+
+status=0
+for a in "${listed[@]}"; do
+    verify "$a" || status=1
+done
 exit "$status"
