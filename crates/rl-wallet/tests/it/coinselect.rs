@@ -6,7 +6,10 @@
 //! sub-dust change dropped into the fee; insufficient funds reporting
 //! `{required, available}` over spendable coins only; every exclusion
 //! (`Asset`, `FutureLocked`, `Immature`, `Frozen`, `Unverified`); change
-//! disabled with an unabsorbable overshoot.
+//! disabled with an unabsorbable overshoot; fee included (P6-M4b): the
+//! typed total is what leaves the wallet — exact match at `total` (not
+//! `total + fee`), change path with `inputs − change == total`, sub-dust
+//! surplus refused as a shortfall.
 //!
 //! Properties (proptest): excluded coins are never selected; inputs always
 //! cover `target + fee`; change is either ≥ dust or absent; branch-and-bound
@@ -19,7 +22,7 @@ use proptest::prelude::*;
 use rl_primitives::tx::{OutPoint, Txid};
 use rl_wallet::coinselect::{
     Coin, DUST_P2PKH, FeeRate, INPUT_SIZE_P2PKH, OUTPUT_SIZE_P2PKH, SelectError, TX_OVERHEAD,
-    fee_for_size, p2pkh_tx_size, select,
+    fee_for_size, p2pkh_tx_size, select, select_fee_included,
 };
 use rl_wallet::ledger::{
     FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus, UtxoView,
@@ -182,6 +185,141 @@ fn sub_dust_change_is_dropped_into_the_fee() {
     // plus the dropped surplus.
     assert_eq!(sel.actual_fee(100_000), 472);
     assert!(sel.actual_fee(100_000) > sel.fee_sat);
+    assert_eq!(sel.n_outputs(), 1);
+}
+
+// ── fee included (P6-M4b): `total` is the total sent, fee out of the
+//    recipient output; `inputs − change == total` always ───────────────────
+
+#[test]
+fn fee_included_exact_match_no_change() {
+    // A single coin of exactly the typed total: the no-change case needs
+    // inputs == total (the fee rides entirely on the recipient output —
+    // note the SAME input FAILS a plain send: `select` requires
+    // total + fee = 100_384 and reports InsufficientFunds).
+    let c = coin(1, 100_000, TxStatus::Confirmed, 0);
+    assert!(matches!(
+        select(std::slice::from_ref(&c), 100_000, FeeRate::NORMAL, Some(7)),
+        Err(SelectError::InsufficientFunds { .. })
+    ));
+    let sel = select_fee_included(&[c], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
+    assert_eq!(sel.inputs_sat, 100_000);
+    assert_eq!(sel.fee_sat, 384); // fee(1 in, 1 out) @ NORMAL
+    assert_eq!(sel.size_bytes, 192);
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.change_index, None);
+    assert_eq!(sel.dropped_change_sat, 0);
+    // The round number leaves the wallet; the recipient gets total − fee
+    // (99_616 ≥ dust), and the miner gets exactly the sized fee.
+    assert_eq!(sel.inputs_sat - sel.change_sat, 100_000);
+    let payment = 100_000 - sel.fee_sat;
+    assert!(payment >= DUST_P2PKH);
+    assert_eq!(sel.actual_fee(payment), sel.fee_sat);
+    assert_eq!(sel.n_outputs(), 1);
+}
+
+#[test]
+fn fee_included_with_change_exactly_total_leaves() {
+    // Overshoot of 100_000 → change output; the typed total still leaves
+    // exactly (inputs − change == total), fee sized for the two-output tx.
+    let big = coin(1, 200_000, TxStatus::Confirmed, 0);
+    let sel = select_fee_included(&[big], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
+    assert_eq!(sel.inputs_sat, 200_000);
+    assert_eq!(sel.change_sat, 100_000);
+    assert_eq!(sel.change_index, Some(7));
+    assert_eq!(sel.fee_sat, 452); // fee(1 in, 2 out) @ NORMAL
+    assert_eq!(sel.size_bytes, 226);
+    assert_eq!(sel.dropped_change_sat, 0);
+    assert_eq!(sel.inputs_sat - sel.change_sat, 100_000);
+    let payment = 100_000 - sel.fee_sat;
+    assert_eq!(sel.actual_fee(payment), sel.fee_sat);
+    assert_eq!(sel.n_outputs(), 2);
+}
+
+#[test]
+fn fee_included_sub_dust_surplus_is_a_shortfall() {
+    // Surplus 472 < dust: unlike plain `select` (which drops it into the
+    // fee, changing what leaves the wallet), fee-included refuses — a
+    // sub-dust change output is illegal, and absorbing it would make
+    // total + 472 leave instead of total.
+    let c = coin(1, 100_472, TxStatus::Confirmed, 0);
+    assert_eq!(
+        select_fee_included(&[c], 100_000, FeeRate::NORMAL, Some(7)),
+        Err(SelectError::InsufficientFunds {
+            required: 100_000 + DUST_P2PKH,
+            available: 100_472,
+        })
+    );
+}
+
+#[test]
+fn fee_included_two_coins_change_path() {
+    // 100_400 alone: surplus 400 < dust → keep taking; +500 → surplus 900
+    // ≥ dust → change path with two inputs.
+    let a = coin(1, 100_400, TxStatus::Confirmed, 0);
+    let b = coin(2, 500, TxStatus::Confirmed, 0);
+    let sel = select_fee_included(&[a, b], 100_000, FeeRate::NORMAL, Some(3)).unwrap();
+    assert_eq!(sel.inputs_sat, 100_900);
+    assert_eq!(sel.change_sat, 900);
+    assert_eq!(sel.change_index, Some(3));
+    assert_eq!(sel.fee_sat, 748); // fee(2 in, 2 out) @ NORMAL
+    assert_eq!(sel.size_bytes, 374);
+    assert_eq!(sel.inputs_sat - sel.change_sat, 100_000);
+    let payment = 100_000 - sel.fee_sat;
+    assert_eq!(sel.actual_fee(payment), sel.fee_sat);
+    assert_eq!(sel.n_outputs(), 2);
+}
+
+#[test]
+fn fee_included_insufficient_funds() {
+    // Spendable 30_000 (a frozen 100_000 never counts) vs total 250_000:
+    // no exact match, no legal change → shortfall at total + dust.
+    let small = coin(1, 10_000, TxStatus::Confirmed, 0);
+    let mid = coin(2, 20_000, TxStatus::Confirmed, 0);
+    let frozen = coin(3, 100_000, TxStatus::Unverified, 0);
+    assert_eq!(
+        select_fee_included(&[small, mid, frozen], 250_000, FeeRate::NORMAL, Some(7)),
+        Err(SelectError::InsufficientFunds {
+            required: 250_000 + DUST_P2PKH,
+            available: 30_000,
+        })
+    );
+}
+
+#[test]
+fn fee_included_no_change_address_refuses_overshoot() {
+    // Change disabled: only an exact match can succeed; the surplus of a
+    // non-exact selection has nowhere to go (absorbing it would make more
+    // than the typed total leave the wallet).
+    let big = coin(1, 200_000, TxStatus::Confirmed, 0);
+    assert_eq!(
+        select_fee_included(&[big], 100_000, FeeRate::NORMAL, None),
+        Err(SelectError::OvershootWithoutChange {
+            excess_sat: 100_000
+        })
+    );
+}
+
+#[test]
+fn fee_included_no_change_address_exact_match_ok() {
+    // The exact-match path needs no change address at all.
+    let c = coin(1, 100_000, TxStatus::Confirmed, 0);
+    let sel = select_fee_included(&[c], 100_000, FeeRate::NORMAL, None).unwrap();
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.fee_sat, 384);
+    assert_eq!(sel.inputs_sat, 100_000);
+}
+
+#[test]
+fn fee_included_exact_match_preferred_over_change() {
+    // An exact single-coin match wins over the larger two-output fee.
+    let exact = coin(1, 100_000, TxStatus::Confirmed, 0);
+    let a = coin(2, 50_000, TxStatus::Confirmed, 0);
+    let b = coin(3, 50_000, TxStatus::Confirmed, 0);
+    let sel = select_fee_included(&[exact, a, b], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
+    assert_eq!(sel.inputs_sat, 100_000);
+    assert_eq!(sel.change_sat, 0);
+    assert_eq!(sel.fee_sat, 384); // not the two-output 452/748
     assert_eq!(sel.n_outputs(), 1);
 }
 

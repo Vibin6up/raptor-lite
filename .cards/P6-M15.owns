@@ -1,0 +1,5 @@
+# P6-M15 (Claude, by hand, Michael 20:17): the sync pill says Synced at the tip (FINDINGS.md M15)
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/it/ui_home.rs
+.cards/P6-M15.*

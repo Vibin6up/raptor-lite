@@ -654,6 +654,20 @@ pub enum SendAmount {
     /// miner fee is sized like `sweep`'s one-output path and the
     /// [`Draft`] shows the resulting amount (Fable 048 — Core sizes Max).
     Max,
+    /// A fee-included fixed total (P6-M4b, Michael 11-21): the value is
+    /// the TOTAL sent — payment plus miner fee — and the fee comes out of
+    /// the recipient's output, so the recipient gets `value − fee` and the
+    /// round number is what leaves the wallet (the ledger stays clean for
+    /// human eyes). Selection covers the value, not `value + fee`; the fee
+    /// is sized for the final transaction (one or two outputs) and taken
+    /// from the recipient output. Change works as usual (`inputs − value`).
+    /// A recipient share below dust (546 sats P2PKH) is a typed error, as
+    /// are future wrappers (the futures special fee would sit on top of
+    /// the total); asset sends have no amount variant at all, so they
+    /// cannot carry it. For such a draft the recipient output plus
+    /// [`Draft::miner_fee_sats`] is the total sent (the draft also carries
+    /// a warning line reporting recipient share, fee and total).
+    FeeIncluded(u64),
 }
 
 /// Request for [`Core::draft_send`] (RTM, optional future wrapper).
