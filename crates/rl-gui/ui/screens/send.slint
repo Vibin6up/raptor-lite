@@ -28,6 +28,10 @@ export global SendForm {
     in-out property<string> address-value: "";
     in-out property<string> amount-value: "";
     in-out property<bool> max: false;
+    // P6-M4c (FINDINGS M4): Fee included — the typed amount is the total
+    // sent (two-way with its switch; the VM turns it off when Send all
+    // goes on, and after a confirmed send).
+    in-out property<bool> fee-included: false;
     in-out property<bool> fiat-mode: false;
     in-out property<string> custom-rate: "";
     in-out property<string> label-value: "";
@@ -57,6 +61,8 @@ export global SendForm {
     // P6-M4a (FINDINGS M11): the fee + total line shown under the box
     // while Send all is on ("" = off — the line stays collapsed).
     in property<string> sweep-lines: "";
+    // P6-M4c: the line under the switches while Fee included is on.
+    in property<string> fee-included-hint: "";
 
     // Raw text / user actions up to the VM (it owns all validation).
     callback address-edited(text: string);
@@ -68,6 +74,7 @@ export global SendForm {
     callback custom-rate-edited(text: string);
     callback fiat-toggled(on: bool);
     callback max-toggled(on: bool);
+    callback fee-included-toggled(on: bool);
     callback preset-changed(index: int);
     // Next: the VM builds the request and (from P5-A3-2) confirms via
     // draft_send — until then the app treats it as the sheet trigger.
@@ -271,17 +278,50 @@ export component SendScreen inherits Rectangle {
                     }
                 }
 
+                // P6-M4c (FINDINGS M4): "Fee included" beside "Send all" — the
+                // two exclude each other (the VM turns one off when the other
+                // goes on; Send all already includes the fee).
                 toggle-wrap := Rectangle {
                     horizontal-stretch: 1;
                     height: Theme.s2 * 2 + sa-toggle.height;
-                    sa-toggle := KitToggle {
+                    toggles-row := HorizontalLayout {
                         x: 0;
                         y: Theme.s2;
-                        label: "Send all";
-                        checked <=> SendForm.max;
-                        changed => {
-                            SendForm.max-toggled(self.checked);
+                        width: parent.width;
+                        height: sa-toggle.height;
+                        spacing: Theme.s5;
+                        alignment: start;
+                        sa-toggle := KitToggle {
+                            label: "Send all";
+                            checked <=> SendForm.max;
+                            changed => {
+                                SendForm.max-toggled(self.checked);
+                            }
                         }
+                        fi-toggle := KitToggle {
+                            label: "Fee included";
+                            checked <=> SendForm.fee-included;
+                            changed => {
+                                SendForm.fee-included-toggled(self.checked);
+                            }
+                        }
+                    }
+                }
+
+                fi-hint-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.fee-included-hint != "";
+                    height: SendForm.fee-included-hint != "" ? Theme.s2 * 2 + fi-hint-t.height : 0;
+                    fi-hint-t := Text {
+                        x: 0;
+                        y: Theme.s2;
+                        width: parent.width;
+                        text: SendForm.fee-included-hint;
+                        wrap: word-wrap;
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: SendForm.fee-included-hint;
                     }
                 }
 

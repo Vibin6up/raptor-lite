@@ -1174,3 +1174,145 @@ fn picked_contact_prefills_the_send_form() {
         "the second pick is used once"
     );
 }
+
+// ── P6-M4c (FINDINGS M4, Michael 11-21): Fee included ──
+
+/// The "Fee included" switch sits just under the amount box, beside "Send
+/// all", and starts off; a click turns it on, the hint line shows and the
+/// request carries `SendAmount::FeeIncluded` with the typed total.
+#[test]
+fn fee_included_switch_sits_under_the_amount_and_starts_off() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    fill_valid(&app);
+    let fi = find(&app, "Fee included");
+    assert_eq!(fi.accessible_checked(), Some(false), "off for a new send");
+    let amount = find(&app, "Amount (RTM)");
+    let (ap, asz) = (amount.absolute_position(), amount.size());
+    let fp = fi.absolute_position();
+    assert!(
+        fp.y >= ap.y + asz.height,
+        "under the amount box: switch y {} vs box bottom {}",
+        fp.y,
+        ap.y + asz.height
+    );
+    let sa = find(&app, "Send all");
+    assert!(
+        (sa.absolute_position().y - fp.y).abs() < 1.0,
+        "on the Send all row"
+    );
+
+    fi.mock_single_click(PointerEventButton::Left);
+    assert_eq!(fi.accessible_checked(), Some(true));
+    assert!(vm.lock().unwrap().is_fee_included());
+    assert!(
+        find(
+            &app,
+            "The fee comes out of this amount: it is the total that leaves your wallet"
+        )
+        .is_valid(),
+        "the hint line shows while it is on"
+    );
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::FeeIncluded(100_000_000)
+    );
+}
+
+/// The two switches exclude each other through the pointer: Send all turns
+/// Fee included off; Fee included turns Send all off and puts the whole
+/// balance in the box as the total.
+#[test]
+fn fee_included_and_send_all_exclude_each_other() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    fill_valid(&app);
+    let g = app.global::<SendForm>();
+
+    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
+    assert!(g.get_fee_included());
+    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    assert!(g.get_max());
+    assert!(!g.get_fee_included(), "Send all turned Fee included off");
+    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(false));
+
+    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
+    assert!(g.get_fee_included());
+    assert!(!g.get_max(), "Fee included turned Send all off");
+    assert_eq!(
+        g.get_amount_value().as_str(),
+        "5",
+        "the whole balance is the total"
+    );
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::FeeIncluded(500_000_000)
+    );
+}
+
+/// Through the PRODUCTION wiring (`vm::wire_send`): with Fee included on, the
+/// Next press drafts `SendAmount::FeeIncluded` with the typed amount.
+#[test]
+fn production_wiring_fee_included_reaches_the_draft_request() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+    set_spendable(&app, &send_vm, 500_000_000);
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    find(&app, "Amount (RTM)").set_accessible_value("2");
+    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(reqs[0].amount, SendAmount::FeeIncluded(200_000_000));
+}
+
+/// At the minimum window (480x360) the switch row and the hint line stay
+/// inside the window (window width − 2 * s4).
+#[test]
+fn fee_included_row_fits_the_minimum_window() {
+    let (app, vm) = setup(Chain::Regtest);
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    for _ in 0..5 {
+        flush();
+    }
+    set_spendable(&app, &vm, 500_000_000);
+    fill_valid(&app);
+    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
+    for _ in 0..3 {
+        flush();
+    }
+    for label in [
+        "Send all",
+        "Fee included",
+        "The fee comes out of this amount: it is the total that leaves your wallet",
+    ] {
+        let e = find(&app, label);
+        let (p, sz) = (e.absolute_position(), e.size());
+        assert!(
+            p.x >= 0.0 && p.x + sz.width <= 480.0 - 16.0,
+            "{label:?} fits: x {} width {}",
+            p.x,
+            sz.width
+        );
+    }
+}

@@ -62,6 +62,11 @@ export global SendReview {
     // "" = the draft carries no special fee (the row stays hidden).
     in property<string> special-fee: "";
     in property<string> total: "";
+    // P6-M4c: a Fee included draft — the sheet shows "Recipient gets",
+    // "Fee" and "Total sent" (the typed amount) and hides the future
+    // expander (Core refuses a future on a fee-included total).
+    in property<bool> fee-included: false;
+    in property<string> recipient-gets: "";
     in property<[string]> warnings;
 
     // ── "Make this a Future" (decision 2: durations only) ──
@@ -271,10 +276,12 @@ export component SendReviewSheet inherits Rectangle {
                 }
 
                 // ── the fee breakdown (nothing recomputed) ──
-                fee-miner := Rectangle {
+                // P6-M4c: Fee included — what the recipient gets after the
+                // fee came out of the typed total.
+                if SendReview.fee-included: Rectangle {
                     height: Theme.s5;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Miner fee " + SendReview.miner-fee;
+                    accessible-label: "Recipient gets " + SendReview.recipient-gets;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -285,7 +292,36 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: "Miner fee";
+                            text: "Recipient gets";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                        }
+
+                        Text {
+                            accessible-role: none;
+                            text: SendReview.recipient-gets + " RTM";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                        }
+                    }
+                }
+
+                fee-miner := Rectangle {
+                    height: Theme.s5;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: (SendReview.fee-included ? "Fee " : "Miner fee ") + SendReview.miner-fee;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        cross-axis-alignment: center;
+                        spacing: Theme.s3;
+
+                        Text {
+                            accessible-role: none;
+                            horizontal-stretch: 1;
+                            text: SendReview.fee-included ? "Fee" : "Miner fee";
                             color: Theme.muted;
                             font-size: Theme.t-body;
                         }
@@ -341,7 +377,7 @@ export component SendReviewSheet inherits Rectangle {
                     // P5-FX-008: what LEAVES the wallet — change and
                     // payments to our own addresses are already excluded
                     // (the VM's math, not the screen's).
-                    accessible-label: "Total leaving your wallet " + SendReview.total;
+                    accessible-label: (SendReview.fee-included ? "Total sent " : "Total leaving your wallet ") + SendReview.total;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -352,7 +388,7 @@ export component SendReviewSheet inherits Rectangle {
                         Text {
                             accessible-role: none;
                             horizontal-stretch: 1;
-                            text: "Total leaving your wallet";
+                            text: SendReview.fee-included ? "Total sent" : "Total leaving your wallet";
                             color: Theme.text;
                             font-size: Theme.t-subtitle;
                             font-weight: 600;
@@ -416,7 +452,7 @@ export component SendReviewSheet inherits Rectangle {
                 // ── "Make this a Future" (decision 2) — hidden for an ASSET
                 // draft (P5-A4-1b): an asset spend can't be wrapped in a
                 // future (the rebuild path is RTM-only). ──
-                if !SendReview.is-asset: KitToggle {
+                if !SendReview.is-asset && !SendReview.fee-included: KitToggle {
                     label: "Make this a Future";
                     checked <=> SendReview.future-open;
                     changed => {
@@ -424,7 +460,7 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
 
-                if SendReview.future-open && !SendReview.is-asset: Rectangle {
+                if SendReview.future-open && !SendReview.is-asset && !SendReview.fee-included: Rectangle {
                     accessible-role: none;
                     background: transparent;
 

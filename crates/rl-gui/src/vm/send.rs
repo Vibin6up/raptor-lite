@@ -134,6 +134,15 @@ pub struct SendVm {
     price: Option<FiatPrice>,
     /// Max spend everything (`SendAmount::Max`; the amount field goes idle).
     max: bool,
+    /// P6-M4c (FINDINGS M4, Michael 11-21): Fee included — the typed amount
+    /// is the TOTAL that leaves the wallet and Core takes the fee out of
+    /// the recipient's share (`SendAmount::FeeIncluded`, P6-M4b), so the
+    /// ledger shows a round number. Off for every new send; Send all and
+    /// Fee included exclude each other (Send all already includes it).
+    fee_included: bool,
+    /// The VM rewrote the amount text (Fee included taking over from Send
+    /// all) and [`sync`] must push it into the field once.
+    push_amount: bool,
     /// The chosen fee preset.
     preset: FeePreset,
     /// The custom rate (meaningful only while `preset == Custom`; 1..=1000).
@@ -211,6 +220,8 @@ impl SendVm {
             mode: AmountMode::default(),
             price: None,
             max: false,
+            fee_included: false,
+            push_amount: false,
             preset: FeePreset::default(),
             custom_rate: 1,
             custom_error: String::new(),
@@ -439,6 +450,10 @@ impl SendVm {
     /// (so it validates).
     pub fn set_max(&mut self, on: bool) {
         let was_on = self.max;
+        if on {
+            // P6-M4c: Send all already includes the fee.
+            self.fee_included = false;
+        }
         if !on
             && was_on
             && let Some(p) = self.sweep.as_ref()
@@ -454,6 +469,46 @@ impl SendVm {
     #[must_use]
     pub fn is_max(&self) -> bool {
         self.max
+    }
+
+    /// P6-M4c: turn Fee included on or off. On turns Send all off (Send all
+    /// already includes the fee); coming from Send all, the box takes the
+    /// whole spendable balance as the total (in RTM mode) — everything,
+    /// fee included, is what Send all was sending.
+    pub fn set_fee_included(&mut self, on: bool) {
+        if on && self.max {
+            self.max = false;
+            if self.mode == AmountMode::Rtm
+                && let Some(s) = self.spendable
+            {
+                self.amount = format_rtm(s);
+                self.push_amount = true;
+            }
+        }
+        self.fee_included = on;
+        self.revalidate_amount();
+    }
+
+    /// Fee included is on (the request sends `SendAmount::FeeIncluded`).
+    #[must_use]
+    pub fn is_fee_included(&self) -> bool {
+        self.fee_included
+    }
+
+    /// The line under the switches while Fee included is on ("" = off).
+    #[must_use]
+    pub fn fee_included_hint(&self) -> &'static str {
+        if self.fee_included {
+            "The fee comes out of this amount: it is the total that leaves your wallet"
+        } else {
+            ""
+        }
+    }
+
+    /// A send was confirmed: Fee included is off for the next one
+    /// (P6-M4c — off for every new send).
+    pub fn send_confirmed(&mut self) {
+        self.fee_included = false;
     }
 
     // ------------------------------------------------------------------
@@ -769,6 +824,10 @@ impl SendVm {
         let to = Address::parse(&self.address, &self.params).ok()?;
         let amount = if self.max {
             SendAmount::Max
+        } else if self.fee_included {
+            // P6-M4c: the typed amount is the total; Core takes the fee
+            // out of the recipient's share (P6-M4b).
+            SendAmount::FeeIncluded(self.amount_sats_result().ok()?)
         } else {
             SendAmount::Sats(self.amount_sats_result().ok()?)
         };
@@ -803,6 +862,11 @@ impl SendVm {
 
 // ---------------------------------------------------------------------------
 // Slint wiring (the lock screen's pattern — src/vm/mod.rs's `wire`)
+
+/// Core's warning line for a Fee included draft (P6-M4b, rl-core
+/// send.rs: `fee included: total N sat = recipient N sat + fee N sat …`)
+/// — the review sheet replaces it with its own three rows (P6-M4c).
+const FEE_INCLUDED_WARNING_PREFIX: &str = "fee included: total ";
 
 /// The fee preset's index on the form (0 economy · 1 normal · 2 priority ·
 /// 3 custom — the order of `SendForm.preset-index` in ui/screens/send.slint).
@@ -846,12 +910,22 @@ pub fn sync(app: &App, vm: &mut SendVm) {
         g.set_label_value(vm.label().into());
         vm.uri_filled = false;
     }
+    // P6-M4c: Fee included took over from Send all and put the total in
+    // the box.
+    if vm.push_amount {
+        g.set_amount_value(vm.amount().into());
+        vm.push_amount = false;
+    }
     // A refused fiat toggle snaps back (`set_mode` returns Rtm without a
     // price — the global was already flipped by the two-way binding).
     g.set_fiat_mode(vm.mode() == AmountMode::Fiat);
     // Max is two-way with the toggle, but the VM flips it too (P5-FX-009:
     // a pasted URI carrying an amount turns Max off) — push it.
     g.set_max(vm.is_max());
+    // P6-M4c: two-way with its switch; the VM turns it off when Send all
+    // goes on (and after a confirmed send).
+    g.set_fee_included(vm.is_fee_included());
+    g.set_fee_included_hint(vm.fee_included_hint().into());
     g.set_address_error(vm.address_error().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_fiat_available(vm.price().is_some());
@@ -947,6 +1021,14 @@ pub fn wire(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>) {
         guard.set_max(on);
         sync(&a, &mut guard);
     });
+    let a = app.clone();
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_fee_included_toggled(move |on: bool| {
+            let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+            guard.set_fee_included(on);
+            sync(&a, &mut guard);
+        });
     let a = app.clone();
     let v = vm.clone();
     app.global::<SendForm>()
@@ -1732,13 +1814,47 @@ impl ReviewVm {
         format_rtm(total)
     }
 
-    /// Every `Draft.warnings` line, verbatim (Core decides the wording).
+    /// Every `Draft.warnings` line, verbatim (Core decides the wording) —
+    /// except, for a Fee included draft, Core's `fee included: total …`
+    /// line (P6-M4b): the sheet shows the same three numbers as its own
+    /// rows (P6-M4c), in RTM.
     #[must_use]
-    pub fn warnings(&self) -> &[String] {
-        match &self.draft {
-            Some(d) => &d.warnings,
-            None => &[],
-        }
+    pub fn warnings(&self) -> Vec<String> {
+        let Some(d) = &self.draft else {
+            return Vec::new();
+        };
+        let fee_included = self.fee_included();
+        d.warnings
+            .iter()
+            .filter(|w| !(fee_included && w.starts_with(FEE_INCLUDED_WARNING_PREFIX)))
+            .cloned()
+            .collect()
+    }
+
+    /// P6-M4c: the draft was built with Fee included (the recorded
+    /// request's amount is `SendAmount::FeeIncluded`): the sheet shows
+    /// "Recipient gets", "Fee" and "Total sent", and the future
+    /// expander hides (Core refuses a future wrapper on a fee-included
+    /// total — the special fee would sit on top of it).
+    #[must_use]
+    pub fn fee_included(&self) -> bool {
+        matches!(
+            self.request.as_ref().map(|r| r.amount),
+            Some(SendAmount::FeeIncluded(_))
+        )
+    }
+
+    /// P6-M4c: what the recipient gets — the draft's payment output (Core
+    /// puts it first; the fee already came out of it) in RTM ("" = no
+    /// draft).
+    #[must_use]
+    pub fn recipient_gets_text(&self) -> String {
+        self.draft
+            .as_ref()
+            .and_then(|d| d.outputs.first())
+            .and_then(|o| o.value_sats)
+            .map(format_rtm)
+            .unwrap_or_default()
     }
 
     /// A `draft_send` result landed (plain on Next, future on rebuild).
@@ -2286,6 +2402,10 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
             .unwrap_or_default(),
     );
     g.set_total(SharedString::from(vm.total_text()));
+    // P6-M4c: the Fee included rows ("Recipient gets" / "Fee" / "Total
+    // sent").
+    g.set_fee_included(vm.fee_included());
+    g.set_recipient_gets(SharedString::from(vm.recipient_gets_text()));
     let warns: Vec<SharedString> = vm
         .warnings()
         .iter()
@@ -2650,6 +2770,7 @@ pub fn wire_review(
                     if res.is_ok() {
                         save_payee_label(&guard, &dd);
                     }
+                    let sent = res.is_ok();
                     finish_confirm(&a2, &mut guard, res, tx2.is_some());
                     drop(guard);
                     // An ASSET sheet closed by a sent confirm: bring the
@@ -2664,6 +2785,11 @@ pub fn wire_review(
                     // navigate away through the same spot).
                     let mut sg = s2.lock().unwrap_or_else(|p| p.into_inner());
                     sg.end_draft();
+                    // P6-M4c: Fee included is off for every new send.
+                    if sent {
+                        sg.send_confirmed();
+                        sync(&a2, &mut sg);
+                    }
                 });
             }),
         );
@@ -3864,6 +3990,111 @@ mod tests {
 
         vm.set_spendable(400_000_000);
         assert_eq!(vm.sweep_amount_sats(), None, "balance changed → stale");
+    }
+    // ── P6-M4c (FINDINGS M4): Fee included ──
+
+    /// Off for a new form; on, the request carries `SendAmount::FeeIncluded`
+    /// with the typed amount (the total) and the hint line shows.
+    #[test]
+    fn fee_included_sends_the_typed_total() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(REGTEST_ADDR);
+        vm.set_spendable(500_000_000);
+        vm.set_amount("5");
+        assert!(!vm.is_fee_included(), "off for every new send");
+        assert_eq!(vm.fee_included_hint(), "");
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::Sats(500_000_000)
+        );
+        vm.set_fee_included(true);
+        assert_eq!(vm.amount_error(), "", "the whole balance is a valid total");
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::FeeIncluded(500_000_000)
+        );
+        assert!(
+            vm.fee_included_hint()
+                .starts_with("The fee comes out of this amount")
+        );
+        // Over the balance is still over the balance.
+        vm.set_amount("5.1");
+        assert!(vm.amount_error().starts_with("Not enough funds"));
+        // Confirmed: off for the next send.
+        vm.set_amount("1");
+        vm.send_confirmed();
+        assert!(!vm.is_fee_included());
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::Sats(100_000_000)
+        );
+    }
+
+    /// Send all and Fee included exclude each other. Fee included taking
+    /// over from Send all puts the whole balance in the box as the total.
+    #[test]
+    fn fee_included_and_send_all_exclude_each_other() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(REGTEST_ADDR);
+        vm.set_spendable(500_000_000);
+        vm.set_amount("2");
+        vm.set_fee_included(true);
+        vm.set_max(true);
+        assert!(vm.is_max());
+        assert!(!vm.is_fee_included(), "Send all turns Fee included off");
+        assert_eq!(vm.build_request().expect("request").amount, SendAmount::Max);
+
+        vm.set_fee_included(true);
+        assert!(!vm.is_max(), "Fee included turns Send all off");
+        assert!(vm.is_fee_included());
+        assert_eq!(vm.amount, "5", "the whole balance is the total");
+        assert!(vm.push_amount, "sync pushes it into the box");
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::FeeIncluded(500_000_000)
+        );
+    }
+
+    /// Core's fee-included warning line (P6-M4b's exact shape).
+    fn fee_included_warning() -> String {
+        "fee included: total 200000000 sat = recipient 199980000 sat + fee 20000 sat (the fee comes out of the recipient's output)".to_owned()
+    }
+
+    /// The sheet's Fee included rows: "Recipient gets" is the payment output,
+    /// the total is the typed amount, and Core's raw sat line is replaced by
+    /// those rows; another warning stays. A plain draft is unchanged.
+    #[test]
+    fn review_shows_the_fee_included_lines() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_spendable(500_000_000);
+        form.set_amount("2");
+        form.set_fee_included(true);
+        let req = form.build_request().expect("request");
+        assert_eq!(req.amount, SendAmount::FeeIncluded(200_000_000));
+        let mut vm = ReviewVm::new(req, Chain::Regtest);
+        vm.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000 - 20_000,
+            None,
+            vec![fee_included_warning(), "dust output".to_owned()],
+        ));
+        assert!(vm.fee_included());
+        assert_eq!(vm.recipient_gets_text(), "1.9998");
+        assert_eq!(vm.miner_fee_text(), "0.0002");
+        assert_eq!(vm.total_text(), "2", "the total is the typed amount");
+        assert_eq!(vm.warnings(), &["dust output".to_string()]);
+
+        // A plain send keeps every warning and no fee-included rows.
+        let mut plain = review_vm();
+        plain.set_draft(fake_draft(
+            REGTEST_ADDR,
+            200_000_000,
+            None,
+            vec![fee_included_warning()],
+        ));
+        assert!(!plain.fee_included());
+        assert_eq!(plain.warnings(), &[fee_included_warning()]);
     }
 
     /// Turning Send all OFF hands the box back with the after-fee
