@@ -396,8 +396,15 @@ fn about_shows_the_version_and_hides_unverified_release_links() {
     let (app, vm) = app_on(Screen::About, None, GuiConfig::defaults(dir));
     let about = || app.global::<rl_gui::About>();
 
-    // The version line shows this build (the static fact).
-    assert_eq!(about().get_version().as_str(), env!("CARGO_PKG_VERSION"));
+    // The version line shows this build (the static fact), plus the commit
+    // when dist set RL_BUILD_COMMIT (finding 037).
+    assert_eq!(
+        about().get_version().as_str(),
+        rl_gui::vm::about::display_version(
+            env!("CARGO_PKG_VERSION"),
+            option_env!("RL_BUILD_COMMIT")
+        )
+    );
     assert_eq!(about().get_update_tag().as_str(), "");
     assert_eq!(about().get_release_notes_url().as_str(), "");
 

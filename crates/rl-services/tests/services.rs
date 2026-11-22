@@ -835,10 +835,36 @@ fn release_is_newer_matrix() {
     );
     assert!(!release_is_newer("v0.8.0", "0.9.0"));
     assert!(
-        !release_is_newer("v1.0.0", "1.0.0-rc1"),
-        "prerelease tail stops the compare"
+        release_is_newer("v1.0.0", "1.0.0-rc1"),
+        "a release is newer than its own pre-release"
     );
     assert!(release_is_newer("v1.0.1", "1.0.0-rc1"));
+
+    // Semantic-version precedence (finding 037): pre-releases.
+    assert!(
+        !release_is_newer("v1.0.0-rc.1", "1.0.0-rc.1"),
+        "same rc: up to date"
+    );
+    assert!(
+        release_is_newer("v1.0.0", "1.0.0-rc.1"),
+        "1.0.0 is newer than 1.0.0-rc.1"
+    );
+    assert!(release_is_newer("v1.0.0-rc.2", "1.0.0-rc.1"));
+    assert!(
+        release_is_newer("v1.0.0-rc.10", "1.0.0-rc.9"),
+        "numeric identifiers compare numerically"
+    );
+    assert!(
+        !release_is_newer("v1.0.0-rc.1", "1.0.0"),
+        "a pre-release is older than the release"
+    );
+    assert!(!release_is_newer("vjunk", "1.0.0"), "an unparsable tag");
+    // Identifier rules: numeric below alphanumeric, shorter prefix lower,
+    // build metadata ignored.
+    assert!(release_is_newer("v1.0.0-rc", "1.0.0-1"));
+    assert!(release_is_newer("v1.0.0-rc.1.1", "1.0.0-rc.1"));
+    assert!(!release_is_newer("v1.0.0+abc", "1.0.0+def"));
+    assert!(release_is_newer("V1.0.0-beta", "1.0.0-alpha.9"));
 }
 
 #[test]
