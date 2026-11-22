@@ -820,6 +820,20 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - Vault blob in `wallet.sqlite`: Argon2id (m = 64 MiB, t = 3, p = 1; ADR records the final values and
   measured unlock time < 1 s) → 32-byte key → XChaCha20-Poly1305 over the serialized secrets (mnemonic,
   passphrase, imported WIFs). Fresh 24-byte nonce per write.
+- **Password encoding** (P6-V09, finding 064): a new password is Unicode **NFC**-normalised before the KDF,
+  and the envelope records it — envelope **v3** (the v2 layout; the version byte says "NFC"). A **v2**
+  envelope (no encoding recorded) derives from the bytes as typed, so every existing wallet unlocks with its
+  existing password; its next password change rewrites it as v3. The KDF is unchanged.
+- **The new-password rule** (Michael, 11-22; finding 064): Create, Restore (every source), Import and Change
+  password refuse a password unless, after NFC, it has **at least 12 characters, an upper-case letter, a
+  lower-case letter, a number and a special character** (printable, not a letter, digit or space; Unicode
+  classes). Also refused: empty, all whitespace, more than 256 characters, containing the wallet's name (names
+  of 3+ characters), or **common** even with all five met (`Password123!`): the base word left after
+  lower-casing, stripping leading/trailing digits and symbols and undoing leetspeak is on the embedded list
+  (`rl-core/src/password_common.txt`, several hundred base words, nothing downloaded), or the password is
+  mostly a repeat, a sequence or a keyboard walk. Enforced in rl-core (`CoreError::WeakPassword`), so the CLI
+  cannot differ; the GUI's checklist calls the same `rl_core::password_rule::check`. Unlock never runs the
+  rule: existing wallets are never locked out or forced to change.
 - Account xpubs, addresses and history are stored unencrypted so the wallet can sync and display while
   locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
   is needed).

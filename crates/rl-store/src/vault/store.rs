@@ -2,13 +2,17 @@
 //!
 //! All plaintext secret material is held in `Zeroizing` locals and is wiped
 //! when each function returns. The wallet password itself never leaves the
-//! process (never logged, never stored — only its Argon2id output, with a
-//! per-write salt, touches disk).
+//! process (never logged, never stored — a key is derived from it with
+//! Argon2id and the per-write salt; only the salt, the parameters and the
+//! ciphertext touch disk). Since P6-V09 the password is NFC-normalised
+//! before the KDF for every new write (envelope v3); a v2 envelope keeps
+//! the bytes as typed.
 
 use rusqlite::OptionalExtension;
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use super::blob;
+use super::blob::{self, PasswordEncoding};
 use super::kdf::{self, KdfParams};
 use super::secrets::VaultSecrets;
 use crate::db::WalletDb;
@@ -46,7 +50,9 @@ impl WalletDb {
         params: &KdfParams,
     ) -> Result<(), StoreError> {
         let salt = blob::random_salt();
-        let key = kdf::derive_key_with(params, password, &salt)?;
+        let input = kdf_input(password, PasswordEncoding::Nfc);
+        let key = kdf::derive_key_with(params, &input, &salt)?;
+        drop(input);
         let plaintext = Zeroizing::new(secrets.serialize());
         let (envelope, nonce) = blob::encrypt(&key, &plaintext, &salt, params)?;
         self.conn()
@@ -78,9 +84,11 @@ impl WalletDb {
     pub fn load_vault(&self, password: &[u8]) -> Result<VaultSecrets, StoreError> {
         let (nonce_bytes, envelope) = read_row(self.conn(), ROW_ID)?;
         let nonce = parse_nonce(&nonce_bytes)?;
-        let (params, salt) = blob::header(&envelope)?;
+        let (params, salt, encoding) = blob::header(&envelope)?;
         params.validate()?;
-        let key = kdf::derive_key_with(&params, password, salt)?;
+        let input = kdf_input(password, encoding);
+        let key = kdf::derive_key_with(&params, &input, salt)?;
+        drop(input);
         let plaintext = Zeroizing::new(blob::decrypt(&envelope, &nonce, &key)?);
         Ok(VaultSecrets::deserialize(&plaintext)?)
     }
@@ -107,18 +115,25 @@ impl WalletDb {
         let tx = self.conn().unchecked_transaction()?;
         let (nonce_bytes, envelope) = read_row(&tx, ROW_ID)?;
         let nonce = parse_nonce(&nonce_bytes)?;
-        let (params, salt) = blob::header(&envelope)?;
+        let (params, salt, encoding) = blob::header(&envelope)?;
         params.validate()?;
 
-        // Verify the old password at the AEAD tag check, then wipe that
-        // plaintext before deriving anything for the new password.
-        let old_key = kdf::derive_key_with(&params, old_password, salt)?;
+        // Verify the old password at the AEAD tag check (in the encoding
+        // the stored envelope records — a v2 vault takes the bytes as
+        // typed), then wipe that plaintext before deriving anything for
+        // the new password.
+        let old_input = kdf_input(old_password, encoding);
+        let old_key = kdf::derive_key_with(&params, &old_input, salt)?;
+        drop(old_input);
         let plaintext = Zeroizing::new(blob::decrypt(&envelope, &nonce, &old_key)?);
         let secrets = VaultSecrets::deserialize(&plaintext)?;
         drop(plaintext);
 
+        // P6-V09: the new envelope is always v3 (NFC).
         let new_salt = blob::random_salt();
-        let new_key = kdf::derive_key(new_password, &new_salt)?;
+        let new_input = kdf_input(new_password, PasswordEncoding::Nfc);
+        let new_key = kdf::derive_key(&new_input, &new_salt)?;
+        drop(new_input);
         let repackaged = Zeroizing::new(secrets.serialize());
         let (new_envelope, new_nonce) =
             blob::encrypt(&new_key, &repackaged, &new_salt, &KdfParams::current())?;
@@ -134,6 +149,28 @@ impl WalletDb {
         // cheap. Fails with `WalBusy` only while another connection writes.
         self.checkpoint()?;
         Ok(())
+    }
+}
+
+/// The KDF input for `password` under `encoding` (P6-V09, finding 064
+/// card 2): `Raw` (a v2 envelope) is the bytes as typed; `Nfc` (v3, every
+/// new write) is the Unicode NFC form, so composed and decomposed accents
+/// give the same key. Bytes that are not UTF-8 (no API caller passes them:
+/// the password arrives as a `String`) stay as they are under either
+/// encoding. `Zeroizing`, with the buffer reserved up front (NFC grows a
+/// string at most 3x) so no unwiped copy is left by a reallocation.
+fn kdf_input(password: &[u8], encoding: PasswordEncoding) -> Zeroizing<Vec<u8>> {
+    match (encoding, std::str::from_utf8(password)) {
+        (PasswordEncoding::Nfc, Ok(s)) => {
+            let mut out = Zeroizing::new(String::with_capacity(
+                s.len().saturating_mul(3).saturating_add(4),
+            ));
+            for c in s.nfc() {
+                out.push(c);
+            }
+            Zeroizing::new(out.as_bytes().to_vec())
+        }
+        _ => Zeroizing::new(password.to_vec()),
     }
 }
 

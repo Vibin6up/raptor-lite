@@ -10,7 +10,7 @@ names the PLAN section or the code it rests on.
 | Asset | What losing it means | Where it lives |
 |---|---|---|
 | Seed (BIP39 words) and derived keys | Whoever has them controls every account derived from the seed | Encrypted vault blob in `wallet.sqlite` (PLAN §6.2; `crates/rl-store/src/vault/`); in process memory only while unlocked (§5.5 below) |
-| Vault password | Unlocks the vault — and thus the seed | Never stored; only its Argon2id output (m = 64 MiB, t = 3, p = 1; ADR-0005, `crates/rl-store/src/vault/kdf.rs`) |
+| Vault password | Unlocks the vault — and thus the seed | Never stored; a key is derived from it with Argon2id and the per-store salt (m = 64 MiB, t = 3, p = 1; ADR-0005, `crates/rl-store/src/vault/kdf.rs`), after NFC normalisation for vaults written since P6-V09. A new password must meet the PLAN §6.2 rule (12+ characters, upper, lower, number, special; not common, not the wallet's name — `crates/rl-core/src/password_rule.rs`) |
 | Balance correctness | A hostile peer could turn a fabricated payment Confirmed/Final, or hide a real one | Ledger in `crates/rl-wallet/src/ledger/`; status rules in PLAN §5.13 |
 | Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8) |
 

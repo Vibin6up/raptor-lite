@@ -74,7 +74,7 @@ use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
 /// constant, never printed — closed lane).
-const PASSWORD: &str = "asset-live-9";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 /// Funding amount (RTM) for the created wallet.
 const FUND_RTM: f64 = 10.0;
 /// The asset quantity the faucet sends to the wallet (whole units; the

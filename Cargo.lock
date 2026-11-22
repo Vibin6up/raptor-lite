@@ -5619,6 +5619,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -5724,6 +5725,7 @@ dependencies = [
  "rand 0.10.3",
  "rusqlite",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "zeroize",
 ]
 

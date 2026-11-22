@@ -188,8 +188,9 @@ fn header_u32(blob: &[u8], offset: usize) -> u32 {
     ])
 }
 
-/// The stored blob is envelope v2 and its header carries the current
-/// PLAN §6.2 parameters (64 MiB / t = 3 / p = 1, little-endian u32s).
+/// The stored blob is envelope v3 (P6-V09: the v2 layout, password NFC
+/// before the KDF) and its header carries the current PLAN §6.2
+/// parameters (64 MiB / t = 3 / p = 1, little-endian u32s).
 #[test]
 fn stored_blob_header_carries_current_params() {
     let dir = testing::temp_dir("hdr");
@@ -197,7 +198,7 @@ fn stored_blob_header_carries_current_params() {
     db.store_vault(PASSWORD, &fixture()).unwrap();
 
     let blob = stored_blob(&db).unwrap();
-    assert_eq!(blob[0], 2, "envelope version must be 2");
+    assert_eq!(blob[0], 3, "envelope version must be 3 (NFC password)");
     assert_eq!(
         header_u32(&blob, 1),
         65_536,
@@ -321,6 +322,113 @@ fn flipped_header_byte_fails_typed() {
     match &err {
         StoreError::Vault(VaultError::Authentication) => {}
         other => panic!("t flip: expected Authentication, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------
+// P6-V09 (finding 064 card 2): the password is NFC-normalised before the
+// KDF and the envelope records it (v3); a v2 vault keeps the bytes as typed.
+
+/// Light KDF parameters for the NFC tests (recorded in the header).
+const LIGHT: rl_store::vault::KdfParams = rl_store::vault::KdfParams {
+    m_kib: 8,
+    t: 1,
+    p: 1,
+};
+
+/// The BIP39 all-zero vector the old-code fixture below holds.
+const M12: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// A v2 vault row written by the pre-V09 code (`store_vault_with_params` at
+/// base 77f791c2, KDF m = 8 KiB / t = 1 / p = 1): mnemonic M12, empty
+/// passphrase, no WIFs; password `Cafe\u{301}-Old-Vault-7!` typed with a
+/// DECOMPOSED é. Test data only.
+const V2_NONCE_HEX: &str = "15b5b412c1a47d189e19fef4343d868fd7a2d2a0067f3238";
+const V2_BLOB_HEX: &str = "02080000000100000001000000e4b81ad9a97534f05d045ef84c03c3f574894d110678e786b3dfd1ca30a5be1c57bfa0394824dd7e9dba87a1a8573f0fda212566eab8d983573cce409426038f324dbcaa34eaefa54f2ecace91017a165155d64fefe0f451b7c0b65e8383bc269adab1f702747fd7a752eb351c3cbce02a1be88d083559f0b8a733e20626702dac7483a5eb735146b04c5ff5c5de97204c66afc5c4b385aa7c7c";
+const V2_PW_TYPED: &str = "Cafe\u{301}-Old-Vault-7!";
+const V2_PW_COMPOSED: &str = "Caf\u{e9}-Old-Vault-7!";
+
+#[allow(clippy::unwrap_used)] // test helper: a bad fixture must panic
+fn hex_bytes(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A store whose vault row is the old code's v2 fixture.
+#[allow(clippy::unwrap_used)] // test helper: setup failure must panic
+fn v2_fixture_db(tag: &str) -> (std::path::PathBuf, WalletDb) {
+    let dir = testing::temp_dir(tag);
+    let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+    db.store_vault_with_params(PASSWORD, &fixture(), &LIGHT)
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE vault SET nonce = ?1, blob = ?2 WHERE id = 1",
+            rusqlite::params![hex_bytes(V2_NONCE_HEX), hex_bytes(V2_BLOB_HEX)],
+        )
+        .unwrap();
+    (dir, db)
+}
+
+#[test]
+fn composed_and_decomposed_e_unlock_the_same_new_vault() {
+    let dir = testing::temp_dir("nfc");
+    let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+    let composed = "Caf\u{e9}-Strong-9x!";
+    let decomposed = "Cafe\u{301}-Strong-9x!";
+    db.store_vault_with_params(composed.as_bytes(), &fixture(), &LIGHT)
+        .unwrap();
+    assert_eq!(stored_blob(&db).unwrap()[0], 3, "new vaults record NFC");
+    assert_secrets_match(&db.load_vault(decomposed.as_bytes()).unwrap());
+    assert_secrets_match(&db.load_vault(composed.as_bytes()).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v2_vault_from_the_old_code_unlocks_with_the_bytes_as_typed() {
+    let (dir, db) = v2_fixture_db("v2-typed");
+    let loaded = db.load_vault(V2_PW_TYPED.as_bytes()).unwrap();
+    assert_eq!(loaded.mnemonic(), M12.as_bytes());
+    assert!(loaded.bip39_passphrase().is_empty());
+    // No NFC on a v2 vault: the composed form was never its password.
+    match db.load_vault(V2_PW_COMPOSED.as_bytes()).unwrap_err() {
+        StoreError::Vault(VaultError::Authentication) => {}
+        other => panic!("expected Authentication, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn change_password_moves_a_v2_vault_to_v3_nfc() {
+    let (dir, db) = v2_fixture_db("v2-change");
+    let new_decomposed = "Ne\u{301}e-Vault-42#x";
+    let new_composed = "N\u{e9}e-Vault-42#x";
+    db.change_password(V2_PW_TYPED.as_bytes(), new_decomposed.as_bytes())
+        .unwrap();
+    assert_eq!(stored_blob(&db).unwrap()[0], 3, "rewritten as v3");
+    let loaded = db.load_vault(new_composed.as_bytes()).unwrap();
+    assert_eq!(loaded.mnemonic(), M12.as_bytes());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_envelope_version_is_a_format_error() {
+    let dir = testing::temp_dir("v4env");
+    let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+    db.store_vault_with_params(PASSWORD, &fixture(), &LIGHT)
+        .unwrap();
+    let mut blob = stored_blob(&db).unwrap();
+    blob[0] = 4;
+    db.replace_vault_blob(&blob).unwrap();
+    match db.load_vault(PASSWORD).unwrap_err() {
+        StoreError::Vault(VaultError::Format(msg)) => {
+            assert!(msg.contains("unsupported envelope version"), "got: {msg}");
+        }
+        other => panic!("expected Format, got {other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -34,7 +34,7 @@ use slint::SharedString;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const WORD: &str = "ui-lock-vault";
+const WORD: &str = "Ul4!kVq9#wPz";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()

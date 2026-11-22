@@ -228,6 +228,8 @@ impl CoreRuntime {
             ));
         }
         validate_wallet_name(&req.name)?;
+        // P6-V09 (finding 064): the new-password rule, before any file.
+        crate::password_rule::enforce(req.password.as_str(), &req.name)?;
 
         // 256-bit entropy → 24 English words (spec 13; hdchain.cpp:92).
         let mnemonic = Mnemonic::generate_core_default().map_err(map_key)?;
@@ -282,6 +284,10 @@ impl CoreRuntime {
             ));
         }
         validate_wallet_name(&req.name)?;
+        // P6-V09 (finding 064): the new-password rule for every source
+        // (words, xpub, dump file, WIF — the GUI's Import uses the last
+        // two), before the source is parsed or any file is created.
+        crate::password_rule::enforce(req.password.as_str(), &req.name)?;
 
         match &req.source {
             RestoreSource::Mnemonic { words, passphrase } => {
@@ -497,12 +503,21 @@ impl CoreRuntime {
     /// in-memory material is unaffected — the same secrets were
     /// re-encrypted, so an unlocked runtime keeps working; the next
     /// `unlock` needs the new password.
+    ///
+    /// P6-V09 (finding 064): the NEW password must meet the rule
+    /// ([`crate::password_rule`]); a refusal is `WeakPassword`, checked
+    /// before any KDF run, and the row is untouched. The old password is
+    /// never judged — an existing wallet always opens with it.
     pub(crate) fn change_password(
         &self,
         old_password: &[u8],
         new_password: &[u8],
     ) -> Result<(), CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        // The API hands over a String's bytes, so this is always UTF-8.
+        let new_text = std::str::from_utf8(new_password)
+            .map_err(|_| CoreError::Other("the new password is not valid text".into()))?;
+        crate::password_rule::enforce(new_text, self.wallet_name().unwrap_or_default())?;
         db.change_password(old_password, new_password)
             .map_err(map_store)
     }
@@ -1598,6 +1613,10 @@ mod tests {
         }
     }
 
+    /// A compliant, unlisted test password (P6-V09: the new-password rule
+    /// refuses the old "pw" fixture). Test data, never a real password.
+    const TEST_PW: &str = "Kp4!zW9#mQ2x";
+
     fn pw(v: &str) -> SecretString {
         SecretString::new(v.to_string())
     }
@@ -1605,7 +1624,7 @@ mod tests {
     fn create_req(name: &str) -> CreateWallet {
         CreateWallet {
             name: name.to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             passphrase: None,
         }
     }
@@ -1752,7 +1771,7 @@ mod tests {
         for bad in ["", "a/b", "x\\y", ".hidden", "&".repeat(65).leak()] {
             let req = CreateWallet {
                 name: bad.to_string(),
-                password: pw("pw"),
+                password: pw(TEST_PW),
                 passphrase: None,
             };
             let err = with_runtime(|rt| rt.create_wallet(&req)).expect_err(&format!("{bad:?}"));
@@ -1773,7 +1792,7 @@ mod tests {
 
         let req = CreateWallet {
             name: "c".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             passphrase: Some(SecretString::new("canary-passphrase-Z9".to_string())),
         };
         with_runtime(|rt| rt.create_wallet(&req)).expect("create");
@@ -1810,7 +1829,7 @@ mod tests {
             matches!(wrong, Err(CoreError::WrongPassword)),
             "wrong password must be typed, got {wrong:?}"
         );
-        with_runtime(|rt| rt.unlock(b"pw")).expect("correct password unlocks");
+        with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())).expect("correct password unlocks");
         let again = with_runtime(|rt| Ok(rt.keychain.as_ref().expect("kc").xprv().to_string()))
             .expect("xprv again");
         assert_eq!(again, canary, "re-unlock rebuilds identical material");
@@ -1878,7 +1897,7 @@ mod tests {
         start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
         let req = RestoreWallet {
             name: "dump".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::DumpFile(dump_path),
             birthday: None,
         };
@@ -1980,7 +1999,7 @@ mod tests {
         start(cfg(dir, Chain::Regtest)).expect("start");
         let req = RestoreWallet {
             name: "wif".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::Wif(wif),
             birthday: None,
         };
@@ -2021,7 +2040,7 @@ mod tests {
         start(cfg(dir, Chain::Mainnet)).expect("start");
         let req = RestoreWallet {
             name: "words".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::Mnemonic {
                 words: M12.to_string(),
                 passphrase: None,
@@ -2058,7 +2077,7 @@ mod tests {
         start(cfg(dir, Chain::Mainnet)).expect("start");
         let req = RestoreWallet {
             name: "watch".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::Xpub(xpub),
             birthday: None,
         };
@@ -2111,7 +2130,7 @@ mod tests {
             let err = with_runtime(|rt| {
                 rt.restore_wallet(&RestoreWallet {
                     name: format!("bad{i}"),
-                    password: pw("pw"),
+                    password: pw(TEST_PW),
                     source: source.clone(),
                     birthday: None,
                 })
@@ -2162,7 +2181,7 @@ mod tests {
         .expect("lock");
         let a2 = with_runtime(|rt| rt.receive_address(None)).expect("a2 while locked");
         // Unlocked again.
-        with_runtime(|rt| rt.unlock(b"pw")).expect("unlock");
+        with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())).expect("unlock");
         let a3 = with_runtime(|rt| rt.receive_address(None)).expect("a3");
 
         with_runtime(|rt| {
@@ -2301,7 +2320,7 @@ mod tests {
         start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
         let req = RestoreWallet {
             name: "dw".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::Xpub(xpub),
             birthday: None,
         };
@@ -2500,7 +2519,7 @@ mod tests {
         let _g = guard();
         assert!(matches!(
             with_runtime(|rt| {
-                let _ = rt.unlock(b"pw");
+                let _ = rt.unlock(TEST_PW.as_bytes());
                 Ok(())
             }),
             Err(CoreError::NotStarted)
@@ -2547,7 +2566,7 @@ mod tests {
         start(cfg(dir.clone(), Chain::Regtest)).expect("start");
         let req = RestoreWallet {
             name: "wif".to_string(),
-            password: pw("pw"),
+            password: pw(TEST_PW),
             source: RestoreSource::Wif(wif),
             birthday: None,
         };
@@ -2612,6 +2631,277 @@ mod tests {
 
         drop(conn); // the original store is not used any more
         let _ = std::fs::remove_dir_all(&copy_dir);
+        test_reset();
+    }
+
+    // ----------------------------------------------------------------
+    // P6-V09 (finding 064): the new-password rule on every entry point,
+    // NFC before the KDF, and old vaults unlocking with the bytes as typed.
+
+    /// A second compliant, unlisted test password (never a real one).
+    const TEST_PW_2: &str = "Zx8$Lm3!qR7v";
+
+    /// The weak passwords every entry point refuses for the wallet named
+    /// `savings`, with the rule each one breaks first.
+    fn weak_table() -> Vec<(&'static str, crate::api::PasswordProblem)> {
+        use crate::api::PasswordProblem as P;
+        vec![
+            ("", P::Empty),
+            (" ", P::AllWhitespace),
+            ("Ab1!efghijk", P::TooShort), // 11 characters
+            ("Password123!", P::Common),  // meets all five lines
+            ("My-Savings-7Q", P::ContainsWalletName),
+            ("kp4!zw9#mq2x", P::NoUpper),
+            ("KP4!ZW9#MQ2X", P::NoLower),
+            ("Kpx!zWy#mQqx", P::NoDigit),
+            ("Kp4xzW9ymQ2x", P::NoSpecial),
+        ]
+    }
+
+    fn assert_weak<T: std::fmt::Debug>(
+        res: Result<T, CoreError>,
+        want: crate::api::PasswordProblem,
+        ctx: &str,
+    ) {
+        match res {
+            Err(CoreError::WeakPassword(p)) => assert_eq!(p, want, "{ctx}"),
+            other => panic!("{ctx}: expected WeakPassword({want:?}), got {other:?}"),
+        }
+    }
+
+    fn hex_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// The stored vault envelope's first byte (its version).
+    fn envelope_version(rt: &CoreRuntime) -> u8 {
+        let blob: Vec<u8> = rt
+            .db
+            .as_ref()
+            .expect("db")
+            .conn()
+            .query_row("SELECT blob FROM vault WHERE id = 1", [], |r| r.get(0))
+            .expect("vault row");
+        blob[0]
+    }
+
+    #[test]
+    fn v09_create_refuses_weak_passwords_and_accepts_a_compliant_one() {
+        let _g = guard();
+        let dir = new_dir("v09-create");
+        start(cfg(dir.clone(), Chain::Regtest)).expect("start");
+        for (weak, want) in weak_table() {
+            let req = CreateWallet {
+                name: "savings".to_string(),
+                password: pw(weak),
+                passphrase: None,
+            };
+            assert_weak(
+                with_runtime(|rt| rt.create_wallet(&req)),
+                want,
+                &format!("create {weak:?}"),
+            );
+            with_runtime(|rt| {
+                assert!(rt.db.is_none(), "{weak:?}: no wallet opened");
+                Ok(())
+            })
+            .expect("check");
+            assert!(
+                !dir.join("regtest/wallets/savings.sqlite").exists(),
+                "{weak:?}: no wallet file written"
+            );
+        }
+        let req = CreateWallet {
+            name: "savings".to_string(),
+            password: pw(TEST_PW),
+            passphrase: None,
+        };
+        with_runtime(|rt| rt.create_wallet(&req)).expect("a compliant password creates");
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn v09_restore_refuses_weak_passwords_from_all_four_sources() {
+        let _g = guard();
+        let m = Mnemonic::from_words(M12).expect("vector");
+        let kc = Keychain::from_mnemonic(&m, "", &Params::MAINNET).expect("derive");
+        let xpub = kc.xpub_for_account(0).expect("xpub").to_string();
+        let wif = wif_encode(&[1u8; 32], true, &Params::MAINNET);
+        for (tag, which) in [("words", 0), ("xpub", 1), ("dump", 2), ("wif", 3)] {
+            let dir = new_dir(&format!("v09-restore-{tag}"));
+            let dump_path = dir.join("dump.txt");
+            std::fs::write(&dump_path, dump_fixture()).expect("write fixture");
+            let source = match which {
+                0 => RestoreSource::Mnemonic {
+                    words: M12.to_string(),
+                    passphrase: None,
+                },
+                1 => RestoreSource::Xpub(xpub.clone()),
+                2 => RestoreSource::DumpFile(dump_path),
+                _ => RestoreSource::Wif(wif.clone()),
+            };
+            start(cfg(dir.clone(), Chain::Mainnet)).expect("start");
+            for (weak, want) in weak_table() {
+                let req = RestoreWallet {
+                    name: "savings".to_string(),
+                    password: pw(weak),
+                    source: source.clone(),
+                    birthday: None,
+                };
+                assert_weak(
+                    with_runtime(|rt| rt.restore_wallet(&req)),
+                    want,
+                    &format!("restore {tag} {weak:?}"),
+                );
+                with_runtime(|rt| {
+                    assert!(rt.db.is_none(), "{tag} {weak:?}: no wallet opened");
+                    Ok(())
+                })
+                .expect("check");
+            }
+            let req = RestoreWallet {
+                name: "savings".to_string(),
+                password: pw(TEST_PW),
+                source,
+                birthday: None,
+            };
+            with_runtime(|rt| rt.restore_wallet(&req))
+                .unwrap_or_else(|e| panic!("{tag}: a compliant password restores: {e}"));
+            shutdown();
+            test_reset();
+        }
+    }
+
+    #[test]
+    fn v09_change_password_refuses_weak_and_keeps_the_old_one() {
+        let _g = guard();
+        let dir = new_dir("v09-change");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let req = CreateWallet {
+            name: "savings".to_string(),
+            password: pw(TEST_PW),
+            passphrase: None,
+        };
+        with_runtime(|rt| rt.create_wallet(&req)).expect("create");
+        for (weak, want) in weak_table() {
+            assert_weak(
+                with_runtime(|rt| rt.change_password(TEST_PW.as_bytes(), weak.as_bytes())),
+                want,
+                &format!("change to {weak:?}"),
+            );
+        }
+        // Every refusal left the old password in place.
+        with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())).expect("old password still unlocks");
+        with_runtime(|rt| rt.change_password(TEST_PW.as_bytes(), TEST_PW_2.as_bytes()))
+            .expect("a compliant new password is accepted");
+        with_runtime(|rt| rt.unlock(TEST_PW_2.as_bytes())).expect("new password unlocks");
+        assert!(matches!(
+            with_runtime(|rt| rt.unlock(TEST_PW.as_bytes())),
+            Err(CoreError::WrongPassword)
+        ));
+        shutdown();
+        test_reset();
+    }
+
+    #[test]
+    fn v09_composed_and_decomposed_e_unlock_the_same_new_vault() {
+        let _g = guard();
+        let dir = new_dir("v09-nfc");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        let composed = "Caf\u{e9}-Strong-9x!";
+        let decomposed = "Cafe\u{301}-Strong-9x!";
+        assert_ne!(composed.as_bytes(), decomposed.as_bytes());
+        let req = CreateWallet {
+            name: "nfc".to_string(),
+            password: pw(composed),
+            passphrase: None,
+        };
+        with_runtime(|rt| rt.create_wallet(&req)).expect("create");
+        with_runtime(|rt| {
+            assert_eq!(envelope_version(rt), 3, "a new vault records NFC (v3)");
+            rt.lock();
+            Ok(())
+        })
+        .expect("lock");
+        with_runtime(|rt| rt.unlock(decomposed.as_bytes())).expect("decomposed unlocks");
+        with_runtime(|rt| rt.unlock(composed.as_bytes())).expect("composed unlocks");
+        // Change password typed decomposed; the composed form opens it.
+        let new_decomposed = "Ne\u{301}e-Vault-42#x";
+        let new_composed = "N\u{e9}e-Vault-42#x";
+        with_runtime(|rt| rt.change_password(decomposed.as_bytes(), new_decomposed.as_bytes()))
+            .expect("change");
+        with_runtime(|rt| rt.unlock(new_composed.as_bytes())).expect("composed new unlocks");
+        shutdown();
+        test_reset();
+    }
+
+    /// A v2 vault row written by the pre-V09 code (`store_vault_with_params`
+    /// at base 77f791c2, light KDF m = 8 KiB / t = 1 / p = 1): mnemonic M12,
+    /// empty passphrase, password `Cafe\u{301}-Old-Vault-7!` typed with a
+    /// DECOMPOSED é. Test data only.
+    const V2_NONCE_HEX: &str = "15b5b412c1a47d189e19fef4343d868fd7a2d2a0067f3238";
+    const V2_BLOB_HEX: &str = "02080000000100000001000000e4b81ad9a97534f05d045ef84c03c3f574894d110678e786b3dfd1ca30a5be1c57bfa0394824dd7e9dba87a1a8573f0fda212566eab8d983573cce409426038f324dbcaa34eaefa54f2ecace91017a165155d64fefe0f451b7c0b65e8383bc269adab1f702747fd7a752eb351c3cbce02a1be88d083559f0b8a733e20626702dac7483a5eb735146b04c5ff5c5de97204c66afc5c4b385aa7c7c";
+
+    #[test]
+    fn v09_old_raw_bytes_vault_still_unlocks() {
+        let _g = guard();
+        let dir = new_dir("v09-oldvault");
+        start(cfg(dir, Chain::Mainnet)).expect("start");
+        let req = RestoreWallet {
+            name: "old".to_string(),
+            password: pw(TEST_PW),
+            source: RestoreSource::Mnemonic {
+                words: M12.to_string(),
+                passphrase: None,
+            },
+            birthday: None,
+        };
+        with_runtime(|rt| rt.restore_wallet(&req)).expect("restore");
+        // Put the old code's vault row in place of the new one.
+        with_runtime(|rt| {
+            rt.db
+                .as_ref()
+                .expect("db")
+                .conn()
+                .execute(
+                    "UPDATE vault SET nonce = ?1, blob = ?2 WHERE id = 1",
+                    rusqlite::params![hex_bytes(V2_NONCE_HEX), hex_bytes(V2_BLOB_HEX)],
+                )
+                .expect("swap the vault row");
+            rt.lock();
+            Ok(())
+        })
+        .expect("swap");
+        let old_typed = "Cafe\u{301}-Old-Vault-7!";
+        with_runtime(|rt| rt.unlock(old_typed.as_bytes()))
+            .expect("the old vault unlocks with the bytes as typed");
+        with_runtime(|rt| {
+            assert_eq!(
+                rt.keychain.as_ref().expect("keychain").xprv().to_string(),
+                M12_XPRV
+            );
+            Ok(())
+        })
+        .expect("check");
+        // The old vault keeps its bytes: the other form was never its password.
+        assert!(matches!(
+            with_runtime(|rt| rt.unlock("Caf\u{e9}-Old-Vault-7!".as_bytes())),
+            Err(CoreError::WrongPassword)
+        ));
+        // A password change moves it to the NFC encoding (v3).
+        with_runtime(|rt| rt.change_password(old_typed.as_bytes(), TEST_PW_2.as_bytes()))
+            .expect("change from the old vault");
+        with_runtime(|rt| {
+            assert_eq!(envelope_version(rt), 3, "changed vault is v3");
+            Ok(())
+        })
+        .expect("check");
+        with_runtime(|rt| rt.unlock(TEST_PW_2.as_bytes())).expect("new password unlocks");
+        shutdown();
         test_reset();
     }
 }

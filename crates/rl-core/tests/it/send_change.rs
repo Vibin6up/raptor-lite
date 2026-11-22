@@ -96,7 +96,7 @@ async fn start_wallet(
     let info = core
         .create_wallet(CreateWallet {
             name: "w".into(),
-            password: SecretString::new("pw".to_string()),
+            password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
             passphrase: None,
         })
         .await
@@ -235,7 +235,7 @@ impl Broadcaster for Capture {
 }
 
 fn pw() -> SecretString {
-    SecretString::new("pw".to_string())
+    SecretString::new("Kp4!zW9#mQ2x".to_string())
 }
 
 fn send_req(to: Address, amount_sats: u64) -> SendRequest {
@@ -789,7 +789,7 @@ async fn one_kdf_run_per_send() {
         let db =
             rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
         let secrets = rl_store::VaultSecrets::new(words.join(" "), "", Vec::new());
-        db.store_vault_with_params(b"pw", &secrets, &TEST_KDF)
+        db.store_vault_with_params(b"Kp4!zW9#mQ2x", &secrets, &TEST_KDF)
             .unwrap_or_else(|e| panic!("re-store vault: {e}"));
     }
 
@@ -800,7 +800,7 @@ async fn one_kdf_run_per_send() {
         let db =
             rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
         let t0 = Instant::now();
-        db.load_vault(b"pw")
+        db.load_vault(b"Kp4!zW9#mQ2x")
             .unwrap_or_else(|e| panic!("load_vault: {e}"));
         runs.push(t0.elapsed().as_secs_f64());
     }

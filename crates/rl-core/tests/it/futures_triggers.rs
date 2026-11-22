@@ -63,7 +63,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -142,7 +142,7 @@ async fn negative_maturity_trigger_is_refused() {
     // used to build an Ok(draft) with both triggers off.
     let _lock = lock().await;
     let (core, dir) = start_wallet("negmat").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let e = try_future(&core, &dir, Some(-1), None, LongLockOverride::None)
@@ -159,7 +159,7 @@ async fn negative_maturity_trigger_is_refused() {
 async fn negative_lock_time_trigger_is_refused() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("neglock").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     // Wrapped-u32 shape: 2^31 → i32::MIN through the old `as i32` cast.
@@ -186,7 +186,7 @@ async fn negative_lock_time_trigger_is_refused() {
 async fn over_one_year_needs_over_one_year() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("oneyear").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     // Exactly one year (31 536 000 s / 262 800 blocks): NO override
@@ -247,7 +247,7 @@ async fn over_one_year_needs_over_one_year() {
 async fn over_ten_years_needs_over_ten_years() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("tenyear").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     // Exactly ten years (315 360 000 s / 2 628 000 blocks): the one-year

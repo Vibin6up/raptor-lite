@@ -47,6 +47,10 @@ thiserror = { workspace = true }
 # here as `tracing` events). Workspace dep, allowlisted since P0-01;
 # already in Cargo.lock through the P5 S0 Slint stack.
 tracing = { workspace = true }
+# P6-V09 (finding 064): the new-password rule counts characters and judges
+# classes after Unicode NFC. Already in Cargo.lock through bip39;
+# allowlisted by this card.
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.
