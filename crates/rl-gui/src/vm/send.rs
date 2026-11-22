@@ -2746,12 +2746,15 @@ pub fn wire_next_review(
         // the double-send guard (Next is disabled anyway).
         let _ = start_review(&a, &s, &v, &d, sheet_tx.as_ref());
     });
-    // P6-M4a (FINDINGS M4/M11): the Send-all preview — the same field
-    // callbacks [`wire`] registers, extended to (re)fire the preview
-    // `draft_send` (a draft; never broadcast) whenever the form needs
-    // the sweep's fee: Send all on, or the over-balance error's offer.
-    // Last registration wins, so these REPLACE `wire`'s handlers and keep
-    // their behaviour (same VM call, same sync).
+    // P6-M4a (FINDINGS M4/M11): the Send-all preview — the field callbacks
+    // [`wire`] registers that can change what the sweep or the
+    // over-balance check sees (Send all, address, amount, fiat mode,
+    // preset, custom rate; and the balance below), extended to (re)fire
+    // the preview `draft_send` (a draft; never broadcast) whenever the
+    // form needs the sweep's fee: Send all on, or the over-balance error's
+    // offer. Last registration wins, so these REPLACE `wire`'s handlers
+    // and keep their behaviour (same VM call, same sync). The label edit
+    // stays `wire`'s: it moves neither the amount nor the balance.
     {
         let a2 = app.clone();
         let s2 = send_vm.clone();
@@ -2800,6 +2803,39 @@ pub fn wire_next_review(
                 drop(guard);
                 sync_and_maybe_fire(&a2, &s2, &d2);
             });
+    }
+    {
+        // P6-M4a-F1 (P6-M4a-R finding 1): the amount edit is what CREATES
+        // the over-balance error, so it must (re)fire the preview too —
+        // without it the offer's fee never landed in the running app
+        // (`vm::wire_send`), and "Send all instead" stayed hidden.
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>()
+            .on_amount_edited(move |text: SharedString| {
+                let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+                guard.set_amount(text.as_str());
+                drop(guard);
+                sync_and_maybe_fire(&a2, &s2, &d2);
+            });
+    }
+    {
+        // P6-M4a-F1: the fiat toggle re-reads the same text in the other
+        // unit, so it can cross the balance just like an edit.
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let d2 = Arc::clone(door);
+        app.global::<SendForm>().on_fiat_toggled(move |on: bool| {
+            let mut guard = s2.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = guard.set_mode(if on {
+                AmountMode::Fiat
+            } else {
+                AmountMode::Rtm
+            }); // the resulting mode is synced below
+            drop(guard);
+            sync_and_maybe_fire(&a2, &s2, &d2);
+        });
     }
     {
         // The balance is flushed from `handle_flush` WHILE the VM lock is

@@ -788,6 +788,65 @@ fn production_wiring_reaches_the_review_sheet() {
     assert!(find(&app, "Review send").is_valid(), "the sheet title");
 }
 
+/// P6-M4a-F1 (P6-M4a-R finding 1): through the PRODUCTION wiring
+/// (`vm::wire_send`), typing an amount over the balance fires the Send-all
+/// preview draft at once — the "Send all instead" offer needs the sweep's
+/// fee, and before the fix only another change (Send all, preset, address,
+/// balance) ever fired it, so the offer stayed hidden in the running app.
+/// The fake door never answers headless: the preview lands through the
+/// same public VM calls the event-loop closure makes.
+#[test]
+fn production_wiring_over_balance_edit_fires_the_send_all_preview() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+
+    set_spendable(&app, &send_vm, 500_000_000); // 5 RTM
+    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    for _ in 0..5 {
+        flush();
+    }
+    assert!(fake.requests().is_empty(), "nothing fires before the error");
+
+    // 5.00000384 RTM > the 5 RTM balance: the over-balance error.
+    find(&app, "Amount (RTM)").set_accessible_value("5.00000384");
+    for _ in 0..5 {
+        flush();
+    }
+    let g = app.global::<SendForm>();
+    assert!(!g.get_amount_error().is_empty(), "the funds error shows");
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the amount edit fired the sweep preview");
+    assert_eq!(reqs[0].amount, SendAmount::Max, "the preview is a sweep");
+
+    // The preview lands (the event-loop closure's calls): the offer shows.
+    {
+        let mut s = send_vm.lock().unwrap();
+        s.apply_sweep_preview(3_840, 500_000_000 - 3_840);
+        send::sync(&app, &mut s);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(g.get_offer_send_all(), "\"Send all instead\" is offered");
+    assert!(find(&app, "Send all instead").is_valid());
+}
+
 /// The custom fee reaches the request through the production wiring
 /// (P5-FX-009): the field reports every edit to the VM, and the Next
 /// request carries exactly that rate (before: a typed custom fee was
