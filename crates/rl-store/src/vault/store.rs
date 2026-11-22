@@ -99,6 +99,15 @@ impl WalletDb {
     /// invalidated in the same transaction. Verifying `old_password` first
     /// means a wrong old password fails with [`VaultError::Authentication`]
     /// and the row is untouched (the transaction rolls back on drop).
+    ///
+    /// P6-G01 (finding 045): the commit IS the password change — after it,
+    /// only `new_password` works. The WAL checkpoint that purges the
+    /// pre-change envelope is best-effort cleanup: it retries briefly, and
+    /// if the WAL stays busy (a reader during a sync) the function still
+    /// returns `Ok(())`, remembering the checkpoint as pending so
+    /// [`WalletDb::run_pending_checkpoint`] finishes it at the next quiet
+    /// moment (lock, drop, open). A wrong old password still fails with
+    /// `Authentication` before any commit.
     pub fn change_password(
         &self,
         old_password: &[u8],
@@ -126,13 +135,24 @@ impl WalletDb {
         tx.execute(UPSERT_ROW, rusqlite::params![new_nonce, new_envelope])?;
         tx.commit()?;
         // P6-F006 item 2: `secure_delete` zeroes freed pages in the main
-        // file, but the OLD ciphertext (encrypted under `old_password`) also
-        // lives in the WAL until a checkpoint. Truncate the WAL so the file
-        // on disk (main + WAL) holds no copy of the old-password envelope —
-        // a file copied after a password change must not let the old
-        // password keep working. The wallet DB is small; the checkpoint is
-        // cheap. Fails with `WalBusy` only while another connection writes.
-        self.checkpoint()?;
+        // file, but the OLD ciphertext (encrypted under `old_password`)
+        // also lives in the WAL until a checkpoint. Truncate the WAL so the
+        // file on disk (main + WAL) holds no copy of the old-password
+        // envelope — a file copied after a password change must not let the
+        // old password keep working.
+        //
+        // P6-G01 (finding 045): a busy WAL must not be reported as a
+        // FAILED change — the commit already succeeded and the new
+        // password is the only one that works (lock-out risk). Retry the
+        // checkpoint briefly; if it stays busy, remember it as pending
+        // (lock / drop / open retry it) and log one line.
+        if !self.settle_checkpoint_after_commit() {
+            eprintln!(
+                "raptor-lite: WAL checkpoint after change password is still busy ({path}); \
+                 retrying on lock/drop",
+                path = self.path().display()
+            );
+        }
         Ok(())
     }
 }
