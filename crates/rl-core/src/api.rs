@@ -33,6 +33,9 @@ use zeroize::Zeroizing;
 /// the alias keeps the frozen signatures verbatim.
 pub type SecretString = Zeroizing<String>;
 
+// P6-V17a (finding 011): the lock state, the spending window and its proof.
+pub use crate::lock_state::{LockStatus, ResetKind, SPEND_WINDOW_SECS, SpendProof};
+
 // ---------------------------------------------------------------------------
 // GUI read-only constants (P5-C1-1 decision 5): the GUI reads these and
 // copies nothing — both derive from rl-wallet at compile time, so a
@@ -1063,6 +1066,10 @@ impl Core {
     }
 
     /// Lock the vault (drops in-memory key material).
+    ///
+    /// P6-V17a (finding 011): a lock also closes the spending window and
+    /// drops every draft awaiting confirmation — a draft made before a lock
+    /// is never confirmable after the next unlock.
     pub async fn lock(&self) {
         let _ = crate::core::with_runtime(|rt| {
             rt.lock();
@@ -1342,6 +1349,16 @@ impl Core {
     /// error and releases its reserved change index. The vault's at-rest
     /// lock is untouched (nothing persists the key); the runtime is left
     /// unlocked, as before.
+    ///
+    /// P6-V17a (finding 011, Michael 11-22): the password is still checked
+    /// first, then the one confirm rule applies (see
+    /// [`Self::confirm_unlocked`]). For a wallet without two-step unlock
+    /// nothing changes for the caller: the right password re-opens the
+    /// vault as before and, being the proof that opens the spending window,
+    /// opens it. With two-step unlock on, the password alone neither
+    /// unlocks a locked wallet (`SecondFactorRequired`) nor opens a window:
+    /// the send goes out only if the wallet is unlocked and its window is
+    /// open (or "Ask again before sending" is off).
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
         // P5-C1-2 decision 4: the password bytes are held in `Zeroizing`
         // from the first copy — the old `to_string().into_bytes()` left a
@@ -1350,34 +1367,80 @@ impl Core {
         // after a broadcast failure.
         let pw = Zeroizing::new(password.as_bytes().to_vec());
         let (tx, b) = crate::core::with_runtime(|rt| {
-            // Unlock first: a wrong password fails with the frozen
-            // `WrongPassword` before any other check.
-            rt.unlock(&pw)?;
-            // Fable F13: expired drafts are purged before the lookup — an
-            // expired id keeps its `UnknownDraft` error and releases its
-            // reserved change index.
-            crate::send::purge_expired_drafts(rt);
-            // Draft lookup before the broadcaster check (P3-G-F2): an
-            // unknown draft keeps its `UnknownDraft` error even on an
-            // unwired core. Same in-memory predicate `prepare_confirm`
-            // applies (`rt.drafts` is the per-session draft map).
-            if !rt.drafts.contains_key(&draft) {
-                return Err(CoreError::UnknownDraft);
-            }
-            // Broadcaster before signing (P3-G-F2): fail closed on the
-            // missing broadcaster instead of consuming the draft.
-            let b = crate::send::broadcaster_of(rt).ok_or_else(|| {
-                CoreError::Other(
-                    "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
-                        .into(),
-                )
-            })?;
-            // Fable F13: one KDF run per send — the runtime is unlocked
-            // above; `prepare_confirm` signs without re-running the KDF.
-            let tx = crate::send::prepare_confirm(rt, draft)?;
-            Ok((tx, b))
+            // The password first: a wrong one fails with the frozen
+            // `WrongPassword` before any other check. Fable F13: one KDF
+            // run per send — the confirm rule signs without another.
+            rt.authorize_legacy_confirm(&pw)?;
+            rt.confirm_gate(draft)
         })?;
         b.broadcast(&tx).await
+    }
+
+    /// Sign, finalize and broadcast the draft of an unlocked wallet, with
+    /// no password (P6-V17a, finding 011). The one confirm rule, enforced
+    /// here in Core for the GUI and the CLI alike:
+    ///
+    /// 1. the wallet is unlocked, else `WalletLocked`;
+    /// 2. the draft is known and not expired, else `UnknownDraft`;
+    /// 3. "Ask again before sending" is off, or the 5-minute spending
+    ///    window is open — else `SpendingWindowClosed`, and the draft is
+    ///    **kept**: open the window ([`Self::open_spending_window`]) and
+    ///    call again;
+    /// 4. a broadcaster is wired; then the draft is signed and sent.
+    ///
+    /// The window is checked once, before signing: a send that started
+    /// inside it finishes. Sends never extend the window.
+    pub async fn confirm_unlocked(&self, draft: DraftId) -> Result<Txid, CoreError> {
+        let (tx, b) = crate::core::with_runtime(|rt| rt.confirm_gate(draft))?;
+        b.broadcast(&tx).await
+    }
+
+    /// The lock state for the lock screen, the review sheet and the lock
+    /// icon (P6-V17a): exists / unlocked, whether two-step unlock is on,
+    /// "Ask again before sending", and the seconds left in the spending
+    /// window. A slot read plus one small local row read — no network, no
+    /// KDF; before a `start` it is the no-wallet state. Callers keep their
+    /// own countdown from `spend_secs_left` and ask again when it reaches
+    /// zero; the idle auto-lock countdown is the GUI's own (Core sees no
+    /// input). It takes the runtime slot like every call, so a GUI asks
+    /// through its Core handle, not on the UI thread (an unlock in flight
+    /// holds the slot for its KDF run).
+    pub fn lock_status(&self) -> LockStatus {
+        crate::core::with_runtime(|rt| Ok(rt.lock_status())).unwrap_or_default()
+    }
+
+    /// Open the 5-minute spending window (P6-V17a, finding 011; Michael
+    /// 11-22), or restart it at 5:00. Two-step unlock on: a current
+    /// authenticator code opens it, no password. Off: the password does.
+    /// The wallet must be unlocked (`WalletLocked`). With "Ask again before
+    /// sending" off there is no window: `Ok`, nothing checked.
+    ///
+    /// Errors: `WrongPassword`; with two-step unlock on, a password proof
+    /// is `SecondFactorRequired` and a code is judged like any other
+    /// (`SecondFactorWrong`, `SecondFactorWait`, `ClockOff`).
+    pub async fn open_spending_window(&self, proof: SpendProof) -> Result<LockStatus, CoreError> {
+        crate::core::with_runtime(|rt| rt.open_spending_window(&proof))
+    }
+
+    /// Turn "Ask again before sending" on or off (P6-V17a, finding 011;
+    /// on by default). Off = no spending window: an unlocked wallet sends
+    /// without a further check until it locks — anyone at this computer
+    /// can send while the wallet is unlocked.
+    ///
+    /// The switch is stored inside the encrypted vault, so editing the
+    /// wallet file cannot flip it and **either direction needs the
+    /// password** (`WrongPassword` changes nothing). Turning it **off**
+    /// also needs a `code` when two-step unlock is on. The wallet must be
+    /// unlocked. Afterwards the window is closed: turning the switch back
+    /// on hands out no window.
+    pub async fn set_ask_again(
+        &self,
+        on: bool,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.set_ask_again(on, &pw, code.as_ref().map(|c| c.as_str())))
     }
 
     /// Build a sweep draft: move EVERY imported coin into a fresh address

@@ -577,6 +577,36 @@ each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `Password
 card each: the receive address list (015), encrypted backup (065A), input consolidation (039), two-step unlock
 (066) with the spending window (011), and the single-instance lock (012).
 
+**The lock and the spending window (P6-V17a; finding 011; Michael 11-22).** Additive: no existing signature
+changes.
+
+```rust
+    pub fn lock_status(&self) -> LockStatus;   // exists, unlocked, second_factor, reset_kind, code_wait_secs,
+                                               // ask_again, spend_secs_left, second_factor_reset
+    pub async fn open_spending_window(&self, proof: SpendProof) -> Result<LockStatus, CoreError>;  // Password | Code
+    pub async fn confirm_unlocked(&self, draft: DraftId) -> Result<Txid, CoreError>;
+    pub async fn set_ask_again(&self, on: bool, password: SecretString, code: Option<SecretString>)
+        -> Result<LockStatus, CoreError>;
+```
+
+- **Sending needs an open spending window of 5 minutes** (`SPEND_WINDOW_SECS`). Two-step unlock on: a current
+  authenticator code opens it, no password. Off: the password opens it. A successful unlock, create or restore
+  opens it too (it presents that proof; one constant, `UNLOCK_OPENS_WINDOW`). Inside the window a send needs
+  nothing more. The window has its own timer on both clocks (so sleep ends it); sends, activity and navigation
+  never extend it; it closes after 5 minutes, on every lock, and when the switch below changes.
+- **"Ask again before sending"** is on by default. Off = no window: an unlocked wallet sends until it locks.
+  The switch is stored inside the vault, so the wallet file cannot be edited to flip it; either direction needs
+  the password, and turning it off also needs the code when two-step unlock is on.
+- **The confirm rule**, enforced in rl-core for the GUI, the CLI and consolidation alike (`confirm_unlocked`):
+  unlocked, else `WalletLocked`; the draft known, else `UnknownDraft`; the switch off or the window open, else
+  `SpendingWindowClosed` with the draft **kept**; then sign and broadcast. The window is checked once, before
+  signing.
+- **Changed behaviour, same signatures.** `confirm(draft, password)` still checks the password first and then
+  applies the confirm rule: without two-step unlock it works as before (the password opens the window); with
+  it on, the password alone neither unlocks a locked wallet (`SecondFactorRequired`) nor opens a window.
+  `lock()` also closes the window and drops every draft, so a draft made before a lock is never confirmable
+  after the next unlock.
+
 ---
 
 ## 5. Sync and verification
@@ -842,6 +872,10 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
   10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
   Receive's Copy (addresses only) goes through `arboard`.
+- While unlocked, sending still needs the 5-minute spending window (§4.7, P6-V17a): the idle auto-lock ends the
+  unlocked session, the window bounds how long money can move without a fresh password or code. Both are
+  mitigations against a person at an unlocked wallet, not guarantees (SECURITY.md keeps physical access to an
+  unlocked machine out of scope).
 
 ### 6.3 Transaction and coin states
 

@@ -14,6 +14,9 @@ pub mod data_dir;
 pub mod driver;
 pub mod events;
 pub mod live;
+mod lock_state;
+#[cfg(test)]
+mod lock_tests;
 mod queries;
 mod send;
 pub mod spv;

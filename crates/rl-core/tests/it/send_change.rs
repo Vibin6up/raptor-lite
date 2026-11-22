@@ -807,7 +807,11 @@ async fn one_kdf_run_per_send() {
     runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let mu = runs[1];
 
-    // One send: unlock + draft, then a confirm on a LOCKED vault.
+    // One send: unlock + draft, then a confirm. (Before P6-V17a this test
+    // locked the vault first. A lock now drops every draft — finding 011:
+    // a draft made before a lock is never confirmable after it — and
+    // `confirm` opens the vault with the password whether or not the
+    // wallet is unlocked, so the one KDF run measured below is the same.)
     core.unlock(pw()).await.unwrap();
     let addr = core.receive_address(None).await;
     let funding = synthetic_funding(&addr, 3 * RTM);
@@ -818,7 +822,6 @@ async fn one_kdf_run_per_send() {
         .draft_send(send_req(foreign_addr(), RTM))
         .await
         .unwrap_or_else(|e| panic!("draft_send: {e}"));
-    core.lock().await;
     let t0 = Instant::now();
     let txid = core
         .confirm(draft.id, pw())

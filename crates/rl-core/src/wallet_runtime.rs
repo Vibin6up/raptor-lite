@@ -93,6 +93,10 @@ pub(crate) struct CoreRuntime {
     /// and every receive call refuses with `WalletFileChanged` until an
     /// unlock verifies the row again.
     pub(crate) file_changed: bool,
+    /// P6-V17a (finding 011): the open spending window, if any. Read it
+    /// through [`Self::spend_secs_left`], which also applies the lock state
+    /// and the "ask again" switch (see [`crate::lock_state`]).
+    pub(crate) spend_window: Option<crate::lock_state::SpendWindow>,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
@@ -190,6 +194,7 @@ impl CoreRuntime {
             broadcaster: None,
             watch_only,
             file_changed: false,
+            spend_window: None,
             db,
             wallet_name,
             events,
@@ -210,6 +215,17 @@ impl CoreRuntime {
     /// True while the vault is loaded (key material held in memory).
     pub(crate) fn is_unlocked(&self) -> bool {
         self.secrets.is_some()
+    }
+
+    /// The loaded vault secrets (`None` while locked).
+    pub(crate) fn secrets(&self) -> Option<&VaultSecrets> {
+        self.secrets.as_ref()
+    }
+
+    /// The loaded vault secrets, to mirror a vault update that was just
+    /// written (`None` while locked).
+    pub(crate) fn secrets_mut(&mut self) -> Option<&mut VaultSecrets> {
+        self.secrets.as_mut()
     }
 
     /// Name of the open wallet, if any.
@@ -441,14 +457,47 @@ impl CoreRuntime {
     /// Unlock: password → B1's vault load → the derived material held in
     /// process memory for as long as the wallet stays unlocked.
     pub(crate) fn unlock(&mut self, password: &[u8]) -> Result<(), CoreError> {
+        let secrets = self.open_vault(password)?;
+        if secrets.totp_secret().is_some() {
+            // Card P6-V17b wires the code check here. Until it lands no
+            // vault can hold a two-step secret, and this fails closed.
+            return Err(CoreError::SecondFactorRequired);
+        }
+        self.enter_unlocked(secrets, password)
+    }
+
+    /// Open the vault with `password` and hand back its secrets, changing
+    /// nothing (one KDF run). A wrong password is the typed `WrongPassword`
+    /// (the AEAD tag check); no wallet is `NoWallet`.
+    pub(crate) fn open_vault(&self, password: &[u8]) -> Result<VaultSecrets, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let secrets = db.load_vault(password).map_err(|e| match e {
-            StoreError::Vault(rl_store::VaultError::Authentication) => CoreError::WrongPassword,
-            other => map_store(other),
-        })?;
-        self.lock(); // idempotent: clear any prior material first
-        if let Some(row) = self.materialize(secrets)? {
-            self.bind_watch_only_xpub(password, &row);
+        db.load_vault(password).map_err(map_store)
+    }
+
+    /// Make the wallet unlocked from freshly opened `secrets` (the caller
+    /// has checked the password, and the code where one is needed): drop
+    /// any earlier key material, rebuild it (the xpub row is checked
+    /// against the vault there), and open the spending window — an unlock
+    /// presents the proof that opens one (P6-V17a,
+    /// [`crate::lock_state::UNLOCK_OPENS_WINDOW`]). Drafts are kept: the
+    /// legacy `confirm(draft, password)` comes through here with its own
+    /// draft waiting. A refused unlock leaves the wallet fully locked.
+    pub(crate) fn enter_unlocked(
+        &mut self,
+        secrets: VaultSecrets,
+        password: &[u8],
+    ) -> Result<(), CoreError> {
+        self.clear_keys();
+        match self.materialize(secrets) {
+            Ok(Some(row)) => self.bind_watch_only_xpub(password, &row),
+            Ok(None) => {}
+            Err(e) => {
+                self.lock();
+                return Err(e);
+            }
+        }
+        if crate::lock_state::UNLOCK_OPENS_WINDOW {
+            self.open_window();
         }
         Ok(())
     }
@@ -537,10 +586,15 @@ impl CoreRuntime {
     /// Public material (the xpub-derived watch-only cache, gap counters,
     /// the DB handle) survives by design — it is rebuildable from the xpub
     /// row and the stored keys.
+    ///
+    /// P6-V17a (finding 011): a lock also closes the spending window and
+    /// drops every draft awaiting confirmation. A draft must never be
+    /// confirmable straight after an unlock without its owner seeing it
+    /// again; the GUI closes an open review sheet on every lock.
     pub(crate) fn lock(&mut self) {
-        self.secrets = None;
-        self.keychain = None;
-        self.imported = None;
+        self.clear_keys();
+        self.spend_window = None;
+        self.drafts.clear();
         // P6-G01 (finding 045): a change_password whose post-commit WAL
         // checkpoint stayed busy (a reader during a sync) left the
         // pre-change envelope in the WAL. The wallet is now locked and the
@@ -552,6 +606,15 @@ impl CoreRuntime {
         {
             eprintln!("raptor-lite: pending WAL checkpoint still busy on lock: {e}");
         }
+    }
+
+    /// Drop (and wipe) the key material only: the secrets, the keychain and
+    /// the imported keys. [`Self::lock`] is the whole lock; an unlock that
+    /// replaces the material calls this, so the drafts and the window stay.
+    fn clear_keys(&mut self) {
+        self.secrets = None;
+        self.keychain = None;
+        self.imported = None;
     }
 
     /// Export the BIP39 mnemonic words of the active wallet (P5-C1-2,
@@ -1054,6 +1117,12 @@ impl CoreRuntime {
         self.imported = imported;
         self.db = Some(db);
         self.wallet_name = Some(name.to_string());
+        // P6-V17a: a create or a restore presents the password, like an
+        // unlock — the spending window opens.
+        self.spend_window = None;
+        if crate::lock_state::UNLOCK_OPENS_WINDOW {
+            self.open_window();
+        }
         // PLAN §3.13: a restore persists the dump's chain counters just
         // before this call — seed the gap window from them so the restored
         // wallet watches its counter range immediately, not only 0..50
