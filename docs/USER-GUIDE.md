@@ -193,7 +193,11 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 
 - **Available** shows how much you can spend right now.
 - **Address** — paste a destination address or a `raptoreum:` payment URI.
-- **Amount (RTM)** — the amount; a **Max** button fills the spendable amount. A **Fiat** toggle
+- **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
+  spendable amount: while it is on, the box is read-only and shows what the recipient gets
+  after the fee (the fee and the total — your spendable balance — appear under the box).
+  If you type more than you can spend, the error names both amounts and offers
+  **Send all instead**. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.
@@ -390,6 +394,23 @@ without the password. On Unix the data directory is created `0700` and `wallet.s
 ---
 
 ## Troubleshooting
+
+### Diagnostics log
+
+The Windows GUI opens no console window. Its diagnostic lines (peer connections, sync steps,
+errors) go to a log file in the data directory instead:
+
+- `%APPDATA%\RaptorLite\logs\rl-gui.log` — the current log (under `logs\` in your data
+  directory if you set `RL_DATA_DIR`).
+- `rl-gui.log.1` beside it — the previous part. The log is capped at two files of 5 MiB each;
+  the oldest lines are dropped first.
+
+Each start of the app writes a `--- raptor-lite <version> start` line; a run that ended with an
+error ends with an `exited with code` line. Most lines are normal: peers that are offline or
+refuse connections show up as "connect timed out" or "handshake failed", and the wallet simply
+tries other peers. The log never contains seed words, passwords or keys.
+
+On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
 
 ### No peers / not syncing
 

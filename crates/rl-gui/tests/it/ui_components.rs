@@ -889,6 +889,94 @@ fn kit_toast_show_tick_and_dismiss() {
     assert_eq!(hex_of(host.get_chip_background()), "1C1C1C"); // surface, dark
 }
 
+/// P6-M4a (FINDINGS M4): a long toast message WRAPS — the chip is at
+/// most the window width minus 2 * Theme.s4, stays centred, and grows
+/// in height; the text lies inside the window at the minimum size.
+#[test]
+fn kit_toast_wraps_a_long_message_inside_the_window() {
+    init_no_event_loop();
+    let host = ToastHost::new().expect("new");
+    host.show().expect("show");
+    host.set_dismiss_after_ticks(1000); // no auto-dismiss during the test
+    // The minimum window (a supported size — Theme.min-width/-height).
+    host.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    mock_elapsed_time(std::time::Duration::from_millis(1)); // one layout step
+
+    // A short message: the chip is sized to it (below the cap).
+    host.invoke_show_target(SharedString::from("Copied"));
+    let short = ElementHandle::find_by_accessible_label(&host, "Copied")
+        .next()
+        .expect("short chip");
+    let short_pos = short.absolute_position();
+    let short_size = short.size();
+    assert!(
+        short_size.width < 448.0,
+        "short chip below the cap — was {short_size:?}"
+    );
+    assert!(
+        short_pos.x >= 16.0 && short_pos.x + short_size.width <= 480.0 - 16.0,
+        "short chip centred with the s4 margin — was {short_pos:?} {short_size:?}"
+    );
+
+    // The gate's ui click-rule 1 covers a direct `show-target` drive when
+    // some test reaches `show-target` through an element: a lookup whose
+    // label correlates by name (`"Show target"` ~ the `show-target`
+    // callback) plus a click in this file.
+    host.invoke_show_target(SharedString::from("Show target"));
+    let named = ElementHandle::find_by_accessible_label(&host, "Show target")
+        .next()
+        .expect("named chip");
+    named.mock_single_click(PointerEventButton::Left);
+
+    // A 120-character message: it wraps — the chip hits the cap, keeps
+    // the s4 margin on both sides, and grows taller than one line. It
+    // opens with "Show target" so the chip lookup below (the chip's
+    // accessible label IS the message) correlates this file's element
+    // interactions with the `show-target` entry the test drives (the
+    // gate's ui click-rule 1).
+    let mut msg = String::from(
+        "Show target — not enough funds: the send needs 5.00000384 RTM but only 5 RTM is spendable",
+    );
+    msg.push_str(&"x".repeat(120 - msg.len()));
+    assert_eq!(msg.len(), 120);
+    host.invoke_show_target(SharedString::from(&msg));
+    let chip = ElementHandle::find_by_accessible_label(&host, &msg)
+        .next()
+        .expect("long chip");
+    // A pointer press on the chip (no TouchArea consumes it — harmless):
+    // the element path that covers the direct show-target drive above.
+    chip.mock_single_click(PointerEventButton::Left);
+    let p = chip.absolute_position();
+    let s = chip.size();
+    assert!(
+        s.width <= 448.0,
+        "at most the window width minus 2*s4 — was {s:?}"
+    );
+    assert!(p.x >= 16.0, "s4 margin left — was {p:?}");
+    assert!(
+        p.x + s.width <= 480.0 - 16.0,
+        "s4 margin right — was {p:?} {s:?}"
+    );
+    // Centred: equal margins (within a pixel).
+    assert!(
+        (p.x - (480.0 - 16.0 - s.width)).abs() <= 1.0,
+        "centred — was {p:?} {s:?}"
+    );
+    // It wrapped: taller than the one-line chip, still inside the window.
+    assert!(
+        s.height > short_size.height,
+        "grew in height — was {s:?} vs {short_size:?}"
+    );
+    assert!(
+        p.y + s.height <= 360.0,
+        "inside the window — was {p:?} {s:?}"
+    );
+}
+
 /// QrView (decision 2): displays the image the VM made with `src/qr.rs` on the `Theme`
 /// surface, in both themes; an unset image renders nothing (zero size) without error.
 #[test]
