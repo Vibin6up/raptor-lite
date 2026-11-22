@@ -1,0 +1,9 @@
+# P6-M9 (Claude subagent, by hand, Michael 21:42): tx-detail copy icons, input addresses, honest fee (on the pre-merged P6-M13)
+# scope granted by Claude 21:5x: rl-core tx_detail dropped a foreign input's scriptSig (queries.rs + its test); the copy wiring lives in AppVm (mod.rs: copy_tx_address + its wire only)
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/queries.rs
+crates/rl-gui/src/vm/mod.rs
+.cards/P6-M9.*

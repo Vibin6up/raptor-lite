@@ -13,11 +13,15 @@ import { KitAddressInput, KitBadge, KitButton, KitCard, BadgeStatus } from "../c
 import { KitIconButton } from "../components/icon-button.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 
-/// One input/output row (the VM formats: the display address, or
-/// "Unknown script"/"Data (OP_RETURN)" when the script has none, the
-/// formatted value or "—", whether the wallet is the holder, the asset ref).
+/// One input/output row (the VM formats: the display address, or what the
+/// script is when it has none — "Unknown script" / "Data (OP_RETURN)" /
+/// "Empty script" —, the formatted value ("" for an address with no known
+/// value, "—" for neither), whether the wallet is the holder, the asset ref).
+/// P6-M9: `copy-address` is the FULL address the row's copy icon copies
+/// ("" = no address, no icon).
 export struct ScriptRow {
     address: string,
+    copy-address: string,
     value: string,
     ours: bool,
     asset: string,
@@ -76,6 +80,10 @@ export global TxDetail {
     // P6-UI2b: the txid row's copy icon (the FULL txid to the clipboard —
     // the VM runs the write, pattern 25).
     callback copy-txid-requested;
+    // P6-M9: an input/output row's copy icon — the row's FULL address to
+    // the clipboard (the txid row's pattern; AppVm::copy_tx_address runs
+    // the write and toasts the outcome).
+    callback copy-address-requested(string);
     // The "Edit label" button (the tx has an ours address — P5-B2-2).
     callback edit-label-requested;
     // The edit field's text changed (mirrored into the VM's draft — Save
@@ -403,8 +411,14 @@ export component TxDetailScreen inherits Rectangle {
                     HorizontalLayout {
                         width: parent.width;
                         height: parent.height;
+                        // P6-M9: the copy icon is the txid row's 32 px
+                        // square, so the row's vertical padding is s2 (48 =
+                        // 8 + 32 + 8) and the row centres its items.
                         padding: Theme.s3;
+                        padding-top: Theme.s2;
+                        padding-bottom: Theme.s2;
                         spacing: Theme.s3;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: inp.address;
@@ -416,6 +430,18 @@ export component TxDetailScreen inherits Rectangle {
                             // P6-UI2b: addresses read at body size (was 12).
                             color: Theme.text;
                             font-size: Theme.t-body;
+                        }
+
+                        // P6-M9: the copy icon beside the (elided) address
+                        // copies the FULL address — only on a row that has
+                        // one (FINDINGS M9).
+                        if inp.copy-address != "":
+                        copy-in-b := KitIconButton {
+                            icon: "⧉";
+                            accessible-text: "Copy input address";
+                            clicked => {
+                                TxDetail.copy-address-requested(inp.copy-address);
+                            }
                         }
 
                         if inp.asset != "":
@@ -491,8 +517,12 @@ export component TxDetailScreen inherits Rectangle {
                     HorizontalLayout {
                         width: parent.width;
                         height: parent.height;
+                        // P6-M9: room for the 32 px copy icon (as the inputs).
                         padding: Theme.s3;
+                        padding-top: Theme.s2;
+                        padding-bottom: Theme.s2;
                         spacing: Theme.s3;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: out.address;
@@ -504,6 +534,16 @@ export component TxDetailScreen inherits Rectangle {
                             // P6-UI2b: addresses read at body size (was 12).
                             color: Theme.text;
                             font-size: Theme.t-body;
+                        }
+
+                        // P6-M9: the output's copy icon (the FULL address).
+                        if out.copy-address != "":
+                        copy-out-b := KitIconButton {
+                            icon: "⧉";
+                            accessible-text: "Copy output address";
+                            clicked => {
+                                TxDetail.copy-address-requested(out.copy-address);
+                            }
                         }
 
                         if out.asset != "":

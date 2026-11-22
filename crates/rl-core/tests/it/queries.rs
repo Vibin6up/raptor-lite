@@ -824,19 +824,50 @@ async fn tx_detail_fee_math_from_known_inputs() {
     let ghost_id = Hash256::of(b"never-seen-by-the-ledger");
     assert!(core.tx_detail(ghost_id).await.is_none());
 
-    // An unknown input ⇒ `miner_fee_sats` None, and the input is shown
-    // bare (no script/value).
+    // An unknown input ⇒ `miner_fee_sats` None, and the input carries no
+    // value. P6-M9: it carries its own scriptSig; a standard P2PKH spend
+    // (`<DER sig> <pubkey>`) also names its address — here the generator
+    // point's compressed key, hash160 751e76e8… (the well-known vector).
+    let mut sig = vec![0x30, 0x44, 0x02, 0x20];
+    sig.extend([0x11; 32]);
+    sig.extend([0x02, 0x20]);
+    sig.extend([0x22; 32]);
+    sig.push(0x01);
+    let g_key: Vec<u8> = (0..33)
+        .map(|i| {
+            let hex = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex")
+        })
+        .collect();
+    let mut p2pkh_sig_script = vec![71u8];
+    p2pkh_sig_script.extend(&sig);
+    p2pkh_sig_script.push(33);
+    p2pkh_sig_script.extend(&g_key);
+    let g_hash: [u8; 20] = [
+        0x75, 0x1e, 0x76, 0xe8, 0x19, 0x91, 0x96, 0xd4, 0x54, 0x94, 0x1c, 0x45, 0xd1, 0xb3, 0xa3,
+        0x23, 0xf1, 0x43, 0x3b, 0xd6,
+    ];
     let ghost = RawTx {
         version: 1,
         tx_type: 0,
-        inputs: vec![TxIn {
-            prev_out: OutPoint {
-                txid: Hash256::of(b"ghost-prevout-not-in-ledger"),
-                vout: 0,
+        inputs: vec![
+            TxIn {
+                prev_out: OutPoint {
+                    txid: Hash256::of(b"ghost-prevout-not-in-ledger"),
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 0xFFFFFFFF,
             },
-            script_sig: vec![],
-            sequence: 0xFFFFFFFF,
-        }],
+            TxIn {
+                prev_out: OutPoint {
+                    txid: Hash256::of(b"ghost-prevout-p2pkh-spend"),
+                    vout: 1,
+                },
+                script_sig: p2pkh_sig_script.clone(),
+                sequence: 0xFFFFFFFF,
+            },
+        ],
         outputs: vec![TxOut {
             value: 10_000,
             script: p2pkh_script(&a),
@@ -852,8 +883,23 @@ async fn tx_detail_fee_math_from_known_inputs() {
     assert_eq!(g.summary.status, TxStatus::Unverified, "one relay only");
     assert_eq!(g.summary.net_sats, 10_000, "received, spend untracked");
     assert_eq!(g.inputs[0].value_sats, None);
-    assert_eq!(g.inputs[0].script, Vec::<u8>::new());
+    assert_eq!(
+        g.inputs[0].script,
+        Vec::<u8>::new(),
+        "its (empty) scriptSig"
+    );
+    assert_eq!(g.inputs[0].address, None, "an empty scriptSig names nobody");
     assert!(!g.inputs[0].is_ours);
+    // P6-M9: the P2PKH spend's scriptSig passes through and names the
+    // spender's address; the value stays unknown.
+    assert_eq!(g.inputs[1].script, p2pkh_sig_script, "the scriptSig itself");
+    assert_eq!(
+        g.inputs[1].address,
+        Some(Address::p2pkh(Hash160::from_stored(g_hash))),
+        "hash160 of the public key in the scriptSig"
+    );
+    assert_eq!(g.inputs[1].value_sats, None, "no previous output");
+    assert!(!g.inputs[1].is_ours);
     assert_eq!(g.miner_fee_sats, None, "unknown input value");
 
     core.shutdown().await;
