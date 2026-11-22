@@ -1,0 +1,6 @@
+# P6-V16a (Fable 066 split card 1): TOTP module, pure and unwired; rl-core gains the workspace bitcoin + rand deps (already in the lock via rl-wallet)
+crates/rl-core/src/totp.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/Cargo.toml
+Cargo.lock
+.cards/P6-V16a.*

@@ -17,6 +17,7 @@ pub mod live;
 mod queries;
 mod send;
 pub mod spv;
+pub mod totp;
 mod wallet_runtime;
 
 /// Wire the broadcaster [`api::Core::confirm`] broadcasts through (PLAN

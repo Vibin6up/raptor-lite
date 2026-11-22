@@ -5607,6 +5607,8 @@ name = "rl-core"
 version = "0.0.0"
 dependencies = [
  "bip39",
+ "bitcoin",
+ "rand 0.10.3",
  "reqwest",
  "rl-electrum",
  "rl-primitives",
