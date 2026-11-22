@@ -1,0 +1,7 @@
+# P6-G02 (worker-gpu1): the fork rescan stores the transactions before it moves scanned_height
+# spv.rs: only the fork branch of `SpvRuntime::pump` (persist_scanned_height ordering); P6-G07 adds a test helper near SCAN_PAUSE in parallel
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/fork_rescan_crash.rs
+RETRY-NOTES-p6-g02-reorg.md
+.cards/P6-G02.*
