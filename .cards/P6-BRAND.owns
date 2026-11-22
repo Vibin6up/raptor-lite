@@ -1,0 +1,31 @@
+# P6-BRAND (Claude subagent, by hand, Michael 11-22): feather icon + 6up Labs credit (on the pre-merged M16 + MT1c)
+packaging/windows/raptor-lite.ico
+packaging/linux/raptor-lite.png
+packaging/linux/hicolor/**
+packaging/linux/deb/**
+packaging/windows/installer.nsi
+crates/rl-gui/ui/assets/brand/**
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/title-bar.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/tests/it/ui_brand.rs
+crates/rl-gui/tests/it/main.rs
+# outside the card's Owns, one line each, both P6-M16's files: the kit gallery's title bar
+# drops its `logo:` binding (KitTitleBar draws the theme's mark itself now), and M16's two
+# icon-size asserts follow the 256 px app icon (Do 3; they said 512)
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/tests/it/ui_components.rs
+# Michael 02:0x: About order — MT1c's About test now pins the version (the column's new
+# first line) at the viewport's top
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+# Michael 02:0x: exe icon allowed (PLAN 9.6 exception)
+crates/rl-gui/build.rs
+xtask/src/checks.rs
+xtask/src/dist.rs
+docs/PLAN.md
+# G0 xtask: main's ui_components.rs now clicks "Show target" (merged after 4db85af0), so the
+# allowlist's show_target entry is stale and the xtask test that pins the list fails on
+# main too; its one line goes, as that test asks
+xtask/rl-gui-click-rule.allowlist
+.cards/P6-BRAND.*

@@ -365,16 +365,17 @@ fn about_fits_1024x700_without_the_bar() {
 
 /// The new About Flickable keeps the page's top-packed look at the design
 /// size: a Flickable centres a child shorter than its viewport, so the
-/// column is pinned to the viewport's top (the name right under the header).
+/// column is pinned to the viewport's top (the version right under the header:
+/// the column's first line since P6-BRAND's order, Michael 11-22).
 #[test]
 fn about_column_starts_at_the_top_of_its_viewport_at_1024x700() {
     let (app, _vm) = app_at(Screen::About, 1024.0, 700.0);
     let flick = by_id(&app, ABOUT.flick);
-    let name = by_id(&app, "AboutScreen::name-t");
-    let (fy, ny) = (flick.absolute_position().y, name.absolute_position().y);
+    let first = by_id(&app, "AboutScreen::version-t");
+    let (fy, ny) = (flick.absolute_position().y, first.absolute_position().y);
     assert!(
         (ny - fy).abs() < 1.0,
-        "the column starts at the viewport's top (name y {ny:.1}, viewport y {fy:.1})"
+        "the column starts at the viewport's top (version y {ny:.1}, viewport y {fy:.1})"
     );
 }
 

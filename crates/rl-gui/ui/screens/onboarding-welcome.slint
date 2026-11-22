@@ -9,6 +9,7 @@
 // button; Restore and Import are secondary.
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
+import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
 
 /// The welcome screen's view state (the VM wires the callbacks to router
 /// pushes — there is nothing else to show: the choice IS the screen).
@@ -30,6 +31,16 @@ export component OnboardingWelcomeScreen inherits Rectangle {
         cross-axis-alignment: stretch;
         padding: Theme.s5;
         spacing: Theme.s4;
+
+        // P6-BRAND (Michael 11-22): the mark, centred above the title.
+        HorizontalLayout {
+            alignment: center;
+
+            mark := KitMark {
+                width: Theme.s8 + Theme.s4;
+                height: Theme.s8 + Theme.s4;
+            }
+        }
 
         title-t := Text {
             text: "Welcome to Raptor Lite";

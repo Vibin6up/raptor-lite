@@ -954,6 +954,8 @@ Component kit (`ui/components/`): `Button`, `IconButton`, `Card`, `AmountText`, 
 `AddressInput`, `Badge`, `SyncPill`, `ListRow`, `Sheet`, `Toast`, `QrView`, `Skeleton`, `Countdown`, `Toggle`,
 `Field`.
 
+Brand: feather-in-hexagon icon; About credits 6up Labs (Michael 11-22).
+
 ### 7.4 Code structure
 
 ```
@@ -1121,6 +1123,7 @@ file may `include!()` code); clippy `disallowed-types`/`disallowed-methods`
 (bitcoin tx/block/address types, `std::process::exit` in libs, `unwrap`/`expect` in lib code via
 `clippy::unwrap_used = deny`); `deps-allowlist.toml`; owned-files check; vectors LOCK; ignore/todo diff
 check; `cargo deny`; secret scan.
+rl-gui's build.rs compiles the Slint UI and, for Windows targets only, embeds packaging/windows/raptor-lite.ico with mingw windres (Michael 11-22); nothing else.
 
 ---
 

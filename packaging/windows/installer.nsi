@@ -71,6 +71,9 @@ Section "Install"
   ; /nonfatal: the glob may match nothing when the CRT is linked statically.
   File /nonfatal "${STAGE}\*.dll"
   File "${STAGE}\LICENSE"
+  ; The feather icon (P6-BRAND) for the Start-menu shortcuts: rl-gui.exe embeds it
+  ; too (build.rs, PLAN §9.6 exception), but rl-cli.exe has none of its own.
+  File "${STAGE}\raptor-lite.ico"
   ; Third-party notices for every dependency we bundle — required in each
   ; binary we hand out, the installer included (P6-B2c-F1). No /nonfatal:
   ; a missing file must fail the build, not warn (makensis 7010) and hide.
@@ -82,8 +85,8 @@ Section "Install"
   WriteRegStr HKCU "${PRODUCT_DIR_REGKEY}" "${PRODUCT_DIR_REGVAL}" "$INSTDIR"
 
   CreateDirectory "$SMPROGRAMS\Raptor Lite"
-  CreateShortcut "$SMPROGRAMS\Raptor Lite\Raptor Lite.lnk" "$INSTDIR\rl-gui.exe"
-  CreateShortcut "$SMPROGRAMS\Raptor Lite\Raptor Lite Command Line.lnk" "$INSTDIR\rl-cli.exe"
+  CreateShortcut "$SMPROGRAMS\Raptor Lite\Raptor Lite.lnk" "$INSTDIR\rl-gui.exe" "" "$INSTDIR\raptor-lite.ico" 0
+  CreateShortcut "$SMPROGRAMS\Raptor Lite\Raptor Lite Command Line.lnk" "$INSTDIR\rl-cli.exe" "" "$INSTDIR\raptor-lite.ico" 0
   CreateShortcut "$SMPROGRAMS\Raptor Lite\Uninstall Raptor Lite.lnk" "$INSTDIR\Uninstall Raptor Lite.exe"
 SectionEnd
 
@@ -93,6 +96,7 @@ Section "Uninstall"
   Delete "$INSTDIR\rl-cli.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\raptor-lite.ico"
   Delete "$INSTDIR\LICENSES\THIRD_PARTY_LICENSES.html"
   RMDir "$INSTDIR\LICENSES"
   Delete "$INSTDIR\Uninstall Raptor Lite.exe"
