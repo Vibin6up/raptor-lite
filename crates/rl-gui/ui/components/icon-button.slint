@@ -1,12 +1,15 @@
 // Kit IconButton (P5-B0-4, PLAN §7.3 component kit 1): a fixed-size square button whose
-// content is a glyph. Real icon images land with the asset cards; until then a text
-// glyph stands in. FocusScope root so the button is directly focusable (button.slint).
-// Base elements and theme tokens only (Claude 11-09). Keyboard: Space/Return while
-// focused (material StateLayer pattern).
+// content is an icon. P6-M13: the icon is a vector shape (KitIcon, icons.slint), never a
+// font character — the `icon` string is the shape's key ("✎", "✕", "⧉", "+", "←", "i"),
+// so screens keep the glyph they always passed. FocusScope root so the button is directly
+// focusable (button.slint). Base elements and theme tokens only (Claude 11-09). Keyboard:
+// Space/Return while focused (material StateLayer pattern).
 
 import { Theme } from "../theme.slint";
+import { KitIcon } from "icons.slint";
 
 export component KitIconButton inherits FocusScope {
+    // The KitIcon key; a key without a shape draws nothing (see icons.slint).
     in property<string> icon: "+";
     in property<string> accessible-text: "action";
     in property<bool> disabled: false;
@@ -14,7 +17,7 @@ export component KitIconButton inherits FocusScope {
 
     // Test mirrors.
     out property<color> fill: background.background;
-    out property<color> icon-color: icon-t.color;
+    out property<color> icon-color: glyph.color;
     out property<bool> pressed-state: touch.pressed;
 
     width: Theme.s6;
@@ -41,14 +44,11 @@ export component KitIconButton inherits FocusScope {
         border-width: Theme.s1 / 2;
     }
 
-    icon-t := Text {
-        accessible-role: none;
+    glyph := KitIcon {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        text: root.icon;
+        key: root.icon;
         color: root.disabled ? Theme.muted : (touch.pressed ? Theme.on-accent : Theme.text);
-        font-size: Theme.t-title;
-        font-weight: 600;
     }
 
     touch := TouchArea {

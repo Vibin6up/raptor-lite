@@ -1,0 +1,7 @@
+# P6-M13 (Claude subagent, by hand, Michael 20:38): icons as vector shapes
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/icons.slint
+crates/rl-gui/tests/it/ui_components.rs
+docs/slint-cookbook.md
+.cards/P6-M13.*
