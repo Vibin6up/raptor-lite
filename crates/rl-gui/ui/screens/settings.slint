@@ -13,6 +13,7 @@ import { KitButton } from "../components/kit.slint";
 import { KitChipRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 import { KitListRow } from "../components/kit.slint"; // P5-FX-002a: the page rows
+import { KitScrollbar } from "../components/kit.slint"; // P6-MT1c: the page bar
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
 export global Settings {
@@ -502,5 +503,18 @@ export component SettingsScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the form's Flickable — at the screen's right edge (in the s4 page
+    // margin), level with the viewport (the column sits at the screen's
+    // origin, so the Flickable's y is the screen's), shown while the
+    // sections are taller than it; a thumb drag scrolls the form.
+    form-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: form-flick.y;
+        viewport-height: form-flick.height;
+        content-height: form-flick.content-height;
+        viewport-y <=> form-flick.content-y;
     }
 }

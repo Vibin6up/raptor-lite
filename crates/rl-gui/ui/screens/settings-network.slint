@@ -11,6 +11,7 @@ import { Theme } from "../theme.slint";
 import { KitField } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 import { KitButton } from "../components/kit.slint";
+import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 
 /// The network & peers screen's view state (the VM writes; the callbacks
 /// fire).
@@ -62,13 +63,11 @@ export component SettingsNetworkScreen inherits Rectangle {
         padding: Theme.s4;
         spacing: Theme.s3;
 
-        title-t := Text {
-            text: "Network";
-            color: Theme.text;
-            font-size: Theme.t-page;
-            font-weight: 600;
-            accessible-role: AccessibleRole.text;
-            accessible-label: "Network";
+        // P6-MT1c (FINDINGS M14): the page header — Back (to the Settings
+        // root, the same handler as Escape: Nav.back → AppVm::escape) + the
+        // title (the old `title-t` Text; same text and label).
+        header := KitPageHeader {
+            title: "Network";
         }
 
         flick := Flickable {
@@ -179,5 +178,16 @@ export component SettingsNetworkScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-MT1c (FINDINGS M1): the kit scrollbar (cookbook pattern 30) beside
+    // the page Flickable — at the screen's right edge (the s4 page margin),
+    // level with the viewport, shown while the form is taller than it.
+    flick-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: flick.y;
+        viewport-height: flick.height;
+        content-height: flick.content-height;
+        viewport-y <=> flick.content-y;
     }
 }
