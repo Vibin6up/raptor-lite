@@ -1,0 +1,14 @@
+# P6-MT1b (Claude subagent, by hand, Michael 20:38): main-screen scrollbars + tx-detail scroll
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+# the one `mod ui_scrollbars_main;` line (the it binary's module list)
+crates/rl-gui/tests/it/main.rs
+.cards/P6-MT1b.*

@@ -9,7 +9,7 @@
 // src/vm/tx_detail.rs feeds the `TxDetail` global below; the screen binds.
 
 import { Theme } from "../theme.slint";
-import { KitAddressInput, KitBadge, KitButton, KitCard, BadgeStatus } from "../components/kit.slint";
+import { KitAddressInput, KitBadge, KitButton, KitCard, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitIconButton } from "../components/icon-button.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 
@@ -91,523 +91,547 @@ export component TxDetailScreen inherits Rectangle {
     background: Theme.bg;
 
     // One scrollable column per state: the full detail does not fit the minimum
-    // window, so the whole screen scrolls. The column is an `if` child of the
-    // Flickable — in 1.18.1 that child gets neither the layout's cross-axis
-    // stretch nor `horizontal-stretch` from it (both measured: it collapses to
-    // its natural width and the Flickable clips the right edge), but an explicit
-    // `width: parent.width` IS honoured (v1 overflowed the padding by exactly
-    // the padding width, proving it binds to the Flickable's width) — so the
-    // column carries it explicitly and pads itself.
-    Flickable {
+    // window, so the whole screen scrolls. P6-MT1b (M7, Michael's 11-input
+    // receive): the state columns are `if` children, and 1.18.1 derives a
+    // Flickable's content height only from its NON-repeated layout children
+    // (the compiler's flickable pass skips `if`/`for`), so with the columns
+    // straight under the Flickable the content height stayed the viewport's:
+    // nothing scrolled, and the taller detail column was centred in the
+    // viewport (an element without x/y centres in its parent) — it ran past
+    // the window above and below, Back out of reach. The state columns now
+    // sit in ONE plain column (`page-col`) whose layout info the Flickable
+    // does see: the content height is the detail's own height (it scrolls)
+    // and the column is top-aligned (Back and the title in view on open).
+    // Each state column still carries `width: parent.width` (v1 measured
+    // that 1.18.1 honours it there; it is now the page column's width — the
+    // viewport's, pinned by `content-width`) and pads itself.
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
+        // No horizontal scroll: the viewport width IS the content width.
+        content-width: self.width;
 
-        // Three mutually exclusive states (no `else` in the .slint element
-        // tree — the conditions partition by construction).
-        if TxDetail.found && !TxDetail.loading:
-        detail-col := VerticalLayout {
-            width: parent.width;
-            // P6-UI1-F1 (UI1-R F1): exactly its content (the settings-network pattern). 1.18.1
-            // clamps a Flickable child to the viewport unless it is explicitly taller, so at
-            // 480x360 the column squashed the 32 px amount card until the value vanished; with
-            // its own height the Flickable scrolls instead.
-            height: self.preferred-height;
+        page-col := VerticalLayout {
             alignment: start;
             cross-axis-alignment: stretch;
-            padding: Theme.s4;
-            spacing: Theme.s3;
 
-            // P6-UI2b: the page header — the Back control (while there is a
-            // back step; the task screens have no rail, so Back is the way
-            // out beside Escape) + the title (P6-UI2a's task-screen pattern).
-            detail-header := KitPageHeader {
-                title: "Transaction detail";
-            }
-
-            // The status word — "Unconfirmed n/6" / "Confirmed" (P6-BADGE-2
-            // item 3): the count is folded into the badge, so there is no
-            // separate "n of 6" line. An InstantSend lock shows the icon.
-            status-row := HorizontalLayout {
+            // Three mutually exclusive states (no `else` in the .slint element
+            // tree — the conditions partition by construction).
+            if TxDetail.found && !TxDetail.loading:
+            detail-col := VerticalLayout {
+                width: parent.width;
+                // P6-UI1-F1 (UI1-R F1): exactly its content (the settings-network pattern). 1.18.1
+                // clamps a Flickable child to the viewport unless it is explicitly taller, so at
+                // 480x360 the column squashed the 32 px amount card until the value vanished; with
+                // its own height the Flickable scrolls instead.
+                height: self.preferred-height;
+                alignment: start;
+                cross-axis-alignment: stretch;
+                padding: Theme.s4;
                 spacing: Theme.s3;
 
-                badge := KitBadge {
-                    badge-status: TxDetail.badge-status;
-                    label: TxDetail.badge-label;
-                    instant-locked: TxDetail.instant-locked;
-                }
-            }
-
-            // P6-UI2b: the txid row, under the status line: the middle-
-            // truncated id (the VM formats it from the full hex it holds)
-            // with a copy icon-button that puts the FULL txid on the
-            // clipboard (pattern 25 — the VM runs the write).
-            txid-row := HorizontalLayout {
-                spacing: Theme.s2;
-                cross-axis-alignment: center;
-
-                txid-t := Text {
-                    text: TxDetail.txid-short;
-                    color: Theme.muted;
-                    font-size: Theme.t-body;
-                    horizontal-stretch: 1;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Transaction id";
+                // P6-UI2b: the page header — the Back control (while there is a
+                // back step; the task screens have no rail, so Back is the way
+                // out beside Escape) + the title (P6-UI2a's task-screen pattern).
+                detail-header := KitPageHeader {
+                    title: "Transaction detail";
                 }
 
-                copy-txid-b := KitIconButton {
-                    icon: "⧉";
-                    accessible-text: "Copy transaction id";
-                    clicked => {
-                        TxDetail.copy-txid-requested();
-                    }
-                }
-            }
-
-            // The net amount + when the tx happened (format::absolute_time).
-            amount-card := KitCard {
-                title: "Amount";
-                value: TxDetail.amount;
-            }
-
-            time-t := Text {
-                text: TxDetail.time;
-                color: Theme.muted;
-                font-size: Theme.t-caption;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "Transaction time";
-            }
-
-            // The fee breakdown (miner fee always; the special fee for
-            // futures/assets when the wallet prices it).
-            fee-card := Rectangle {
-                background: Theme.surface;
-                border-radius: Theme.r-lg;
-                border-width: 1px;
-                border-color: Theme.border;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "Fee breakdown";
-
-                VerticalLayout {
-                    width: parent.width;
-                    padding: Theme.s4;
-                    spacing: Theme.s2;
-
-                    Text {
-                        text: "Fee";
-                        color: Theme.muted;
-                        font-size: Theme.t-caption;
-                    }
-
-                    miner-row := HorizontalLayout {
-                        spacing: Theme.s3;
-
-                        Text {
-                            text: "Miner fee";
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                        }
-
-                        fee-spacer := Rectangle {
-                            horizontal-stretch: 1;
-                            height: Theme.s1;
-                        }
-
-                        Text {
-                            text: TxDetail.miner-fee;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Miner fee";
-                        }
-                    }
-
-                    if TxDetail.special-fee != "":
-                    special-row := HorizontalLayout {
-                        spacing: Theme.s3;
-
-                        Text {
-                            text: "Special fee (future)";
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                        }
-
-                        special-spacer := Rectangle {
-                            horizontal-stretch: 1;
-                            height: Theme.s1;
-                        }
-
-                        Text {
-                            text: TxDetail.special-fee;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Special fee";
-                        }
-                    }
-                }
-            }
-
-            // The label (P5-B1-3 read-only; P5-B2-2: editable — the tx's OWN
-            // address is labelled through `Core::set_label`; the edit swaps
-            // the line for a field + Save/Cancel while it is open).
-            // P5-V-F2 (F8): the block binds to the column's CONTENT box.
-            // `parent.width` inside a Flickable column in 1.18.1 is the
-            // Flickable's full viewport width, so the row overflowed the
-            // column's right padding by exactly one padding and the
-            // right-aligned value landed on the window edge (the address-book
-            // pattern, form-card — its card sits at 16..1008 at 1024).
-            if !TxDetail.label-editing:
-            label-block := VerticalLayout {
-                width: parent.width - 2 * Theme.s4;
-                alignment: start;
-                spacing: Theme.s2;
-
-                if TxDetail.label != "":
-                label-row := HorizontalLayout {
+                // The status word — "Unconfirmed n/6" / "Confirmed" (P6-BADGE-2
+                // item 3): the count is folded into the badge, so there is no
+                // separate "n of 6" line. An InstantSend lock shows the icon.
+                status-row := HorizontalLayout {
                     spacing: Theme.s3;
 
-                    label-caption-t := Text {
-                        text: "Label";
-                        color: Theme.muted;
-                        font-size: Theme.t-caption;
-                        // Shrink-wrapped (the pair's packing is explained on
-                        // the value below).
-                        horizontal-stretch: 0;
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Label caption";
+                    badge := KitBadge {
+                        badge-status: TxDetail.badge-status;
+                        label: TxDetail.badge-label;
+                        instant-locked: TxDetail.instant-locked;
                     }
+                }
 
-                    // Fable 031 (B5), fixed P5-FX-031c: the pair packs from the
-                    // left. In Slint 1.18 the Text's default `horizontal-stretch`
-                    // is 0 (items/text.rs: "relies on text and image items
-                    // keeping the default stretch of 0"), and a box layout with
-                    // no stretch at all distributes the free space EVENLY — so
-                    // with two plain Texts each took half the row and the value
-                    // rendered at the row's centre. The value therefore claims
-                    // the remainder explicitly (stretch 1; the caption stays
-                    // shrink-wrapped at stretch 0) and its text sits one row
-                    // spacing right of "Label". (Before B5, a stretch spacer
-                    // pushed the value to the row's right edge instead.)
-                    label-t := Text {
-                        text: TxDetail.label;
-                        color: Theme.text;
+                // P6-UI2b: the txid row, under the status line: the middle-
+                // truncated id (the VM formats it from the full hex it holds)
+                // with a copy icon-button that puts the FULL txid on the
+                // clipboard (pattern 25 — the VM runs the write).
+                txid-row := HorizontalLayout {
+                    spacing: Theme.s2;
+                    cross-axis-alignment: center;
+
+                    txid-t := Text {
+                        text: TxDetail.txid-short;
+                        color: Theme.muted;
                         font-size: Theme.t-body;
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Transaction label";
+                        accessible-label: "Transaction id";
+                    }
+
+                    copy-txid-b := KitIconButton {
+                        icon: "⧉";
+                        accessible-text: "Copy transaction id";
+                        clicked => {
+                            TxDetail.copy-txid-requested();
+                        }
                     }
                 }
 
-                // The edit (only when the tx carries an ours address).
-                // P6-UI2b: a minor action — the secondary look, not the
-                // filled primary (the screen has no primary call at all —
-                // the explorer link already wears the secondary look).
-                if TxDetail.label-editable:
-                edit-label-b := KitButton {
-                    text: "Edit label";
-                    secondary: true;
-                    clicked => {
-                        TxDetail.edit-label-requested();
+                // The net amount + when the tx happened (format::absolute_time).
+                amount-card := KitCard {
+                    title: "Amount";
+                    value: TxDetail.amount;
+                }
+
+                time-t := Text {
+                    text: TxDetail.time;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Transaction time";
+                }
+
+                // The fee breakdown (miner fee always; the special fee for
+                // futures/assets when the wallet prices it).
+                fee-card := Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.r-lg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Fee breakdown";
+
+                    VerticalLayout {
+                        width: parent.width;
+                        padding: Theme.s4;
+                        spacing: Theme.s2;
+
+                        Text {
+                            text: "Fee";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                        }
+
+                        miner-row := HorizontalLayout {
+                            spacing: Theme.s3;
+
+                            Text {
+                                text: "Miner fee";
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                            }
+
+                            fee-spacer := Rectangle {
+                                horizontal-stretch: 1;
+                                height: Theme.s1;
+                            }
+
+                            Text {
+                                text: TxDetail.miner-fee;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                                accessible-role: AccessibleRole.content-info;
+                                accessible-label: "Miner fee";
+                            }
+                        }
+
+                        if TxDetail.special-fee != "":
+                        special-row := HorizontalLayout {
+                            spacing: Theme.s3;
+
+                            Text {
+                                text: "Special fee (future)";
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                            }
+
+                            special-spacer := Rectangle {
+                                horizontal-stretch: 1;
+                                height: Theme.s1;
+                            }
+
+                            Text {
+                                text: TxDetail.special-fee;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                                accessible-role: AccessibleRole.content-info;
+                                accessible-label: "Special fee";
+                            }
+                        }
                     }
                 }
-            }
 
-            // The edit (Slint 1.18.1 has no `else:` for conditional
-            // elements — the read-only block above disappears while this
-            // one is up: the screen swaps the line for the field +
-            // Save/Cancel while the edit is open).
-            if TxDetail.label-editing:
-            label-edit-card := Rectangle {
-                // Same F8 overflow as the read-only block above: the card
-                // binds to the content box, not the Flickable viewport.
-                width: parent.width - 2 * Theme.s4;
-                background: Theme.surface;
-                border-radius: Theme.r-md;
-                border-width: 1px;
-                border-color: Theme.border;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "Edit transaction label";
-
-                VerticalLayout {
-                    width: parent.width;
-                    padding: Theme.s3;
+                // The label (P5-B1-3 read-only; P5-B2-2: editable — the tx's OWN
+                // address is labelled through `Core::set_label`; the edit swaps
+                // the line for a field + Save/Cancel while it is open).
+                // P5-V-F2 (F8): the block binds to the column's CONTENT box.
+                // `parent.width` inside a Flickable column in 1.18.1 is the
+                // Flickable's full viewport width, so the row overflowed the
+                // column's right padding by exactly one padding and the
+                // right-aligned value landed on the window edge (the address-book
+                // pattern, form-card — its card sits at 16..1008 at 1024).
+                if !TxDetail.label-editing:
+                label-block := VerticalLayout {
+                    width: parent.width - 2 * Theme.s4;
+                    alignment: start;
                     spacing: Theme.s2;
 
+                    if TxDetail.label != "":
+                    label-row := HorizontalLayout {
+                        spacing: Theme.s3;
+
+                        label-caption-t := Text {
+                            text: "Label";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            // Shrink-wrapped (the pair's packing is explained on
+                            // the value below).
+                            horizontal-stretch: 0;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "Label caption";
+                        }
+
+                        // Fable 031 (B5), fixed P5-FX-031c: the pair packs from the
+                        // left. In Slint 1.18 the Text's default `horizontal-stretch`
+                        // is 0 (items/text.rs: "relies on text and image items
+                        // keeping the default stretch of 0"), and a box layout with
+                        // no stretch at all distributes the free space EVENLY — so
+                        // with two plain Texts each took half the row and the value
+                        // rendered at the row's centre. The value therefore claims
+                        // the remainder explicitly (stretch 1; the caption stays
+                        // shrink-wrapped at stretch 0) and its text sits one row
+                        // spacing right of "Label". (Before B5, a stretch spacer
+                        // pushed the value to the row's right edge instead.)
+                        label-t := Text {
+                            text: TxDetail.label;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            horizontal-stretch: 1;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: "Transaction label";
+                        }
+                    }
+
+                    // The edit (only when the tx carries an ours address).
+                    // P6-UI2b: a minor action — the secondary look, not the
+                    // filled primary (the screen has no primary call at all —
+                    // the explorer link already wears the secondary look).
+                    if TxDetail.label-editable:
+                    edit-label-b := KitButton {
+                        text: "Edit label";
+                        secondary: true;
+                        clicked => {
+                            TxDetail.edit-label-requested();
+                        }
+                    }
+                }
+
+                // The edit (Slint 1.18.1 has no `else:` for conditional
+                // elements — the read-only block above disappears while this
+                // one is up: the screen swaps the line for the field +
+                // Save/Cancel while the edit is open).
+                if TxDetail.label-editing:
+                label-edit-card := Rectangle {
+                    // Same F8 overflow as the read-only block above: the card
+                    // binds to the content box, not the Flickable viewport.
+                    width: parent.width - 2 * Theme.s4;
+                    background: Theme.surface;
+                    border-radius: Theme.r-md;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Edit transaction label";
+
+                    VerticalLayout {
+                        width: parent.width;
+                        padding: Theme.s3;
+                        spacing: Theme.s2;
+
+                        Text {
+                            text: "Label";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                        }
+
+                        label-f := KitAddressInput {
+                            label: "Name this address";
+                            value <=> TxDetail.label-edit-value;
+                            text-edited(t) => {
+                                // Mirror the live text into the VM's draft (the
+                                // Save reads it back through label_draft()).
+                                TxDetail.set-label-text(t);
+                            }
+                        }
+
+                        label-edit-actions := HorizontalLayout {
+                            spacing: Theme.s3;
+                            cross-axis-alignment: center;
+
+                            save-label-b := KitButton {
+                                text: "Save";
+                                clicked => {
+                                    TxDetail.save-label-clicked();
+                                }
+                            }
+
+                            // P5-V-F2 (F3): Cancel is the secondary action next
+                            // to the Save primary — surface fill + border, so it
+                            // does not read as a second accent call-to-action.
+                            cancel-label-b := KitButton {
+                                text: "Cancel";
+                                secondary: true;
+                                clicked => {
+                                    TxDetail.cancel-label-clicked();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // The inputs (ours = the outlined "Yours" badge).
+                inputs-section := VerticalLayout {
+                    cross-axis-alignment: stretch;
+                    spacing: Theme.s2;
+
+                    // P6-UI2b: a section heading — the label token (was 12 px).
                     Text {
-                        text: "Label";
+                        text: "Inputs";
                         color: Theme.muted;
-                        font-size: Theme.t-caption;
+                        font-size: Theme.t-label;
+                        font-weight: 600;
                     }
 
-                    label-f := KitAddressInput {
-                        label: "Name this address";
-                        value <=> TxDetail.label-edit-value;
-                        text-edited(t) => {
-                            // Mirror the live text into the VM's draft (the
-                            // Save reads it back through label_draft()).
-                            TxDetail.set-label-text(t);
-                        }
-                    }
+                    for inp in TxDetail.inputs:
+                    input-row := Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
 
-                    label-edit-actions := HorizontalLayout {
-                        spacing: Theme.s3;
-                        cross-axis-alignment: center;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
 
-                        save-label-b := KitButton {
-                            text: "Save";
-                            clicked => {
-                                TxDetail.save-label-clicked();
+                            Text {
+                                text: inp.address;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                // Fable 031 (B1): the "Yours" chip marks our own
+                                // side — the address itself stays the content
+                                // colour (the accent is for actions/selection).
+                                // P6-UI2b: addresses read at body size (was 12).
+                                color: Theme.text;
+                                font-size: Theme.t-body;
                             }
-                        }
 
-                        // P5-V-F2 (F3): Cancel is the secondary action next
-                        // to the Save primary — surface fill + border, so it
-                        // does not read as a second accent call-to-action.
-                        cancel-label-b := KitButton {
-                            text: "Cancel";
-                            secondary: true;
-                            clicked => {
-                                TxDetail.cancel-label-clicked();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // The inputs (ours = the outlined "Yours" badge).
-            inputs-section := VerticalLayout {
-                cross-axis-alignment: stretch;
-                spacing: Theme.s2;
-
-                // P6-UI2b: a section heading — the label token (was 12 px).
-                Text {
-                    text: "Inputs";
-                    color: Theme.muted;
-                    font-size: Theme.t-label;
-                    font-weight: 600;
-                }
-
-                for inp in TxDetail.inputs:
-                input-row := Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
-
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        padding: Theme.s3;
-                        spacing: Theme.s3;
-
-                        Text {
-                            text: inp.address;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                            // Fable 031 (B1): the "Yours" chip marks our own
-                            // side — the address itself stays the content
-                            // colour (the accent is for actions/selection).
-                            // P6-UI2b: addresses read at body size (was 12).
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                        }
-
-                        if inp.asset != "":
-                        asset-t := Text {
-                            text: inp.asset;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                        }
-
-                        if inp.ours:
-                        ours-chip := Rectangle {
-                            // Fable 031 (B5): "Yours", not "us" — the chip
-                            // sizes to the label (before: a fixed 24 px box
-                            // "Yours" doesn't fit in).
-                            width: ours-t.preferred-width + Theme.s2;
-                            height: Theme.s3;
-                            // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
-                            background: transparent;
-                            border-color: Theme.muted;
-                            border-width: Theme.s1 / 4;
-                            border-radius: Theme.r-sm;
-
-                            ours-t := Text {
-                                width: parent.width - Theme.s2;
-                                height: parent.height;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                text: "Yours";
+                            if inp.asset != "":
+                            asset-t := Text {
+                                text: inp.asset;
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                             }
-                        }
 
-                        // Fable 031 (B1): an input consumes value (outgoing)
-                        // — the content colour. P6-UI2b: the outputs below
-                        // read the same — direction is the "Yours" badge
-                        // alone (before: every output was success green,
-                        // including the coins that left the wallet).
-                        val-t := Text {
-                            text: inp.value;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
+                            if inp.ours:
+                            ours-chip := Rectangle {
+                                // Fable 031 (B5): "Yours", not "us" — the chip
+                                // sizes to the label (before: a fixed 24 px box
+                                // "Yours" doesn't fit in).
+                                width: ours-t.preferred-width + Theme.s2;
+                                height: Theme.s3;
+                                // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
+                                background: transparent;
+                                border-color: Theme.muted;
+                                border-width: Theme.s1 / 4;
+                                border-radius: Theme.r-sm;
+
+                                ours-t := Text {
+                                    width: parent.width - Theme.s2;
+                                    height: parent.height;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    text: "Yours";
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                }
+                            }
+
+                            // Fable 031 (B1): an input consumes value (outgoing)
+                            // — the content colour. P6-UI2b: the outputs below
+                            // read the same — direction is the "Yours" badge
+                            // alone (before: every output was success green,
+                            // including the coins that left the wallet).
+                            val-t := Text {
+                                text: inp.value;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                            }
                         }
                     }
                 }
-            }
 
-            // The outputs (same row shape as the inputs).
-            outputs-section := VerticalLayout {
-                cross-axis-alignment: stretch;
-                spacing: Theme.s2;
+                // The outputs (same row shape as the inputs).
+                outputs-section := VerticalLayout {
+                    cross-axis-alignment: stretch;
+                    spacing: Theme.s2;
 
-                // P6-UI2b: a section heading — the label token (was 12 px).
-                Text {
-                    text: "Outputs";
-                    color: Theme.muted;
-                    font-size: Theme.t-label;
-                    font-weight: 600;
-                }
+                    // P6-UI2b: a section heading — the label token (was 12 px).
+                    Text {
+                        text: "Outputs";
+                        color: Theme.muted;
+                        font-size: Theme.t-label;
+                        font-weight: 600;
+                    }
 
-                for out in TxDetail.outputs:
-                output-row := Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.s8;
-                    background: Theme.surface;
-                    border-radius: Theme.r-md;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    accessible-role: AccessibleRole.content-info;
-                    accessible-label: out.address + (out.ours ? " (yours)" : "") + " " + out.value;
+                    for out in TxDetail.outputs:
+                    output-row := Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.s8;
+                        background: Theme.surface;
+                        border-radius: Theme.r-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: out.address + (out.ours ? " (yours)" : "") + " " + out.value;
 
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        padding: Theme.s3;
-                        spacing: Theme.s3;
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding: Theme.s3;
+                            spacing: Theme.s3;
 
-                        Text {
-                            text: out.address;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                            // Fable 031 (B1): the "Yours" chip marks our own
-                            // side — the address itself stays the content
-                            // colour (the accent is for actions/selection).
-                            // P6-UI2b: addresses read at body size (was 12).
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                        }
+                            Text {
+                                text: out.address;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                // Fable 031 (B1): the "Yours" chip marks our own
+                                // side — the address itself stays the content
+                                // colour (the accent is for actions/selection).
+                                // P6-UI2b: addresses read at body size (was 12).
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                            }
 
-                        if out.asset != "":
-                        out-asset-t := Text {
-                            text: out.asset;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                        }
-
-                        if out.ours:
-                        out-ours-chip := Rectangle {
-                            // Fable 031 (B5): "Yours", not "us" — the chip
-                            // sizes to the label (before: a fixed 24 px box
-                            // "Yours" doesn't fit in).
-                            width: out-ours-t.preferred-width + Theme.s2;
-                            height: Theme.s3;
-                            // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
-                            background: transparent;
-                            border-color: Theme.muted;
-                            border-width: Theme.s1 / 4;
-                            border-radius: Theme.r-sm;
-
-                            out-ours-t := Text {
-                                width: parent.width - Theme.s2;
-                                height: parent.height;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                text: "Yours";
+                            if out.asset != "":
+                            out-asset-t := Text {
+                                text: out.asset;
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                             }
-                        }
 
-                        // P6-UI2b: an output delivers value — but the colour
-                        // no longer says which way it went (before, P5-V-F2
-                        // (F5) made every output success green: on an
-                        // outgoing payment that lit both outputs, including
-                        // the coins that left the wallet). Money reads in
-                        // the text colour; the "Yours" badge alone marks
-                        // direction.
-                        out-val-t := Text {
-                            text: out.value;
-                            color: TxDetail.out-value-color;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
+                            if out.ours:
+                            out-ours-chip := Rectangle {
+                                // Fable 031 (B5): "Yours", not "us" — the chip
+                                // sizes to the label (before: a fixed 24 px box
+                                // "Yours" doesn't fit in).
+                                width: out-ours-t.preferred-width + Theme.s2;
+                                height: Theme.s3;
+                                // P6-UI1: an outlined muted badge; a tag is not the loudest thing.
+                                background: transparent;
+                                border-color: Theme.muted;
+                                border-width: Theme.s1 / 4;
+                                border-radius: Theme.r-sm;
+
+                                out-ours-t := Text {
+                                    width: parent.width - Theme.s2;
+                                    height: parent.height;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    text: "Yours";
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                }
+                            }
+
+                            // P6-UI2b: an output delivers value — but the colour
+                            // no longer says which way it went (before, P5-V-F2
+                            // (F5) made every output success green: on an
+                            // outgoing payment that lit both outputs, including
+                            // the coins that left the wallet). Money reads in
+                            // the text colour; the "Yours" badge alone marks
+                            // direction.
+                            out-val-t := Text {
+                                text: out.value;
+                                color: TxDetail.out-value-color;
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                            }
                         }
                     }
                 }
-            }
 
-            // The explorer link (opt-in: gui.toml `explorer_links`; the VM
-            // keeps the URL "" when the setting is off or the network has
-            // no public explorer).
-            if TxDetail.explorer-url != "":
-            explorer-btn := KitButton {
-                // Fable 031 (B2): an opt-in link, not an action — the
-                // secondary look (surface + outline), not the filled primary.
-                text: "Open in explorer";
-                secondary: true;
-                clicked => {
-                    TxDetail.explorer-clicked();
+                // The explorer link (opt-in: gui.toml `explorer_links`; the VM
+                // keeps the URL "" when the setting is off or the network has
+                // no public explorer).
+                if TxDetail.explorer-url != "":
+                explorer-btn := KitButton {
+                    // Fable 031 (B2): an opt-in link, not an action — the
+                    // secondary look (surface + outline), not the filled primary.
+                    text: "Open in explorer";
+                    secondary: true;
+                    clicked => {
+                        TxDetail.explorer-clicked();
+                    }
+                }
+            }
+            if TxDetail.loading:
+            loading-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+
+                // P6-UI2b: the header on every state column (the Back control
+                // must stand while the fetch is in flight — it is the way out).
+                loading-header := KitPageHeader {
+                    title: "Transaction detail";
+                }
+
+                loading-t := Text {
+                    text: "Loading…";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Loading transaction";
+                }
+            }
+            if !TxDetail.loading && !TxDetail.found:
+            notfound-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+
+                // P6-UI2b: the header on every state column.
+                notfound-header := KitPageHeader {
+                    title: "Transaction detail";
+                }
+
+                notfound-t := Text {
+                    text: "Not found";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "Transaction not found";
                 }
             }
         }
-        if TxDetail.loading:
-        loading-col := VerticalLayout {
-            width: parent.width;
-            alignment: start;
-            padding: Theme.s4;
-            spacing: Theme.s3;
+    }
 
-            // P6-UI2b: the header on every state column (the Back control
-            // must stand while the fetch is in flight — it is the way out).
-            loading-header := KitPageHeader {
-                title: "Transaction detail";
-            }
-
-            loading-t := Text {
-                text: "Loading…";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "Loading transaction";
-            }
-        }
-        if !TxDetail.loading && !TxDetail.found:
-        notfound-col := VerticalLayout {
-            width: parent.width;
-            alignment: start;
-            padding: Theme.s4;
-            spacing: Theme.s3;
-
-            // P6-UI2b: the header on every state column.
-            notfound-header := KitPageHeader {
-                title: "Transaction detail";
-            }
-
-            notfound-t := Text {
-                text: "Not found";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "Transaction not found";
-            }
-        }
+    // P6-MT1b (M1/M7): the kit scrollbar (cookbook pattern 30) at the
+    // screen's right edge — shown while the detail is taller than the window.
+    scroll-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: flick.y;
+        viewport-height: flick.height;
+        content-height: flick.content-height;
+        viewport-y <=> flick.content-y;
     }
 }
