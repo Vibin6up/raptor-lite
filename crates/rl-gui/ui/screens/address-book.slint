@@ -11,7 +11,7 @@
 // tokens only (Claude 11-10).
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitAddressInput, KitIconButton } from "../components/kit.slint";
+import { KitButton, KitAddressInput, KitIconButton, KitScrollbar } from "../components/kit.slint";
 
 /// One book row (the VM builds the model — src/vm/address_book.rs): the
 /// contact name, the display address and the row's index (the row actions
@@ -86,7 +86,7 @@ export component AddressBookScreen inherits Rectangle {
     // fit the minimum window, so the whole screen scrolls; an explicit
     // `width: parent.width` on the column — measured to be honoured in
     // 1.18.1).
-    Flickable {
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
 
@@ -298,6 +298,16 @@ export component AddressBookScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the screen's
+    // right edge — shown while the book is taller than the window.
+    scroll-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: flick.y;
+        viewport-height: flick.height;
+        content-height: flick.content-height;
+        viewport-y <=> flick.content-y;
     }
 
     // The confirmation card (P5-FX-025): a delete or an overwrite issues its

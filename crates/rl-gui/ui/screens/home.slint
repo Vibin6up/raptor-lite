@@ -11,6 +11,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitBadge, KitButton, KitCard, KitSyncPill, BadgeStatus } from "../components/kit.slint";
+import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
 /// the badge (TxStatus → BadgeStatus), the counterparty title, the relative
@@ -199,312 +200,347 @@ component AvailableCard inherits Rectangle {
 export component HomeScreen inherits Rectangle {
     background: Theme.bg;
 
-    // P6-UI2c: the page column is capped at `content-max` (880 px) and
-    // centred on wider windows — the side spacers carry the margins (the
-    // send.slint pattern, P6-UI2a). Below the cap the column fills the
-    // window exactly as before.
-    HorizontalLayout {
+    // P6-MT1b (M1): the PAGE scrolls when it is taller than the window. At
+    // the 480x360 minimum the fixed section (header, balance card, actions,
+    // section title) filled the whole screen and the rows Flickable below it
+    // was laid out 0 px tall, so the activity rows could not be reached at
+    // all. The page column now sits in this Flickable with an explicit
+    // content height: the viewport while everything fits (the column fills
+    // the window exactly as before — the rows Flickable takes the slack), the
+    // column's preferred height when it does not (every child at its natural
+    // height, the rows at their full height, nothing squashed: the home.slint
+    // explicit-content-height rule), and the page scrolls instead.
+    page-flick := Flickable {
         width: parent.width;
         height: parent.height;
+        // No horizontal scroll: the viewport width IS the content width.
+        content-width: self.width;
+        content-height: max(self.height, page-col.preferred-height);
 
-        side-spacer := Rectangle {
-            horizontal-stretch: 1;
-        }
+        // P6-UI2c: the page column is capped at `content-max` (880 px) and
+        // centred on wider windows — the side spacers carry the margins (the
+        // send.slint pattern, P6-UI2a). Below the cap the column fills the
+        // window exactly as before.
+        HorizontalLayout {
+            width: parent.width;
+            // The content height, by name: `parent` here resolves to the
+            // Flickable's viewport in 1.18.1, so `parent.height` would size
+            // the row to the window and the Flickable would centre it.
+            height: page-flick.content-height;
 
-        // Fixed section on top (header, the balances card, Pending/Locked, the
-        // Send/Receive actions, the section title) + ONE Flickable for the
-        // activity rows (P5-B1-F1 finding 4). The previous single Flickable
-        // constrained the WHOLE column to the viewport: at 480×360 (a supported
-        // size) the layout compressed the Available card below its min-height
-        // (measured 44 px) and clipped the fiat line. Now the card keeps the
-        // height it needs at every size; only the rows section scrolls.
-        page-col := VerticalLayout {
-            width: Math.min(parent.width, Theme.content-max + 2 * Theme.s4);
-            height: parent.height;
-            alignment: start;
-            cross-axis-alignment: stretch;
-            padding: Theme.s4;
-            spacing: Theme.s3;
-
-            // Header: the screen title at the padding and the sync pill to
-            // its right (P5-V-F2 decision F2: the pair was centred —
-            // `alignment: center` grouped them mid-row). The page-title token
-            // (F1): 22 px t-page, distinct from the section headings.
-            HorizontalLayout {
-                spacing: Theme.s3;
-
-                title-t := Text {
-                    text: "Home";
-                    color: Theme.text;
-                    font-size: Theme.t-page;
-                    font-weight: 600;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Home";
-                }
-
-                spacer := Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.s1;
-                }
-
-                pill := KitSyncPill {
-                    text: Home.sync-text;
-                    // Fable 020 item 4: the real-state detail line (the
-                    // backoff error / the incomplete fact); "" = one line.
-                    detail: Home.sync-detail;
-                    syncing: Home.syncing;
-                }
+            side-spacer := Rectangle {
+                horizontal-stretch: 1;
             }
 
-            // Scan paused banner (P5-FX-004b, Michael D5): a restore/import
-            // cancel keeps the wallet and PAUSES the scan — Home shows this
-            // row until Resume continues it (or the resumed scan settles,
-            // which clears the flag via the next Sync). It collapses to 0
-            // when hidden: in 1.18.1 a `visible: false` item keeps its
-            // layout space, so the height binds to the flag.
-            pause-banner := Rectangle {
-                horizontal-stretch: 1;
-                height: Home.scan-paused ? Theme.s7 : 0;
-                border-radius: Theme.r-md;
-                background: Theme.surface;
-                border-color: Theme.warning;
-                border-width: Theme.s1 / 2;
-                visible: Home.scan-paused;
+            // Fixed section on top (header, the balances card, Pending/Locked, the
+            // Send/Receive actions, the section title) + ONE Flickable for the
+            // activity rows (P5-B1-F1 finding 4). The previous single Flickable
+            // constrained the WHOLE column to the viewport: at 480×360 (a supported
+            // size) the layout compressed the Available card below its min-height
+            // (measured 44 px) and clipped the fiat line. Now the card keeps the
+            // height it needs at every size; only the rows section scrolls.
+            // P6-MT1b: when the page itself is taller than the window, the
+            // page Flickable above scrolls it (the rows then sit at their full
+            // height, so the rows Flickable has nothing left to scroll).
+            page-col := VerticalLayout {
+                width: Math.min(parent.width, Theme.content-max + 2 * Theme.s4);
+                height: parent.height;
+                alignment: start;
+                cross-axis-alignment: stretch;
+                padding: Theme.s4;
+                spacing: Theme.s3;
 
+                // Header: the screen title at the padding and the sync pill to
+                // its right (P5-V-F2 decision F2: the pair was centred —
+                // `alignment: center` grouped them mid-row). The page-title token
+                // (F1): 22 px t-page, distinct from the section headings.
                 HorizontalLayout {
-                    x: Theme.s3;
-                    y: 0;
-                    width: parent.width - Theme.s6;
-                    height: parent.height;
                     spacing: Theme.s3;
-                    cross-axis-alignment: center;
 
-                    Text {
-                        text: "Scan paused";
-                        color: Theme.warning;
-                        font-size: Theme.t-body;
+                    title-t := Text {
+                        text: "Home";
+                        color: Theme.text;
+                        font-size: Theme.t-page;
                         font-weight: 600;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Scan paused";
+                        accessible-label: "Home";
                     }
 
-                    Rectangle {
+                    spacer := Rectangle {
                         horizontal-stretch: 1;
                         height: Theme.s1;
                     }
 
-                    resume-btn := KitButton {
-                        text: "Resume";
-                        secondary: true;
-                        clicked => {
-                            Home.resume-scan-requested();
-                        }
+                    pill := KitSyncPill {
+                        text: Home.sync-text;
+                        // Fable 020 item 4: the real-state detail line (the
+                        // backoff error / the incomplete fact); "" = one line.
+                        detail: Home.sync-detail;
+                        syncing: Home.syncing;
                     }
                 }
-            }
 
-            // Available: large; the fiat line is its subtitle (hidden when
-            // empty — decision 1). It sits in the fixed section above the
-            // rows Flickable, so the layout gives it its natural height at
-            // every window size (P5-B1-F1 finding 4: the fiat line no longer
-            // clips at 480×360).
-            // P6-UI2c: Pending and Locked (futures) ride INSIDE the balance
-            // card as a second row (label `t-label` muted, value body 600).
-            // They used to sit outside, under the card, which read as three
-            // separate blocks. The card itself is the AvailableCard component
-            // above: content-sized at every window size (the fiat line no
-            // longer clips at 480×360 — P5-B1-F1 finding 4), same kit tokens
-            // as KitCard so the two cards read as one family.
-            available := AvailableCard {
-                amount: Home.available-text;
-                fiat: Home.fiat-text;
-                pending: Home.pending-text;
-                locked: Home.locked-text;
-            }
-
-            // Send / Receive: forward navigation (the VM pushes the routes).
-            // P6-UI2c: Receive is the SECONDARY action (surface + outline —
-            // the kit's button contract) while Send stays primary: paying out
-            // is the wallet's main job; receiving is a lookup.
-            actions := HorizontalLayout {
-                spacing: Theme.s3;
-
-                send-btn := KitButton {
-                    text: "Send";
+                // Scan paused banner (P5-FX-004b, Michael D5): a restore/import
+                // cancel keeps the wallet and PAUSES the scan — Home shows this
+                // row until Resume continues it (or the resumed scan settles,
+                // which clears the flag via the next Sync). It collapses to 0
+                // when hidden: in 1.18.1 a `visible: false` item keeps its
+                // layout space, so the height binds to the flag.
+                pause-banner := Rectangle {
                     horizontal-stretch: 1;
-                    clicked => {
-                        Home.send-requested();
-                    }
-                }
+                    height: Home.scan-paused ? Theme.s7 : 0;
+                    border-radius: Theme.r-md;
+                    background: Theme.surface;
+                    border-color: Theme.warning;
+                    border-width: Theme.s1 / 2;
+                    visible: Home.scan-paused;
 
-                receive-btn := KitButton {
-                    text: "Receive";
-                    secondary: true;
-                    horizontal-stretch: 1;
-                    clicked => {
-                        Home.receive-requested();
-                    }
-                }
-            }
-
-            // Section header: the title + the "See all" link (P5-FX-002a
-            // item 3) to the full Activity screen (forward navigation — the
-            // VM pushes Screen::Activity). The header row mirrors the home
-            // header's title+spacer pattern (P5-V-F2).
-            // P6-UI2c: the heading is a `t-subtitle` (it labelled five small
-            // rows, not a page section), and "See all" is a TEXT LINK on the
-            // heading's baseline — an accent word with a touch target, not a
-            // button — hidden while there are no rows (the empty state has
-            // nothing to see all of).
-            recent-header := HorizontalLayout {
-                spacing: Theme.s3;
-                cross-axis-alignment: end;
-
-                section-t := Text {
-                    text: "Recent activity";
-                    color: Theme.text;
-                    font-size: Theme.t-subtitle;
-                    font-weight: 600;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Recent activity";
-                }
-
-                see-all-spacer := Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.s1;
-                }
-
-                see-all := Rectangle {
-                    width: see-all-t.preferred-width;
-                    height: see-all-t.preferred-height;
-                    visible: Home.rows.length > 0;
-
-                    see-all-t := Text {
-                        x: 0;
-                        y: (parent.height - self.height) / 2;
-                        text: "See all";
-                        color: Theme.accent-text;
-                        font-size: Theme.t-body;
-                        font-weight: 500;
-                        accessible-role: none;
-                    }
-
-                    see-all-touch := TouchArea {
-                        width: parent.width;
+                    HorizontalLayout {
+                        x: Theme.s3;
+                        y: 0;
+                        width: parent.width - Theme.s6;
                         height: parent.height;
-                        accessible-role: button;
-                        accessible-label: "See all";
-                        // 1.18.1: a raw TouchArea reports itself disabled
-                        // unless told — the kit's chip sets the same (chip.slint).
-                        accessible-enabled: true;
-                        clicked => {
-                            Home.see-all-requested();
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "Scan paused";
+                            color: Theme.warning;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Scan paused";
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: Theme.s1;
+                        }
+
+                        resume-btn := KitButton {
+                            text: "Resume";
+                            secondary: true;
+                            clicked => {
+                                Home.resume-scan-requested();
+                            }
                         }
                     }
                 }
-            }
 
-            // Rows section: the rows inside ONE Flickable — its column carries
-            // the explicit content height (rows × row-height + spacing), so
-            // when the rows do not fit (the minimum window) the Flickable
-            // scrolls instead of the layout compressing something: 1.18.1
-            // sizes a Flickable child to the viewport unless the child is
-            // explicitly taller (which is what squashed the card before).
-            // Empty state (decision 3): no wallet or no rows → this line, never an error.
-            // P6-UI1 (Fable 019 item 3): a normal layout child with its own height — inside the
-            // Flickable it was clipped under the section header.
-            if Home.rows.length == 0: Text {
-                text: "No activity yet";
-                color: Theme.muted;
-                font-size: Theme.t-body;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: "No activity yet";
-            }
+                // Available: large; the fiat line is its subtitle (hidden when
+                // empty — decision 1). It sits in the fixed section above the
+                // rows Flickable, so the layout gives it its natural height at
+                // every window size (P5-B1-F1 finding 4: the fiat line no longer
+                // clips at 480×360).
+                // P6-UI2c: Pending and Locked (futures) ride INSIDE the balance
+                // card as a second row (label `t-label` muted, value body 600).
+                // They used to sit outside, under the card, which read as three
+                // separate blocks. The card itself is the AvailableCard component
+                // above: content-sized at every window size (the fiat line no
+                // longer clips at 480×360 — P5-B1-F1 finding 4), same kit tokens
+                // as KitCard so the two cards read as one family.
+                available := AvailableCard {
+                    amount: Home.available-text;
+                    fiat: Home.fiat-text;
+                    pending: Home.pending-text;
+                    locked: Home.locked-text;
+                }
 
-            rows-flick := Flickable {
-                vertical-stretch: 1;
-
-                rows-col := VerticalLayout {
-                    width: parent.width;
-                    cross-axis-alignment: stretch;
+                // Send / Receive: forward navigation (the VM pushes the routes).
+                // P6-UI2c: Receive is the SECONDARY action (surface + outline —
+                // the kit's button contract) while Send stays primary: paying out
+                // is the wallet's main job; receiving is a lookup.
+                actions := HorizontalLayout {
                     spacing: Theme.s3;
-                    height: Home.rows.length > 0
-                        ? Home.rows.length * Theme.s8 + (Home.rows.length - 1) * Theme.s3
-                        : 0px;
 
-                    // The five newest rows (the VM keeps them sorted and
-                    // capped — decision 3).
-                    for row in Home.rows: Rectangle {
-                        height: Theme.s8;
-                        background: Theme.surface;
-                        border-radius: Theme.r-md;
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
+                    send-btn := KitButton {
+                        text: "Send";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            Home.send-requested();
+                        }
+                    }
 
-                        HorizontalLayout {
+                    receive-btn := KitButton {
+                        text: "Receive";
+                        secondary: true;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            Home.receive-requested();
+                        }
+                    }
+                }
+
+                // Section header: the title + the "See all" link (P5-FX-002a
+                // item 3) to the full Activity screen (forward navigation — the
+                // VM pushes Screen::Activity). The header row mirrors the home
+                // header's title+spacer pattern (P5-V-F2).
+                // P6-UI2c: the heading is a `t-subtitle` (it labelled five small
+                // rows, not a page section), and "See all" is a TEXT LINK on the
+                // heading's baseline — an accent word with a touch target, not a
+                // button — hidden while there are no rows (the empty state has
+                // nothing to see all of).
+                recent-header := HorizontalLayout {
+                    spacing: Theme.s3;
+                    cross-axis-alignment: end;
+
+                    section-t := Text {
+                        text: "Recent activity";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Recent activity";
+                    }
+
+                    see-all-spacer := Rectangle {
+                        horizontal-stretch: 1;
+                        height: Theme.s1;
+                    }
+
+                    see-all := Rectangle {
+                        width: see-all-t.preferred-width;
+                        height: see-all-t.preferred-height;
+                        visible: Home.rows.length > 0;
+
+                        see-all-t := Text {
+                            x: 0;
+                            y: (parent.height - self.height) / 2;
+                            text: "See all";
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                            accessible-role: none;
+                        }
+
+                        see-all-touch := TouchArea {
                             width: parent.width;
                             height: parent.height;
-                            padding-left: Theme.s3;
-                            padding-right: Theme.s3;
-                            spacing: Theme.s3;
-                            // Fable 031 (B4): the amount is vertically
-                            // centred with the badge (the row's two-line
-                            // titles used to pull it to the top).
-                            cross-axis-alignment: center;
+                            accessible-role: button;
+                            accessible-label: "See all";
+                            // 1.18.1: a raw TouchArea reports itself disabled
+                            // unless told — the kit's chip sets the same (chip.slint).
+                            accessible-enabled: true;
+                            clicked => {
+                                Home.see-all-requested();
+                            }
+                        }
+                    }
+                }
 
-                            // P5-B1-F2 finding 1: a fixed-width badge column
-                            // so every title starts at the same x. P6-BADGE-2:
-                            // widened for the new user-facing word "Unconfirmed
-                            // n/6" plus the InstantSend lock icon (the widest
-                            // badge; Activity's equivalent column is 96 px).
-                            badge-col := HorizontalLayout {
-                                width: 148px;
+                // Rows section: the rows inside ONE Flickable — its column carries
+                // the explicit content height (rows × row-height + spacing), so
+                // when the rows do not fit (the minimum window) the Flickable
+                // scrolls instead of the layout compressing something: 1.18.1
+                // sizes a Flickable child to the viewport unless the child is
+                // explicitly taller (which is what squashed the card before).
+                // Empty state (decision 3): no wallet or no rows → this line, never an error.
+                // P6-UI1 (Fable 019 item 3): a normal layout child with its own height — inside the
+                // Flickable it was clipped under the section header.
+                if Home.rows.length == 0: Text {
+                    text: "No activity yet";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.content-info;
+                    accessible-label: "No activity yet";
+                }
+
+                rows-flick := Flickable {
+                    vertical-stretch: 1;
+
+                    rows-col := VerticalLayout {
+                        width: parent.width;
+                        cross-axis-alignment: stretch;
+                        spacing: Theme.s3;
+                        height: Home.rows.length > 0
+                            ? Home.rows.length * Theme.s8 + (Home.rows.length - 1) * Theme.s3
+                            : 0px;
+
+                        // The five newest rows (the VM keeps them sorted and
+                        // capped — decision 3).
+                        for row in Home.rows: Rectangle {
+                            height: Theme.s8;
+                            background: Theme.surface;
+                            border-radius: Theme.r-md;
+                            accessible-role: AccessibleRole.content-info;
+                            accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
+
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: Theme.s3;
+                                padding-right: Theme.s3;
+                                spacing: Theme.s3;
+                                // Fable 031 (B4): the amount is vertically
+                                // centred with the badge (the row's two-line
+                                // titles used to pull it to the top).
                                 cross-axis-alignment: center;
 
-                                badge := KitBadge {
-                                    badge-status: row.badge-status;
-                                    label: row.badge-label;
-                                    instant-locked: row.instant-locked;
+                                // P5-B1-F2 finding 1: a fixed-width badge column
+                                // so every title starts at the same x. P6-BADGE-2:
+                                // widened for the new user-facing word "Unconfirmed
+                                // n/6" plus the InstantSend lock icon (the widest
+                                // badge; Activity's equivalent column is 96 px).
+                                badge-col := HorizontalLayout {
+                                    width: 148px;
+                                    cross-axis-alignment: center;
+
+                                    badge := KitBadge {
+                                        badge-status: row.badge-status;
+                                        label: row.badge-label;
+                                        instant-locked: row.instant-locked;
+                                    }
                                 }
-                            }
 
-                            titles := VerticalLayout {
-                                spacing: Theme.s1;
-                                alignment: center;
-                                horizontal-stretch: 1;
+                                titles := VerticalLayout {
+                                    spacing: Theme.s1;
+                                    alignment: center;
+                                    horizontal-stretch: 1;
 
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.text;
+                                        font-size: Theme.t-body;
+                                        font-weight: 500;
+                                    }
+
+                                    Text {
+                                        text: row.subtitle;
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
+                                        font-weight: 400;
+                                    }
+                                }
+
+                                // Fable 031 (B1, supersedes F5 for outgoing):
+                                // incoming (+) is success green; outgoing (−) is
+                                // now the content colour — the accent is kept for
+                                // actions and selection only (one colour for six
+                                // meanings before). A zero net is neutral. The
+                                // VM's signed string carries the sign.
                                 Text {
-                                    text: row.title;
-                                    color: Theme.text;
+                                    text: row.trailing;
+                                    color: row.trailing.starts-with("+") ? Theme.success
+                                        : Theme.text;
                                     font-size: Theme.t-body;
-                                    font-weight: 500;
+                                    font-weight: 600;
                                 }
-
-                                Text {
-                                    text: row.subtitle;
-                                    color: Theme.muted;
-                                    font-size: Theme.t-caption;
-                                    font-weight: 400;
-                                }
-                            }
-
-                            // Fable 031 (B1, supersedes F5 for outgoing):
-                            // incoming (+) is success green; outgoing (−) is
-                            // now the content colour — the accent is kept for
-                            // actions and selection only (one colour for six
-                            // meanings before). A zero net is neutral. The
-                            // VM's signed string carries the sign.
-                            Text {
-                                text: row.trailing;
-                                color: row.trailing.starts-with("+") ? Theme.success
-                                    : Theme.text;
-                                font-size: Theme.t-body;
-                                font-weight: 600;
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the screen's
+    // right edge, bound to the page Flickable — shown while the page is
+    // taller than the window.
+    scroll-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: page-flick.y;
+        viewport-height: page-flick.height;
+        content-height: page-flick.content-height;
+        viewport-y <=> page-flick.content-y;
     }
 }

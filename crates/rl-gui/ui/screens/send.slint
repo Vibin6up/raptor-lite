@@ -19,6 +19,7 @@ import { KitChipRow } from "../components/chip.slint";
 import { KitField } from "../components/field.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitToggle } from "../components/toggle.slint";
+import { KitScrollbar } from "../components/scrollbar.slint"; // P6-MT1b
 
 /// The send form's view state (the VM writes; the fields read/write).
 /// app.slint re-exports it like `Lock`: the VM reaches it with
@@ -422,5 +423,15 @@ export component SendScreen inherits Rectangle {
                 background: transparent;
             }
         }
+    }
+
+    // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the form's
+    // right edge — shown while the form is taller than the window.
+    scroll-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: flick.y;
+        viewport-height: flick.height;
+        content-height: flick.content-height;
+        viewport-y <=> flick.content-y;
     }
 }

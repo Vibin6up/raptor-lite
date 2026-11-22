@@ -23,6 +23,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitField, KitToggle } from "../components/kit.slint";
+import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 
 /// The review sheet's view state: the VM writes (through
 /// `send::sync_review`), the fields write back (the expander texts and
@@ -515,6 +516,17 @@ export component SendReviewSheet inherits Rectangle {
                     background: transparent;
                 }
             }
+        }
+
+        // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the panel's
+        // right edge, as tall as the scrolling body (it ends at the fixed
+        // footer) — shown while the body is taller than its viewport.
+        scroll-bar := KitScrollbar {
+            x: parent.width - self.width;
+            y: flick.y;
+            viewport-height: flick.height;
+            content-height: flick.content-height;
+            viewport-y <=> flick.content-y;
         }
 
         // ── the confirm (decision 3) in a fixed footer (P6-UI1, Fable 019 item 1): the
