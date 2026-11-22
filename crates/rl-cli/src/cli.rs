@@ -456,6 +456,14 @@ pub struct SendArgs {
     /// Amount in satoshi (0.5 RTM = 50000000).
     #[arg(value_name = "AMOUNT_SATS")]
     pub amount_sats: u64,
+    /// Fee included (P6-M4b): AMOUNT_SATS is the TOTAL sent — payment plus
+    /// miner fee — and the fee comes out of the recipient's output (the
+    /// recipient gets AMOUNT_SATS − fee), so the round number you typed is
+    /// what leaves the wallet (the ledger stays clean for human eyes).
+    /// Refused with a future wrapper (the futures special fee would sit on
+    /// top of the total); a recipient share below dust is a typed error.
+    #[arg(long)]
+    pub fee_included: bool,
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
@@ -3180,7 +3188,13 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     }
     let req = SendRequest {
         to,
-        amount: SendAmount::Sats(a.amount_sats),
+        // P6-M4b: `--fee-included` sends the typed amount as the TOTAL
+        // (payment + miner fee) out of the recipient's output.
+        amount: if a.fee_included {
+            SendAmount::FeeIncluded(a.amount_sats)
+        } else {
+            SendAmount::Sats(a.amount_sats)
+        },
         label: a.label.clone(),
         fee_rate_sats_per_vb: a.fee_rate,
         // Futures are a P4 surface (the API refuses them); no flag here.
