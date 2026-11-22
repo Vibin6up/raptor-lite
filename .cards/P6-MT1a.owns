@@ -1,0 +1,14 @@
+# P6-MT1a — the window opens at its design size, and pages show a scrollbar
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/scrollbar.slint
+# a11y grant (Claude 11-21): KitToggle.accessible-label
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+crates/rl-gui/tests/it/ui_onboarding_services.rs
+docs/slint-cookbook.md
+.cards/P6-MT1a.*

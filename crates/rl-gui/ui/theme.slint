@@ -123,4 +123,14 @@ export global Theme {
     // ── Window minimum size (app.slint binds Window.min-width/-height to these) ──────────────
     in property<length> min-width: 480px;
     in property<length> min-height: 360px;
+    // The design window size (P6-MT1a): app.slint binds Window.preferred-width/-height
+    // to these, so a fresh install opens at the 1024×700 design size on every platform
+    // (before, only the minimum was set and Windows opened the window there).
+    in property<length> design-width: 1024px;
+    in property<length> design-height: 700px;
+    // KitScrollbar geometry (P6-MT1a): the track width at the right edge of a
+    // Flickable's area, and the shortest thumb (a tiny visible range must stay
+    // draggable).
+    in property<length> scrollbar-width: 8px;
+    in property<length> scrollbar-min-thumb: 40px;
 }

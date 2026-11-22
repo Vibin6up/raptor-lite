@@ -20,7 +20,7 @@
 // only (Claude 11-10), Theme tokens only.
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitField } from "../components/kit.slint";
+import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
 // The words grid (Fable 031 B6): all 24 words visible at once — a numbered
 // 4×6 grid (3×8 at the minimum window), absolutely positioned cells in the
 // Slint tutorial's "one to multiple tiles" shape (y = floor(i / cols) *
@@ -89,6 +89,10 @@ export component OnboardingCreateScreen inherits FocusScope {
     // Test mirror (PLAN §7): did focus land in the name field.
     out property<bool> name-focused: name-field.has-focus;
 
+    // P6-MT1a test mirror (PLAN §7): the steps scrollbar's state (shown at
+    // the minimum window, hidden at the design size) for ui_components.
+    out property<bool> scroll-bar-shown: steps-bar.shown;
+
     // P6-UI2f: the form column's width — capped at `content-max-sheet` so a
     // wide window doesn't stretch the form across the whole screen (before,
     // the column was the full width minus s8). The cap is centred as a block
@@ -149,7 +153,11 @@ export component OnboardingCreateScreen inherits FocusScope {
     content := VerticalLayout {
         width: parent.width;
         height: parent.height;
-        alignment: start;
+        // P6-MT1a: no `alignment: start` here — in 1.18.1 it suppresses
+        // stretch distribution (P5-B1-2), and the steps box below must
+        // stretch to the height left by the title/subtitle so every step's
+        // buttons scroll into view at the minimum window (Michael's Windows
+        // test M1 — step 3's Verify sat below the window).
         cross-axis-alignment: center;
         padding: Theme.s4;
         spacing: Theme.s3;
@@ -172,178 +180,198 @@ export component OnboardingCreateScreen inherits FocusScope {
             width: root.col-w;
         }
 
-        // ── Step 0: name + password (twice) ──────────────────────────────────
-        // Collapses to 0 height when inactive but stays DECLARED, so `name-field`
-        // below always exists for the forward-focus / name-focused bindings.
-        // (An `if` would drop the id from scope; a plain `visible: false` would
-        // not — 1.18.1 keeps hidden items in the layout at full height, and
-        // the phantom space pushes the active step off-window at small sizes.)
-        step1 := Rectangle {
-            // P6-UI2f: the form column — capped at `content-max-sheet` (root.col-w),
-            // centred as a block, left-aligned inside. At the minimum window the
-            // cap doesn't bind, so the old s8 inset is unchanged there.
+        // P6-MT1a (M1): the steps scroll in a small window (min 480×360),
+        // P5-A2-2 shape. A plain Rectangle takes the stretch (a std-widget
+        // min-height would not shrink, P5-B1-2) and the Flickable fills it, so
+        // every step's buttons — step 3's Verify included — are reachable at
+        // any window size; the kit scrollbar at the column's right edge shows
+        // while the step is taller than the viewport.
+        steps-box := Rectangle {
             width: root.col-w;
-            visible: Onboarding.step == 0;
-            height: Onboarding.step == 0 ? self.preferred-height : 0;
+            vertical-stretch: 1;
 
-            VerticalLayout {
+            steps-scroll := Flickable {
                 width: parent.width;
-                spacing: Theme.s2;
-                cross-axis-alignment: start;
+                height: parent.height;
 
-                name-field := KitField {
-                    label: "Wallet name";
-                    value <=> Onboarding.name;
-                    error: Onboarding.name-error;
-                    placeholder: "e.g. main";
+                VerticalLayout {
                     width: parent.width;
-                }
+                    alignment: start;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: start;
 
-                // Password + confirm as a side-by-side pair (the standard
-                // signup layout). Explicit half widths (stretch distribution is
-                // unreliable in 1.18.1 layouts — P5-B1-2), so the centred gap
-                // between the two boxes keeps the window's middle clear of
-                // surface: the default route is what the theme's
-                // background-pixel test renders, and it samples (320,240).
-                pw-cf-row := HorizontalLayout {
-                    width: parent.width;
-                    spacing: Theme.s2;
-                    cross-axis-alignment: center;
+                    // ── Step 0: name + password (twice) ──────────────────────────────────
+                    // Collapses to 0 height when inactive but stays DECLARED, so `name-field`
+                    // below always exists for the forward-focus / name-focused bindings.
+                    // (An `if` would drop the id from scope; a plain `visible: false` would
+                    // not — 1.18.1 keeps hidden items in the layout at full height, and
+                    // the phantom space pushes the active step off-window at small sizes.)
+                    step1 := Rectangle {
+                        // P6-UI2f: the form column — capped at `content-max-sheet` (root.col-w),
+                        // centred as a block, left-aligned inside. At the minimum window the
+                        // cap doesn't bind, so the old s8 inset is unchanged there.
+                        width: root.col-w;
+                        visible: Onboarding.step == 0;
+                        height: Onboarding.step == 0 ? self.preferred-height : 0;
 
-                    pw-field := KitField {
-                        label: "Vault password";
-                        password: true;
-                        value <=> Onboarding.password;
-                        error: Onboarding.password-error;
-                        placeholder: "Choose a strong password";
-                        width: (parent.width - Theme.s2) / 2;
-                        // Live strength hint (the VM computes it on every edit).
-                        changed value => {
-                            Onboarding.password-edited(self.value);
-                        }
-                    }
-
-                    cf-field := KitField {
-                        label: "Repeat the password";
-                        password: true;
-                        value <=> Onboarding.confirm-password;
-                        error: Onboarding.confirm-error;
-                        placeholder: "Type it again";
-                        width: (parent.width - Theme.s2) / 2;
-                        // Clears a stale mismatch line as the user types.
-                        changed value => {
-                            Onboarding.confirm-edited();
-                        }
-                    }
-                }
-
-                hint-t := Text {
-                    text: Onboarding.strength-hint;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    width: parent.width;
-                }
-
-                // Only present with an error — `if`, not `visible:`, so the
-                // clean form keeps its compact height (no phantom row).
-                if Onboarding.error != "" : err-t := Text {
-                    text: Onboarding.error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                    wrap: TextWrap.word-wrap;
-                    width: parent.width;
-                }
-
-                create-btn := KitButton {
-                    text: "Create wallet";
-                    disabled: Onboarding.create-in-flight;
-                    clicked => {
-                        Onboarding.create-requested();
-                    }
-                }
-            }
-        }
-
-        // ── Step 1: the words, shown once ────────────────────────────────────
-        step2 := Rectangle {
-            width: root.col-w;
-            visible: Onboarding.step == 1;
-            height: Onboarding.step == 1 ? self.preferred-height : 0;
-
-            VerticalLayout {
-                width: parent.width;
-                spacing: Theme.s2;
-                cross-axis-alignment: start;
-
-                note-t := Text {
-                    // Fable 031 (B6): the line above the grid.
-                    text: "Write them down now; you can see them again later in Settings → Security with your password.";
-                    color: Theme.text;
-                    font-size: Theme.t-caption;
-                    wrap: TextWrap.word-wrap;
-                    width: parent.width;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Write the words down";
-                }
-
-                // Fable 031 (B6): the numbered grid — every word visible at
-                // once (before: a six-row scroll box). The cells are placed
-                // absolutely (the Slint tutorial's multiple-tiles shape:
-                // `y = floor(i / cols) * pitch`), so the grid's height is the
-                // row sum and no layout solver is involved.
-                words-grid := Rectangle {
-                    width: parent.width;
-
-                    // 4 columns when a cell can hold number + gap + word
-                    // (s3*2 padding + s4 number + s2 gap + a 72 px word
-                    // budget = 120 px each, plus the three s1 gaps = 492 px
-                    // — measured, like the badge-column constants in
-                    // home.slint/activity.slint); below that (the minimum
-                    // window) the decision's 3 columns × 8 rows.
-                    out property<int> cols: self.width >= 4 * (2 * Theme.s3 + Theme.s4 + Theme.s2 + 72px) + 3 * Theme.s1 ? 4 : 3;
-                    out property<length> cell-w: (self.width - (self.cols - 1) * Theme.s1) / self.cols;
-                    // 3 columns (the minimum window) packs the cells to the
-                    // body line height (t-body × 1.25 ≈ Inter's line,
-                    // measured) so all eight rows fit in the window; 4
-                    // columns (wider windows) have room for the roomier s5.
-                    out property<length> cell-h: self.cols == 4 ? Theme.s5 : Theme.t-body * 1.25;
-                    out property<int> rows: Math.ceil(Onboarding.words.length / self.cols);
-
-                    height: self.rows * self.cell-h + (self.rows - 1) * Theme.s1;
-
-                    for w[i] in Onboarding.words : cell := Rectangle {
-                        x: Math.mod(i, words-grid.cols) * (words-grid.cell-w + Theme.s1);
-                        y: Math.floor(i / words-grid.cols) * (words-grid.cell-h + Theme.s1);
-                        width: words-grid.cell-w;
-                        height: words-grid.cell-h;
-                        background: Theme.surface;
-                        border-radius: Theme.r-sm;
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "word \{i + 1}";
-
-                        HorizontalLayout {
+                        VerticalLayout {
                             width: parent.width;
-                            height: parent.height;
                             spacing: Theme.s2;
-                            padding-left: Theme.s3;
-                            cross-axis-alignment: center;
+                            cross-axis-alignment: start;
 
-                            num-t := Text {
-                                text: "\{i + 1}";
+                            name-field := KitField {
+                                label: "Wallet name";
+                                value <=> Onboarding.name;
+                                error: Onboarding.name-error;
+                                placeholder: "e.g. main";
+                                width: parent.width;
+                            }
+
+                            // Password + confirm as a side-by-side pair (the standard
+                            // signup layout). Explicit half widths (stretch distribution is
+                            // unreliable in 1.18.1 layouts — P5-B1-2), so the centred gap
+                            // between the two boxes keeps the window's middle clear of
+                            // surface: the default route is what the theme's
+                            // background-pixel test renders, and it samples (320,240).
+                            pw-cf-row := HorizontalLayout {
+                                width: parent.width;
+                                spacing: Theme.s2;
+                                cross-axis-alignment: center;
+
+                                pw-field := KitField {
+                                    label: "Vault password";
+                                    password: true;
+                                    value <=> Onboarding.password;
+                                    error: Onboarding.password-error;
+                                    placeholder: "Choose a strong password";
+                                    width: (parent.width - Theme.s2) / 2;
+                                    // Live strength hint (the VM computes it on every edit).
+                                    changed value => {
+                                        Onboarding.password-edited(self.value);
+                                    }
+                                }
+
+                                cf-field := KitField {
+                                    label: "Repeat the password";
+                                    password: true;
+                                    value <=> Onboarding.confirm-password;
+                                    error: Onboarding.confirm-error;
+                                    placeholder: "Type it again";
+                                    width: (parent.width - Theme.s2) / 2;
+                                    // Clears a stale mismatch line as the user types.
+                                    changed value => {
+                                        Onboarding.confirm-edited();
+                                    }
+                                }
+                            }
+
+                            hint-t := Text {
+                                text: Onboarding.strength-hint;
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
-                                width: Theme.s4;
+                                width: parent.width;
                             }
 
-                            word-t := Text {
-                                text: w;
-                                color: Theme.text;
-                                font-size: Theme.t-body;
-                                font-weight: 500;
+                            // Only present with an error — `if`, not `visible:`, so the
+                            // clean form keeps its compact height (no phantom row).
+                            if Onboarding.error != "" : err-t := Text {
+                                text: Onboarding.error;
+                                color: Theme.danger;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                            }
+
+                            create-btn := KitButton {
+                                text: "Create wallet";
+                                disabled: Onboarding.create-in-flight;
+                                clicked => {
+                                    Onboarding.create-requested();
+                                }
                             }
                         }
                     }
-                }
+
+                    // ── Step 1: the words, shown once ────────────────────────────────────
+                    step2 := Rectangle {
+                        width: root.col-w;
+                        visible: Onboarding.step == 1;
+                        height: Onboarding.step == 1 ? self.preferred-height : 0;
+
+                        VerticalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: start;
+
+                            note-t := Text {
+                                // Fable 031 (B6): the line above the grid.
+                                text: "Write them down now; you can see them again later in Settings → Security with your password.";
+                                color: Theme.text;
+                                font-size: Theme.t-caption;
+                                wrap: TextWrap.word-wrap;
+                                width: parent.width;
+                                accessible-role: AccessibleRole.text;
+                                accessible-label: "Write the words down";
+                            }
+
+                            // Fable 031 (B6): the numbered grid — every word visible at
+                            // once (before: a six-row scroll box). The cells are placed
+                            // absolutely (the Slint tutorial's multiple-tiles shape:
+                            // `y = floor(i / cols) * pitch`), so the grid's height is the
+                            // row sum and no layout solver is involved.
+                            words-grid := Rectangle {
+                                width: parent.width;
+
+                                // 4 columns when a cell can hold number + gap + word
+                                // (s3*2 padding + s4 number + s2 gap + a 72 px word
+                                // budget = 120 px each, plus the three s1 gaps = 492 px
+                                // — measured, like the badge-column constants in
+                                // home.slint/activity.slint); below that (the minimum
+                                // window) the decision's 3 columns × 8 rows.
+                                out property<int> cols: self.width >= 4 * (2 * Theme.s3 + Theme.s4 + Theme.s2 + 72px) + 3 * Theme.s1 ? 4 : 3;
+                                out property<length> cell-w: (self.width - (self.cols - 1) * Theme.s1) / self.cols;
+                                // 3 columns (the minimum window) packs the cells to the
+                                // body line height (t-body × 1.25 ≈ Inter's line,
+                                // measured) so all eight rows fit in the window; 4
+                                // columns (wider windows) have room for the roomier s5.
+                                out property<length> cell-h: self.cols == 4 ? Theme.s5 : Theme.t-body * 1.25;
+                                out property<int> rows: Math.ceil(Onboarding.words.length / self.cols);
+
+                                height: self.rows * self.cell-h + (self.rows - 1) * Theme.s1;
+
+                                for w[i] in Onboarding.words : cell := Rectangle {
+                                    x: Math.mod(i, words-grid.cols) * (words-grid.cell-w + Theme.s1);
+                                    y: Math.floor(i / words-grid.cols) * (words-grid.cell-h + Theme.s1);
+                                    width: words-grid.cell-w;
+                                    height: words-grid.cell-h;
+                                    background: Theme.surface;
+                                    border-radius: Theme.r-sm;
+                                    accessible-role: AccessibleRole.content-info;
+                                    accessible-label: "word \{i + 1}";
+
+                                    HorizontalLayout {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        spacing: Theme.s2;
+                                        padding-left: Theme.s3;
+                                        cross-axis-alignment: center;
+
+                                        num-t := Text {
+                                            text: "\{i + 1}";
+                                            color: Theme.muted;
+                                            font-size: Theme.t-caption;
+                                            width: Theme.s4;
+                                        }
+
+                                        word-t := Text {
+                                            text: w;
+                                            color: Theme.text;
+                                            font-size: Theme.t-body;
+                                            font-weight: 500;
+                                        }
+                                    }
+                                }
+                            }
 
                 wrote-btn := KitButton {
                     text: "I wrote them down";
@@ -354,67 +382,82 @@ export component OnboardingCreateScreen inherits FocusScope {
             }
         }
 
-        // ── Step 2: verify three words ───────────────────────────────────────
-        step3 := Rectangle {
-            width: root.col-w;
-            visible: Onboarding.step == 2;
-            height: Onboarding.step == 2 ? self.preferred-height : 0;
+                    // ── Step 2: verify three words ───────────────────────────────────────
+                    step3 := Rectangle {
+                        width: root.col-w;
+                        visible: Onboarding.step == 2;
+                        height: Onboarding.step == 2 ? self.preferred-height : 0;
 
-            VerticalLayout {
-                width: parent.width;
-                spacing: Theme.s2;
-                cross-axis-alignment: start;
+                        VerticalLayout {
+                            width: parent.width;
+                            spacing: Theme.s2;
+                            cross-axis-alignment: start;
 
-                v0 := KitField {
-                    label: Onboarding.verify-labels[0];
-                    value <=> Onboarding.verify-a0;
-                    // The wrong position is flagged IN its field (decision 3).
-                    error: Onboarding.wrong-slot == 0 ? Onboarding.error : "";
-                    placeholder: "Type the word";
-                    // P6-UI2f: fill the capped, centred column (the step-0 name
-                    // field pattern). Before, the min-width let the field sit at
-                    // its ~235 px natural width inside the 560 px column.
-                    width: parent.width;
-                }
+                            v0 := KitField {
+                                label: Onboarding.verify-labels[0];
+                                value <=> Onboarding.verify-a0;
+                                // The wrong position is flagged IN its field (decision 3).
+                                error: Onboarding.wrong-slot == 0 ? Onboarding.error : "";
+                                placeholder: "Type the word";
+                                // P6-UI2f: fill the capped, centred column (the step-0 name
+                                // field pattern). Before, the min-width let the field sit at
+                                // its ~235 px natural width inside the 560 px column.
+                                width: parent.width;
+                            }
 
-                v1 := KitField {
-                    label: Onboarding.verify-labels[1];
-                    value <=> Onboarding.verify-a1;
-                    error: Onboarding.wrong-slot == 1 ? Onboarding.error : "";
-                    placeholder: "Type the word";
-                    width: parent.width;
-                }
+                            v1 := KitField {
+                                label: Onboarding.verify-labels[1];
+                                value <=> Onboarding.verify-a1;
+                                error: Onboarding.wrong-slot == 1 ? Onboarding.error : "";
+                                placeholder: "Type the word";
+                                width: parent.width;
+                            }
 
-                v2 := KitField {
-                    label: Onboarding.verify-labels[2];
-                    value <=> Onboarding.verify-a2;
-                    error: Onboarding.wrong-slot == 2 ? Onboarding.error : "";
-                    placeholder: "Type the word";
-                    width: parent.width;
-                }
+                            v2 := KitField {
+                                label: Onboarding.verify-labels[2];
+                                value <=> Onboarding.verify-a2;
+                                error: Onboarding.wrong-slot == 2 ? Onboarding.error : "";
+                                placeholder: "Type the word";
+                                width: parent.width;
+                            }
 
-                verify-btn := KitButton {
-                    text: "Verify";
-                    clicked => {
-                        Onboarding.verify-submitted(
-                            Onboarding.verify-a0, Onboarding.verify-a1, Onboarding.verify-a2);
+                            verify-btn := KitButton {
+                                text: "Verify";
+                                clicked => {
+                                    Onboarding.verify-submitted(
+                                        Onboarding.verify-a0, Onboarding.verify-a1, Onboarding.verify-a2);
+                                }
+                            }
+
+                            words-again-btn := KitButton {
+                                text: "Show the words again";
+                                // P6-UI2f: the secondary look (surface fill + border +
+                                // text label) — it re-opens a review of already-shown
+                                // words, so it must not read as the primary action next
+                                // to Verify. The wa-fill-mirror / wa-label-mirror
+                                // properties above track its fill / label colour into the
+                                // Onboarding global for the test's assertion.
+                                secondary: true;
+                                disabled: !Onboarding.words-show-left;
+                                clicked => {
+                                    Onboarding.show-words-again();
+                                }
+                            }
+                        }
                     }
                 }
+            }
 
-                words-again-btn := KitButton {
-                    text: "Show the words again";
-                    // P6-UI2f: the secondary look (surface fill + border +
-                    // text label) — it re-opens a review of already-shown
-                    // words, so it must not read as the primary action next
-                    // to Verify. The wa-fill-mirror / wa-label-mirror
-                    // properties above track its fill / label colour into the
-                    // Onboarding global for the test's assertion.
-                    secondary: true;
-                    disabled: !Onboarding.words-show-left;
-                    clicked => {
-                        Onboarding.show-words-again();
-                    }
-                }
+            // P6-MT1a (M1): the kit scrollbar — visible while the step's
+            // content is taller than the viewport (the minimum window), thumb
+            // geometry bound to the Flickable; dragging the thumb scrolls the
+            // step so Verify always reaches the window.
+            steps-bar := KitScrollbar {
+                x: parent.width - self.width;
+                y: 0;
+                viewport-height: parent.height;
+                content-height: steps-scroll.content-height;
+                viewport-y <=> steps-scroll.content-y;
             }
         }
     }

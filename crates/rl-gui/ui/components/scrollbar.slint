@@ -1,0 +1,112 @@
+// Kit Scrollbar (P6-MT1a, Michael's Windows test M1): a thin vertical scrollbar at
+// the right edge of a Flickable's area. The screen binds it to the Flickable:
+// `viewport-y <=> flick.content-y` (two-way — a thumb drag scrolls, a pan of the
+// content moves the thumb), `viewport-height: flick.height`,
+// `content-height: flick.content-height`.
+//
+// The thumb length is the VISIBLE FRACTION of the content (track × viewport /
+// content, clamped to `Theme.scrollbar-min-thumb` so a tiny visible range stays
+// draggable) and its position is the scroll fraction along the track. The bar
+// renders only while the content is taller than the viewport (`shown`).
+//
+// Slint's std-widget ScrollView does the same job but draws the platform-style
+// bar (hover buttons, 14 px wide, scheme-blind colours); this is the kit's own
+// bar — `Theme.scrollbar-thumb` only, 8 px (P6-MT1a). The drag math mirrors
+// Slint's fluent ScrollView (widgets/fluent/scrollview.slint): on down save the
+// press point inside the track, on move shift the thumb by the pointer delta
+// (clamped to the track) and map the thumb position back to the scroll.
+import { Theme } from "../theme.slint";
+
+export component KitScrollbar inherits Rectangle {
+    /// Two-way bound to the Flickable's `content-y` (negative = scrolled down).
+    in-out property<length> viewport-y: 0px;
+    /// The Flickable's own (viewport) height.
+    in property<length> viewport-height: 0px;
+    /// The Flickable's auto-computed content height.
+    in property<length> content-height: 0px;
+
+    // The maximum scroll distance; 0 when the content fits.
+    out property<length> maximum: root.content-height - root.viewport-height;
+    // Shown only while the content is taller than the viewport.
+    out property<bool> shown: root.maximum > 0px && root.viewport-height > 0px;
+    visible: root.shown;
+    background: transparent;
+    clip: true;
+    // Self-contained size (P6-MT1a): the 8 px theme track, as tall as the
+    // viewport it scrolls — the screen only positions it (`x`, `y`) and binds
+    // the three viewport/content properties.
+    width: Theme.scrollbar-width;
+    height: root.viewport-height;
+
+    // Thumb length: the visible fraction of the track, clamped to the minimum
+    // so a tiny visible range stays draggable. 0 when hidden.
+    out property<length> thumb-length: root.shown
+        ? max(min(Theme.scrollbar-min-thumb, root.viewport-height),
+              root.viewport-height * root.viewport-height / root.content-height)
+        : 0px;
+    // Thumb position: the scroll fraction along the track (0 = top), clamped —
+    // the content's own `ensure_in_bound` keeps `viewport-y` inside
+    // [-maximum, 0], so this stays inside [0, track - thumb] on its own.
+    out property<length> thumb-pos: root.shown
+        ? min(max(-root.viewport-y * (root.viewport-height - root.thumb-length) / root.maximum, 0px),
+              root.viewport-height - root.thumb-length)
+        : 0px;
+
+    // Drag state (the TouchArea's local pointer position drives both).
+    property<bool> grabbing: false;
+    property<length> grab-offset: 0px;
+
+    // Clamp a candidate thumb position to the track.
+    function clamp-thumb-pos(pos: length) -> length {
+        if (pos < 0px) {
+            return 0px;
+        }
+        if (pos > root.viewport-height - root.thumb-length) {
+            return root.viewport-height - root.thumb-length;
+        }
+        return pos;
+    }
+
+    // The scroll for a thumb position (the thumb's travel × the visible fraction).
+    function scroll-for(pos: length) -> length {
+        if (root.maximum <= 0px || root.viewport-height <= root.thumb-length) {
+            return 0px;
+        }
+        return root.maximum * pos / (root.viewport-height - root.thumb-length);
+    }
+
+    thumb := Rectangle {
+        x: 0;
+        y: root.thumb-pos;
+        width: parent.width;
+        height: root.thumb-length;
+        background: Theme.scrollbar-thumb;
+        border-radius: Theme.s1;
+    }
+
+    // The whole track is the drag target: press anywhere on it, drag, and the
+    // thumb follows the pointer (its press point is the reference, so the
+    // thumb never jumps). A raw TouchArea needs an explicit accessible-role.
+    track := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.shown;
+        accessible-role: slider;
+        accessible-label: "scroll position";
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.grabbing = true;
+                root.grab-offset = self.mouse-y;
+            } else if (event.kind == PointerEventKind.up
+                       || event.kind == PointerEventKind.cancel) {
+                root.grabbing = false;
+            }
+        }
+        moved => {
+            if (root.grabbing && root.maximum > 0px) {
+                root.viewport-y = -root.scroll-for(
+                    root.clamp-thumb-pos(root.thumb-pos + (self.mouse-y - root.grab-offset)));
+            }
+        }
+    }
+}
