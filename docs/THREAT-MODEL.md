@@ -23,6 +23,7 @@ names the PLAN section or the code it rests on.
 | Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
+| Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked |
 | Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |
 | Our own build process | Code written by LLMs under gate control (PLAN §8.1, §13) |
 

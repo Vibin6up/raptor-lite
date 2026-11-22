@@ -1,0 +1,39 @@
+# P6-V16c (finding 047): the plain xpub row is checked against the vault at unlock; receive addresses come from the keychain — Fable build, 11-22
+crates/rl-core/tests/it/xpub_binding.rs
+crates/rl-core/tests/it/main.rs
+docs/THREAT-MODEL.md
+.cards/P6-V16c.*
+# carried: P6-V16b (the stack below) and what it carries; wallet_runtime.rs and docs/PLAN.md are edited by this card too
+.cards/P6-V16b.*
+crates/rl-store/src/vault/secrets.rs
+crates/rl-store/src/vault/store.rs
+crates/rl-store/src/vault/blob.rs
+crates/rl-store/src/vault/mod.rs
+crates/rl-store/src/second_factor.rs
+crates/rl-store/src/lib.rs
+crates/rl-store/src/error.rs
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v9_second_factor.rs
+crates/rl-store/tests/it/main.rs
+crates/rl-store/tests/it/migrations.rs
+crates/rl-store/tests/it/second_factor.rs
+crates/rl-store/tests/it/secrets_at_rest.rs
+crates/rl-store/tests/it/vault.rs
+# the schema version pinned by an rl-core test
+crates/rl-core/tests/it/asset_meta.rs
+docs/PLAN.md
+# carried: P6-V16a (the stack base)
+crates/rl-core/src/totp.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/Cargo.toml
+Cargo.lock
+.cards/P6-V16a.*
+# carried: P6-V00 (pre-merged, under review)
+crates/rl-core/src/api.rs
+.cards/P6-V00.*
+# carried: P6-G01 (pre-merged, under review)
+crates/rl-store/src/db.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-gui/src/vm/settings_security.rs
+.cards/P6-G01.*
+RETRY-NOTES-p6-g01-chpw.md

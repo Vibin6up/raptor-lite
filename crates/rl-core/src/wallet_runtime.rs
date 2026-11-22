@@ -88,6 +88,11 @@ pub(crate) struct CoreRuntime {
     // Public material (survives lock — rebuildable from the xpub row).
     /// Account-xpub derived addresses (valid while locked).
     pub(crate) watch_only: Option<WatchOnly>,
+    /// P6-V16c (finding 047): an unlock found that the plain xpub row no
+    /// longer matches the vault. The cache built from that row is dropped
+    /// and every receive call refuses with `WalletFileChanged` until an
+    /// unlock verifies the row again.
+    pub(crate) file_changed: bool,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
@@ -184,6 +189,7 @@ impl CoreRuntime {
             next_draft_id: 1,
             broadcaster: None,
             watch_only,
+            file_changed: false,
             db,
             wallet_name,
             events,
@@ -243,12 +249,12 @@ impl CoreRuntime {
         let words = mnemonic.words();
 
         let (db, path) = self.open_new_db(&req.name)?;
-        let secrets = VaultSecrets::new(
+        let mut secrets = VaultSecrets::new(
             words.as_str().as_bytes().to_vec(),
             passphrase.as_str().as_bytes().to_vec(),
             Vec::new(),
         );
-        let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+        let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
         if let Err(e) = r {
             discard_wallet_files(&path);
             return Err(e);
@@ -296,12 +302,12 @@ impl CoreRuntime {
                     .to_string();
 
                 let (db, path) = self.open_new_db(&req.name)?;
-                let secrets = VaultSecrets::new(
+                let mut secrets = VaultSecrets::new(
                     m.words().as_str().as_bytes().to_vec(),
                     pass.as_str().as_bytes().to_vec(),
                     Vec::new(),
                 );
-                let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+                let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
                 if let Err(e) = r {
                     discard_wallet_files(&path);
                     return Err(e);
@@ -320,8 +326,8 @@ impl CoreRuntime {
                 let xpub = wo.root().to_string();
 
                 let (db, path) = self.open_new_db(&req.name)?;
-                let secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
-                let r = persist_new_wallet(&db, req.password.as_bytes(), &secrets, &xpub);
+                let mut secrets = VaultSecrets::new(Vec::new(), Vec::new(), Vec::new());
+                let r = persist_new_wallet(&db, req.password.as_bytes(), &mut secrets, &xpub);
                 if let Err(e) = r {
                     discard_wallet_files(&path);
                     return Err(e);
@@ -362,7 +368,7 @@ impl CoreRuntime {
                         )
                     })
                     .unwrap_or_default();
-                let secrets = VaultSecrets::new(mn, pass, wifs);
+                let mut secrets = VaultSecrets::new(mn, pass, wifs);
 
                 let (db, db_path) = self.open_new_db(&req.name)?;
                 let r = persist_dump_restore(
@@ -370,7 +376,7 @@ impl CoreRuntime {
                     req.password.as_bytes(),
                     &self.params,
                     &res,
-                    &secrets,
+                    &mut secrets,
                 );
                 if let Err(e) = r {
                     discard_wallet_files(&db_path);
@@ -441,7 +447,82 @@ impl CoreRuntime {
             other => map_store(other),
         })?;
         self.lock(); // idempotent: clear any prior material first
-        self.materialize(secrets)
+        if let Some(row) = self.materialize(secrets)? {
+            self.bind_watch_only_xpub(password, &row);
+        }
+        Ok(())
+    }
+
+    /// P6-V16c (finding 047): compare the plain account-xpub row with the
+    /// vault. The row sits outside the encryption (it lets the wallet show
+    /// balances and derive addresses while locked), so it is only a
+    /// convenience copy; the vault is the authority:
+    ///
+    /// - a wallet with words: the keychain's own account key must equal the
+    ///   row (and the vault's bound copy, when it has one);
+    /// - a watch-only wallet: the copy bound into its vault must equal the
+    ///   row;
+    /// - a watch-only vault written before the binding existed has no copy:
+    ///   `Ok(Some(row))` asks the caller to bind the row now (trust on
+    ///   first unlock, once);
+    /// - a wallet made only from imported keys has no row, so one that
+    ///   appears was planted.
+    ///
+    /// Any mismatch is the typed `WalletFileChanged`. Nothing is repaired.
+    fn check_xpub_binding(
+        &self,
+        secrets: &VaultSecrets,
+        keychain: Option<&Keychain>,
+    ) -> Result<Option<String>, CoreError> {
+        let row = match self.db.as_ref() {
+            Some(db) => Self::read_xpub_row(db)?,
+            None => None,
+        };
+        let bound = secrets.account_xpub();
+        if let Some(kc) = keychain {
+            let derived = kc
+                .xpub_for_account(DEFAULT_ACCOUNT)
+                .map_err(map_key)?
+                .to_string();
+            let row_ok = row.as_deref() == Some(derived.as_str());
+            let bound_ok = bound.is_none_or(|b| b == derived);
+            return if row_ok && bound_ok {
+                Ok(None)
+            } else {
+                Err(CoreError::WalletFileChanged)
+            };
+        }
+        match (bound, row) {
+            (Some(b), Some(r)) if b == r => Ok(None),
+            (Some(_), _) => Err(CoreError::WalletFileChanged),
+            (None, None) => Ok(None),
+            // No words and no bound copy, but a row: an older watch-only
+            // vault (empty secrets) binds it; imported keys never had one.
+            (None, Some(r)) if secrets.imported_wifs().is_empty() => Ok(Some(r)),
+            (None, Some(_)) => Err(CoreError::WalletFileChanged),
+        }
+    }
+
+    /// P6-V16c (finding 047): bind an older watch-only vault's xpub row into
+    /// the vault (one in-place vault update, once). Best-effort: the unlock
+    /// already succeeded, so a failed write is one log line and the next
+    /// unlock tries again.
+    fn bind_watch_only_xpub(&mut self, password: &[u8], row: &str) {
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        let bound: Result<Result<(), ()>, StoreError> = db.update_vault(password, |s| {
+            s.set_account_xpub(Some(row.to_owned()));
+            Ok(())
+        });
+        match bound {
+            Ok(_) => {
+                if let Some(s) = self.secrets.as_mut() {
+                    s.set_account_xpub(Some(row.to_owned()));
+                }
+            }
+            Err(e) => eprintln!("raptor-lite: could not bind the account xpub into the vault: {e}"),
+        }
     }
 
     /// Lock: wipe every derived secret — exactly what goes:
@@ -519,7 +600,14 @@ impl CoreRuntime {
     }
 
     /// Rebuild the in-memory material from freshly loaded vault secrets.
-    fn materialize(&mut self, secrets: VaultSecrets) -> Result<(), CoreError> {
+    ///
+    /// P6-V16c (finding 047): before anything is kept, the plain xpub row is
+    /// checked against the vault ([`Self::check_xpub_binding`]). A mismatch
+    /// refuses with `WalletFileChanged`: the wallet stays locked, the cache
+    /// built from that row is dropped and receive calls refuse for the rest
+    /// of this run. `Ok(Some(row))` = an older watch-only vault whose row
+    /// the caller should bind.
+    fn materialize(&mut self, secrets: VaultSecrets) -> Result<Option<String>, CoreError> {
         let mut keychain = None;
         if !secrets.mnemonic().is_empty() {
             // P6-W1: the transient word/passphrase copies are Zeroizing
@@ -543,6 +631,26 @@ impl CoreRuntime {
             }
             imported = Some(acc);
         }
+        let bind = match self.check_xpub_binding(&secrets, keychain.as_ref()) {
+            Ok(bind) => bind,
+            Err(e) => {
+                if matches!(e, CoreError::WalletFileChanged) {
+                    self.watch_only = None;
+                    self.file_changed = true;
+                }
+                return Err(e);
+            }
+        };
+        // The row is verified: receive calls work again, and a cache dropped
+        // by an earlier refusal is rebuilt from it.
+        self.file_changed = false;
+        if self.watch_only.is_none()
+            && let Some(db) = self.db.as_ref()
+            && let Some(xpub) = Self::read_xpub_row(db)?
+        {
+            self.watch_only =
+                Some(WatchOnly::from_xpub(&xpub, DEFAULT_ACCOUNT, &self.params).map_err(map_key)?);
+        }
         // P4-B5-F1: every unlock re-registers the imported addresses' rows
         // (idempotent `INSERT OR IGNORE`) — this heals wallets restored
         // before the card: their first unlock after the upgrade gains the
@@ -553,7 +661,7 @@ impl CoreRuntime {
         self.keychain = keychain;
         self.imported = imported;
         self.secrets = Some(secrets);
-        Ok(())
+        Ok(bind)
     }
 
     // ------------------------------------------------------------------
@@ -568,8 +676,11 @@ impl CoreRuntime {
     /// hint). Shared by [`Self::receive_address`],
     /// [`Self::current_receive_address`] and [`Self::new_receive_address`].
     fn wif_receive(&self) -> Result<Address, CoreError> {
+        if self.file_changed {
+            return Err(CoreError::WalletFileChanged);
+        }
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        if self.imported.is_some() {
+        if let Some(acc) = self.imported.as_ref() {
             // Unlocked WIF-only: the FIRST imported row, by vault position.
             // No row write, no counter advance.
             let row: Option<String> = db
@@ -582,6 +693,13 @@ impl CoreRuntime {
                 .map_err(|e| map_store(StoreError::Db(e)))?;
             match row {
                 Some(s) => {
+                    // P6-V16c (finding 047): the `addresses` table is as
+                    // plain as the xpub row — the stored address must be
+                    // one of the imported keys' own.
+                    let own = acc.addresses(&self.params).map_err(map_key)?;
+                    if !own.contains(&s) {
+                        return Err(CoreError::WalletFileChanged);
+                    }
                     Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))
                 }
                 // A file restored before P4-B5-F1 whose heal has not run
@@ -627,26 +745,37 @@ impl CoreRuntime {
     /// no `utxos` row — the lowest one never paid. `None` when no allocated
     /// external address is unpaid (nothing allocated, or every one paid).
     /// Read-only: it allocates nothing (P5-FX-019a).
+    ///
+    /// P6-V16c (finding 047): the `addresses` table is as plain as the xpub
+    /// row, so the stored text is not trusted — the address at that index
+    /// is derived again ([`Self::derive_external`]) and must match, else
+    /// `WalletFileChanged`.
     fn first_unpaid_external(&self) -> Result<Option<Address>, CoreError> {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         // `query_row` reports a zero-row result as `QueryReturnedNoRows`
         // (never `Ok(None)`) — a fresh wallet has no allocated address yet,
         // which is the NORMAL "none" case here, not a fault.
-        let row: Option<String> = match db
+        let row: Option<(String, i64)> = match db
             .conn()
             .query_row(
-                "SELECT a.address FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)\n             ORDER BY a.derivation_index ASC\n             LIMIT 1",
+                "SELECT a.address, a.derivation_index FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)\n             ORDER BY a.derivation_index ASC\n             LIMIT 1",
                 rusqlite::params![DEFAULT_ACCOUNT as i64, CHAIN_EXTERNAL],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             ) {
-            Ok(v) => v,
+            Ok(v) => Some(v),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(map_store(StoreError::Db(e))),
         };
         match row {
-            Some(s) => Ok(Some(
-                Address::parse(&s, &self.params).map_err(|e| CoreError::Other(e.to_string()))?,
-            )),
+            Some((s, index)) => {
+                let stored = Address::parse(&s, &self.params)
+                    .map_err(|e| CoreError::Other(e.to_string()))?;
+                let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
+                if self.derive_external(index)? != stored {
+                    return Err(CoreError::WalletFileChanged);
+                }
+                Ok(Some(stored))
+            }
             None => Ok(None),
         }
     }
@@ -846,11 +975,20 @@ impl CoreRuntime {
         Ok(out)
     }
 
-    /// Derive the external address at `index`: the stored xpub row when
-    /// present (HD or watch-only wallet — public derivation, valid while
-    /// locked), else the first imported key (needs the unlocked material).
+    /// Derive the external address at `index`: the keychain while the
+    /// wallet is unlocked (P6-V16c, finding 047: never the plain xpub row
+    /// when the wallet's own keys are at hand), else the stored xpub row
+    /// (a watch-only wallet, or an HD wallet while locked — public
+    /// derivation), else the first imported key (needs the unlocked
+    /// material). After an unlock found the row changed, it refuses.
     fn derive_external(&self, index: u32) -> Result<Address, CoreError> {
-        let s = if let Some(wo) = &self.watch_only {
+        if self.file_changed {
+            return Err(CoreError::WalletFileChanged);
+        }
+        let s = if let Some(kc) = &self.keychain {
+            kc.address(DEFAULT_ACCOUNT, false, index, &self.params)
+                .map_err(map_key)?
+        } else if let Some(wo) = &self.watch_only {
             wo.address(false, index, &self.params).map_err(map_key)?
         } else if let Some(k) = self.imported.as_ref().and_then(|a| a.keys().next()) {
             k.address(&self.params).map_err(map_key)?
@@ -1090,12 +1228,17 @@ pub fn stored_account_xpub(data_dir: &Path, network: Chain) -> Result<Option<Str
 
 /// Write the vault + keys rows for a brand-new wallet (create / words /
 /// xpub restores). On error the caller discards the half-written file.
+///
+/// P6-V16c (finding 047): the account xpub is bound INTO the vault before
+/// it is sealed, so the plain `keys` row written next is a convenience
+/// copy that every unlock checks against the vault.
 fn persist_new_wallet(
     db: &WalletDb,
     password: &[u8],
-    secrets: &VaultSecrets,
+    secrets: &mut VaultSecrets,
     xpub: &str,
 ) -> Result<(), CoreError> {
+    secrets.set_account_xpub(Some(xpub.to_owned()));
     db.store_vault(password, secrets).map_err(map_store)?;
     store_xpub_rows(db, xpub)
 }
@@ -1249,17 +1392,27 @@ fn persist_dump_restore(
     password: &[u8],
     params: &Params,
     res: &ImportResult,
-    secrets: &VaultSecrets,
+    secrets: &mut VaultSecrets,
 ) -> Result<(), CoreError> {
+    // P6-V16c (finding 047): an HD dump binds its account xpub into the
+    // vault before the vault is sealed (see `persist_new_wallet`).
+    let hd_xpub = match &res.hd {
+        Some(hd) => {
+            let kc =
+                Keychain::from_mnemonic(&hd.mnemonic, &hd.passphrase, params).map_err(map_key)?;
+            Some(
+                kc.xpub_for_account(DEFAULT_ACCOUNT)
+                    .map_err(map_key)?
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
+    secrets.set_account_xpub(hd_xpub.clone());
     db.store_vault(password, secrets).map_err(map_store)?;
 
-    if let Some(hd) = &res.hd {
-        let kc = Keychain::from_mnemonic(&hd.mnemonic, &hd.passphrase, params).map_err(map_key)?;
-        let xpub = kc
-            .xpub_for_account(DEFAULT_ACCOUNT)
-            .map_err(map_key)?
-            .to_string();
-        store_xpub_rows(db, &xpub)?;
+    if let Some(xpub) = &hd_xpub {
+        store_xpub_rows(db, xpub)?;
         if let Some(c) = res.scan_ranges.first() {
             db.settings_set(
                 &format!("counter/{DEFAULT_ACCOUNT}/external"),

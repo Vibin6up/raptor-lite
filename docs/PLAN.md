@@ -834,7 +834,11 @@ Residual leaks the observer model accepts (documented, not mitigated):
   two-step unlock is on; deleting or changing this row bypasses nothing.
 - Account xpubs, addresses and history are stored unencrypted so the wallet can sync and display while
   locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
-  is needed).
+  is needed). These public rows are convenience copies, checked against the vault (P6-V16c, finding 047): at
+  every unlock the account-xpub row must equal the keychain's own account key (or, for a watch-only wallet, the
+  copy bound into its vault), else the unlock is refused with `WalletFileChanged` and nothing is repaired. While
+  unlocked, receive addresses are derived from the keychain, and a stored address is derived again before it is
+  handed out. A watch-only vault written before the binding binds its row at its first unlock.
 - Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
   10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
   Receive's Copy (addresses only) goes through `arboard`.
