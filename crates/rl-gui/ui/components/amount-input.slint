@@ -62,7 +62,10 @@ export component KitAmountInput inherits FocusScope {
         // to `input.y` — out of the box (1.18.1; same fix as KitField).
         height: Theme.s4;
         single-line: true;
-        text: root.value;
+        // P6-V01 (Fable 001): two-way — a one-way `text: root.value` lost its
+        // binding at the first keystroke and the box stopped showing what the
+        // VM writes (Send all's after-fee amount, MF-3/MF-6).
+        text <=> root.value;
         input-type: InputType.text;
         color: root.disabled ? Theme.muted : Theme.text;
         font-size: Theme.t-body;
@@ -70,7 +73,6 @@ export component KitAmountInput inherits FocusScope {
         accessible-role: AccessibleRole.text-input;
         accessible-label: root.label == "" ? "amount" : root.label;
         edited => {
-            root.value = self.text;
             root.text-edited(self.text);
         }
         // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
