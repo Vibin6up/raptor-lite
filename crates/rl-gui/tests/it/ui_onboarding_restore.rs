@@ -188,33 +188,36 @@ fn flush() {
 }
 
 /// Wait for the cancelled restore's Core-side wallet file (the vault work
-/// finishes regardless — Cancel stops the SCAN, not the vault), then pump
-/// a further second so the stale result reaches the channel and converges
-/// on the wallet (P5-FX-004b: route Home + the paused banner).
+/// finishes regardless — Cancel stops the SCAN, not the vault), then keep
+/// pumping until the stale result has reached the channel and converged on
+/// the wallet (P5-FX-004b: created, unlocked, route Home + the paused
+/// banner) — the CONDITION, not a fixed second (P6-T1: the stale `Ok` only
+/// lands after the vault's Argon2id work, which runs well past one second
+/// under load; the old fixed 1 s drain flaked G0 runs at load ~5-11). One
+/// 30 s deadline covers both waits; on a miss the caller's asserts name what
+/// never converged.
 fn drain_stale(vm: &Rc<Mutex<AppVm>>, wallet_file: &Path) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let mut v = vm.lock().expect("vm lock");
         let _ = v.pump_results();
         let landed = wallet_file.exists();
+        let converged =
+            v.onboarding_restore().created() && v.is_unlocked() && v.home().paused_scan();
         drop(v);
-        if landed {
-            let until = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < until {
-                let mut v = vm.lock().expect("vm lock");
-                let _ = v.pump_results();
-                drop(v);
-                std::thread::sleep(Duration::from_millis(20));
-            }
+        if landed && converged {
             return;
         }
         if Instant::now() >= deadline {
-            panic!(
-                "drain_stale: {} did not appear within 30 s",
-                wallet_file.display()
-            );
+            if !landed {
+                panic!(
+                    "drain_stale: {} did not appear within 30 s",
+                    wallet_file.display()
+                );
+            }
+            return; // the caller's asserts report what did not converge
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

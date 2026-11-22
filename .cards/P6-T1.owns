@@ -1,0 +1,3 @@
+# P6-T1 (Claude, by hand, 11-22): restore-cancel test waits for convergence, not 1 s
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+.cards/P6-T1.*
