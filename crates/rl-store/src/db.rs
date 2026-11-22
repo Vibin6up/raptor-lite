@@ -10,6 +10,10 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 use crate::migrations;
 
+/// How long a wallet-DB statement waits on another connection's lock before
+/// `SQLITE_BUSY` (P6-V04, finding 012).
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// P6-F006 item 1: tighten a wallet database file (and its `-wal` / `-shm`
 /// siblings, when present) to owner-only `0600`. Returns `true` when the
 /// main file was group- or other-readable before the fix — the "fix-on-open"
@@ -104,7 +108,14 @@ impl WalletDb {
     /// old vault row's ciphertext after a `change_password`) are zeroed
     /// rather than left for a file copy to recover — a user who rotates a
     /// weak password expects the old one to stop working on this file.
+    ///
+    /// P6-V04 (finding 012): a 5 s `busy_timeout`, so a write that meets
+    /// another connection's lock (a brief overlap with a read-only tool or a
+    /// backup) waits instead of failing at once with `SQLITE_BUSY`.
+    /// rusqlite's `Connection::open` already sets 5 s by default; the
+    /// explicit call pins it here, so a dependency change cannot drop it.
     fn prepare(conn: &Connection) -> Result<(), StoreError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));
@@ -173,5 +184,29 @@ impl WalletDb {
             return Err(StoreError::WalBusy);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod busy_timeout_tests {
+    use super::*;
+
+    /// P6-V04 (finding 012): the wallet connection waits 5 s on another
+    /// connection's lock instead of failing at once.
+    #[test]
+    fn wallet_connection_sets_busy_timeout() {
+        let dir = std::env::temp_dir().join(format!("rl-store-v04-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("w.sqlite");
+        drop(WalletDb::create(&path).expect("create"));
+        let db = WalletDb::open(&path).expect("open");
+        let ms: i64 = db
+            .conn()
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("pragma");
+        assert_eq!(ms, 5000);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

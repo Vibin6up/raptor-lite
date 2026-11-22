@@ -42,5 +42,6 @@ mod runtime;
 mod scan_cancel;
 mod scan_resume;
 mod send_change;
+mod single_instance;
 mod spv_startup;
 mod wallet_status;

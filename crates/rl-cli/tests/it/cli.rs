@@ -1798,3 +1798,149 @@ fn v1_send_fee_included_flag_surface() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ---------------------------------------------------------------------------
+// P6-V04 (finding 012): one process per data folder
+
+/// Every file under `dir` with its bytes (sorted by path): "nothing written"
+/// is this map unchanged.
+fn tree_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let bytes = std::fs::read(&p).unwrap();
+                out.insert(p, bytes);
+            }
+        }
+    }
+    out
+}
+
+/// `send` while another process (the GUI) holds the data folder's lock:
+/// the already-running message, a non-zero exit, and not one byte written
+/// under the data dir — in human and `--json` mode. Read-only policy (the
+/// card's decision): every command that starts a Core refuses the same way
+/// (`balance` shown here); `xpub`, which reads the wallet file without a
+/// Core, still answers.
+#[test]
+fn v04_send_under_a_held_lock_refuses_and_writes_nothing() {
+    use rl_core::Chain;
+    use rl_core::data_dir::DataDirLock;
+
+    const MSG: &str = "Raptor Lite is already running with this wallet folder.";
+    let dir = TmpDir::new("v04-locked");
+    let ds = dir.path().to_str().unwrap();
+    let pw = pw_file(dir.path(), "v04", "pw\n");
+    let pws = pw.to_str().unwrap();
+    // Regtest without --connect: no seeds, no peers — the Core runs alone.
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        pws,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let out = run(&["address", "--data-dir", ds, "--network", "regtest"]);
+    assert!(out.status.success());
+    let to = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+    // The GUI's lock, held by this (other) process.
+    let held = DataDirLock::acquire(dir.path(), Chain::Regtest).expect("hold the lock");
+    let before = tree_snapshot(dir.path());
+
+    let out = run(&[
+        "send",
+        &to,
+        "100000",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        pws,
+        "--yes",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(out.status.code(), Some(3), "stderr: {stderr}");
+    assert!(stderr.contains(MSG), "stderr names the lock: {stderr}");
+    assert!(out.stdout.is_empty(), "no draft shown");
+
+    let out = run(&[
+        "send",
+        &to,
+        "100000",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        pws,
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("error").and_then(Value::as_str), Some(MSG));
+
+    // Read-only through a Core: refused the same way.
+    let out = run(&[
+        "balance",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        json_stdout(&out).get("error").and_then(Value::as_str),
+        Some(MSG)
+    );
+
+    assert_eq!(
+        tree_snapshot(dir.path()),
+        before,
+        "nothing under the data dir changed while the lock was held"
+    );
+
+    // xpub reads the wallet file without a Core: still answers.
+    let out = run(&["xpub", "--data-dir", ds, "--network", "regtest"]);
+    assert!(
+        out.status.success(),
+        "xpub under the lock: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Released: the same send gets past the lock (and fails on funds).
+    drop(held);
+    let out = run(&[
+        "send",
+        &to,
+        "100000",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        pws,
+        "--yes",
+        "--json",
+    ]);
+    let v = json_stdout(&out);
+    assert_ne!(v.get("error").and_then(Value::as_str), Some(MSG), "{v}");
+}
