@@ -1,0 +1,25 @@
+# P6-V10 (findings 016 + 013 + 014 + 011 card 1): permanent top strip (Home, lock icon), Back arrow only, Home Locked row.
+.cards/P6-V10.owns
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/top-strip.slint
+crates/rl-gui/ui/components/lock-button.slint
+crates/rl-gui/ui/components/tooltip.slint
+crates/rl-gui/ui/components/icon-button.slint
+crates/rl-gui/ui/components/icons.slint
+crates/rl-gui/ui/components/page-header.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_nav.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+docs/PLAN.md
+docs/slint-cookbook.md
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs

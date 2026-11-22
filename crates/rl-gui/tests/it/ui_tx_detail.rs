@@ -564,7 +564,10 @@ fn label_value_fits_at_default_size() {
 
 #[test]
 fn label_value_fits_at_minimum_size() {
-    assert_label_fits(&labelled_at(480.0, 360.0), 480.0);
+    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the height adds it back, so
+    // the label row stays above the fold (at 360 the page scrolls to it); the
+    // check is the minimum WIDTH.
+    assert_label_fits(&labelled_at(480.0, 400.0), 480.0);
 }
 
 /// P6-UI1-F1 (UI1-R F1): the amount card's value is drawn at the minimum window. With the

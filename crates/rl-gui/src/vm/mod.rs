@@ -72,7 +72,7 @@ use crate::{
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
-    TxDetail as TxDetailGlobal,
+    TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -654,6 +654,12 @@ pub struct AppVm {
     assets_stale: bool,
     /// Assets refreshes asked for this run (see [`AppVm::assets_refreshes`]).
     assets_refreshes: u64,
+    /// P6-V10: `send_sheet_cancelled` runs this run (see
+    /// [`AppVm::sheet_cancel_count`]).
+    sheet_cancels: u64,
+    /// P6-V10: `Core::lock` requests this run, timer and manual (see
+    /// [`AppVm::core_lock_requests`]).
+    core_lock_requests: u64,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
     auto_lock: Duration,
     /// When the last user activity happened (button presses, typing, Escape).
@@ -827,6 +833,8 @@ impl AppVm {
             assets_in_flight: false,
             assets_stale: false,
             assets_refreshes: 0,
+            sheet_cancels: 0,
+            core_lock_requests: 0,
             auto_lock,
             last_activity: Instant::now(),
             last_activity_wall: SystemTime::now(),
@@ -2445,27 +2453,83 @@ impl AppVm {
             .duration_since(self.last_activity_wall)
             .unwrap_or(Duration::ZERO);
         if Self::auto_lock_due(mono, wall, self.auto_lock) {
-            self.note_activity(); // the lock screen counts as activity
-            let tx = self.results_tx.clone();
-            match &self.handle {
-                Some(h) => {
-                    let h = h.clone();
-                    h.call(
-                        move |core, rt| rt.block_on(core.lock()),
-                        move |res| {
-                            // Lock the UI only if the Core locked; a failed
-                            // lock must not show the lock screen.
-                            if res.is_ok() {
-                                let _ = tx.send(VmResult::Lock);
-                            }
-                        },
-                    );
-                }
-                None => {
-                    let _ = tx.send(VmResult::Lock);
-                }
+            self.request_core_lock();
+        }
+    }
+
+    /// Fire `Core::lock`; the `VmResult::Lock` it posts shows the lock screen
+    /// (`apply_lock` + `show_lock`). ONE path for the idle timer and the top
+    /// strip's lock button (P6-V10, finding 011 card 1): `Core::lock` drops
+    /// and zeroizes the secrets and the keychain either way.
+    fn request_core_lock(&mut self) {
+        self.core_lock_requests += 1;
+        self.note_activity(); // the lock screen counts as activity
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.lock()),
+                    move |res| {
+                        // Lock the UI only if the Core locked; a failed
+                        // lock must not show the lock screen.
+                        if res.is_ok() {
+                            let _ = tx.send(VmResult::Lock);
+                        }
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::Lock);
             }
         }
+    }
+
+    /// The top strip shows on this route (P6-V10, finding 016): every route
+    /// but the lock screen and onboarding (app.slint's `strip-shown`).
+    fn strip_route(s: Screen) -> bool {
+        !matches!(
+            s,
+            Screen::Lock
+                | Screen::OnboardingCreate
+                | Screen::OnboardingRestore
+                | Screen::OnboardingImport
+                | Screen::OnboardingServices
+                | Screen::OnboardingWelcome
+        )
+    }
+
+    /// The top strip's Home button (P6-V10, finding 016): the rail's Home
+    /// pick — the stack resets to `[Home]`, so Back never returns into a
+    /// half-filled form (the Send form keeps its text behind it, as with
+    /// Back). On a review sheet the draft is cancelled FIRST, through the
+    /// same path as Cancel/Escape, so no draft stays open behind Home. A
+    /// no-op where the strip is hidden (the lock screen, onboarding).
+    pub fn home_pressed(&mut self) {
+        let cur = self.router.current();
+        if !Self::strip_route(cur) {
+            return;
+        }
+        if matches!(cur, Screen::SendReview | Screen::SendReviewFuture) {
+            self.send_sheet_cancelled();
+        }
+        self.nav_to(Screen::Home);
+    }
+
+    /// The top strip's lock button (P6-V10, finding 011 card 1). Unlocked:
+    /// lock at once (no confirm: locking is always safe) through the idle
+    /// timer's path (`request_core_lock`). Locked (the strip is hidden
+    /// on the lock screen, so only if the VM is locked elsewhere, as in a
+    /// node-less test): bring the lock screen up, focus in its password box.
+    pub fn lock_pressed(&mut self) {
+        if !self.lock.is_unlocked() {
+            self.show_lock();
+            return;
+        }
+        if self.router.current() == Screen::Lock {
+            return;
+        }
+        self.request_core_lock();
     }
 
     /// The current route (for tests and shots).
@@ -4145,6 +4209,7 @@ impl AppVm {
     /// state — the form KEEPS its values behind the sheet, and the form's
     /// in-flight guard clears so Next works again.
     pub fn send_sheet_cancelled(&mut self) {
+        self.sheet_cancels += 1;
         let sheet = matches!(
             self.router.current(),
             Screen::SendReview | Screen::SendReviewFuture
@@ -4330,6 +4395,10 @@ impl AppVm {
         self.app
             .global::<NavGlobal>()
             .set_can_go_back(self.router.can_go_back());
+        // P6-V10: the top strip's lock icon follows the VM's lock state.
+        self.app
+            .global::<TopStripGlobal>()
+            .set_wallet_locked(!self.lock.is_unlocked());
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
         //
@@ -4551,6 +4620,20 @@ impl AppVm {
         self.assets_refreshes
     }
 
+    /// How many times `send_sheet_cancelled` ran this run (P6-V10) — a test
+    /// hook: the top strip's Home on a review sheet cancels the draft once.
+    #[must_use]
+    pub fn sheet_cancel_count(&self) -> u64 {
+        self.sheet_cancels
+    }
+
+    /// How many `Core::lock` requests went out this run, from the idle timer
+    /// and the strip's lock button alike (P6-V10) — a test hook.
+    #[must_use]
+    pub fn core_lock_requests(&self) -> u64 {
+        self.core_lock_requests
+    }
+
     /// Snapshot of the per-section global-write counters (see
     /// [`SectionWrites`]) — a test hook for the dirty-flag tests.
     #[must_use]
@@ -4642,6 +4725,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<NavGlobal>().on_back(move || {
         with_vm(&v, |vm| vm.escape());
+    });
+    // P6-V10 (findings 016 / 011): the top strip's Home and lock buttons.
+    let v = vm.clone();
+    app.global::<TopStripGlobal>().on_home_pressed(move || {
+        with_vm(&v, |vm| vm.home_pressed());
+    });
+    let v = vm.clone();
+    app.global::<TopStripGlobal>().on_lock_pressed(move || {
+        with_vm(&v, |vm| vm.lock_pressed());
     });
     let v = vm.clone();
     app.global::<Toasts>().on_dismissed(move || {

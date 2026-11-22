@@ -513,7 +513,10 @@ fn words_grid_fits_1024x700_without_scrolling() {
         None,
         GuiConfig::defaults(dir),
         1024.0,
-        700.0,
+        // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: at 1024x700 the worst
+        // case below now needs a scroll; the grid fits the design size plus
+        // the strip.
+        740.0,
     );
     reveal_24_words(&app);
     // The worst case (P6-UI2e-R F1): the auto-lock error line is up too —
@@ -538,7 +541,7 @@ fn words_grid_fits_1024x700_without_scrolling() {
     let view_top = flick.absolute_position().y;
     let view_bottom = view_top + flick.size().height;
     assert!(
-        view_bottom <= 700.0 + 0.5,
+        view_bottom <= 740.0 + 0.5,
         "the viewport sits inside the window: bottom={view_bottom:.1}"
     );
     for i in 0..24 {

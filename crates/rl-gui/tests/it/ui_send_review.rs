@@ -958,7 +958,11 @@ fn review_sheet_title_sits_a_theme_gap_below_the_top() {
     dump_geometry(&app, "[plain 1024x700]");
     let title = find(&app, "Review send");
     let y = title.absolute_position().y;
-    let panel_top = 700.0f32 - (700.0f32 * 0.85).min(820.0f32);
+    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the sheet's screen starts
+    // below it, so the panel is min(660*0.85, 820) = 561 px and its top is at
+    // 700 - 561 = 139.
+    let screen_h = 700.0f32 - 40.0;
+    let panel_top = 700.0f32 - (screen_h * 0.85).min(820.0f32);
     assert!(
         y >= panel_top + 15.0 && y <= panel_top + 16.0 + 40.0 - 8.0,
         "title top {y:.1} is not a Theme gap below the sheet top {panel_top:.0} (F1 dead space)"
@@ -1180,6 +1184,50 @@ fn escape_on_the_sheet_returns_to_the_form_at_its_depth() {
     assert_eq!(sv.address(), REGTEST_ADDR, "the address stays");
     assert_eq!(sv.amount(), "2", "the amount stays");
     absent(&app, "Review send");
+}
+
+/// P6-V10 (finding 016): the top strip's Home on the review sheet cancels the
+/// draft FIRST (the Cancel path, `send_sheet_cancelled` exactly once) and then
+/// lands on Home with no back step — no draft is ever left open behind Home.
+#[test]
+fn home_on_the_sheet_cancels_the_draft_once() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert!(review.lock().unwrap().has_draft(), "a draft is open");
+    let cancels_before = app_vm.lock().unwrap().sheet_cancel_count();
+    // The app-level wiring (the strip's Home → the app VM), as the bootstrap
+    // runs it; after the sheet opened, so the form's real Next stays the one
+    // `wire_send` registered for the open above.
+    vm::wire(&app, &app_vm);
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the strip's Home button on the sheet")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        1,
+        "the stack is [Home]"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().sheet_cancel_count() - cancels_before,
+        1,
+        "send_sheet_cancelled ran once"
+    );
+    let v = review.lock().unwrap();
+    assert!(!v.has_draft(), "the sheet's draft dropped");
+    assert!(!v.can_confirm());
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+    assert!(door.confirms().0.is_empty(), "nothing was confirmed");
 }
 
 /// P5-FX-010: a broadcast failure after signing gets its OWN message and

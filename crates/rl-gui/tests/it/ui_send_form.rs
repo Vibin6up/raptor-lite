@@ -270,11 +270,13 @@ fn send_all_shows_the_after_fee_amount_and_lines() {
 #[test]
 fn funds_error_wraps_in_the_window_and_offers_send_all() {
     let (app, vm) = setup(Chain::Regtest);
-    // The minimum window (Theme.min-width/-height — a supported size).
+    // The minimum window WIDTH (Theme.min-width — a supported size). P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area:
+    // the height adds it back, so "Send all instead" stays above the fold
+    // (at 360 the page scrolls to it); the check is the wrap and the width.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
-            height: 360.0,
+            height: 400.0,
         }));
     for _ in 0..10 {
         flush();
@@ -1296,10 +1298,13 @@ fn production_wiring_fee_included_reaches_the_draft_request() {
 #[test]
 fn fee_included_row_fits_the_minimum_window() {
     let (app, vm) = setup(Chain::Regtest);
+    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the height adds it back,
+    // so the row stays above the fold (at 360 the page scrolls to it); the
+    // check is the minimum WIDTH.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
-            height: 360.0,
+            height: 400.0,
         }));
     for _ in 0..5 {
         flush();

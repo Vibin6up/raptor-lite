@@ -4,25 +4,52 @@
 // so screens keep the glyph they always passed. FocusScope root so the button is directly
 // focusable (button.slint). Base elements and theme tokens only (Claude 11-09). Keyboard:
 // Space/Return while focused (material StateLayer pattern).
+//
+// P6-V10 (findings 013 / 016 / 011): an icon-only control must be findable and explain
+// itself without a mouse.
+// - The focus ring: a 2 px `accent-text` outline 2 px outside the button while it holds
+//   KEYBOARD focus (Tab or a programmatic focus — not a pointer click, which would leave
+//   a ring on every button the mouse pressed).
+// - The tooltip (`tooltip`, empty = none): a KitTooltip just below the button while it
+//   is hovered or holds keyboard focus, after 300 ms; `tooltip-end` aligns its right
+//   edge with the button's (a button at the window's right edge keeps it inside). The
+//   same words are the button's accessible description.
 
 import { Theme } from "../theme.slint";
 import { KitIcon } from "icons.slint";
+import { KitTooltip } from "tooltip.slint";
 
 export component KitIconButton inherits FocusScope {
     // The KitIcon key; a key without a shape draws nothing (see icons.slint).
     in property<string> icon: "+";
     in property<string> accessible-text: "action";
     in property<bool> disabled: false;
+    // P6-V10: the hover/keyboard-focus text ("" = no tooltip) and its alignment.
+    in property<string> tooltip: "";
+    in property<bool> tooltip-end: false;
     callback clicked;
 
     // Test mirrors.
     out property<color> fill: background.background;
     out property<color> icon-color: glyph.color;
     out property<bool> pressed-state: touch.pressed;
+    // P6-V10: the ring and the tooltip are on screen.
+    out property<bool> focus-ring-shown: ring.visible;
+    out property<bool> tooltip-showing: tip.showing;
+
+    // Keyboard focus (not a pointer click): the ring and the tooltip follow it.
+    property<bool> keyboard-focus: false;
 
     width: Theme.s6;
     height: Theme.s6;
     enabled: !root.disabled;
+
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
 
     key-pressed(event) => {
         if (root.disabled) {
@@ -33,6 +60,19 @@ export component KitIconButton inherits FocusScope {
             return accept;
         }
         return reject;
+    }
+
+    // P6-V10: the keyboard focus ring, outside the button's box.
+    ring := Rectangle {
+        visible: root.has-focus && root.keyboard-focus;
+        x: -Theme.s1;
+        y: -Theme.s1;
+        width: root.width + 2 * Theme.s1;
+        height: root.height + 2 * Theme.s1;
+        border-radius: Theme.r-md + Theme.s1;
+        border-color: Theme.accent-text;
+        border-width: Theme.s1 / 2;
+        background: transparent;
     }
 
     background := Rectangle {
@@ -57,9 +97,26 @@ export component KitIconButton inherits FocusScope {
         enabled: !root.disabled;
         accessible-role: button;
         accessible-label: root.accessible-text;
+        accessible-description: root.tooltip;
         accessible-enabled: !root.disabled;
+        // A pointer press is not keyboard use: it drops the ring even when the
+        // button already held keyboard focus (no new focus-gained fires then).
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             root.clicked();
         }
+    }
+
+    // P6-V10: drawn last, so it sits above the button's own layers (and above the
+    // screens: the strip and the page header come after the content they cover).
+    tip := KitTooltip {
+        x: root.tooltip-end ? root.width - self.width : 0;
+        y: root.height + Theme.s1;
+        text: root.tooltip;
+        shown: !root.disabled && (touch.has-hover || (root.has-focus && root.keyboard-focus));
     }
 }

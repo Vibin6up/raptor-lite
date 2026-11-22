@@ -25,8 +25,9 @@ use i_slint_backend_testing::{
 };
 use rl_gui::{
     AddressInputHost, AmountInputHost, AmountTextHost, App, BadgeHost, BadgeStatus, ButtonHost,
-    CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, PageHeaderHost,
-    QrViewHost, SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
+    CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, LockButtonHost,
+    PageHeaderHost, QrViewHost, SheetHost, SkeletonHost, SyncPillHost, ToastHost, ToggleHost,
+    TooltipHost,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, SharedString, WindowSize};
@@ -1129,6 +1130,33 @@ fn kit_page_header_back_follows_can_go_back() {
     back.mock_single_click(PointerEventButton::Left);
     assert_eq!(*fired.lock().unwrap(), 1, "the click fires Nav.back");
 
+    // P6-V10 (finding 013, MF-1): Back is the arrow only — no "Back" word
+    // beside it (it was a plain Text with no touch area: a click on it did
+    // nothing). The arrow keeps the accessible name "Back", is a tab stop and
+    // Return fires the same Nav.back.
+    assert!(
+        ElementHandle::find_by_element_id(&host, "KitPageHeader::back-word")
+            .next()
+            .is_none(),
+        "no \"Back\" word beside the arrow"
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&host, "Back").count(),
+        1,
+        "one element named Back: the arrow button"
+    );
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    assert_eq!(
+        *fired.lock().unwrap(),
+        2,
+        "Tab focuses the arrow, Return fires Nav.back"
+    );
+
     // The step is consumed: the control hides again.
     nav().set_can_go_back(false);
     assert!(
@@ -1136,6 +1164,114 @@ fn kit_page_header_back_follows_can_go_back() {
             .next()
             .is_none(),
         "the back control hides again"
+    );
+}
+
+// ── P6-V10: KitTooltip, the icon button's focus ring, KitLockButton ────────
+
+/// Move the pointer to the middle of an element (a hover, no press).
+fn hover(window: &slint::Window, el: &ElementHandle) {
+    let p = el.absolute_position();
+    let s = el.size();
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0),
+    });
+}
+
+/// KitTooltip on a KitIconButton (finding 011 card 1): hidden at rest; a hover shows it
+/// only after the 300 ms delay and the pointer leaving hides it at once; a Tab (keyboard
+/// focus) shows the focus ring and the tooltip, Return still clicks; a pointer click
+/// draws no ring. The tooltip text is the button's accessible description.
+#[test]
+fn kit_tooltip_hover_delay_and_keyboard_focus_ring() {
+    init_no_event_loop();
+    let host = TooltipHost::new().expect("new");
+    host.show().expect("show");
+    flush();
+    let button = ElementHandle::find_by_accessible_label(&host, "Home")
+        .next()
+        .expect("the icon button");
+    assert_eq!(button.accessible_description().as_deref(), Some("Home"));
+    assert!(!host.get_tooltip_showing(), "hidden at rest");
+    assert!(!host.get_ring_shown());
+
+    hover(host.window(), &button);
+    mock_elapsed_time(Duration::from_millis(10)); // arms the delay timer
+    mock_elapsed_time(Duration::from_millis(100));
+    assert!(!host.get_tooltip_showing(), "not before the delay");
+    mock_elapsed_time(Duration::from_millis(300));
+    assert!(host.get_tooltip_showing(), "shown after the 300 ms delay");
+    host.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(280.0, 130.0),
+    });
+    flush();
+    assert!(
+        !host.get_tooltip_showing(),
+        "the pointer left: hidden at once"
+    );
+
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    flush();
+    assert!(host.get_focused(), "Tab reaches the button");
+    assert!(host.get_ring_shown(), "keyboard focus draws the ring");
+    mock_elapsed_time(Duration::from_millis(10));
+    mock_elapsed_time(Duration::from_millis(350));
+    assert!(
+        host.get_tooltip_showing(),
+        "keyboard focus shows the tooltip"
+    );
+    host.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    assert_eq!(host.get_clicks(), 1, "Return clicks");
+
+    // A pointer press is not keyboard use: the ring goes even though the button
+    // keeps the focus.
+    button.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(host.get_clicks(), 2);
+    assert!(!host.get_ring_shown(), "no ring after a pointer click");
+}
+
+/// KitLockButton (finding 011 card 1): unlocked = the open padlock named "Lock wallet"
+/// with the tooltip "Wallet unlocked — click to lock"; a click reports once. Locked =
+/// the closed padlock named "Wallet locked". A `detail` (the later spending-window
+/// countdowns) replaces the tooltip text; the text is the accessible description.
+#[test]
+fn kit_lock_button_states_tooltip_and_click() {
+    init_no_event_loop();
+    let host = LockButtonHost::new().expect("new");
+    host.show().expect("show");
+    flush();
+    let named = |l: &str| ElementHandle::find_by_accessible_label(&host, l).next();
+
+    let open = named("Lock wallet").expect("unlocked: the Lock wallet button");
+    assert_eq!(open.accessible_role(), Some(AccessibleRole::Button));
+    assert!(named("Wallet locked").is_none());
+    assert_eq!(host.get_tooltip_text(), "Wallet unlocked — click to lock");
+    assert_eq!(
+        open.accessible_description().as_deref(),
+        Some("Wallet unlocked — click to lock")
+    );
+    open.mock_single_click(PointerEventButton::Left);
+    assert_eq!(host.get_clicks(), 1, "one click, one report");
+
+    host.set_locked(true);
+    flush();
+    assert!(named("Lock wallet").is_none(), "the open padlock is gone");
+    let closed = named("Wallet locked").expect("locked: the closed padlock");
+    assert_eq!(closed.accessible_role(), Some(AccessibleRole::Button));
+    assert_eq!(host.get_tooltip_text(), "Wallet locked");
+
+    host.set_locked(false);
+    host.set_detail("Locks in 8:42 · Sending open for 3:10".into());
+    flush();
+    assert_eq!(
+        host.get_tooltip_text(),
+        "Locks in 8:42 · Sending open for 3:10",
+        "the detail line (V19) replaces the plain text"
     );
 }
 
@@ -1454,7 +1590,11 @@ use slint::platform::software_renderer::{
 
 /// Every key KitIcon draws (`commands-for` in ui/components/icons.slint). A new shape
 /// adds its key here as well; the grep test fails on a used key missing from this list.
-const ICON_KEYS: &[&str] = &["+", "←", "✕", "✎", "⧉", "i", "🗕", "🗖", "🗗"];
+const ICON_KEYS: &[&str] = &[
+    "+", "←", "✕", "✎", "⧉", "i", "🗕", "🗖", "🗗",
+    // P6-V10 (findings 016 / 011): the top strip's Home and the lock/unlock padlocks.
+    "⌂", "🔒", "🔓",
+];
 
 /// Fewest differing pixels an icon must draw in its box (the smallest shape, "i", draws
 /// several times this).
@@ -2094,4 +2234,83 @@ fn title_bar_off_is_not_in_the_tree() {
         assert!(!label_present(&app, label), "{label} is not in the tree");
     }
     assert_eq!(by_id(&app, "App::scope").absolute_position().y, 0.0);
+}
+
+// ── P6-V10 (finding 016): the top strip beside the window chrome ──────────────────────
+
+/// An element's logical rectangle: (x0, y0, x1, y1).
+fn rect_of(el: &ElementHandle) -> (f32, f32, f32, f32) {
+    let p = el.absolute_position();
+    let s = el.size();
+    (p.x, p.y, p.x + s.width, p.y + s.height)
+}
+
+/// Two rectangles share some area (touching edges do not count).
+fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+/// The one element with this accessible label and the Button role.
+fn button_labelled(app: &App, label: &str) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+}
+
+/// With the Windows title bar on, at the 480x360 minimum and at the 1024x700 design size
+/// (the window grows by the 32 px bar), on a rail screen (Activity: Menu below 720 px)
+/// and a task screen (Send): the strip's Home and lock buttons sit inside the window,
+/// below the title bar, apart from each other and from the Menu button, and clear of
+/// the three caption buttons and of every resize band.
+#[test]
+fn top_strip_clears_menu_title_bar_and_resize_bands() {
+    let (app, _mover) = chrome_app(true);
+    for (w, h) in [(480.0_f32, 392.0_f32), (1024.0, 732.0)] {
+        app.window().set_size(WindowSize::Logical(LogicalSize {
+            width: w,
+            height: h,
+        }));
+        for route in [6, 9] {
+            // ui_components is a click-rule-2 helper module: the route is set directly
+            // (no VM in this chrome-only app).
+            app.global::<rl_gui::Router>().set_route(route);
+            for _ in 0..10 {
+                flush();
+            }
+            let at = format!("route {route} at {w}x{h}");
+            let home = button_labelled(&app, "Home").unwrap_or_else(|| panic!("{at}: Home"));
+            let lock = button_labelled(&app, "Lock wallet").unwrap_or_else(|| panic!("{at}: lock"));
+            let mut strip = vec![("Home", rect_of(&home)), ("lock", rect_of(&lock))];
+            let menu = button_labelled(&app, "Menu");
+            assert_eq!(
+                menu.is_some(),
+                route == 6 && w < 720.0,
+                "{at}: Menu only on a rail screen below the breakpoint"
+            );
+            if let Some(m) = &menu {
+                strip.push(("Menu", rect_of(m)));
+            }
+            for (name, r) in &strip {
+                assert!(
+                    r.0 >= 0.0 && r.2 <= w && r.1 >= 32.0 && r.3 <= h,
+                    "{at}: {name} {r:?} inside the window, below the title bar"
+                );
+                for id in ["min-btn", "max-btn", "close-btn"] {
+                    let b = rect_of(&by_id(&app, &format!("KitTitleBar::{id}")));
+                    assert!(!overlaps(*r, b), "{at}: {name} {r:?} clears {id} {b:?}");
+                }
+                for (band, _) in EDGE_BANDS {
+                    let b = rect_of(&by_id(&app, &format!("KitWindowEdges::{band}")));
+                    assert!(
+                        !overlaps(*r, b),
+                        "{at}: {name} {r:?} clears the {band} band"
+                    );
+                }
+            }
+            for (i, (a, ra)) in strip.iter().enumerate() {
+                for (b, rb) in strip.iter().skip(i + 1) {
+                    assert!(!overlaps(*ra, *rb), "{at}: {a} and {b} apart");
+                }
+            }
+        }
+    }
 }

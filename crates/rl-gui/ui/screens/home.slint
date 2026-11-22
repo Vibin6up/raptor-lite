@@ -36,6 +36,9 @@ export global Home {
     // The small balances ("0.5 RTM" / "2 RTM").
     in property<string> pending-text: "0 RTM";
     in property<string> locked-text: "0 RTM";
+    // P6-V10 (finding 014, MF-2): a future holds RTM — the VM sets it from the
+    // locked sats (never by comparing strings); false hides the Locked row.
+    in property<bool> has-locked: false;
     // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_pill.
     in property<string> sync-text: "Syncing 0 %";
     // The pill's detail line (Fable 020 item 4): the backoff's last_error
@@ -74,6 +77,8 @@ component AvailableCard inherits Rectangle {
     in property<string> fiat: "";
     in property<string> pending: "";
     in property<string> locked: "";
+    // P6-V10 (finding 014): show the Locked (futures) column.
+    in property<bool> has-locked: false;
 
     min-width: Theme.s8;
     border-radius: Theme.r-lg;
@@ -147,7 +152,12 @@ component AvailableCard inherits Rectangle {
             }
         }
 
-        // Row 2 — the pending/locked pair.
+        // Row 2 — the pending/locked pair. P6-V10 (finding 014, MF-2): Locked
+        // sits all the way right, its texts right-aligned under the big amount
+        // (the stretch spacer between the columns), and only while a future
+        // holds RTM (`has-locked`). Pending stays always visible (a user
+        // waiting for a payment looks for it). The card keeps its
+        // `height: self.preferred-height` rule above.
         balances := HorizontalLayout {
             spacing: Theme.s4;
             cross-axis-alignment: center;
@@ -173,7 +183,12 @@ component AvailableCard inherits Rectangle {
                 }
             }
 
-            locked-col := VerticalLayout {
+            balances-spacer := Rectangle {
+                horizontal-stretch: 1;
+                height: Theme.s1;
+            }
+
+            if root.has-locked : locked-col := VerticalLayout {
                 spacing: Theme.s1;
 
                 Text {
@@ -181,16 +196,18 @@ component AvailableCard inherits Rectangle {
                     color: Theme.muted;
                     font-size: Theme.t-label;
                     font-weight: 500;
+                    horizontal-alignment: right;
                     accessible-role: none;
                 }
 
                 Text {
                     accessible-role: AccessibleRole.content-info;
                     accessible-label: "Locked futures balance";
-                    text: locked;
+                    text: root.locked;
                     color: Theme.text;
                     font-size: Theme.t-body;
                     font-weight: 600;
+                    horizontal-alignment: right;
                 }
             }
         }
@@ -344,6 +361,7 @@ export component HomeScreen inherits Rectangle {
                     fiat: Home.fiat-text;
                     pending: Home.pending-text;
                     locked: Home.locked-text;
+                    has-locked: Home.has-locked;
                 }
 
                 // Send / Receive: forward navigation (the VM pushes the routes).
