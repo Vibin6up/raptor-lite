@@ -13,10 +13,46 @@
 //! backend the primary consumer (PLAN §7: every screen ships headless UI tests). It is a
 //! few KB of type-name/id strings per module. build.rs may only call slint_build (PLAN
 //! §9.6), so this is a constant, not a release/debug switch.
+//!
+//! The one exception to that rule (PLAN §9.6, Michael 11-22, P6-BRAND): for a Windows
+//! target only, `windows_icon` embeds packaging/windows/raptor-lite.ico in the binaries
+//! (mingw windres → a COFF object → the linker), so Explorer, the taskbar and shortcuts
+//! show the feather. Any other target returns before it touches anything. xtask's §9.6
+//! check accepts exactly the block between the two markers, nothing else.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = || slint_build::CompilerConfiguration::new().with_debug_info(true);
     slint_build::compile_with_config("ui/app.slint", config())?;
     slint_build::compile_with_config("ui/cookbook/all.slint", config())?;
     slint_build::compile_with_config("ui/components/hosts.slint", config())?;
+    windows_icon()
+}
+
+// BEGIN windows-icon (PLAN §9.6 exception, Michael 11-22)
+fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return Ok(());
+    }
+    let ico = std::fs::canonicalize("../../packaging/windows/raptor-lite.ico")?;
+    println!("cargo:rerun-if-changed={}", ico.display());
+    println!("cargo:rerun-if-env-changed=WINDRES");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    let rc = out.join("raptor-lite-icon.rc");
+    let obj = out.join("raptor-lite-icon.o");
+    std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display()))?;
+    let windres =
+        std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
+    let status = std::process::Command::new(&windres)
+        .arg("--input")
+        .arg(&rc)
+        .arg("--output-format=coff")
+        .arg("--output")
+        .arg(&obj)
+        .status();
+    match status {
+        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", obj.display()),
+        Ok(s) => println!("cargo:warning={windres} failed ({s}): no icon in the exe"),
+        Err(e) => println!("cargo:warning={windres} did not run ({e}): no icon in the exe"),
+    }
     Ok(())
 }
+// END windows-icon

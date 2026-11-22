@@ -759,6 +759,10 @@ fn windows() -> Result<(), String> {
     // 2b. P6-M6: the GUI exe must be a GUI-subsystem exe — a console exe
     //     opens a console window full of diagnostics beside the app.
     check_gui_subsystem(&gui_bin)?;
+    // 2c. P6-BRAND: rl-gui.exe carries the feather icon (build.rs's windres
+    //     step, PLAN §9.6 exception) — without it Explorer, the taskbar and
+    //     pinned shortcuts show the generic exe icon.
+    check_exe_icon(&gui_bin)?;
 
     // 3. Stage the zip contents under <out>/windows-stage/ (exes, the
     //    LICENSES/ folder, and the installer icon — the icon is for makensis,
@@ -898,6 +902,91 @@ fn check_gui_subsystem(exe: &Path) -> Result<(), String> {
         .to_string_lossy()
         .into_owned();
     println!("{}", gui_subsystem_verdict(&name, &head)?);
+    Ok(())
+}
+
+/// The resource type of an icon group (winuser.h `RT_GROUP_ICON`): the entry
+/// Explorer reads for an exe's icon; `RT_ICON` (3) holds the images it names.
+const PE_RT_GROUP_ICON: u32 = 14;
+
+/// The type IDs at the root of a PE image's resource directory (P6-BRAND).
+/// The optional header's data directory 2 gives the resource table's RVA;
+/// the section table maps it to a file offset; the root
+/// `IMAGE_RESOURCE_DIRECTORY` (16 bytes) is followed by its named entries,
+/// then its ID entries (8 bytes each: the ID, then the offset). An image
+/// without a resource table has no types; a malformed one is an error.
+fn pe_resource_types(b: &[u8]) -> Result<Vec<u32>, String> {
+    pe_subsystem(b)?; // MZ, the PE signature and a known magic
+    let pe = le_u32(b, 0x3c).ok_or("truncated DOS header")? as usize;
+    let sections = usize::from(le_u16(b, pe + 6).ok_or("truncated COFF header")?);
+    let opt_size = usize::from(le_u16(b, pe + 20).ok_or("truncated COFF header")?);
+    let opt = pe + 4 + 20;
+    let (count_at, dirs_at) = match le_u16(b, opt) {
+        Some(0x20b) => (opt + 108, opt + 112),
+        _ => (opt + 92, opt + 96),
+    };
+    let count = le_u32(b, count_at).ok_or("truncated optional header")?;
+    if count < 3 {
+        return Ok(Vec::new());
+    }
+    let rva = le_u32(b, dirs_at + 16).ok_or("truncated data directories")?;
+    let size = le_u32(b, dirs_at + 20).ok_or("truncated data directories")?;
+    if rva == 0 || size == 0 {
+        return Ok(Vec::new());
+    }
+    let table = opt + opt_size;
+    let root = (0..sections)
+        .find_map(|i| {
+            let sh = table + 40 * i;
+            let vsize = le_u32(b, sh + 8)?;
+            let va = le_u32(b, sh + 12)?;
+            let raw_size = le_u32(b, sh + 16)?;
+            let raw = le_u32(b, sh + 20)?;
+            let span = vsize.max(raw_size);
+            if va <= rva && rva - va < span {
+                Some(raw as usize + (rva - va) as usize)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| format!("resource table RVA {rva:#x} is in no section"))?;
+    let named = usize::from(le_u16(b, root + 12).ok_or("truncated resource directory")?);
+    let ids = usize::from(le_u16(b, root + 14).ok_or("truncated resource directory")?);
+    (named..named + ids)
+        .map(|i| {
+            le_u32(b, root + 16 + 8 * i)
+                .map(|id| id & 0xffff)
+                .ok_or_else(|| "truncated resource directory entries".to_string())
+        })
+        .collect()
+}
+
+/// The verdict on rl-gui.exe's resources: an `RT_GROUP_ICON` passes with the
+/// line `dist` prints; none fails.
+fn exe_icon_verdict(name: &str, exe: &[u8]) -> Result<String, String> {
+    let types = pe_resource_types(exe).map_err(|e| format!("{name}: {e}"))?;
+    if types.contains(&PE_RT_GROUP_ICON) {
+        Ok(format!(
+            "dist: {name} icon ok — RT_GROUP_ICON in its resources (packaging/windows/raptor-lite.ico)"
+        ))
+    } else {
+        Err(format!(
+            "{name}: no RT_GROUP_ICON resource (resource types {types:?}): Explorer would show the \
+             generic exe icon (P6-BRAND — rl-gui's build.rs embeds the .ico with \
+             x86_64-w64-mingw32-windres; look for its cargo:warning)"
+        ))
+    }
+}
+
+/// `dist windows` step 2c (P6-BRAND): the GUI exe carries its icon.
+fn check_exe_icon(exe: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("read {}: {e}", exe.display()))?;
+    let name = exe
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    println!("{}", exe_icon_verdict(&name, &bytes)?);
     Ok(())
 }
 
@@ -1806,6 +1895,99 @@ mod tests {
         assert!(e.contains("subsystem is 10"), "{e}");
         let e = gui_subsystem_verdict("rl-gui.exe", b"not an exe").unwrap_err();
         assert!(e.starts_with("rl-gui.exe: not a PE image"), "{e}");
+    }
+
+    /// A synthetic PE32+ image with one `.rsrc` section (P6-BRAND): the
+    /// resource table at RVA 0x1000 (file offset 0x200), its root directory
+    /// listing `types` as ID entries; `with_table` false leaves data
+    /// directory 2 empty.
+    fn synthetic_pe_with_resources(types: &[u32], with_table: bool) -> Vec<u8> {
+        let mut b = synthetic_pe(0x20b, 2);
+        b.resize(0x400, 0);
+        let pe = 0x80;
+        let opt = pe + 4 + 20;
+        let opt_size: u16 = 112 + 16 * 8;
+        b[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes()); // one section
+        b[pe + 20..pe + 22].copy_from_slice(&opt_size.to_le_bytes());
+        b[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // 16 data dirs
+        if with_table {
+            b[opt + 112 + 16..opt + 112 + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+            b[opt + 112 + 20..opt + 112 + 24].copy_from_slice(&0x100u32.to_le_bytes());
+        }
+        let sh = opt + usize::from(opt_size);
+        b[sh..sh + 5].copy_from_slice(b".rsrc");
+        b[sh + 8..sh + 12].copy_from_slice(&0x100u32.to_le_bytes()); // VirtualSize
+        b[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        b[sh + 16..sh + 20].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+        b[sh + 20..sh + 24].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+        let root = 0x200;
+        b[root + 14..root + 16].copy_from_slice(&(types.len() as u16).to_le_bytes());
+        for (i, t) in types.iter().enumerate() {
+            let e = root + 16 + 8 * i;
+            b[e..e + 4].copy_from_slice(&t.to_le_bytes());
+            b[e + 4..e + 8].copy_from_slice(&(0x8000_0000u32 | 0x40).to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn exe_icon_check_wants_an_rt_group_icon() {
+        let with = synthetic_pe_with_resources(&[3, 14, 16], true);
+        assert_eq!(pe_resource_types(&with), Ok(vec![3, 14, 16]));
+        let ok = exe_icon_verdict("rl-gui.exe", &with).unwrap();
+        assert_eq!(
+            ok,
+            "dist: rl-gui.exe icon ok — RT_GROUP_ICON in its resources (packaging/windows/raptor-lite.ico)"
+        );
+        // Resources without an icon group (a version block only), no resource
+        // table at all, or not an exe: each fails.
+        let e =
+            exe_icon_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[16], true)).unwrap_err();
+        assert!(
+            e.starts_with("rl-gui.exe: no RT_GROUP_ICON resource"),
+            "{e}"
+        );
+        let e =
+            exe_icon_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[14], false)).unwrap_err();
+        assert!(e.contains("no RT_GROUP_ICON"), "{e}");
+        let e = exe_icon_verdict("rl-gui.exe", b"not an exe").unwrap_err();
+        assert!(e.starts_with("rl-gui.exe: not a PE image"), "{e}");
+    }
+
+    #[test]
+    fn pe_resource_types_fails_closed_on_a_bad_table() {
+        // The table's RVA in no section.
+        let mut stray = synthetic_pe_with_resources(&[14], true);
+        let dir2 = 0x80 + 24 + 112 + 16;
+        stray[dir2..dir2 + 4].copy_from_slice(&0x9000u32.to_le_bytes());
+        assert!(
+            pe_resource_types(&stray)
+                .unwrap_err()
+                .contains("in no section")
+        );
+        // Entries past the end of the file.
+        let full = synthetic_pe_with_resources(&[14], true);
+        assert!(
+            pe_resource_types(&full[..0x210]).is_err(),
+            "truncated root directory"
+        );
+        let mut many = synthetic_pe_with_resources(&[14], true);
+        many[0x200 + 14..0x200 + 16].copy_from_slice(&0x4000u16.to_le_bytes());
+        assert!(pe_resource_types(&many).is_err(), "more entries than bytes");
+    }
+
+    #[test]
+    fn check_exe_icon_reads_the_file() {
+        let dir = std::env::temp_dir().join(format!("xtask-exe-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rl-gui.exe");
+        std::fs::write(&exe, synthetic_pe_with_resources(&[3, 14], true)).unwrap();
+        assert_eq!(check_exe_icon(&exe), Ok(()));
+        std::fs::write(&exe, synthetic_pe_with_resources(&[], true)).unwrap();
+        assert!(check_exe_icon(&exe).is_err());
+        assert!(check_exe_icon(&dir.join("missing.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

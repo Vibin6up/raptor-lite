@@ -71,8 +71,8 @@ Section "Install"
   ; /nonfatal: the glob may match nothing when the CRT is linked statically.
   File /nonfatal "${STAGE}\*.dll"
   File "${STAGE}\LICENSE"
-  ; The feather icon (P6-BRAND) for the Start-menu shortcuts: rl-gui.exe carries no
-  ; icon resource of its own (its build.rs may only call slint_build, PLAN §9.6).
+  ; The feather icon (P6-BRAND) for the Start-menu shortcuts: rl-gui.exe embeds it
+  ; too (build.rs, PLAN §9.6 exception), but rl-cli.exe has none of its own.
   File "${STAGE}\raptor-lite.ico"
   ; Third-party notices for every dependency we bundle — required in each
   ; binary we hand out, the installer included (P6-B2c-F1). No /nonfatal:

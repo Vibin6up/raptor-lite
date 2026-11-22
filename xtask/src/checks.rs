@@ -691,23 +691,117 @@ const RL_GUI_BUILD_BANNED: &[&str] = &[
     "concat!",
 ];
 
+/// PLAN §9.6's one exception (Michael 11-22, P6-BRAND): for a Windows target,
+/// rl-gui's build.rs embeds packaging/windows/raptor-lite.ico with mingw
+/// windres. The banned tokens are allowed only between the two marker lines,
+/// and only when the code there is exactly this block (comments and
+/// whitespace aside): a second block, a changed line inside it, or a banned
+/// token anywhere else still fails.
+const RL_GUI_ICON_BEGIN: &str = "// BEGIN windows-icon (PLAN §9.6 exception";
+const RL_GUI_ICON_END: &str = "// END windows-icon";
+const RL_GUI_ICON_BLOCK: &str = r#"
+fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return Ok(());
+    }
+    let ico = std::fs::canonicalize("../../packaging/windows/raptor-lite.ico")?;
+    println!("cargo:rerun-if-changed={}", ico.display());
+    println!("cargo:rerun-if-env-changed=WINDRES");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    let rc = out.join("raptor-lite-icon.rc");
+    let obj = out.join("raptor-lite-icon.o");
+    std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display()))?;
+    let windres =
+        std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
+    let status = std::process::Command::new(&windres)
+        .arg("--input")
+        .arg(&rc)
+        .arg("--output-format=coff")
+        .arg("--output")
+        .arg(&obj)
+        .status();
+    match status {
+        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", obj.display()),
+        Ok(s) => println!("cargo:warning={windres} failed ({s}): no icon in the exe"),
+        Err(e) => println!("cargo:warning={windres} did not run ({e}): no icon in the exe"),
+    }
+    Ok(())
+}
+"#;
+
+/// The code of `text` with comments and all whitespace gone (line breaks
+/// too), so rustfmt's wrapping never changes the comparison.
+fn rl_gui_code_only(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// The 0-based line range (markers included) of build.rs's Windows icon
+/// block when it is exactly `RL_GUI_ICON_BLOCK`; `Ok(None)` when there is no
+/// block; a violation message when the block is malformed or differs.
+fn rl_gui_icon_block(lines: &[&str]) -> Result<Option<(usize, usize)>, String> {
+    let begins: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].trim_start().starts_with(RL_GUI_ICON_BEGIN))
+        .collect();
+    let Some(&begin) = begins.first() else {
+        return Ok(None);
+    };
+    if begins.len() > 1 {
+        return Err(format!(
+            "crates/rl-gui/build.rs:{}: a second Windows icon block (PLAN §9.6 allows one)",
+            begins[1] + 1
+        ));
+    }
+    let end = (begin + 1..lines.len())
+        .find(|&i| lines[i].trim() == RL_GUI_ICON_END)
+        .ok_or_else(|| {
+            format!(
+                "crates/rl-gui/build.rs:{}: the Windows icon block has no `{RL_GUI_ICON_END}` line",
+                begin + 1
+            )
+        })?;
+    if rl_gui_code_only(&lines[begin + 1..end].join("\n")) != rl_gui_code_only(RL_GUI_ICON_BLOCK) {
+        return Err(format!(
+            "crates/rl-gui/build.rs:{}: the Windows icon block differs from the one PLAN §9.6 \
+             allows (xtask checks.rs RL_GUI_ICON_BLOCK)",
+            begin + 1
+        ));
+    }
+    Ok(Some((begin, end)))
+}
+
 /// The rules that come with rl-gui's `deny` attribute (S0b): its build.rs
-/// calls `slint_build::compile` and does nothing else on the side, and no
-/// hand-written rl-gui file pulls code in with `include!()` (Slint's own
-/// `include_modules!()` is the one way generated code enters the crate).
-/// Returns one message per violation.
+/// calls `slint_build::compile` and does nothing else on the side (but the
+/// exact Windows icon block, `RL_GUI_ICON_BLOCK`), and no hand-written rl-gui
+/// file pulls code in with `include!()` (Slint's own `include_modules!()` is
+/// the one way generated code enters the crate). Returns one message per
+/// violation.
 pub(crate) fn rl_gui_violations(build_rs: Option<&str>, files: &[(String, String)]) -> Vec<String> {
     let code = |l: &str| -> String { l.split("//").next().unwrap_or("").replace(' ', "") };
     let mut out = Vec::new();
     if let Some(b) = build_rs {
-        let body: Vec<String> = b.lines().map(code).collect();
+        let lines: Vec<&str> = b.lines().collect();
+        let body: Vec<String> = lines.iter().map(|l| code(l)).collect();
         if !body.iter().any(|l| l.contains("slint_build::compile")) {
             out.push(
                 "crates/rl-gui/build.rs: must call slint_build::compile (PLAN §9.6, S0b)"
                     .to_string(),
             );
         }
+        let icon = match rl_gui_icon_block(&lines) {
+            Ok(range) => range,
+            Err(e) => {
+                out.push(e);
+                None
+            }
+        };
         for (i, l) in body.iter().enumerate() {
+            if icon.is_some_and(|(begin, end)| (begin..=end).contains(&i)) {
+                continue;
+            }
             for t in RL_GUI_BUILD_BANNED {
                 if l.contains(t) {
                     out.push(format!(
@@ -1505,9 +1599,9 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClickRuleAllow, RL_GUI_CLICK_ALLOWLIST, RL_GUI_TESTS_DIR, click_rule_scan,
-        collect_test_files, count_pattern, declared_target_paths, parse_click_rule_allowlist, read,
-        rl_gui_violations, vectors_files,
+        ClickRuleAllow, RL_GUI_CLICK_ALLOWLIST, RL_GUI_ICON_BEGIN, RL_GUI_ICON_BLOCK,
+        RL_GUI_ICON_END, RL_GUI_TESTS_DIR, click_rule_scan, collect_test_files, count_pattern,
+        declared_target_paths, parse_click_rule_allowlist, read, rl_gui_violations, vectors_files,
     };
     use crate::toml;
 
@@ -1661,6 +1755,79 @@ build = { path = "a.rs" }
         let v = rl_gui_violations(Some(nothing), &[]);
         assert!(
             v.iter().any(|m| m.contains("must call slint_build")),
+            "{v:?}"
+        );
+    }
+
+    /// PLAN §9.6's exception (Michael 11-22): the exact Windows icon block passes —
+    /// the live build.rs included — and nothing else gets through with it: another
+    /// Command outside the block, a changed line inside it, a second block, or a
+    /// block without its end marker.
+    #[test]
+    fn rl_gui_build_rs_allows_only_the_exact_windows_icon_block() {
+        let head = "fn main() -> Result<(), Box<dyn std::error::Error>> {\n    \
+                    slint_build::compile(\"ui/app.slint\")?;\n    windows_icon()\n}\n";
+        let block =
+            |code: &str| format!("{RL_GUI_ICON_BEGIN}, Michael 11-22)\n{code}{RL_GUI_ICON_END}\n");
+        let with_icon = format!("{head}{}", block(RL_GUI_ICON_BLOCK));
+        assert!(rl_gui_violations(Some(&with_icon), &[]).is_empty());
+
+        let live = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/rl-gui/build.rs"),
+        )
+        .expect("rl-gui build.rs");
+        assert!(
+            rl_gui_violations(Some(&live), &[]).is_empty(),
+            "the live build.rs passes"
+        );
+
+        // A different Command use, outside the block, still fails.
+        let other = format!(
+            "{}{}fn more() {{\n    let _ = std::process::Command::new(\"sh\").status();\n}}\n",
+            head,
+            block(RL_GUI_ICON_BLOCK)
+        );
+        let v = rl_gui_violations(Some(&other), &[]);
+        assert!(
+            v.iter().any(|m| m.contains("`Command` is not allowed")),
+            "{v:?}"
+        );
+
+        // Inside the markers, any change to the block fails.
+        let changed = format!(
+            "{head}{}",
+            block(&RL_GUI_ICON_BLOCK.replace("x86_64-w64-mingw32-windres", "sh"))
+        );
+        let v = rl_gui_violations(Some(&changed), &[]);
+        assert!(v.iter().any(|m| m.contains("differs")), "{v:?}");
+        let extra = format!(
+            "{head}{}",
+            block(&format!(
+                "{RL_GUI_ICON_BLOCK}fn x() {{ let _ = std::fs::read(\"y\"); }}\n"
+            ))
+        );
+        assert!(
+            rl_gui_violations(Some(&extra), &[])
+                .iter()
+                .any(|m| m.contains("differs"))
+        );
+
+        // Two blocks, or a block that never ends, fail too.
+        let twice = format!("{with_icon}{}", block(RL_GUI_ICON_BLOCK));
+        let v = rl_gui_violations(Some(&twice), &[]);
+        assert!(
+            v.iter().any(|m| m.contains("second Windows icon block")),
+            "{v:?}"
+        );
+        let open = format!("{head}{RL_GUI_ICON_BEGIN}, Michael 11-22)\n{RL_GUI_ICON_BLOCK}");
+        let v = rl_gui_violations(Some(&open), &[]);
+        assert!(
+            v.iter()
+                .any(|m| m.contains("no `// END windows-icon` line")),
+            "{v:?}"
+        );
+        assert!(
+            v.iter().any(|m| m.contains("`Command` is not allowed")),
             "{v:?}"
         );
     }

@@ -2,7 +2,7 @@
 // tag with its release-notes link (GATED — a `github.com` releases URL of
 // THIS repo only, decision 4 / Fable 027-046), the licenses note and the
 // `AboutSlint` badge ("Made with Slint"; the README carries the line too).
-// P6-BRAND: the mark and the maker line by the name, and the 6up Labs credit.
+// P6-BRAND: the mark and the maker line by the name, and the 6up Labs logo.
 //
 // Layout + bindings stay here (PLAN §7); data and formatting live in
 // src/vm/about.rs (the VM re-checks the URL before the link renders).
@@ -74,21 +74,98 @@ export component AboutScreen inherits Rectangle {
                 height: self.preferred-height;
                 alignment: start;
                 cross-axis-alignment: stretch;
-                spacing: Theme.s3;
+                // P6-BRAND (Michael 11-22): top to bottom — the version and its
+                // update check, the Raptor Lite mark block, the 6up Labs logo,
+                // then the credits (licenses, the Slint badge). Spacing: 8 from
+                // a label to its control, 16 inside a group, 24 between groups.
+                spacing: Theme.s5;
 
-                // P6-BRAND (Michael 11-22): the mark beside the name, the maker
-                // line under the name.
+                // The version, the update check under it, and the check's
+                // result once there is one.
+                version-group := VerticalLayout {
+                    spacing: Theme.s4;
+
+                    VerticalLayout {
+                        spacing: Theme.s2;
+
+                        version-t := Text {
+                            text: "Version \{About.version}";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "version";
+                        }
+
+                        // OUTSIDE the card on purpose: the button triggers the
+                        // check, so it must exist before any update is known (and
+                        // after a failed check hides the card again).
+                        check-btn := KitButton {
+                            text: "Check for updates";
+                            disabled: About.checking;
+                            clicked => {
+                                About.check-updates-requested();
+                            }
+                        }
+                    }
+
+                    // The latest release: the tag (+ "update available" when it is
+                    // newer) and the release-notes link — the link line renders ONLY
+                    // for a verified github.com releases URL of this repo (decision 4;
+                    // the VM gates `release-notes-url` before it gets here). The height
+                    // is the content formula (the house pattern from settings-network;
+                    // a bare Rectangle's preferred-height is 0).
+                    if About.update-tag != "":
+                        update-card := Rectangle {
+                            // No explicit width: the layout's cross-axis stretch gives
+                            // the card the padded content width (P5-B3-F1 finding 1 —
+                            // the old `parent.width` binding ran the card to the
+                            // window's right edge, its corners cut off).
+                            height: Theme.t-body // tag line
+                                + (About.release-notes-url != ""
+                                    ? Theme.t-caption + Theme.s2 // notes line
+                                    : 0)
+                                + Theme.s6; // inner top+bottom
+                            background: Theme.surface;
+                            border-radius: Theme.r-md;
+
+                            VerticalLayout {
+                                x: Theme.s4;
+                                y: Theme.s3;
+                                width: parent.width - Theme.s8;
+                                spacing: Theme.s2;
+
+                                tag-t := Text {
+                                    text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
+                                    color: Theme.text;
+                                    font-size: Theme.t-body;
+                                    accessible-role: AccessibleRole.text;
+                                    accessible-label: "latest release";
+                                }
+
+                                if About.release-notes-url != "":
+                                    notes-t := Text {
+                                        text: About.release-notes-url;
+                                        color: Theme.accent-text;
+                                        font-size: Theme.t-caption;
+                                        accessible-role: AccessibleRole.text;
+                                        accessible-label: "release notes";
+                                    }
+                            }
+                        }
+                }
+
+                // The mark beside the name, the maker line under the name.
                 brand-row := HorizontalLayout {
                     alignment: start;
-                    spacing: Theme.s3;
+                    spacing: Theme.s4;
 
                     mark := KitMark {
                         width: Theme.s8;
                         height: Theme.s8;
                     }
 
-                    // Top-packed: the name stays level with the column's top
-                    // (the two lines fill the mark's height all but a few px).
+                    // Top-packed: the name stays level with the mark's top (the
+                    // two lines fill the mark's height all but a few px).
                     VerticalLayout {
                         alignment: start;
                         spacing: Theme.s1;
@@ -112,83 +189,9 @@ export component AboutScreen inherits Rectangle {
                     }
                 }
 
-                version-t := Text {
-                    text: "Version \{About.version}";
-                    color: Theme.muted;
-                    font-size: Theme.t-body;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "version";
-                }
-
-                // The latest release: the tag (+ "update available" when it is
-                // newer) and the release-notes link — the link line renders ONLY
-                // for a verified github.com releases URL of this repo (decision 4;
-                // the VM gates `release-notes-url` before it gets here). The height
-                // is the content formula (the house pattern from settings-network;
-                // a bare Rectangle's preferred-height is 0).
-                if About.update-tag != "":
-                    update-card := Rectangle {
-                        // No explicit width: the layout's cross-axis stretch gives
-                        // the card the padded content width (P5-B3-F1 finding 1 —
-                        // the old `parent.width` binding ran the card to the
-                        // window's right edge, its corners cut off).
-                        height: Theme.t-body // tag line
-                            + (About.release-notes-url != ""
-                                ? Theme.t-caption + Theme.s2 // notes line
-                                : 0)
-                            + Theme.s6; // inner top+bottom
-                        background: Theme.surface;
-                        border-radius: Theme.r-md;
-
-                        VerticalLayout {
-                            x: Theme.s4;
-                            y: Theme.s3;
-                            width: parent.width - Theme.s8;
-                            spacing: Theme.s2;
-
-                            tag-t := Text {
-                                text: "Latest release: \{About.update-tag}\{About.update-newer ? "  ·  update available" : ""}";
-                                color: Theme.text;
-                                font-size: Theme.t-body;
-                                accessible-role: AccessibleRole.text;
-                                accessible-label: "latest release";
-                            }
-
-                            if About.release-notes-url != "":
-                                notes-t := Text {
-                                    text: About.release-notes-url;
-                                    color: Theme.accent-text;
-                                    font-size: Theme.t-caption;
-                                    accessible-role: AccessibleRole.text;
-                                    accessible-label: "release notes";
-                                }
-                        }
-                    }
-
-                // OUTSIDE the card on purpose: the button triggers the check, so it
-                // must exist before any update is known (and after a failed check
-                // hides the card again).
-                check-btn := KitButton {
-                    text: "Check for updates";
-                    disabled: About.checking;
-                    clicked => {
-                        About.check-updates-requested();
-                    }
-                }
-
-                // P6-BRAND (Michael 11-22): who makes Raptor Lite — the 6up Labs
-                // logo, the on-dark art on the dark themes and the on-light art on
-                // the light ones. It sits above the licenses line, so the Slint
-                // credit below keeps its own space.
-                brought-t := Text {
-                    text: "Brought to you by";
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "Brought to you by";
-                }
-
-                HorizontalLayout {
+                // Who makes Raptor Lite: the 6up Labs logo, the on-dark art on the
+                // dark themes and the on-light art on the light ones.
+                maker-row := HorizontalLayout {
                     alignment: start;
 
                     maker-logo := Image {
@@ -203,37 +206,48 @@ export component AboutScreen inherits Rectangle {
                     }
                 }
 
-                licenses-t := Text {
-                    text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    wrap: TextWrap.word-wrap;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "licenses";
-                }
+                // The credits: the licenses line and the Slint badge.
+                credits := VerticalLayout {
+                    spacing: Theme.s4;
 
-                // The "Made with Slint" badge (PLAN §7.6): the std-widget renders the
-                // logo + link itself (it opens slint.dev on click); the theme's
-                // color scheme is already mirrored into Palette by app.slint.
-                // P6-MT1c: the box takes the badge's own content height (its
-                // `min-height` = its top-packed layout: padding, logo, version
-                // lines; its preferred height is "100% of the parent", no use
-                // here). It was `self.preferred-height` — 0 for a Rectangle
-                // whose child is placed by hand — so the badge drew past a
-                // 0-tall box; inside the Flickable that left it out of the
-                // scroll range (cut at the viewport's bottom, never reachable).
-                // The surface fill and radius never showed on a 0-tall box;
-                // they go, so the badge looks exactly as before instead of
-                // gaining a new card.
-                slint-badge := Rectangle {
-                    horizontal-stretch: 1;
-                    height: badge.min-height;
+                    licenses-t := Text {
+                        text: "Licenses: Raptor Lite is MIT-licensed (see LICENSE). Built on the Slint toolkit, the secp256k1 and zeroize crates.";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "licenses";
+                    }
 
-                    badge := AboutSlint {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: parent.height;
+                    // The "Made with Slint" badge (PLAN §7.6): the std-widget renders
+                    // the logo + link itself (it opens slint.dev on click); the
+                    // theme's color scheme is already mirrored into Palette by
+                    // app.slint. P6-MT1c: the box takes the badge's own content
+                    // height (its `min-height` = its top-packed layout: padding,
+                    // logo, version lines; its preferred height is "100% of the
+                    // parent", no use here), so the Flickable's scroll range
+                    // reaches it.
+                    // P6-BRAND (Michael 11-22): at the column's left edge, not
+                    // centred on the page. AboutSlint (Slint =1.18.1,
+                    // widgets/common/about-slint.slint) centres a 212x97 logo,
+                    // 48 px tall, inside 12 px of padding in whatever width it
+                    // gets: the box is that logo's own width plus the padding, and
+                    // the badge moves left by its padding so the logo's left edge
+                    // meets the column's.
+                    badge-row := HorizontalLayout {
+                        alignment: start;
+
+                        slint-badge := Rectangle {
+                            width: 2 * Theme.s3 + Theme.s8 * 212 / 97;
+                            height: badge.min-height;
+
+                            badge := AboutSlint {
+                                x: -Theme.s3;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                            }
+                        }
                     }
                 }
             }
