@@ -1,0 +1,8 @@
+# P6-M4a: toasts wrap; Send all is easy to find, and the funds error offers it
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_components.rs
+docs/USER-GUIDE.md
+.cards/P6-M4a.*
