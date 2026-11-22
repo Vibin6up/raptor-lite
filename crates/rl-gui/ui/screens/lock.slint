@@ -9,10 +9,18 @@
 // two-way binds `password`, the error line binds `error`, and the Unlock
 // button's disabled state tracks `unlock-in-flight` (the double-send guard,
 // cookbook pattern 24 — clicks are swallowed while the attempt is in flight).
-// Keyboard: Return fires Unlock when the FIELD holds focus (the `KeyBinding`
-// in this scope, pattern 15 — TextInput does not consume Return); when the
-// BUTTON holds focus its own key handler fires it. Base kit components only
-// (Claude 11-10: screens build from ui/components/kit.slint), Theme tokens only.
+// Keyboard: Return in the password box fires Unlock (P6-MT1c, FINDINGS M8):
+// the box's single-line TextInput CONSUMES Return (its `accepted`, surfaced as
+// the KitField's `submitted`), so the scope's `KeyBinding` never saw it while
+// the box held focus — the field's `submitted` now fires the same
+// `Lock.unlock-requested` as the button (the VM's in-flight guard swallows a
+// repeat, as the disabled button does). The `KeyBinding` still covers Return
+// while the scope itself holds focus; when the BUTTON holds focus its own key
+// handler fires it. Base kit components only (Claude 11-10: screens build from
+// ui/components/kit.slint), Theme tokens only.
+//
+// No page scroll (P6-MT1c): the dialog-style column fits the 480x360 minimum
+// window (brand, status, field with its error line, Unlock), so no Flickable.
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitField } from "../components/kit.slint";
@@ -44,9 +52,9 @@ export component LockScreen inherits FocusScope {
         background: Theme.bg;
     }
 
-    // Return with the FIELD focused (the button handles its own Return when it
-    // holds focus — pattern 15: the binding fires whenever focus is inside this
-    // scope, so the TextInput cannot swallow it).
+    // Return while the SCOPE holds focus (the box's TextInput takes Return
+    // itself — see `field.submitted` below; the button handles its own Return
+    // when it holds focus).
     KeyBinding {
         keys: @keys(Return);
         activated => { Lock.unlock-requested(); }
@@ -97,6 +105,12 @@ export component LockScreen inherits FocusScope {
             error: Lock.error;
             placeholder: "Enter your password";
             min-width: Theme.s8 * 5;
+            // P6-MT1c (M8): Return in the box = the Unlock button (the
+            // password stays in `Lock.password`; the VM reads it straight
+            // into a SecretString — nothing here copies or shows it).
+            submitted => {
+                Lock.unlock-requested();
+            }
         }
 
         unlock := KitButton {
