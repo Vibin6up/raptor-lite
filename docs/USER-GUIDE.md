@@ -192,12 +192,20 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 ![Send](../reports/p5-shots/send-light-1024x700.png)
 
 - **Available** shows how much you can spend right now.
-- **Address** — paste a destination address or a `raptoreum:` payment URI.
+- **Address** — paste a destination address or a `raptoreum:` payment URI. The **Address book** button on the
+  label row lists your saved addresses (with a search box once the list is long): pick one to fill the address
+  and its label. An address you paste that is already in your book fills an empty **Label** with its saved
+  name; a label you typed is never overwritten.
 - **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
   spendable amount: while it is on, the box is read-only and shows what the recipient gets
   after the fee (the fee and the total — your spendable balance — appear under the box).
   If you type more than you can spend, the error names both amounts and offers
-  **Send all instead**. A **Fiat** toggle
+  **Send all instead**.
+  The **Fee included** switch beside it makes the amount you type the **total** that leaves
+  your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
+  your history shows a round number. The review shows **Recipient gets**, **Fee** and
+  **Total sent**. It is off for every new send, and it turns Send all off (Send all already
+  includes the fee); a Future can't be made from a fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.

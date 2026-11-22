@@ -1607,3 +1607,42 @@ fn review_confirm_on_screen_plain_default() {
 fn review_confirm_on_screen_future_default() {
     assert_confirm_on_screen(11, true, 1024.0, 700.0);
 }
+
+/// P6-M4c (FINDINGS M4): a Fee included draft — the typed 2 RTM is the total
+/// and the 0.0002 fee came out of the payment. The sheet shows "Recipient
+/// gets 1.9998", "Fee 0.0002" and "Total sent 2" (not "Miner fee" / "Total
+/// leaving your wallet"), Core's raw sat line is replaced by those rows, and
+/// the future expander hides (Core refuses a future on a fee-included total).
+#[test]
+fn fee_included_draft_shows_recipient_fee_and_total_sent() {
+    let (app, send, review, _door) = setup();
+    {
+        let mut s = send.lock().unwrap();
+        s.set_fee_included(true);
+        let req = s.build_request().expect("request");
+        assert_eq!(req.amount, SendAmount::FeeIncluded(200_000_000));
+        review.lock().unwrap().set_request(req);
+    }
+    let core_line = "fee included: total 200000000 sat = recipient 199980000 sat + fee 20000 sat (the fee comes out of the recipient's output)";
+    open_with(
+        &app,
+        &send,
+        &review,
+        fake_draft(
+            REGTEST_ADDR,
+            200_000_000 - 20_000,
+            None,
+            vec![core_line.to_owned()],
+        ),
+    );
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(find(&app, "Recipient gets 1.9998").is_valid());
+    assert!(find(&app, "Fee 0.0002").is_valid());
+    assert!(find(&app, "Total sent 2").is_valid());
+    absent(&app, "Miner fee 0.0002");
+    absent(&app, "Total leaving your wallet 2");
+    absent(&app, format!("Warning: {core_line}").as_str());
+    absent(&app, "Make this a Future");
+}
