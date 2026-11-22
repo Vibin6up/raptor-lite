@@ -57,6 +57,21 @@ export component KitIcon {
         if (k == "i") {
             return "M 12 11 L 12 18 M 12 6.5 L 12 7.5";
         }
+        // P6-M16 title-bar controls (keys: the Unicode window-control symbols; Inter has
+        // none of them). Drawn smaller than the other icons, inside 7..17, like the
+        // system's caption glyphs; the close button uses "✕" above.
+        // "🗕" (U+1F5D5) minimize: a short bar.
+        if (k == "🗕") {
+            return "M 7 12 L 17 12";
+        }
+        // "🗖" (U+1F5D6) maximize: a square.
+        if (k == "🗖") {
+            return "M 7 7 L 17 7 L 17 17 L 7 17 Z";
+        }
+        // "🗗" (U+1F5D7) restore: a front square and the visible corner of the one behind.
+        if (k == "🗗") {
+            return "M 7 9 L 15 9 L 15 17 L 7 17 Z M 9 9 L 9 7 L 17 7 L 17 15 L 15 15";
+        }
         return "";
     }
 

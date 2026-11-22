@@ -45,3 +45,5 @@ pub mod pixels;
 pub mod qr;
 /// View models (PLAN §7 rule 1): router, toasts, lock, one stub per screen.
 pub mod vm;
+/// The window chrome (P6-M16): Windows' own title bar, its move/resize seam and close path.
+pub mod window;
