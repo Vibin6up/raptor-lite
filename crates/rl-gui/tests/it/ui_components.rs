@@ -1809,7 +1809,7 @@ fn title_bar_forced_on_shows_the_three_labelled_buttons() {
     );
     assert_eq!(
         app.get_icon_width_mirror(),
-        512,
+        256,
         "the app icon is set and decodes"
     );
     assert_eq!(app.get_chrome_h(), 32.0, "the bar is Theme.s6 tall");
@@ -1988,7 +1988,7 @@ fn title_bar_off_is_not_in_the_tree() {
     assert!(!app.get_no_frame_mirror(), "the native frame stays");
     assert_eq!(
         app.get_icon_width_mirror(),
-        512,
+        256,
         "the app icon on every platform"
     );
     assert_eq!(app.get_chrome_h(), 0.0);

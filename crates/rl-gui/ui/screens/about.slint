@@ -2,6 +2,7 @@
 // tag with its release-notes link (GATED — a `github.com` releases URL of
 // THIS repo only, decision 4 / Fable 027-046), the licenses note and the
 // `AboutSlint` badge ("Made with Slint"; the README carries the line too).
+// P6-BRAND: the mark and the maker line by the name, and the 6up Labs credit.
 //
 // Layout + bindings stay here (PLAN §7); data and formatting live in
 // src/vm/about.rs (the VM re-checks the URL before the link renders).
@@ -9,6 +10,7 @@
 import { Theme } from "../theme.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
+import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
 import { AboutSlint } from "std-widgets.slint";
 
 /// The About screen's view state (the VM writes; nothing here is input).
@@ -74,11 +76,40 @@ export component AboutScreen inherits Rectangle {
                 cross-axis-alignment: stretch;
                 spacing: Theme.s3;
 
-                name-t := Text {
-                    text: "Raptor Lite";
-                    color: Theme.text;
-                    font-size: Theme.t-title;
-                    font-weight: 600;
+                // P6-BRAND (Michael 11-22): the mark beside the name, the maker
+                // line under the name.
+                brand-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s3;
+
+                    mark := KitMark {
+                        width: Theme.s8;
+                        height: Theme.s8;
+                    }
+
+                    // Top-packed: the name stays level with the column's top
+                    // (the two lines fill the mark's height all but a few px).
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.s1;
+
+                        name-t := Text {
+                            text: "Raptor Lite";
+                            color: Theme.text;
+                            font-size: Theme.t-title;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Raptor Lite";
+                        }
+
+                        maker-t := Text {
+                            text: "RTM wallet by 6up Labs";
+                            color: Theme.muted;
+                            font-size: Theme.t-body;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "RTM wallet by 6up Labs";
+                        }
+                    }
                 }
 
                 version-t := Text {
@@ -142,6 +173,33 @@ export component AboutScreen inherits Rectangle {
                     disabled: About.checking;
                     clicked => {
                         About.check-updates-requested();
+                    }
+                }
+
+                // P6-BRAND (Michael 11-22): who makes Raptor Lite — the 6up Labs
+                // logo, the on-dark art on the dark themes and the on-light art on
+                // the light ones. It sits above the licenses line, so the Slint
+                // credit below keeps its own space.
+                brought-t := Text {
+                    text: "Brought to you by";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Brought to you by";
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    maker-logo := Image {
+                        height: Theme.s8 + Theme.s4;
+                        // The art's own aspect (a wide wordmark).
+                        width: self.height * self.source.width / self.source.height;
+                        source: Theme.dark ? @image-url("../assets/brand/6up-labs-logo-on-dark.svg")
+                            : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
+                        image-fit: contain;
+                        accessible-role: AccessibleRole.image;
+                        accessible-label: "6up Labs";
                     }
                 }
 

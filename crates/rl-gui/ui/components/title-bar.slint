@@ -1,6 +1,6 @@
 // Windows title bar (P6-M16, personal-test FINDINGS M16 — Michael 11-21, option B): on
 // Windows the App draws no system frame (`no-frame`), so this slim bar is the window's
-// caption — the app icon and name on the left; minimize, maximize/restore and close on
+// caption — the mark and the app name on the left; minimize, maximize/restore and close on
 // the right, as KitIcon shapes (P6-M13). Linux keeps its native title bar: the App never
 // instantiates these components there.
 //
@@ -15,10 +15,22 @@
 // - KitWindowEdges: a thin grab band along each edge and a square at each corner; a press
 //   reports which one ("n", "s", "e", "w", "ne", "nw", "se", "sw").
 //
-// Base elements, KitIcon and theme tokens only.
+// Base elements, KitIcon, the brand art and theme tokens only.
 
 import { Theme } from "../theme.slint";
 import { KitIcon } from "icons.slint";
+
+// The Raptor Lite mark (P6-BRAND, Michael 11-22): the feather in a hexagon on a
+// transparent ground — the white-and-green art on the dark themes, the ink-and-deep-green
+// art on the light ones (ui/assets/brand/). The title bar, the welcome screen and About
+// all draw it through this one component, so all three follow `Theme.dark` together.
+// Decorative: the app name always stands beside it.
+export component KitMark inherits Image {
+    source: Theme.dark ? @image-url("../assets/brand/raptor-lite-mark-on-dark.svg")
+        : @image-url("../assets/brand/raptor-lite-mark-on-light.svg");
+    image-fit: contain;
+    accessible-role: none;
+}
 
 // One caption button: a Theme.s8-wide hit box (Windows' caption buttons are 46 px) the
 // height of the bar, a KitIcon in the middle. `danger` paints the hover red (close).
@@ -65,8 +77,6 @@ component TitleBarButton {
 }
 
 export component KitTitleBar {
-    // The app icon (App passes its own window `icon`).
-    in property<image> logo;
     in property<string> title: "Raptor Lite";
     // The window is maximized: the middle button shows "Restore".
     in property<bool> maximized: false;
@@ -116,32 +126,16 @@ export component KitTitleBar {
         }
     }
 
-    // The app icon. The art (packaging/linux/raptor-lite.png) is a rounded square on
-    // OPAQUE black corners (no alpha), so the bar shows its centre only — 1/12 of the
-    // side cut from each edge clears the corners — and rounds that with the clip (the
-    // GPU renderers do; the software renderer draws the tile square).
-    logo-box := Rectangle {
+    // The mark (P6-BRAND): straight on the bar, no tile.
+    logo := KitMark {
         x: Theme.s3;
         y: (parent.height - self.height) / 2;
         width: Theme.s4;
         height: Theme.s4;
-        border-radius: Theme.r-sm;
-        clip: true;
-
-        logo := Image {
-            width: parent.width;
-            height: parent.height;
-            source: root.logo;
-            source-clip-x: self.source.width / 12;
-            source-clip-y: self.source.height / 12;
-            source-clip-width: self.source.width - 2 * self.source-clip-x;
-            source-clip-height: self.source.height - 2 * self.source-clip-y;
-            image-fit: fill;
-        }
     }
 
     title-text := Text {
-        x: logo-box.x + logo-box.width + Theme.s2;
+        x: logo.x + logo.width + Theme.s2;
         width: min-btn.x - self.x - Theme.s2;
         height: parent.height;
         text: root.title;

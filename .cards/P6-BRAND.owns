@@ -1,0 +1,22 @@
+# P6-BRAND (Claude subagent, by hand, Michael 11-22): feather icon + 6up Labs credit (on the pre-merged M16 + MT1c)
+packaging/windows/raptor-lite.ico
+packaging/linux/raptor-lite.png
+packaging/linux/hicolor/**
+packaging/linux/deb/**
+packaging/windows/installer.nsi
+xtask/src/dist.rs
+crates/rl-gui/ui/assets/brand/**
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/title-bar.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/build.rs
+crates/rl-gui/tests/it/ui_brand.rs
+crates/rl-gui/tests/it/main.rs
+docs/PLAN.md
+# outside the card's Owns, one line each, both P6-M16's files: the kit gallery's title bar
+# drops its `logo:` binding (KitTitleBar draws the theme's mark itself now), and M16's two
+# icon-size asserts follow the 256 px app icon (Do 3; they said 512)
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/tests/it/ui_components.rs
+.cards/P6-BRAND.*

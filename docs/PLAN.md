@@ -954,6 +954,8 @@ Component kit (`ui/components/`): `Button`, `IconButton`, `Card`, `AmountText`, 
 `AddressInput`, `Badge`, `SyncPill`, `ListRow`, `Sheet`, `Toast`, `QrView`, `Skeleton`, `Countdown`, `Toggle`,
 `Field`.
 
+Brand: feather-in-hexagon icon; About credits 6up Labs (Michael 11-22).
+
 ### 7.4 Code structure
 
 ```
