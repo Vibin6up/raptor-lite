@@ -1,0 +1,80 @@
+// Kit icons (P6-M13, personal-test FINDINGS M13): every icon is a vector shape, never a
+// font character. KitIconButton used to draw its `icon` string as Text; "✎", "✕" and "⧉"
+// are not in the bundled Inter font, so Windows (no system-font fallback) drew empty boxes
+// on the address book's edit/delete and tx-detail's copy buttons.
+//
+// The KEY is the glyph a screen already passes (`icon: "✎"`), so no screen changes: KitIcon
+// looks the key up in `commands-for` and strokes that SVG path in the colour it is given
+// (a Theme token from the caller). An unknown key draws NOTHING — there is no text
+// fallback (on Linux a fallback would hide the bug again); the grep test in
+// tests/it/ui_components.rs (`every_ui_icon_value_has_a_shape`) fails on any `icon:` value
+// under ui/ without a shape here.
+//
+// Adding an icon (e.g. P6-M16's title-bar minimize/maximize/close): add one branch to
+// `commands-for` (path data in the 24 × 24 box below, drawn as a 2 px round stroke, kept
+// inside 3..21 so the stroke stays in the box), add the key to `ICON_KEYS` in
+// tests/it/ui_components.rs, and use it: `KitIcon { key: "…"; color: Theme.text; }` or
+// `KitIconButton { icon: "…"; }`. See docs/slint-cookbook.md pattern 31.
+//
+// Base elements and theme tokens only.
+
+import { Theme } from "../theme.slint";
+
+export component KitIcon {
+    // The icon's key: the glyph it replaces ("✎", "✕", …).
+    in property<string> key;
+    // Stroke colour: always a Theme token from the caller.
+    in property<color> color: Theme.text;
+    // True when `key` has a shape (an unknown key draws nothing).
+    out property<bool> has-shape: root.commands-for(root.key) != "";
+
+    width: Theme.s5;
+    height: Theme.s5;
+
+    // SVG path data per key, in a 24 × 24 view box.
+    pure function commands-for(k: string) -> string {
+        // "+" add: a centred cross.
+        if (k == "+") {
+            return "M 12 5 L 12 19 M 5 12 L 19 12";
+        }
+        // "←" back: a shaft and an arrow head pointing left.
+        if (k == "←") {
+            return "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
+        }
+        // "✕" delete / close: two diagonals.
+        if (k == "✕") {
+            return "M 6 6 L 18 18 M 18 6 L 6 18";
+        }
+        // "✎" edit: a pencil — body, tip and the ferrule line.
+        if (k == "✎") {
+            return "M 4 20 L 5 15 L 15 5 L 19 9 L 9 19 Z M 13 7 L 17 11";
+        }
+        // "⧉" copy: a front square and the visible corner of the one behind it.
+        if (k == "⧉") {
+            return "M 9 9 L 19 9 L 19 19 L 9 19 Z M 15 9 L 15 5 L 5 5 L 5 15 L 9 15";
+        }
+        // "i" info: the stem and the dot.
+        if (k == "i") {
+            return "M 12 11 L 12 18 M 12 6.5 L 12 7.5";
+        }
+        return "";
+    }
+
+    shape := Path {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        visible: root.has-shape;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands-for(root.key);
+        fill: transparent;
+        stroke: root.color;
+        stroke-width: Theme.s1 / 2;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
