@@ -1736,3 +1736,65 @@ fn v1_help_lists_all_commands() {
         "help shows the exit codes: {s}"
     );
 }
+
+/// P6-M4b: `send --fee-included` — the typed AMOUNT_SATS is the TOTAL sent
+/// (payment + miner fee), paid out of the recipient's output. Flag surface:
+/// `send --help` lists it; on a funded-nothing wallet the draft fails with
+/// InsufficientFunds (exit 3, like any send). (A future wrapper is refused
+/// at the API level — `draft_send` refuses `FeeIncluded` together with a
+/// future, tested in rl-core — the v1 `send` command itself carries no
+/// future flags.)
+#[test]
+fn v1_send_fee_included_flag_surface() {
+    let out = run(&["send", "--help"]);
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("--fee-included"), "send --help: {s}");
+
+    let dir = TmpDir::new("v1-send-fee-included");
+    let ds = dir.path().to_str().unwrap();
+    let out = run(&[
+        "create",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password-file",
+        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(out.status.success());
+    let to = address_of(dir.path());
+
+    // Funded-nothing: the draft fails with InsufficientFunds — exit 3,
+    // error names the funds.
+    let out = run(&[
+        "send",
+        &to,
+        "1000000",
+        "--fee-included",
+        "--data-dir",
+        ds,
+        "--network",
+        "mainnet",
+        "--password-file",
+        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
+        "--yes",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "no draft shown when it fails");
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error:"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .to_lowercase()
+            .contains("fund"),
+        "the error names the funds: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
