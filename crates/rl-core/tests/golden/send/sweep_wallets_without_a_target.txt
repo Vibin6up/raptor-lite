@@ -1,0 +1,3 @@
+== a WIF-only wallet
+error: Other("sweep refuses on a WIF-only wallet: there is no HD account to sweep into — imported coins have nowhere derived to go (PLAN §6.1). Restore a wallet with a mnemonic first")
+persisted: unchanged

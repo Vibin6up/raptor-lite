@@ -1,0 +1,29 @@
+# words + imported keys, locked
+
+== draft_send
+error: WalletLocked
+persisted: unchanged
+
+== draft_send, fee included
+error: WalletLocked
+persisted: unchanged
+
+== draft_send, dust amount
+error: Other("amount 100 sats is below the dust threshold (546 sats)")
+persisted: unchanged
+
+== draft_send, Max
+error: WalletLocked
+persisted: unchanged
+
+== draft_asset_send
+error: Other("unknown asset 111111111111111111111111111111111111111111111111111111111111f00d: no metadata resolved (run `sync` so the resolver lands a row)")
+persisted: unchanged
+
+== sweep
+error: WalletLocked
+persisted: unchanged
+
+== sweep to internal
+error: WalletLocked
+persisted: unchanged
