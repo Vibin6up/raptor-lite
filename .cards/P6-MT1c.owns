@@ -1,0 +1,14 @@
+# P6-MT1c (Claude subagent, by hand, Michael 20:38): settings/onboarding scrollbars, Enter unlocks, Back on subpages
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/tests/it/ui_scrollbars_settings.rs
+# one line: `mod ui_scrollbars_settings;`
+crates/rl-gui/tests/it/main.rs
+.cards/P6-MT1c.*
