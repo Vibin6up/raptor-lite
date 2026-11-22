@@ -35,6 +35,15 @@ export component KitToggle inherits FocusScope {
     height: Theme.s7;
     enabled: !root.disabled;
 
+    // P6-MT1a a11y: the switch's name lives on the root, and the inherited
+    // accessible-label is overridable per instance — a label-less toggle under
+    // a card title announces the title there instead of the generic "toggle".
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.label == "" ? "toggle" : root.label;
+    accessible-enabled: !root.disabled;
+
     key-pressed(event) => {
         if (event.text == Key.Space || event.text == Key.Return) {
             root.do-toggle();
@@ -82,11 +91,6 @@ export component KitToggle inherits FocusScope {
         width: parent.width;
         height: parent.height;
         enabled: !root.disabled;
-        accessible-role: switch;
-        accessible-checkable: true;
-        accessible-checked: root.checked;
-        accessible-label: root.label == "" ? "toggle" : root.label;
-        accessible-enabled: !root.disabled;
         clicked => {
             root.do-toggle();
         }
