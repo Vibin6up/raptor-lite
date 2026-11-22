@@ -73,7 +73,9 @@ serde = "1"
 # (native-tls/OpenSSL) out of the wallet build — only the allowlisted
 # rustls+socks stack compiles (rl-services is the first consumer).
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "socks"] }
-slint = "=1.18.1"
+# P6-M16: `unstable-winit-030` — the winit accessor moves/resizes the frameless Windows window
+# from our own title bar (drag_window / drag_resize_window); winit is already in the lock.
+slint = { version = "=1.18.1", features = ["unstable-winit-030"] }
 slint-build = "=1.18.1"
 i-slint-backend-testing = "=1.18.1"
 qrcode = "0.14"
