@@ -1,6 +1,7 @@
 //! Headless UI tests for component kits 1 and 2 (P5-B0-4 / P5-B0-5, PLAN §7.3): Button,
 //! IconButton, Card, Badge, SyncPill, Toggle, Field, ListRow, then AmountText,
-//! AmountInput, AddressInput, Sheet, Toast, QrView, Skeleton, Countdown.
+//! AmountInput, AddressInput, Sheet, Toast, QrView, Skeleton, Countdown; P6-M13's icon
+//! shapes (software-rendered pixels + the `icon:` grep) are at the end of the file.
 //!
 //! Each component sits in its own tiny `Window` host (kit 1's hosts live in
 //! `ui/components/hosts.slint`, kit 2's in `ui/components/kit.slint`; build.rs compiles
@@ -242,8 +243,9 @@ fn kit_chip_selected_is_a_look_never_disabled() {
     assert_eq!(host.get_changes(), 7, "and no changed fired");
 }
 
-/// IconButton: surface fill, glyph in the text colour; a pointer click and Space/Return
-/// while focused fire `clicked`; disabled mutes the glyph and ignores both paths.
+/// IconButton: surface fill, icon in the text colour; a pointer click and Space/Return
+/// while focused fire `clicked`; disabled mutes the icon and ignores both paths. P6-M13:
+/// the icon is a KitIcon vector shape (a `Path`), never a font character.
 #[test]
 fn kit_icon_button_render_click_keyboard_disabled() {
     init_no_event_loop();
@@ -252,6 +254,11 @@ fn kit_icon_button_render_click_keyboard_disabled() {
 
     assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // Theme.surface (not pressed)
     assert_eq!(hex_of(host.get_icon_color()), "1A1A1A"); // Theme.text
+    assert_eq!(
+        ElementHandle::find_by_element_id(&host, "KitIcon::shape").count(),
+        1,
+        "the icon is drawn by KitIcon's Path (P6-M13), not as text"
+    );
 
     let icon = ElementHandle::find_by_accessible_label(&host, "add item")
         .next()
@@ -1430,4 +1437,352 @@ fn services_labelless_toggles_announce_their_card_titles() {
             "{name:?} is exposed by a switch element (roles found: {roles:?})"
         );
     }
+}
+
+// ── P6-M13: icons are vector shapes, not font characters ──
+//
+// "✎", "✕" and "⧉" are not in the bundled Inter font: drawn as text they were empty
+// boxes on Windows (no system-font fallback) while Linux hid the bug. KitIcon
+// (ui/components/icons.slint) strokes a Path per key instead. The pixel test renders
+// every key on the software renderer; the grep test finds every `icon:` value under
+// ui/ and checks each one draws.
+
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
+
+/// Every key KitIcon draws (`commands-for` in ui/components/icons.slint). A new shape
+/// adds its key here as well; the grep test fails on a used key missing from this list.
+const ICON_KEYS: &[&str] = &["+", "←", "✕", "✎", "⧉", "i"];
+
+/// Fewest differing pixels an icon must draw in its box (the smallest shape, "i", draws
+/// several times this).
+const MIN_ICON_INK: usize = 12;
+
+/// The software-render window side, in physical px (scale factor 1): the host puts the
+/// 32 px button at (s4, s4), so the whole button is inside.
+const ICON_SHOT: u32 = 64;
+
+/// The software platform for the pixel checks: one `MinimalSoftwareWindow`. Slint's
+/// platform is thread-local, so `icon_renders` installs it on a thread of its own and the
+/// other tests in this binary keep the testing backend.
+struct IconSoftwarePlatform(Rc<MinimalSoftwareWindow>);
+
+impl slint::platform::Platform for IconSoftwarePlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// One render: the icon key, dark mode, the colour scheme (0 Classic, 1 Blue, 2 Ink).
+type IconCase = (String, bool, i32);
+
+/// What one icon drew.
+#[derive(Debug)]
+struct IconInk {
+    /// Pixels inside the icon's box that differ from the button fill.
+    inside: usize,
+    /// Pixels inside the button, outside the icon's box, that differ from the fill (the
+    /// button's rounded corners excluded): the shape must stay in its box.
+    outside: usize,
+    /// Whether some pixel in the box is the icon colour (a fully covered stroke pixel):
+    /// the shape is drawn in the theme token the button passes.
+    has_icon_colour: bool,
+}
+
+/// Manhattan RGB distance between a rendered pixel and a colour.
+fn rgb_distance(p: &PremultipliedRgbaColor, c: slint::Color) -> u32 {
+    u32::from(p.red.abs_diff(c.red()))
+        + u32::from(p.green.abs_diff(c.green()))
+        + u32::from(p.blue.abs_diff(c.blue()))
+}
+
+/// A logical rectangle as whole pixels: (x0, y0, x1, y1), end-exclusive.
+fn px_rect(el: &ElementHandle) -> (u32, u32, u32, u32) {
+    let pos = el.absolute_position();
+    let size = el.size();
+    let x0 = pos.x.round() as u32;
+    let y0 = pos.y.round() as u32;
+    (
+        x0,
+        y0,
+        x0 + size.width.round() as u32,
+        y0 + size.height.round() as u32,
+    )
+}
+
+/// Render `IconButtonHost` once per case on the software renderer (a thread of its own,
+/// see `IconSoftwarePlatform`) and measure each icon's ink against the button fill.
+fn icon_renders(cases: Vec<IconCase>) -> Vec<(IconCase, IconInk)> {
+    std::thread::spawn(move || {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(IconSoftwarePlatform(window.clone())))
+            .expect("software platform on a fresh thread");
+        let host = IconButtonHost::new().expect("new");
+        host.show().expect("show");
+        window.set_size(slint::PhysicalSize::new(ICON_SHOT, ICON_SHOT));
+
+        let button = ElementHandle::find_by_element_id(&host, "IconButtonHost::icon-button")
+            .next()
+            .expect("the icon button");
+        let glyph = ElementHandle::find_by_element_id(&host, "KitIconButton::glyph")
+            .next()
+            .expect("the button's KitIcon");
+        let (bx0, by0, bx1, by1) = px_rect(&button);
+        let (gx0, gy0, gx1, gy1) = px_rect(&glyph);
+        assert!(
+            bx0 <= gx0 && gx1 <= bx1 && by0 <= gy0 && gy1 <= by1 && bx1 <= ICON_SHOT,
+            "the icon box ({gx0},{gy0})-({gx1},{gy1}) sits inside the button \
+             ({bx0},{by0})-({bx1},{by1}) inside the window"
+        );
+        // This thread's own Theme (presentation only; this module is a click-rule 2
+        // helper module, so the direct global writes below are allowed).
+        let theme = host.global::<rl_gui::Theme>();
+        let radius = theme.get_r_md().round() as u32;
+
+        cases
+            .into_iter()
+            .map(|case| {
+                let (key, dark, scheme) = &case;
+                theme.set_dark(*dark);
+                theme.set_scheme(*scheme);
+                host.set_icon_glyph(key.as_str().into());
+                host.window().request_redraw();
+                slint::platform::update_timers_and_animations();
+                let mut buf =
+                    vec![PremultipliedRgbaColor::default(); (ICON_SHOT * ICON_SHOT) as usize];
+                assert!(
+                    window.draw_if_needed(|r| {
+                        let _ = r.render(&mut buf, ICON_SHOT as usize);
+                    }),
+                    "the software window repaints after a forced redraw"
+                );
+                let fill = host.get_fill();
+                let ink = host.get_icon_color();
+                let mut out = IconInk {
+                    inside: 0,
+                    outside: 0,
+                    has_icon_colour: false,
+                };
+                for y in by0..by1 {
+                    for x in bx0..bx1 {
+                        let p = &buf[(y * ICON_SHOT + x) as usize];
+                        let differs = rgb_distance(p, fill) > 48;
+                        if (gx0..gx1).contains(&x) && (gy0..gy1).contains(&y) {
+                            out.inside += usize::from(differs);
+                            out.has_icon_colour |= rgb_distance(p, ink) <= 24;
+                        } else {
+                            let corner_x = x < bx0 + radius || x >= bx1 - radius;
+                            let corner_y = y < by0 + radius || y >= by1 - radius;
+                            if !(corner_x && corner_y) {
+                                out.outside += usize::from(differs);
+                            }
+                        }
+                    }
+                }
+                (case, out)
+            })
+            .collect()
+    })
+    .join()
+    .expect("the render thread")
+}
+
+/// Every icon key draws a shape inside its box, in its theme colour, in light and dark
+/// and in every scheme (software renderer — the real pixels); a key without a shape
+/// draws nothing at all (no text fallback that would hide a missing shape on Linux).
+#[test]
+fn kit_icons_draw_inside_their_box_in_every_scheme_and_mode() {
+    let mut cases: Vec<IconCase> = Vec::new();
+    for key in ICON_KEYS {
+        for dark in [false, true] {
+            for scheme in 0..=2 {
+                cases.push(((*key).to_string(), dark, scheme));
+            }
+        }
+    }
+    cases.push(("?".to_string(), false, 0));
+    cases.push(("?".to_string(), true, 0));
+
+    for ((key, dark, scheme), ink) in icon_renders(cases) {
+        let at = format!("{key:?} (dark {dark}, scheme {scheme})");
+        if key == "?" {
+            assert_eq!(
+                ink.inside + ink.outside,
+                0,
+                "{at}: a key without a shape draws nothing — no text fallback: {ink:?}"
+            );
+            continue;
+        }
+        assert!(
+            ink.inside >= MIN_ICON_INK,
+            "{at}: the icon draws in its box: {ink:?}"
+        );
+        assert_eq!(ink.outside, 0, "{at}: the icon stays in its box: {ink:?}");
+        assert!(
+            ink.has_icon_colour,
+            "{at}: the icon is drawn in the button's icon colour: {ink:?}"
+        );
+    }
+}
+
+/// One `icon:` binding found under `ui/`.
+#[derive(Debug)]
+struct IconUse {
+    /// `ui/<file>:<line>`.
+    at: String,
+    /// The element type the binding sits in (`KitIconButton`, `KitListRow`, …).
+    element: String,
+    /// The bound expression as written (`"✎"`, `root.icon-glyph`).
+    value: String,
+}
+
+/// Every `.slint` file under `dir`, recursively.
+fn slint_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read a ui dir") {
+        let path = entry.expect("a dir entry").path();
+        if path.is_dir() {
+            slint_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "slint") {
+            out.push(path);
+        }
+    }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The element type a property line sits in: the nearest line above it, indented less,
+/// that opens a block (`row-edit-b := KitIconButton {`, `KitListRow {`, `if c : Foo {`).
+fn enclosing_element(lines: &[&str], at: usize) -> String {
+    let own = indent_of(lines[at]);
+    for line in lines[..at].iter().rev() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") || indent_of(line) >= own {
+            continue;
+        }
+        if let Some(head) = t.strip_suffix('{') {
+            return head
+                .rsplit(|c: char| c == ':' || c == '=' || c.is_whitespace())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    String::new()
+}
+
+/// Every `icon:` binding under crates/rl-gui/ui/ (property declarations such as
+/// `in property<string> icon: "+";` and comments are not bindings).
+fn ui_icon_uses() -> Vec<IconUse> {
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let mut files = Vec::new();
+    slint_files(&ui, &mut files);
+    files.sort();
+    let mut uses = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read a .slint file");
+        let lines: Vec<&str> = text.lines().collect();
+        let rel = file
+            .strip_prefix(&ui)
+            .unwrap_or(&file)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("icon:") else {
+                continue;
+            };
+            uses.push(IconUse {
+                at: format!("ui/{rel}:{}", i + 1),
+                element: enclosing_element(&lines, i),
+                value: rest.trim().trim_end_matches(';').trim().to_string(),
+            });
+        }
+    }
+    uses
+}
+
+/// P6-M13: no icon depends on a glyph outside Inter. Every `icon:` value a
+/// `KitIconButton` gets under ui/ is a string literal with a KitIcon shape (it draws
+/// pixels, light and dark, on the software renderer) and is listed in `ICON_KEYS`; any
+/// other element's `icon:` (KitListRow's leading letter) draws text, so it must be
+/// printable ASCII, which Inter carries. A non-literal value is allowed only in the test
+/// hosts (ui/components/hosts.slint), where the tests set it.
+#[test]
+fn every_ui_icon_value_has_a_shape() {
+    let uses = ui_icon_uses();
+    let mut problems: Vec<String> = Vec::new();
+    // (key, where it is used) for every KitIconButton literal.
+    let mut button_keys: Vec<(String, String)> = Vec::new();
+    for u in &uses {
+        let literal = u
+            .value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .filter(|v| !v.contains('"') && !v.contains('\\'));
+        match (u.element.as_str(), literal) {
+            ("KitIconButton", Some(key)) => {
+                if !ICON_KEYS.contains(&key) {
+                    problems.push(format!(
+                        "{}: KitIconButton icon {key:?} is not in ICON_KEYS — give it a \
+                         shape in ui/components/icons.slint and list it",
+                        u.at
+                    ));
+                }
+                button_keys.push((key.to_string(), u.at.clone()));
+            }
+            (_, None) if u.at.starts_with("ui/components/hosts.slint:") => {}
+            (_, None) => problems.push(format!(
+                "{}: `icon: {}` on {} is not a plain string literal, so this test cannot \
+                 check it — bind the key as a literal",
+                u.at, u.value, u.element
+            )),
+            (_, Some(text)) => {
+                if !text.chars().all(|c| c.is_ascii_graphic()) {
+                    problems.push(format!(
+                        "{}: {} draws {text:?} as text — outside printable ASCII it may \
+                         not be in Inter; draw it as a KitIcon shape",
+                        u.at, u.element
+                    ));
+                }
+            }
+        }
+    }
+    // The grep must see the screens' icon buttons, or it would pass on nothing.
+    for m13 in ["✎", "✕", "⧉"] {
+        assert!(
+            button_keys.iter().any(|(k, _)| k == m13),
+            "the grep finds the M13 icon {m13:?} on a KitIconButton (found: {button_keys:?})"
+        );
+    }
+
+    let mut keys: Vec<String> = button_keys.iter().map(|(k, _)| k.clone()).collect();
+    keys.sort();
+    keys.dedup();
+    let cases: Vec<IconCase> = keys
+        .iter()
+        .flat_map(|k| [(k.clone(), false, 0), (k.clone(), true, 0)])
+        .collect();
+    for ((key, dark, _), ink) in icon_renders(cases) {
+        if ink.inside < MIN_ICON_INK {
+            let at: Vec<&str> = button_keys
+                .iter()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, at)| at.as_str())
+                .collect();
+            problems.push(format!(
+                "KitIconButton icon {key:?} (dark {dark}) draws no shape (used at {at:?}): \
+                 {ink:?}"
+            ));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "icons without a shape:\n{}",
+        problems.join("\n")
+    );
 }

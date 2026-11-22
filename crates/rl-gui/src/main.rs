@@ -29,7 +29,17 @@
 //! signal API and the allowlist is closed, so the live test writes the file
 //! instead of sending a signal), then stops through the normal close path
 //! and exits 0.
+//!
+//! Windows (P6-M6, FINDINGS M6): a release build is a GUI-subsystem exe, so
+//! no console window opens beside the app; its diagnostics go to
+//! `<data dir>/logs/rl-gui.log` through a re-launched child (see the
+//! `log_file` module for why and how). Debug builds keep their console;
+//! Linux keeps stderr.
+// Must match `GUI_SUBSYSTEM` below.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
+
+mod log_file;
 
 use std::time::{Duration, Instant};
 
@@ -38,7 +48,22 @@ use rl_gui::config::GuiConfig;
 use rl_gui::events::UiFlush;
 use slint::ComponentHandle;
 
+/// True exactly in the builds the `windows_subsystem` attribute above makes
+/// GUI-subsystem exes (same predicate): there is no console and no stderr,
+/// so `main` re-launches itself with stderr on the log file.
+const GUI_SUBSYSTEM: bool = cfg!(all(windows, not(debug_assertions)));
+
 fn main() -> std::process::ExitCode {
+    let marker = std::env::var_os(log_file::CHILD_MARKER);
+    if log_file::wants_relaunch(GUI_SUBSYSTEM, marker.as_deref())
+        && let Some(code) = relaunch_with_log()
+    {
+        // Codes above 255 (a crash status) become 1 here; the log's last
+        // line records the full code.
+        return u8::try_from(code)
+            .map(std::process::ExitCode::from)
+            .unwrap_or(std::process::ExitCode::FAILURE);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = if args.iter().any(|a| a == "--smoke") {
         run_smoke()
@@ -51,6 +76,22 @@ fn main() -> std::process::ExitCode {
             eprintln!("raptor-lite: {e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// P6-M6: run the app as a child of this process with its stderr on
+/// `<data dir>/logs/rl-gui.log` (the data dir from the one shared resolver,
+/// so the same one the app uses) and return its exit code. `None` when no
+/// child started — the data dir, the exe path or the log was unavailable, or
+/// the spawn failed — and the caller then runs the app in this process
+/// without a log: the app always starts.
+fn relaunch_with_log() -> Option<i32> {
+    let data_dir = rl_gui::config::resolve_data_dir().ok()?;
+    let exe = std::env::current_exe().ok()?;
+    let cmd = log_file::child_command(&exe, std::env::args_os().skip(1));
+    match log_file::run_child(cmd, &log_file::log_path(&data_dir), log_file::POLICY) {
+        log_file::Relaunch::Exited(code) => Some(code),
+        log_file::Relaunch::NotStarted => None,
     }
 }
 
