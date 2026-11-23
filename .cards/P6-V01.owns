@@ -1,0 +1,27 @@
+# P6-V01 (Fable 001 + 006 + 007 + 008 + 009: the kit text boxes follow the view model again; writer audit; Build future; Activity search; password boxes clear) — Opus build, 11-22
+# the three kit inputs (two-way binding, password mirror) + the field test host
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/amount-input.slint
+crates/rl-gui/ui/components/address-input.slint
+crates/rl-gui/ui/components/hosts.slint
+# the screens whose reports / write-backs change
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/activity.slint
+# the writer audit
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/settings.rs
+# the real-input test helpers + the acceptance tests
+crates/rl-gui/tests/support/mod.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_security.rs
+# Fable 009's one line
+docs/THREAT-MODEL.md
+.cards/P6-V01.*

@@ -25,6 +25,21 @@ fn read(name: &str) -> Vec<u8> {
     std::fs::read(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()))
 }
 
+/// The dump prefix up to (not including) the first key line: header +
+/// HD block (when the vector has one) + chain counters.
+fn dump_prefix(name: &str) -> Vec<u8> {
+    let data = read(name);
+    let mut out = Vec::new();
+    for line in data.split(|&b| b == b'\n') {
+        if !line.is_empty() && !line.starts_with(b"#") {
+            break;
+        }
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out
+}
+
 /// Flip the last base58-looking character of the WIF token on `line_no`
 /// (1-based), breaking the base58check checksum.
 fn corrupt_wif_line(data: &[u8], line_no: usize) -> Vec<u8> {
@@ -454,22 +469,7 @@ mod p3_h10 {
     use rl_wallet::keys::Keychain;
     use secp256k1::Secp256k1;
 
-    use super::read;
-
-    /// The dump prefix up to (not including) the first key line: header +
-    /// HD block (when the vector has one) + chain counters.
-    fn dump_prefix(name: &str) -> Vec<u8> {
-        let data = read(name);
-        let mut out = Vec::new();
-        for line in data.split(|&b| b == b'\n') {
-            if !line.is_empty() && !line.starts_with(b"#") {
-                break;
-            }
-            out.extend_from_slice(line);
-            out.push(b'\n');
-        }
-        out
-    }
+    use super::{dump_prefix, read};
 
     /// One mainnet key line (`<WIF> <ISO> reserve=1 # addr=…[ hdkeypath=…]`)
     /// for the key derived at `path` (each entry `(index, hardened)`) from
@@ -620,5 +620,220 @@ mod p3_h10 {
             r.warnings,
             vec!["1 P2SH scripts not restored (v0 has no P2SH)".to_string()]
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6-G08 (Fable 042 / 067): a crafted dump cannot panic the import (every
+// non-ASCII hit is a typed error naming the line, never the content), and
+// the imported account keeps BOTH address forms of a key (map key = hash160
+// of the pubkey in its imported form; an uncompressed WIF on an `hdkeypath`
+// line is never covered by the restored HD seed).
+// ---------------------------------------------------------------------------
+mod p6_g08 {
+    use bitcoin::bip32::{ChildNumber, DerivationPath};
+    use rl_primitives::address::{Address, wif_encode};
+    use rl_primitives::hash::{Hash160, hash160};
+    use rl_primitives::network::Params;
+    use rl_wallet::import::{ImportError, import_dump, parse_dumpwallet};
+    use rl_wallet::keys::Keychain;
+    use secp256k1::{Secp256k1, SecretKey};
+
+    use super::{dump_prefix, read};
+
+    /// Reassemble `lines` with `\n` between them (same shape as the vectors:
+    /// every line, including the last, newline-terminated).
+    fn join(lines: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for l in lines {
+            out.extend_from_slice(l);
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// One mainnet key line for the leaf derived at `path` from `seed`,
+    /// encoded as a WIF in the given compression form with the `# addr=` of
+    /// THAT form (what Core's dump prints for the form the key was imported
+    /// in). Returns the line and the address it carries.
+    fn key_line_form(
+        seed: &[u8],
+        path: &[(u32, bool)],
+        compressed: bool,
+        hdkeypath: Option<&str>,
+    ) -> (String, String) {
+        let params = Params::MAINNET;
+        let kc = Keychain::from_seed(seed, &params).unwrap();
+        let secp = Secp256k1::new();
+        let nums: Vec<ChildNumber> = path
+            .iter()
+            .map(|(idx, h)| {
+                if *h {
+                    ChildNumber::from_hardened_idx(*idx).unwrap()
+                } else {
+                    ChildNumber::from_normal_idx(*idx).unwrap()
+                }
+            })
+            .collect();
+        let leaf = kc
+            .xprv()
+            .derive_priv(&secp, &DerivationPath::from(nums.as_slice()))
+            .unwrap();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &leaf.private_key);
+        let ser: &[u8] = if compressed {
+            &pk.serialize()
+        } else {
+            &pk.serialize_uncompressed()
+        };
+        let addr = Address::p2pkh(Hash160::from_stored(hash160(ser))).display(&params);
+        let wif = wif_encode(leaf.private_key.as_ref(), compressed, &params);
+        let suffix = hdkeypath
+            .map(|p| format!(" hdkeypath={p}"))
+            .unwrap_or_default();
+        (
+            format!("{wif} 2026-10-29T16:15:12Z reserve=1 # addr={addr}{suffix}"),
+            addr,
+        )
+    }
+
+    /// Finding 042: an `# HD seed:` value with a multi-byte UTF-8 character
+    /// (`aéa` — 4 bytes, even length, so the old code entered the hex loop
+    /// and panicked slicing `&s[2..4]` mid-character). Now a typed
+    /// `ImportError::Seed` naming the line, no panic, no content echoed.
+    #[test]
+    fn non_ascii_seed_line_is_typed_not_a_panic() {
+        let params = &Params::MAINNET;
+        let data = read("hd_counter.txt");
+        let lines: Vec<Vec<u8>> = data.split(|&b| b == b'\n').map(|l| l.to_vec()).collect();
+        let seed_idx = lines
+            .iter()
+            .position(|l| l.starts_with(b"# HD seed: "))
+            .expect("the vector has an HD seed line");
+        let mut fixed = lines;
+        fixed[seed_idx] = b"# HD seed: a\xc3\xa9a".to_vec(); // é = 0xC3 0xA9: non-ASCII
+        let line_no = seed_idx + 1;
+
+        let err = import_dump(&join(&fixed), params)
+            .expect_err("non-ASCII seed must be refused, not parsed");
+        assert!(
+            matches!(err, ImportError::Seed { line, .. } if line == line_no),
+            "expected Seed at line {line_no}, got {err:?}"
+        );
+    }
+
+    /// A key line carrying a non-ASCII emoji inside the WIF token: neither
+    /// base58 (any byte ≥ 128 fails the alphabet) nor even-length hex, so it
+    /// is a typed `ImportError::Wif` naming the line — never a panic, never
+    /// the emoji in the detail.
+    #[test]
+    fn emoji_on_a_key_line_is_typed_not_a_panic() {
+        let params = &Params::MAINNET;
+        let data = read("legacy_wif.txt");
+        let lines: Vec<Vec<u8>> = data.split(|&b| b == b'\n').map(|l| l.to_vec()).collect();
+        let key_idx = lines
+            .iter()
+            .position(|l| !l.is_empty() && !l.starts_with(b"#"))
+            .expect("the vector has key lines");
+        let mut line = lines[key_idx].clone();
+        line.splice(1..1, "😀".bytes()); // emoji inside the WIF token
+        let mut fixed = lines;
+        fixed[key_idx] = line;
+        let line_no = key_idx + 1;
+
+        let err = import_dump(&join(&fixed), params)
+            .expect_err("an emoji in a key line must be refused, not parsed");
+        assert!(
+            matches!(err, ImportError::Wif { line, .. } if line == line_no),
+            "expected Wif at line {line_no}, got {err:?}"
+        );
+        // rule 8: the typed detail names the problem, never the content.
+        if let ImportError::Wif { detail, .. } = &err {
+            assert!(!detail.contains('😀'));
+        }
+    }
+
+    /// Finding 067: the same scalar imported as a compressed AND an
+    /// uncompressed WIF line — both addresses live in the result, and the
+    /// builder's spend lookup (hash of the key in its imported form) finds
+    /// each form under its OWN address's hash160 (one address on main).
+    #[test]
+    fn same_scalar_both_wif_forms_keeps_both_addresses() {
+        const C_KEY: [u8; 32] = [0x43; 32]; // the deterministic key of legacy_wif.txt (P4F-4)
+        let params = &Params::MAINNET;
+        let secp = Secp256k1::new();
+        let secret = SecretKey::from_slice(&C_KEY).unwrap();
+        let pk = secp256k1::PublicKey::from_secret_key(&secp, &secret);
+        let c_ser = pk.serialize();
+        let u_ser = pk.serialize_uncompressed();
+        let c_addr = Address::p2pkh(Hash160::from_stored(hash160(&c_ser))).display(params);
+        let u_addr = Address::p2pkh(Hash160::from_stored(hash160(&u_ser))).display(params);
+        assert_ne!(c_addr, u_addr);
+
+        let c_wif = wif_encode(&C_KEY, true, params);
+        let u_wif = wif_encode(&C_KEY, false, params);
+        let mut text = dump_prefix("legacy_wif.txt");
+        text.extend_from_slice(
+            format!("{c_wif} 2026-10-29T16:15:12Z reserve=1 # addr={c_addr}\n").as_bytes(),
+        );
+        text.extend_from_slice(
+            format!("{u_wif} 2026-10-29T16:15:12Z reserve=1 # addr={u_addr}\n").as_bytes(),
+        );
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(
+            r.imported.len(),
+            2,
+            "both forms of the same scalar are separate entries"
+        );
+        let addrs = r.imported.addresses(params).unwrap();
+        assert_eq!(addrs.len(), 2);
+        assert!(addrs.contains(&c_addr));
+        assert!(addrs.contains(&u_addr));
+
+        // The spend lookup the builder performs (`key_material_for`,
+        // KeySource::Imported): find each form by ITS OWN address's hash160
+        // — the compressed form's hash must never match the uncompressed
+        // entry, and vice versa.
+        for (pkh, want) in [
+            (Hash160::of(&c_ser), c_addr.as_str()),
+            (Hash160::of(&u_ser), u_addr.as_str()),
+        ] {
+            let found = r
+                .imported
+                .keys()
+                .find(|k| Hash160::of(&k.public_key_bytes()) == pkh)
+                .unwrap_or_else(|| panic!("no imported key spends {want}"));
+            assert_eq!(found.address(params).unwrap(), want);
+        }
+    }
+
+    /// Finding 067: an `hdkeypath` line whose WIF is UNCOMPRESSED is never
+    /// covered by the restored seed — the HD chain derives the compressed
+    /// form only, and the point comparison must not cross forms — so the
+    /// uncompressed address is imported (wrongly skipped on main).
+    #[test]
+    fn uncompressed_wif_on_hdkeypath_line_is_imported() {
+        let params = &Params::MAINNET;
+        let f = parse_dumpwallet(&read("hd_passphrase.txt")).unwrap();
+        let hd = f.hd.clone().unwrap();
+        let (line, u_addr) = key_line_form(
+            &hd.seed,
+            &[(44, true), (200, true), (0, true), (0, false), (3, false)],
+            false,
+            Some("m/44'/200'/0'/0/3"),
+        );
+        let mut text = dump_prefix("hd_passphrase.txt");
+        text.extend_from_slice(line.as_bytes());
+        text.extend_from_slice(b"\n# End of dump\n");
+
+        let r = import_dump(&text, params).unwrap();
+        assert_eq!(
+            r.imported.len(),
+            1,
+            "an uncompressed WIF is never covered by the HD seed"
+        );
+        let addrs = r.imported.addresses(params).unwrap();
+        assert_eq!(addrs, vec![u_addr], "the uncompressed address is kept");
     }
 }

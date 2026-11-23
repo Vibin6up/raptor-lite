@@ -141,6 +141,104 @@ fn change_password_with_wrong_old_password_leaves_row_untouched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-G01 (finding 045): a reader that holds a WAL snapshot keeps the
+/// post-commit checkpoint busy. The change itself MUST still succeed —
+/// the commit is the password change (fails on main: `WalBusy`). After
+/// the reader closes, the pending checkpoint settles and the WAL no
+/// longer carries the pre-change envelope bytes.
+#[test]
+fn change_password_succeeds_while_a_reader_holds_the_wal() {
+    use rusqlite::Connection;
+
+    let dir = testing::temp_dir("chpw-wal-busy");
+    let path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&path).unwrap();
+    db.store_vault(PASSWORD, &fixture()).unwrap();
+
+    // The pre-change envelope bytes, read with plain SQL — compared later,
+    // never printed.
+    let old_envelope: Vec<u8> = db
+        .conn()
+        .query_row("SELECT blob FROM vault WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+
+    const NEW_PASSWORD: &[u8] = b"vault-test-password-2";
+
+    // A second plain connection with an open read transaction holds a WAL
+    // snapshot, so a TRUNCATE checkpoint reports busy.
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT nonce FROM vault WHERE id = 1;")
+        .unwrap();
+
+    // The commit succeeds; the busy checkpoint must NOT fail the change.
+    db.change_password(PASSWORD, NEW_PASSWORD).unwrap();
+
+    // The new password decrypts the same secrets; the old one fails at the
+    // AEAD tag check.
+    let loaded = db.load_vault(NEW_PASSWORD).unwrap();
+    assert_secrets_match(&loaded);
+    let err = db.load_vault(PASSWORD).unwrap_err();
+    match &err {
+        StoreError::Vault(VaultError::Authentication) => {}
+        other => panic!("old password should fail with Authentication, got {other:?}"),
+    }
+
+    // The reader lets go; the pending checkpoint settles...
+    reader.close().unwrap();
+    db.run_pending_checkpoint().unwrap();
+
+    // ...and the WAL no longer carries the pre-change envelope bytes.
+    let wal = std::fs::read(dir.join("wallet.sqlite-wal")).unwrap_or_default();
+    assert!(
+        !wal.windows(old_envelope.len())
+            .any(|w| w == old_envelope.as_slice()),
+        "the WAL still contains the pre-change envelope"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-G01 (finding 045), crash shape: a process that dies between the
+/// commit and the pending checkpoint. Reopen (reader still holding the
+/// WAL) → the new password opens the vault. Close the reader, reopen
+/// once more → the open's checkpoint has run and the WAL is empty.
+#[test]
+fn crash_between_commit_and_checkpoint_recovers_on_reopen() {
+    use rusqlite::Connection;
+
+    let dir = testing::temp_dir("chpw-crash");
+    let path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&path).unwrap();
+    db.store_vault(PASSWORD, &fixture()).unwrap();
+
+    const NEW_PASSWORD: &[u8] = b"vault-test-password-2";
+
+    // A reader keeps the WAL busy while the change commits...
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT nonce FROM vault WHERE id = 1;")
+        .unwrap();
+    db.change_password(PASSWORD, NEW_PASSWORD).unwrap();
+
+    // ...and the process dies before the pending checkpoint runs.
+    drop(db);
+
+    // Reopen (the reader is still holding the WAL): the new password opens
+    // the vault.
+    let db2 = WalletDb::open(&path).unwrap();
+    let loaded = db2.load_vault(NEW_PASSWORD).unwrap();
+    assert_secrets_match(&loaded);
+    drop(db2);
+
+    // The reader lets go; the next open checkpoints — the WAL is empty.
+    reader.close().unwrap();
+    let db3 = WalletDb::open(&path).unwrap();
+    let wal = std::fs::metadata(dir.join("wallet.sqlite-wal")).unwrap();
+    assert_eq!(wal.len(), 0, "the WAL must be checkpointed on open");
+    drop(db3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn secret_types_debug_masked() {
     let s = fixture();

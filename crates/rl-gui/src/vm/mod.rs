@@ -667,6 +667,18 @@ pub struct AppVm {
     last_activity_wall: SystemTime,
     results_tx: mpsc::Sender<VmResult>,
     results_rx: mpsc::Receiver<VmResult>,
+    /// P6-V01 (Fable 009): the route the last [`Self::sync_all`] wrote —
+    /// a route change wipes the password boxes of the screen left behind.
+    synced_route: Screen,
+    /// P6-V01 (Fable 001): the auto-lock text last written into its box.
+    /// The box reports through a deferred `changed value` handler, so a
+    /// sync between a keystroke and that handler would write the VM's
+    /// older text under the cursor; the field is written only when the VM
+    /// text moved (a gui.toml seed, a revert) — never as an echo.
+    auto_lock_pushed: Option<String>,
+    /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
+    /// (the same rule as `auto_lock_pushed`).
+    net_pushed: (Option<String>, Option<String>),
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -832,6 +844,9 @@ impl AppVm {
             last_activity_wall: SystemTime::now(),
             results_tx,
             results_rx,
+            synced_route: initial,
+            auto_lock_pushed: None,
+            net_pushed: (None, None),
         }
     }
 
@@ -1258,14 +1273,19 @@ impl AppVm {
     ///    these down" step);
     /// 2. the RESTORE words + passphrase fields;
     /// 3. the IMPORT WIF field — and its reveal toggle, back to masked;
-    /// 4. the `SendReview` password.
+    /// 4. the `SendReview` password;
+    /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
+    ///    password must not wait in the box the lock screen shows).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
-    /// the lock screen can ride on hidden word material. NOT wiped:
-    /// Slint's own copies — each `TextInput`'s text and its undo history
-    /// are unreachable from the app, and setting the bound property to
-    /// `""` does not clear the undo stack — and the typed onboarding
-    /// password fields (form input the retry keeps).
+    /// the lock screen can ride on hidden word material. P6-V01 (Fable
+    /// 001/009): the kit boxes bind their `TextInput` two-way, so clearing
+    /// a global empties the box itself, and Slint 1.18.1 drops a
+    /// `TextInput`'s undo/redo history when its text is assigned from
+    /// outside (no Ctrl+Z brings a cleared password back). Slint's strings
+    /// are freed, not zeroized (docs/THREAT-MODEL.md). NOT wiped here: the
+    /// typed onboarding password fields (form input the retry keeps — they
+    /// clear when their screen is left, [`Self::wipe_left_route_secrets`]).
     fn clear_secret_globals(&mut self) {
         self.sections.onboarding_create.dirty = true;
         self.sections.onboarding_restore.dirty = true;
@@ -1289,6 +1309,52 @@ impl AppVm {
         self.app
             .global::<SendReview>()
             .set_password(SharedString::new());
+        // 5 — the lock screen's box (P6-V01).
+        self.app
+            .global::<LockGlobal>()
+            .set_password(SharedString::new());
+    }
+
+    /// P6-V01 (Fable 009): a password box never outlives its screen. Every
+    /// route change (a Back, a rail pick, a Cancel, the lock covering the
+    /// app) clears the password globals of the screen that was left — with
+    /// the two-way kit binding that empties the boxes too. The calls read
+    /// their passwords at the press, so nothing still needs them.
+    fn wipe_left_route_secrets(&mut self, left: Screen, now: Screen) {
+        let clear = SharedString::new;
+        match left {
+            Screen::Lock => self.app.global::<LockGlobal>().set_password(clear()),
+            // The plain and future sheets share one password box state;
+            // moving between them is still the same review.
+            Screen::SendReview | Screen::SendReviewFuture
+                if !matches!(now, Screen::SendReview | Screen::SendReviewFuture) =>
+            {
+                self.app.global::<SendReview>().set_password(clear());
+            }
+            Screen::SettingsSecurity => {
+                let g = self.app.global::<SecurityGlobal>();
+                g.set_old_password(clear());
+                g.set_new_password(clear());
+                g.set_confirm_password(clear());
+                g.set_words_password(clear());
+            }
+            Screen::OnboardingCreate => {
+                let g = self.app.global::<OnboardingGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            Screen::OnboardingRestore => {
+                let g = self.app.global::<OnboardingRestoreGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            Screen::OnboardingImport => {
+                let g = self.app.global::<OnboardingImportGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            _ => {}
+        }
     }
 
     /// The Unlock button fired (pointer click, Space or Return): run
@@ -2499,6 +2565,12 @@ impl AppVm {
         &mut self.onboarding_create
     }
 
+    /// The activity VM (P6-V01: the search test reads the committed filter).
+    #[must_use]
+    pub fn activity(&self) -> &activity::ActivityVm {
+        &self.activity
+    }
+
     /// The security screen VM (P5-B3-2; the UI test asserts its state — the
     /// words are redacted from its Debug).
     #[must_use]
@@ -2620,8 +2692,8 @@ impl AppVm {
     /// to the chip filter). Debounced (Fable 020 item 2): a keystroke inside
     /// the 200 ms window parks in the VM and skips its query (the view keeps
     /// the last committed text until the trailing edge commits the FINAL
-    /// text — [`Self::pump_results`]); the sync still runs so the search
-    /// box's own state stays consistent.
+    /// text — [`Self::pump_results`]); the sync still runs for the chips'
+    /// "search active" state (P6-V01: it never writes the text back).
     pub fn on_activity_label(&mut self, q: String) {
         self.note_activity();
         if self.activity.set_label(q) {
@@ -3144,7 +3216,13 @@ impl AppVm {
         let s = self.app.global::<SecurityGlobal>();
         let sec = &mut self.security;
         // Auto-lock: the settings VM is the source (it owns `gui.toml`).
-        s.set_auto_lock(self.settings.auto_lock_text().into());
+        // P6-V01: written only when the VM's text moved since the last
+        // write (a seed or a revert) — see `auto_lock_pushed`.
+        let auto_lock = self.settings.auto_lock_text();
+        if self.auto_lock_pushed.as_deref() != Some(auto_lock) {
+            s.set_auto_lock(auto_lock.into());
+            self.auto_lock_pushed = Some(auto_lock.to_owned());
+        }
         s.set_auto_lock_error(self.settings.auto_lock_error().into());
         // Show words (the backup).
         if sec.take_clear_words_password() {
@@ -3412,8 +3490,22 @@ impl AppVm {
     /// Write the `SettingsNetwork` global from the settings VM (P5-B3-1):
     /// the read-only peers line, the SOCKS5 field (+ error), Electrum
     /// (+ error) and the "Reconnecting…" state (decision 1).
-    fn sync_network(&self) {
+    fn sync_network(&mut self) {
         settings::sync_network_to_global(&self.app, &self.settings);
+        // P6-V01 (Fable 001): the two field texts, only when the VM's text
+        // moved since the last write (a gui.toml seed) — never an echo of a
+        // box whose `changed` report has not run yet (see `net_pushed`).
+        let g = self.app.global::<SettingsNetworkGlobal>();
+        let socks5 = self.settings.socks5();
+        if self.net_pushed.0.as_deref() != Some(socks5) {
+            g.set_socks5_value(socks5.into());
+            self.net_pushed.0 = Some(socks5.to_owned());
+        }
+        let electrum = self.settings.electrum_servers_text();
+        if self.net_pushed.1.as_deref() != Some(electrum) {
+            g.set_electrum_value(electrum.into());
+            self.net_pushed.1 = Some(electrum.to_owned());
+        }
     }
     /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
     /// CURRENT unused address (P5-FX-019a: the passive read — it allocates
@@ -4311,6 +4403,10 @@ impl AppVm {
     /// histories).
     fn sync_all(&mut self) {
         let cur = self.router.current();
+        if cur != self.synced_route {
+            let left = std::mem::replace(&mut self.synced_route, cur);
+            self.wipe_left_route_secrets(left, cur);
+        }
         self.app.global::<RouterGlobal>().set_route(cur as i32);
         // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
         // Activity screen, and every screen stays alive (app.slint shows and

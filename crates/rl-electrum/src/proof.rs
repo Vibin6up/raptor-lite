@@ -24,6 +24,14 @@ use crate::client::{ElectrumClient, HeaderProof, HistoryEntry};
 use crate::error::ElectrumError;
 use crate::{decode_header_proof, decode_hex_string, decode_merkle_result};
 
+/// The longest merkle branch we accept (finding 041): a block holding
+/// 2^32 transactions is ~8 MiB of leaves alone — far beyond any real
+/// block — so a `get_merkle` / `block.header` branch longer than this is
+/// a lie (or a bug) and is refused before [`fold_branch`] folds it. A
+/// branch deeper than `u64`'s width would also overflow the shift inside
+/// `fold_branch` (a panic in debug builds), which the cap removes.
+pub const MAX_BRANCH_LEN: usize = 32;
+
 /// The failed check that made an Electrum fact unproven (decision 4's
 /// rejection cases, one per kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +50,10 @@ pub enum UnprovenKind {
     /// The fetched raw transaction hashes to a different txid than the
     /// one claimed.
     RawTxIdMismatch,
+    /// A merkle branch longer than `MAX_BRANCH_LEN` (finding 041):
+    /// refused before the fold, so a deep branch can never overflow the
+    /// shift inside `fold_branch` (a debug-build panic) or burn CPU.
+    BranchTooLong,
 }
 
 /// An Electrum reply that failed verification against what we hold
@@ -378,6 +390,15 @@ pub fn verify_tx_merkle(
     branch: &[Hash256],
     header_root: &Hash256,
 ) -> Result<(), Unproven> {
+    if branch.len() > MAX_BRANCH_LEN {
+        return Err(Unproven {
+            kind: UnprovenKind::BranchTooLong,
+            detail: format!(
+                "branch of {} siblings exceeds the {MAX_BRANCH_LEN}-sibling cap (finding 041)",
+                branch.len()
+            ),
+        });
+    }
     let got = fold_branch(txid, pos, branch);
     if got == *header_root {
         Ok(())
@@ -405,6 +426,15 @@ pub fn verify_checkpoint_header(
     reported_root: &Hash256,
     anchor: &CheckpointAnchor,
 ) -> Result<(), Unproven> {
+    if branch.len() > MAX_BRANCH_LEN {
+        return Err(Unproven {
+            kind: UnprovenKind::BranchTooLong,
+            detail: format!(
+                "branch of {} siblings exceeds the {MAX_BRANCH_LEN}-sibling cap (finding 041)",
+                branch.len()
+            ),
+        });
+    }
     if *reported_root != anchor.root {
         return Err(Unproven {
             kind: UnprovenKind::CheckpointRootMismatch,
@@ -467,7 +497,13 @@ pub fn verify_raw_tx_id(raw: &[u8], claimed: &Hash256) -> Result<(), Unproven> {
 pub fn fold_branch(leaf: &Hash256, pos: u64, branch: &[Hash256]) -> Hash256 {
     let mut cur = *leaf;
     for (level, sib) in branch.iter().enumerate() {
-        let buf = if (pos >> level) & 1 == 1 {
+        // A branch deeper than `u64`'s width (level >= 64) must not
+        // overflow the shift (a debug-build panic): treat the missing bit
+        // as 0 (sibling on the right). The verifiers refuse branches over
+        // `MAX_BRANCH_LEN` before folding, so this only guards a direct
+        // call with a pathological length (finding 041).
+        let bit = pos.checked_shr(level as u32).unwrap_or(0);
+        let buf = if bit & 1 == 1 {
             concat_hash(sib, &cur)
         } else {
             concat_hash(&cur, sib)

@@ -1,0 +1,9 @@
+# P6-G01 — change password never reports failure after it succeeded
+
+crates/rl-store/src/vault/store.rs
+crates/rl-store/src/db.rs
+crates/rl-store/tests/it/vault.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-gui/src/vm/settings_security.rs
+.cards/P6-G01.*
+RETRY-NOTES-p6-g01-chpw.md

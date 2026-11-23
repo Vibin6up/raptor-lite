@@ -1,0 +1,7 @@
+# P6-V12 (finding 039 C2: the Input Consolidation planner, pure rl-wallet; Opus 11-22)
+crates/rl-wallet/src/coinselect/consolidate.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/consolidate.rs
+crates/rl-wallet/tests/it/main.rs
+.cards/P6-V12.*
+.cards/P6-V12.owns

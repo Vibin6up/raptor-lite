@@ -108,8 +108,9 @@ export global SendReview {
     // The confirmed txid (display form; "" = not yet).
     in property<string> txid: "";
 
-    // The screen reports raw input back through these (KitField reports on
-    // Enter and button presses, not per keystroke — the P5-A3-1 pattern).
+    // The screen reports raw input back through these: the expander fields
+    // report EVERY edit (KitField's `edited`, P5-FX-009) — P6-V01 (Fable
+    // 006): they used to report on Enter only, so Build never enabled.
     callback future-toggled(open: bool);
     callback blocks-edited(text: string);
     callback days-edited(text: string);
@@ -130,6 +131,26 @@ export global SendReview {
 export component SendReviewSheet inherits Rectangle {
     in property<string> screen-title: "Review send";
     background: Theme.bg;
+
+    // P6-V01 (Fable 006): Enter in an expander field presses Build when it
+    // is enabled (the same gate as the button).
+    function expander-enter() {
+        if SendReview.future-ready && !SendReview.building {
+            SendReview.build-future-pressed();
+        }
+    }
+
+    // P6-V01 (Fable 008): a confirm error (a wrong password) puts the focus
+    // back in the now-empty password box, as the lock screen does. Two
+    // sheets exist (routes 10 and 11, both alive, one shown): each screen
+    // passes its own visibility so only the shown sheet takes the focus.
+    in property<bool> shown: false;
+    property<string> confirm-error-seen: SendReview.confirm-error;
+    changed confirm-error-seen => {
+        if self.confirm-error-seen != "" && root.shown {
+            password-field.focus();
+        }
+    }
 
     // The panel: pinned to the bottom edge of the area it occupies,
     // capped at 85 % of that area (and 820 px) — full-screen on the
@@ -472,8 +493,14 @@ export component SendReviewSheet inherits Rectangle {
                             label: "Unlock after (blocks)";
                             value <=> SendReview.blocks-text;
                             placeholder: "N";
+                            edited(t) => {
+                                SendReview.blocks-edited(t);
+                            }
+                            // Enter = Build once ready (the lock screen's
+                            // Return rule); before that it does nothing more
+                            // than the per-edit report already did.
                             submitted => {
-                                SendReview.blocks-edited(SendReview.blocks-text);
+                                root.expander-enter();
                             }
                         }
 
@@ -486,8 +513,11 @@ export component SendReviewSheet inherits Rectangle {
                                 label: "Days";
                                 value <=> SendReview.days-text;
                                 placeholder: "D";
+                                edited(t) => {
+                                    SendReview.days-edited(t);
+                                }
                                 submitted => {
-                                    SendReview.days-edited(SendReview.days-text);
+                                    root.expander-enter();
                                 }
                             }
 
@@ -496,8 +526,11 @@ export component SendReviewSheet inherits Rectangle {
                                 label: "Hours";
                                 value <=> SendReview.hours-text;
                                 placeholder: "H";
+                                edited(t) => {
+                                    SendReview.hours-edited(t);
+                                }
                                 submitted => {
-                                    SendReview.hours-edited(SendReview.hours-text);
+                                    root.expander-enter();
                                 }
                             }
 
@@ -506,8 +539,11 @@ export component SendReviewSheet inherits Rectangle {
                                 label: "Minutes";
                                 value <=> SendReview.minutes-text;
                                 placeholder: "M";
+                                edited(t) => {
+                                    SendReview.minutes-edited(t);
+                                }
                                 submitted => {
-                                    SendReview.minutes-edited(SendReview.minutes-text);
+                                    root.expander-enter();
                                 }
                             }
                         }
@@ -659,6 +695,7 @@ export component SendReviewScreen inherits Rectangle {
     background: Theme.bg;
 
     sheet := SendReviewSheet {
+        shown: root.visible;
         width: parent.width;
         height: parent.height;
     }
