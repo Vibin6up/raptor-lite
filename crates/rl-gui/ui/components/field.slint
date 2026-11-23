@@ -111,6 +111,8 @@ export component KitField inherits FocusScope {
         font-size: Theme.t-body;
         enabled: !root.disabled;
         accessible-role: AccessibleRole.text-input;
+        // P6-V15: a disabled field says so to assistive tech (and tests).
+        accessible-enabled: !root.disabled;
         accessible-label: root.label == "" ? "field" : root.label;
         // P6-V01 (Fable 009): the platform accessibility tree reads the
         // value; a password field never hands its text out.

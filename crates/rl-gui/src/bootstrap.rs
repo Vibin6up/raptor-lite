@@ -104,9 +104,13 @@ pub enum StartFailureAction {
 /// user action — the app never connects direct silently (fail-closed,
 /// P4F-12).
 pub fn reset_network_settings(cfg: &mut GuiConfig) {
+    // P6-V15 (finding 022): both proxy keys — the switch off AND the
+    // address cleared (`socks5 = ""`, `socks5_enabled = false`).
     cfg.socks5 = None;
+    cfg.socks5_enabled = false;
     cfg.electrum_enabled = false;
-    cfg.electrum_servers.clear();
+    // Back to the curated list (a fresh file's value); Electrum is off.
+    cfg.electrum_servers = crate::config::curated_electrum_servers();
 }
 
 /// Show the start-failure window (Fable 005 item 4) and run the event loop

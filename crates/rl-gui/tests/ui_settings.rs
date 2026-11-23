@@ -279,6 +279,11 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
     let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
     let network = || app.global::<rl_gui::SettingsNetwork>();
 
+    // P6-V15: the proxy is off by default — turn it on through the switch.
+    by_label(app.as_ref(), "Use a SOCKS5 proxy", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    assert!(network().get_socks5_enabled(), "the switch turned it on");
+
     // A bad host:port is refused live: the error shows as the user types
     // (the in-out binding fires the edited callback → the VM validates).
     by_label(app.as_ref(), "SOCKS5 proxy", AccessibleRole::TextInput)
@@ -292,11 +297,10 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
 
     // Save with the bad value: nothing is written, nothing is recorded,
     // and no restart is issued.
-    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    click_save(&app);
     assert!(vm.lock().expect("vm lock").restart_config().is_none());
     assert!(!network().get_restarting(), "no restart → no Reconnecting");
-    let reloaded = GuiConfig::load(&dir).expect("reload");
-    assert_eq!(reloaded.socks5, None, "the file was not touched");
+    assert!(!dir.join("gui.toml").exists(), "the file was not touched");
 
     // A good value: the error clears live, the save writes gui.toml AND
     // records the CoreConfig for `CoreHandle::restart` (decision 1).
@@ -304,7 +308,7 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
         .set_accessible_value("socks5://127.0.0.1:9050");
     pump();
     assert_eq!(network().get_socks5_error().as_str(), "", "now valid");
-    app.global::<rl_gui::SettingsNetwork>().invoke_save_now();
+    click_save(&app);
     let rec = vm
         .lock()
         .expect("vm lock")
@@ -315,10 +319,8 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
     // Fable 005 item 3: while the restart is pending, gui.toml is NOT
     // written yet — only a successful restart persists it (the node-less
     // seam drives the result).
-    let reloaded = GuiConfig::load(&dir).expect("reload");
-    assert_eq!(
-        reloaded.socks5.as_deref(),
-        None,
+    assert!(
+        !dir.join("gui.toml").exists(),
         "pending save: file untouched"
     );
     vm.lock()
@@ -326,6 +328,7 @@ fn socks5_edit_is_validated_live_and_saves_with_a_restart() {
         .on_network_restart_result(Ok(()));
     let reloaded = GuiConfig::load(&dir).expect("reload");
     assert_eq!(reloaded.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    assert!(reloaded.socks5_enabled, "the switch is saved on");
 
     // "Reconnecting…" is up while the restart runs (node-less: it stays up
     // until the first Sync event clears it — Fable 043).
@@ -397,6 +400,194 @@ fn a_failed_network_save_leaves_gui_toml_unchanged() {
     assert!(
         !network().get_restarting(),
         "the error dropped Reconnecting…"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Click the Save button (finding 010: the real control, not
+/// `invoke_save_now`).
+fn click_save(app: &rl_gui::App) {
+    by_label(app, "Save", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    pump();
+}
+
+/// P6-V15 (finding 022): a fresh config shows Tor's default address in a
+/// DISABLED box with the switch off, and Save sends no proxy; switch on +
+/// Save sends `Some(address)` and gui.toml keeps the address either way.
+#[test]
+fn socks5_switch_prefilled_off_then_on_through_the_elements() {
+    let dir = temp_dir("socks5-switch");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+    let switch = || by_label(app.as_ref(), "Use a SOCKS5 proxy", AccessibleRole::Switch);
+    let field = || by_label(app.as_ref(), "SOCKS5 proxy", AccessibleRole::TextInput);
+
+    assert_eq!(switch().accessible_checked(), Some(false), "off by default");
+    assert_eq!(
+        field().accessible_value().as_deref(),
+        Some("socks5://127.0.0.1:9050"),
+        "the box shows the prefill"
+    );
+    assert_eq!(
+        field().accessible_enabled(),
+        Some(false),
+        "switch off ⇒ box disabled"
+    );
+
+    // Save with the switch off: no proxy reaches Core.
+    click_save(&app);
+    let rec = vm
+        .lock()
+        .expect("vm lock")
+        .restart_config()
+        .cloned()
+        .expect("saved");
+    assert_eq!(rec.socks5, None, "switch off ⇒ None");
+    vm.lock()
+        .expect("vm lock")
+        .on_network_restart_result(Ok(()));
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert!(!reloaded.socks5_enabled);
+    assert_eq!(
+        reloaded.socks5.as_deref(),
+        Some("socks5://127.0.0.1:9050"),
+        "kept while off"
+    );
+
+    // Switch on (a real click): the box enables; Save sends the address.
+    switch().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(switch().accessible_checked(), Some(true));
+    assert_eq!(
+        field().accessible_enabled(),
+        Some(true),
+        "switch on ⇒ box enabled"
+    );
+    click_save(&app);
+    let rec = vm
+        .lock()
+        .expect("vm lock")
+        .restart_config()
+        .cloned()
+        .expect("saved");
+    assert_eq!(rec.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    vm.lock()
+        .expect("vm lock")
+        .on_network_restart_result(Ok(()));
+    assert!(GuiConfig::load(&dir).expect("reload").socks5_enabled);
+
+    // An empty box with the switch on is not a proxy: the error line shows
+    // and Save refuses (never a silent direct connection).
+    field().set_accessible_value("");
+    pump();
+    assert!(!network().get_socks5_error().is_empty(), "empty is refused");
+    let before = std::fs::read_to_string(dir.join("gui.toml")).expect("read");
+    let restarts = || {
+        vm.lock()
+            .expect("vm lock")
+            .restart_config()
+            .map(|c| format!("{c:?}"))
+    };
+    let staged = restarts();
+    click_save(&app);
+    assert_eq!(restarts(), staged, "no new restart");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("gui.toml")).expect("read"),
+        before
+    );
+
+    // Switch off with the bad box: the last saved address comes back.
+    switch().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(switch().accessible_checked(), Some(false));
+    assert_eq!(network().get_socks5_error().as_str(), "");
+    assert_eq!(
+        field().accessible_value().as_deref(),
+        Some("socks5://127.0.0.1:9050")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V15 (finding 023): the box shows the curated list (disabled while
+/// Electrum is off); Electrum on + an EMPTY box + Save sends the curated
+/// list to Core — the enabled-with-no-server state cannot be saved.
+#[test]
+fn electrum_box_prefilled_and_empty_means_the_curated_list() {
+    let dir = temp_dir("electrum-curated");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let field = || by_label(app.as_ref(), "Electrum servers", AccessibleRole::TextInput);
+    let curated: Vec<String> = rl_core::CURATED_ELECTRUM_SERVERS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+    assert_eq!(
+        field().accessible_value().as_deref(),
+        Some(curated.join(", ").as_str()),
+        "the box shows the curated list"
+    );
+    assert_eq!(
+        field().accessible_enabled(),
+        Some(false),
+        "Electrum off ⇒ disabled"
+    );
+
+    by_label(app.as_ref(), "Enable Electrum", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        field().accessible_enabled(),
+        Some(true),
+        "Electrum on ⇒ enabled"
+    );
+    field().set_accessible_value("");
+    pump();
+    click_save(&app);
+    let rec = vm
+        .lock()
+        .expect("vm lock")
+        .restart_config()
+        .cloned()
+        .expect("saved");
+    assert!(rec.electrum_enabled);
+    assert_eq!(
+        rec.electrum_servers, curated,
+        "empty box ⇒ the curated list"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V15 (finding 024): "Show peers on Home" is off by default; flipping
+/// the Network switch ELEMENT shows the pill on Home at once (no restart)
+/// and gui.toml keeps the choice.
+#[test]
+fn show_peers_switch_changes_home_without_a_restart() {
+    let dir = temp_dir("show-peers");
+    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let home = || app.global::<rl_gui::Home>();
+    let switch = || by_label(app.as_ref(), "Show peers on Home", AccessibleRole::Switch);
+    assert_eq!(switch().accessible_checked(), Some(false), "off by default");
+    assert!(!home().get_peers_visible());
+
+    switch().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(home().get_peers_visible(), "Home follows at once");
+    assert!(GuiConfig::load(&dir).expect("reload").show_peers_on_home);
+    assert!(
+        vm.lock().expect("vm lock").restart_config().is_none(),
+        "no restart"
+    );
+
+    // On Home (the top strip's Home button): the pill renders.
+    by_label(app.as_ref(), "Home", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Connecting to peers")
+            .next()
+            .is_some(),
+        "the peers pill shows on Home"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

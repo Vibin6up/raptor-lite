@@ -6,9 +6,9 @@
 //! state, no I/O — the view-models (src/vm/home.rs) call them and write the
 //! strings to the `Home` global (ui/screens/home.slint).
 
-use rl_core::api::{FINALITY_DEPTH, FiatPrice, FutureLock, SyncPhase, TxStatus};
+use rl_core::api::{FINALITY_DEPTH, FiatPrice, FutureLock, PeerSummary, SyncPhase, TxStatus};
 
-use crate::BadgeStatus;
+use crate::{BadgeStatus, StatusTone};
 
 /// Satoshis per whole RTM (8 decimals, PLAN §6.1).
 pub const SATS_PER_RTM: u64 = 100_000_000;
@@ -327,6 +327,66 @@ pub fn routine_round(
         && target.saturating_sub(height) <= ROUTINE_ROUND_BLOCKS
         && uncovered_below.is_none()
         && last_error.is_none()
+}
+
+/// Home's optional peers pill (P6-V15, finding 024): `(text, tone, label)`.
+///
+/// - `None` (no peer report yet, the wallet is starting): `"Connecting…"` in
+///   the `off` tone — never a red "0 peers" before the first pass.
+/// - 0 connected: `"No peers"`, `off` (the pill greys its text too).
+/// - Otherwise `"8 peers · 5 groups"` (singulars for 1). The tone comes from
+///   the share of the limit, so a different `peer_limit` still colours
+///   sensibly: ≥ 75 % `good`, ≥ 37 % `warn`, more than 0 `bad` — with the
+///   limit 8 that is 6-8 / 3-5 / 1-2 (Michael's bands).
+///
+/// Not colour alone: the words carry the count, and `label` is the
+/// accessible sentence ("8 of 8 peers connected, 5 network groups").
+#[must_use]
+pub fn peers_pill(peers: Option<PeerSummary>) -> (String, StatusTone, String) {
+    let Some(p) = peers else {
+        return (
+            "Connecting…".to_owned(),
+            StatusTone::Off,
+            "Connecting to peers".to_owned(),
+        );
+    };
+    if p.connected == 0 {
+        return (
+            "No peers".to_owned(),
+            StatusTone::Off,
+            "No peers connected".to_owned(),
+        );
+    }
+    let (c, limit) = (u64::from(p.connected), u64::from(p.limit));
+    let tone = if limit == 0 || c * 100 >= limit * 75 {
+        StatusTone::Good
+    } else if c * 100 >= limit * 37 {
+        StatusTone::Warn
+    } else {
+        StatusTone::Bad
+    };
+    let peer_word = if p.connected == 1 { "peer" } else { "peers" };
+    let group_word = if p.distinct_subnets == 1 {
+        "group"
+    } else {
+        "groups"
+    };
+    let net_word = if p.distinct_subnets == 1 {
+        "network group"
+    } else {
+        "network groups"
+    };
+    (
+        format!(
+            "{} {peer_word} · {} {group_word}",
+            p.connected, p.distinct_subnets
+        ),
+        tone,
+        format!(
+            "{} of {} peers connected, {} {net_word}",
+            p.connected, p.limit, p.distinct_subnets
+        ),
+    )
 }
 
 /// The fiat line under Available (decision 1): `"≈ $12.34"` for the whole

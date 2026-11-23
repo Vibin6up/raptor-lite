@@ -28,7 +28,9 @@ fn missing_file_is_the_default() {
     assert_eq!(cfg, want);
     assert_eq!(cfg.network, Chain::Mainnet);
     assert_eq!(cfg.peer_limit, 8);
-    assert!(cfg.socks5.is_none());
+    // P6-V15: Tor's address prefilled, the switch off.
+    assert_eq!(cfg.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    assert!(!cfg.socks5_enabled);
     assert!(!cfg.electrum_enabled);
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
@@ -93,9 +95,14 @@ fn missing_keys_fall_back_to_defaults() {
     let cfg = GuiConfig::load(&dir).expect("partial file loads");
     assert_eq!(cfg.network, Chain::Regtest);
     assert_eq!(cfg.peer_limit, 8, "absent peer_limit defaults");
-    assert!(cfg.socks5.is_none());
+    assert_eq!(cfg.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    assert!(!cfg.socks5_enabled);
     assert!(!cfg.electrum_enabled);
-    assert!(cfg.electrum_servers.is_empty());
+    assert_eq!(
+        cfg.electrum_servers,
+        curated(),
+        "P6-V15: the curated prefill"
+    );
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
     assert!(!cfg.explorer_links);
@@ -207,6 +214,7 @@ fn save_keeps_connect_and_unknown_keys() {
     cfg.network = Chain::Mainnet;
     cfg.peer_limit = 3;
     cfg.socks5 = None;
+    cfg.socks5_enabled = false;
     cfg.electrum_enabled = false;
     cfg.electrum_servers = Vec::new();
     cfg.theme = Theme::Dark;
@@ -243,6 +251,8 @@ fn cfg_with(dir: PathBuf) -> GuiConfig {
     c.network = Chain::Regtest;
     c.peer_limit = 16;
     c.socks5 = Some("socks5://127.0.0.1:7050".to_string());
+    // P6-V15: an older file with `socks5` and no `socks5_enabled` loads as on.
+    c.socks5_enabled = true;
     c.electrum_enabled = true;
     c.electrum_servers = vec!["tcp://127.0.0.1:50001".to_string()];
     c.theme = Theme::System;
@@ -411,5 +421,160 @@ fn save_with_a_blocked_tmp_errors_and_keeps_the_file() {
         before,
         "gui.toml must be byte-identical when the tmp write fails"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-V15 (findings 022 + 023): the proxy switch and the curated servers ──────────
+
+/// Tor's standard local SOCKS5 port: the box's prefill (finding 022).
+const TOR_DEFAULT: &str = "socks5://127.0.0.1:9050";
+
+fn curated() -> Vec<String> {
+    rl_core::CURATED_ELECTRUM_SERVERS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+#[test]
+fn fresh_config_prefills_the_proxy_off_and_the_curated_servers() {
+    // A fresh file (missing, or a save of the defaults) shows Tor's default
+    // address with the proxy OFF, and the curated Electrum list with Electrum
+    // OFF: neither reaches Core.
+    let dir = temp_dir("v15-fresh");
+    for cfg in [
+        GuiConfig::defaults(dir.clone()),
+        GuiConfig::load(&dir).expect("missing file"),
+    ] {
+        assert_eq!(cfg.socks5.as_deref(), Some(TOR_DEFAULT), "prefilled");
+        assert_eq!(cfg.electrum_servers, curated(), "the curated list");
+        assert!(!cfg.electrum_enabled, "Electrum stays off by default");
+        let core = cfg.to_core_config();
+        assert_eq!(core.socks5, None, "the proxy is off by default");
+        assert!(!core.electrum_enabled);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn electrum_on_with_an_empty_list_uses_the_curated_servers() {
+    // Finding 023: enabled with nothing in the box used to start Electrum
+    // with NO server; an empty list now means the curated one.
+    let dir = temp_dir("v15-empty-electrum");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "electrum = { enabled = true, servers = [] }\n",
+    )
+    .expect("write");
+    let core = GuiConfig::load(&dir).expect("loads").to_core_config();
+    assert!(core.electrum_enabled);
+    assert_eq!(core.electrum_servers, curated());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proxy_switched_off_never_reaches_core_and_keeps_its_address() {
+    // A new file with the switch off: Core connects without the proxy (the
+    // user's explicit choice), and the address survives a save/load trip.
+    let dir = temp_dir("v15-off");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "socks5 = \"socks5://10.0.0.5:1080\"\nsocks5_enabled = false\n",
+    )
+    .expect("write");
+    let cfg = GuiConfig::load(&dir).expect("loads");
+    assert_eq!(cfg.to_core_config().socks5, None, "off ⇒ None");
+    cfg.save().expect("save");
+    let again = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(again.socks5.as_deref(), Some("socks5://10.0.0.5:1080"));
+    assert_eq!(again.to_core_config().socks5, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_old_file_with_only_socks5_keeps_the_proxy_on() {
+    // THE migration (finding 022): a `socks5` address and no
+    // `socks5_enabled` is today's active proxy — after the update it must
+    // stay on, never silently direct. A save writes the switch explicitly.
+    let dir = temp_dir("v15-migrate");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "socks5 = \"socks5://127.0.0.1:9150\"\n",
+    )
+    .expect("write");
+    let cfg = GuiConfig::load(&dir).expect("loads");
+    assert_eq!(
+        cfg.to_core_config().socks5.as_deref(),
+        Some("socks5://127.0.0.1:9150"),
+        "an old proxy stays on"
+    );
+    cfg.save().expect("save");
+    let raw = std::fs::read_to_string(dir.join("gui.toml")).expect("read");
+    assert!(
+        raw.contains("socks5_enabled = true"),
+        "saved explicitly:\n{raw}"
+    );
+    assert_eq!(
+        GuiConfig::load(&dir)
+            .expect("reload")
+            .to_core_config()
+            .socks5
+            .as_deref(),
+        Some("socks5://127.0.0.1:9150")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn proxy_on_without_an_address_fails_closed() {
+    // The switch on with an empty or wrong-typed setting must never mean a
+    // direct connection: the load fails (the start-failure window shows it).
+    let dir = temp_dir("v15-closed");
+    for bad in [
+        "socks5 = \"\"\nsocks5_enabled = true\n",
+        "socks5_enabled = \"yes\"\n",
+    ] {
+        std::fs::write(dir.join("gui.toml"), bad).expect("write");
+        let e = GuiConfig::load(&dir).expect_err(&format!("{bad:?} must fail closed"));
+        assert!(
+            matches!(e, rl_gui::config::ConfigError::InvalidValue(_)),
+            "{bad:?}: got {e:?}"
+        );
+    }
+    // The switch on with a malformed address reaches Core as that address
+    // (Core refuses it at start: never None, never direct).
+    std::fs::write(
+        dir.join("gui.toml"),
+        "socks5 = \"socks5://not-a-proxy\"\nsocks5_enabled = true\n",
+    )
+    .expect("write");
+    let core = GuiConfig::load(&dir).expect("loads").to_core_config();
+    let proxy = core.socks5.expect("on ⇒ Some, never a direct fallback");
+    assert!(
+        rl_core::validate_socks5_url(&proxy).is_err(),
+        "Core refuses it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_network_settings_clears_both_proxy_keys() {
+    // The start-failure window's "Reset network settings" (Fable 005 item 4)
+    // turns the proxy off AND clears its address; Electrum goes off.
+    let dir = temp_dir("v15-reset");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "socks5 = \"socks5://127.0.0.1:9150\"\nelectrum = { enabled = true, servers = [\"a.example:50002\"] }\n",
+    )
+    .expect("write");
+    let mut cfg = GuiConfig::load(&dir).expect("loads");
+    rl_gui::bootstrap::reset_network_settings(&mut cfg);
+    cfg.save().expect("save");
+    let raw = std::fs::read_to_string(dir.join("gui.toml")).expect("read");
+    assert!(raw.contains("socks5_enabled = false"), "switch off:\n{raw}");
+    assert!(!raw.contains("9150"), "the address is cleared:\n{raw}");
+    let core = GuiConfig::load(&dir).expect("reload").to_core_config();
+    assert_eq!(core.socks5, None);
+    assert!(!core.electrum_enabled);
     let _ = std::fs::remove_dir_all(&dir);
 }

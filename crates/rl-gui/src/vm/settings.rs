@@ -28,7 +28,7 @@
 use rl_core::api::{CoreConfig, CoreError, PeerSummary, Settings};
 use slint::{ComponentHandle, SharedString};
 
-use crate::config::{ConfigError, GuiConfig, Scheme, Theme};
+use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Scheme, Theme};
 use crate::events::UiFlush;
 use crate::vm::onboarding_services::OnboardingServicesVm;
 use crate::vm::router::Screen;
@@ -98,6 +98,18 @@ fn host_port_is_valid(s: &str) -> bool {
 /// The auto-lock minutes the user can pick (P5-B3-2 decision 3): 1 to 60.
 pub const AUTO_LOCK_MIN: u32 = 1;
 
+/// The SOCKS5 field's error line (P6-V15: no "or leave empty" — the switch
+/// turns the proxy off).
+pub const SOCKS5_ERROR: &str = "expected socks5://host:port (port 1–65535)";
+
+/// A usable proxy address for the switch (P6-V15): non-empty and accepted by
+/// `rl_core::validate_socks5_url` (an empty box is not a proxy).
+#[must_use]
+pub fn socks5_address_is_valid(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && rl_core::validate_socks5_url(trimmed).is_ok()
+}
+
 /// The auto-lock ceiling in minutes (P5-B3-2 decision 3).
 pub const AUTO_LOCK_MAX: u32 = 60;
 
@@ -161,8 +173,14 @@ pub struct SettingsVm {
     gui: Option<GuiConfig>,
     /// The latest `PeerSummary` (read-only display — decision 1).
     peers: Option<PeerSummary>,
-    /// The SOCKS5 field text (the user's input; empty = direct).
+    /// The SOCKS5 field text (the user's input; prefilled, kept while the
+    /// switch is off — P6-V15).
     socks5_input: String,
+    /// The "Use a SOCKS5 proxy" switch (P6-V15, finding 022; pending until
+    /// saved).
+    socks5_enabled: bool,
+    /// "Show peers on Home" (P6-V15, finding 024; persists at once).
+    show_peers_on_home: bool,
     /// The SOCKS5 validation error ("" = valid or empty).
     socks5_error: String,
     /// Electrum on/off (pending until saved).
@@ -211,6 +229,8 @@ impl Default for SettingsVm {
             gui: None,
             peers: None,
             socks5_input: String::new(),
+            socks5_enabled: false,
+            show_peers_on_home: false,
             socks5_error: String::new(),
             electrum_enabled: false,
             electrum_servers_input: String::new(),
@@ -252,7 +272,17 @@ impl SettingsVm {
     /// `main` handed over the loaded `gui.toml` (the screen seeds its
     /// fields from it; later saves write it back).
     pub fn apply_gui_config(&mut self, cfg: GuiConfig) {
-        self.socks5_input = cfg.socks5.clone().unwrap_or_default();
+        // P6-V15 (finding 022): the box shows the stored address; with the
+        // switch off an empty or invalid one shows the prefill instead (the
+        // box is disabled then, so it could not be fixed in place).
+        self.socks5_enabled = cfg.socks5_enabled;
+        self.socks5_input = match cfg.socks5.as_deref() {
+            Some(s) if cfg.socks5_enabled || socks5_address_is_valid(s) => s.to_owned(),
+            _ if cfg.socks5_enabled => String::new(),
+            _ => DEFAULT_SOCKS5.to_owned(),
+        };
+        self.socks5_error.clear();
+        self.show_peers_on_home = cfg.show_peers_on_home;
         self.electrum_enabled = cfg.electrum_enabled;
         self.electrum_servers_input = cfg.electrum_servers.join(", ");
         self.explorer_links = cfg.explorer_links;
@@ -291,12 +321,60 @@ impl SettingsVm {
     /// the field as the user types).
     pub fn set_socks5(&mut self, text: &str) {
         self.socks5_input = text.to_owned();
-        if socks5_is_valid(text) {
+        if socks5_address_is_valid(text) {
             self.socks5_error.clear();
         } else {
-            self.socks5_error =
-                "expected socks5://host:port (port 1–65535), or leave empty".to_owned();
+            self.socks5_error = SOCKS5_ERROR.to_owned();
         }
+    }
+
+    /// The "Use a SOCKS5 proxy" switch flipped (P6-V15, finding 022).
+    /// Turning it on with an address that fails validation is refused: the
+    /// switch stays off and the error line shows (returns `false`). Turning
+    /// it off with a bad address puts the last saved address (or the
+    /// prefill) back, so the disabled box always holds a usable value.
+    pub fn set_socks5_enabled(&mut self, on: bool) -> bool {
+        if on {
+            if socks5_address_is_valid(&self.socks5_input) {
+                self.socks5_enabled = true;
+                self.socks5_error.clear();
+                true
+            } else {
+                self.socks5_enabled = false;
+                self.socks5_error = SOCKS5_ERROR.to_owned();
+                false
+            }
+        } else {
+            self.socks5_enabled = false;
+            if !socks5_address_is_valid(&self.socks5_input) {
+                self.socks5_input = self
+                    .gui
+                    .as_ref()
+                    .and_then(|g| g.socks5.clone())
+                    .filter(|s| socks5_address_is_valid(s))
+                    .unwrap_or_else(|| DEFAULT_SOCKS5.to_owned());
+            }
+            self.socks5_error.clear();
+            true
+        }
+    }
+
+    /// "Show peers on Home" flipped (P6-V15, finding 024): persists to
+    /// `gui.toml` at once (no restart). The in-memory value changes only on
+    /// a successful write (the switch reverts; the `Err` is toasted). The
+    /// caller pushes the result to the Home view model.
+    pub fn set_show_peers_on_home(&mut self, on: bool) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        let prev = gui.show_peers_on_home;
+        gui.show_peers_on_home = on;
+        if let Err(e) = gui.save() {
+            gui.show_peers_on_home = prev;
+            return Err(e.into());
+        }
+        self.show_peers_on_home = on;
+        Ok(())
     }
 
     /// Electrum on/off toggled.
@@ -522,7 +600,10 @@ impl SettingsVm {
     /// config; "Reconnecting…" is set here and cleared by the next `Sync`
     /// flush.
     pub fn save_network(&mut self) -> Result<CoreConfig, SettingsSaveError> {
-        if !socks5_is_valid(&self.socks5_input) {
+        // P6-V15: the address must be valid while the switch is on (empty is
+        // not a proxy); while it is off the box keeps a valid value (see
+        // `set_socks5_enabled`) and a bad one is simply not stored.
+        if self.socks5_enabled && !socks5_address_is_valid(&self.socks5_input) {
             return Err(SettingsSaveError::Invalid(format!(
                 "invalid SOCKS5 entry: \"{}\" (expected socks5://host:port)",
                 self.socks5_input
@@ -541,12 +622,11 @@ impl SettingsVm {
         let Some(gui) = self.gui.as_mut() else {
             return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
         };
-        let socks5 = if self.socks5_input.trim().is_empty() {
-            None
-        } else {
-            Some(self.socks5_input.trim().to_owned())
-        };
-        gui.socks5 = socks5;
+        let socks5 = self.socks5_input.trim();
+        if socks5_address_is_valid(socks5) {
+            gui.socks5 = Some(socks5.to_owned());
+        }
+        gui.socks5_enabled = self.socks5_enabled;
         gui.electrum_enabled = self.electrum_enabled;
         gui.electrum_servers = servers;
         // Fable 005: staged only — `apply_restart_result` persists these
@@ -614,10 +694,22 @@ impl SettingsVm {
         &self.socks5_input
     }
 
-    /// The SOCKS5 error ("" = valid or empty).
+    /// The SOCKS5 error ("" = valid).
     #[must_use]
     pub fn socks5_error(&self) -> &str {
         &self.socks5_error
+    }
+
+    /// The "Use a SOCKS5 proxy" switch (P6-V15).
+    #[must_use]
+    pub fn socks5_enabled(&self) -> bool {
+        self.socks5_enabled
+    }
+
+    /// "Show peers on Home" (P6-V15).
+    #[must_use]
+    pub fn show_peers_on_home(&self) -> bool {
+        self.show_peers_on_home
     }
 
     /// Electrum on/off.
@@ -786,6 +878,9 @@ pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
         None => "no peers reported yet".to_owned(),
     }));
     g.set_socks5_error(SharedString::from(vm.socks5_error()));
+    // P6-V15: the two switches (the VM may have refused "on").
+    g.set_socks5_enabled(vm.socks5_enabled());
+    g.set_show_peers_on_home(vm.show_peers_on_home());
     g.set_electrum_enabled(vm.electrum_enabled());
     g.set_electrum_error(SharedString::from(vm.electrum_error()));
     g.set_restarting(vm.restarting());
@@ -915,6 +1010,7 @@ mod tests {
         let dir = temp_dir("bad");
         let mut cfg = GuiConfig::defaults(dir.clone());
         cfg.socks5 = Some("socks5://127.0.0.1:9050".into());
+        cfg.socks5_enabled = true;
         cfg.save().expect("seed the file");
         let mut vm = SettingsVm::new();
         vm.apply_gui_config(cfg);
@@ -928,7 +1024,7 @@ mod tests {
         );
         assert!(!vm.restarting());
         // Bad Electrum entry: same shape.
-        vm.set_socks5("");
+        vm.set_socks5("socks5://127.0.0.1:9050");
         vm.set_electrum_enabled(true);
         vm.set_electrum_servers("127.0.0.1:50001, bad entry");
         let err = vm.save_network().unwrap_err();
@@ -939,12 +1035,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P6-V15 (finding 022): the switch refuses to turn on over an invalid
+    /// address (never a proxy that cannot work, never a silent direct
+    /// connection); turning it off reverts a bad box to the saved address.
+    #[test]
+    fn socks5_switch_refuses_an_invalid_address_and_off_reverts_it() {
+        let dir = temp_dir("switch");
+        let mut vm = SettingsVm::new();
+        vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
+        assert!(!vm.socks5_enabled());
+        vm.set_socks5("socks5://host:99999");
+        assert!(!vm.set_socks5_enabled(true), "refused");
+        assert!(!vm.socks5_enabled(), "the switch stays off");
+        assert!(vm.save_network().is_ok(), "off: the box is not validated");
+        assert!(vm.restart_config().expect("saved").socks5.is_none());
+        vm.set_socks5("");
+        assert!(!vm.set_socks5_enabled(true), "empty is refused too");
+        vm.set_socks5("socks5://127.0.0.1:9150");
+        assert!(vm.set_socks5_enabled(true));
+        vm.set_socks5("bad");
+        assert!(vm.set_socks5_enabled(false));
+        assert!(!vm.socks5_enabled());
+        assert_eq!(
+            vm.socks5(),
+            "socks5://127.0.0.1:9050",
+            "back to the saved address"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn save_network_writes_guiconfig_and_builds_coreconfig() {
         let dir = temp_dir("good");
         let mut vm = SettingsVm::new();
         vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
         vm.set_socks5("socks5://proxy:1080");
+        assert!(
+            vm.set_socks5_enabled(true),
+            "a valid address: the switch turns on"
+        );
         vm.set_electrum_enabled(true);
         vm.set_electrum_servers("tcp://a.example:50001, b.example:50002");
         let cfg = vm.save_network().expect("save ok");
@@ -969,8 +1098,12 @@ mod tests {
         // is `Ok` (below), so a failed restart can never leave a file that
         // blocks the next start.
         let held = GuiConfig::load(&dir).expect("held read");
-        assert_eq!(held.socks5.as_deref(), None, "no write while pending");
+        assert!(
+            !held.socks5_enabled,
+            "no write while pending (the prefill, switch off)"
+        );
         assert!(!held.electrum_enabled, "no write while pending");
+        assert!(!dir.join("gui.toml").exists(), "no write while pending");
         // The recorded config is the same one (CoreConfig has no
         // PartialEq — compare field by field).
         let rec = vm.restart_config().expect("recorded");

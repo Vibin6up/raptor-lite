@@ -11,6 +11,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitBadge, KitButton, KitCard, KitSyncPill, BadgeStatus } from "../components/kit.slint";
+import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -46,6 +47,15 @@ export global Home {
     // "" = the one-line pill.
     in property<string> sync-detail: "";
     in property<bool> syncing: true;
+    // P6-V15 (finding 024): the optional peers pill under the sync pill —
+    // shown only while Network's "Show peers on Home" is on (gui.toml
+    // `show_peers_on_home`, default off). The VM formats the text
+    // ("8 peers · 5 groups", "No peers", "Connecting…"), the tone and the
+    // accessible sentence (format::peers_pill).
+    in property<bool> peers-visible: false;
+    in property<string> peers-text: "Connecting…";
+    in property<StatusTone> peers-tone: StatusTone.off;
+    in property<string> peers-label: "Connecting to peers";
     // The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): true after
     // a restore/import cancel kept the wallet — the scan is PAUSED (never
     // stopped) and Home shows the banner until Resume continues it or the
@@ -288,12 +298,29 @@ export component HomeScreen inherits Rectangle {
                         height: Theme.s1;
                     }
 
-                    pill := KitSyncPill {
-                        text: Home.sync-text;
-                        // Fable 020 item 4: the real-state detail line (the
-                        // backoff error / the incomplete fact); "" = one line.
-                        detail: Home.sync-detail;
-                        syncing: Home.syncing;
+                    // P6-V15 (finding 024): the pills column — the sync pill,
+                    // and under it (right-aligned, its own line, so the
+                    // 480x360 header keeps the title row) the optional peers
+                    // pill. `if`: removed while the setting is off, so the
+                    // header is exactly as before.
+                    pills := VerticalLayout {
+                        alignment: start;
+                        cross-axis-alignment: end;
+                        spacing: Theme.s2;
+
+                        pill := KitSyncPill {
+                            text: Home.sync-text;
+                            // Fable 020 item 4: the real-state detail line (the
+                            // backoff error / the incomplete fact); "" = one line.
+                            detail: Home.sync-detail;
+                            syncing: Home.syncing;
+                        }
+
+                        if Home.peers-visible : peers-pill := KitStatusPill {
+                            text: Home.peers-text;
+                            dot: Home.peers-tone;
+                            label: Home.peers-label;
+                        }
                     }
                 }
 
