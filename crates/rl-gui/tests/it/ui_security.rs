@@ -44,7 +44,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// One real node-less Core on a fresh regtest dir with a created wallet
-/// (password `backup-test-1`).
+/// (password `Bk3!tYw8#pQz`).
 fn real_core(tag: &str) -> (CoreHandle, PathBuf) {
     let dir = temp_dir(tag);
     let cfg = CoreConfig {
@@ -64,7 +64,7 @@ fn real_core(tag: &str) -> (CoreHandle, PathBuf) {
         move |core, rt| {
             rt.block_on(core.create_wallet(CreateWallet {
                 name: "security-test".into(),
-                password: SecretString::new("backup-test-1".to_owned()),
+                password: SecretString::new("Bk3!tYw8#pQz".to_owned()),
                 passphrase: None,
             }))
         },
@@ -204,7 +204,7 @@ fn show_words_and_change_password_round_trip() {
 
     // The right password: the words render (read-only rows), the field
     // clears, the warning line shows (static markup — the shot checks it).
-    sec().set_words_password("backup-test-1".into());
+    sec().set_words_password("Bk3!tYw8#pQz".into());
     sec().invoke_show_words_requested();
     pump_until(&vm, |v| v.security().has_words());
     assert!(sec().get_has_words());
@@ -315,8 +315,8 @@ fn show_words_and_change_password_round_trip() {
     // once the result lands and the password is unchanged (the next
     // success proves it with the original password).
     sec().set_old_password("not-the-password".into());
-    sec().set_new_password("changed-pass-2".into());
-    sec().set_confirm_password("changed-pass-2".into());
+    sec().set_new_password("Cp2!xNv7#qLm".into());
+    sec().set_confirm_password("Cp2!xNv7#qLm".into());
     sec().invoke_change_requested();
     pump_until(&vm, |v| !v.security().change_in_flight());
     assert!(
@@ -332,8 +332,8 @@ fn show_words_and_change_password_round_trip() {
     // edits' callbacks drain BEFORE the click (a real user types over
     // time — draining first keeps the validation line stable until the
     // next edit).
-    sec().set_old_password("backup-test-1".into());
-    sec().set_new_password("changed-pass-2".into());
+    sec().set_old_password("Bk3!tYw8#pQz".into());
+    sec().set_new_password("Cp2!xNv7#qLm".into());
     sec().set_confirm_password("different".into());
     pump();
     sec().invoke_change_requested();
@@ -347,7 +347,7 @@ fn show_words_and_change_password_round_trip() {
     );
 
     // The round trip: correct old, the new password twice.
-    sec().set_confirm_password("changed-pass-2".into());
+    sec().set_confirm_password("Cp2!xNv7#qLm".into());
     pump(); // the confirm edit's callback queues the re-check
     sec().invoke_change_requested();
     pump_until(&vm, |v| !v.security().change_in_flight());
@@ -361,14 +361,14 @@ fn show_words_and_change_password_round_trip() {
 
     // The change stuck: the NEW password now exports the words (and the
     // old one now refuses).
-    sec().set_words_password("backup-test-1".into());
+    sec().set_words_password("Bk3!tYw8#pQz".into());
     sec().invoke_show_words_requested();
     pump_until(&vm, |v| !v.security().words_in_flight());
     assert!(
         sec().get_words_error().as_str().contains("Wrong password"),
         "the old password no longer works"
     );
-    sec().set_words_password("changed-pass-2".into());
+    sec().set_words_password("Cp2!xNv7#qLm".into());
     sec().invoke_show_words_requested();
     pump_until(&vm, |v| v.security().has_words());
     assert!(sec().get_has_words());

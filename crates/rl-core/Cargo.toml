@@ -14,6 +14,11 @@ description = "The API boundary for CLI/GUI: owns the tokio runtime, wires spv a
 tokio = { workspace = true, features = ["sync", "rt"] }
 # PLAN §4.7: passwords cross the API as SecretString (Debug never leaks).
 zeroize = { workspace = true }
+# P6-V16a (Fable 066): the TOTP module's HMAC-SHA1 (`bitcoin::hashes`) and the
+# secret's OS randomness (`rand::rngs::SysRng`, as rl-wallet's mnemonic). Both are
+# allowlisted workspace deps already in Cargo.lock through rl-wallet: no new crate.
+bitcoin = { workspace = true }
+rand = { workspace = true }
 # cargo-deny bans wildcard deps; a bare path dep reads as one — pin the
 # workspace version explicitly (all members share it via version.workspace;
 # a version bump updates every internal pin, or `cargo metadata` fails).
@@ -48,6 +53,10 @@ thiserror = { workspace = true }
 # here as `tracing` events). Workspace dep, allowlisted since P0-01;
 # already in Cargo.lock through the P5 S0 Slint stack.
 tracing = { workspace = true }
+# P6-V09 (finding 064): the new-password rule counts characters and judges
+# classes after Unicode NFC. Already in Cargo.lock through bip39;
+# allowlisted by this card.
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.

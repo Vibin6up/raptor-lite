@@ -577,6 +577,80 @@ each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `Password
 card each: the receive address list (015), encrypted backup (065A), input consolidation (039), two-step unlock
 (066) with the spending window (011), and the single-instance lock (012).
 
+**The lock and the spending window (P6-V17a; finding 011; Michael 11-22).** Additive: no existing signature
+changes.
+
+```rust
+    pub fn lock_status(&self) -> LockStatus;   // exists, unlocked, second_factor, reset_kind, code_wait_secs,
+                                               // ask_again, spend_secs_left, second_factor_reset
+    pub async fn open_spending_window(&self, proof: SpendProof) -> Result<LockStatus, CoreError>;  // Password | Code
+    pub async fn confirm_unlocked(&self, draft: DraftId) -> Result<Txid, CoreError>;
+    pub async fn set_ask_again(&self, on: bool, password: SecretString, code: Option<SecretString>)
+        -> Result<LockStatus, CoreError>;
+```
+
+- **Sending needs an open spending window of 5 minutes** (`SPEND_WINDOW_SECS`). Two-step unlock on: a current
+  authenticator code opens it, no password. Off: the password opens it. A successful unlock, create or restore
+  opens it too (it presents that proof; one constant, `UNLOCK_OPENS_WINDOW`). Inside the window a send needs
+  nothing more. The window has its own timer on both clocks (so sleep ends it); sends, activity and navigation
+  never extend it; it closes after 5 minutes, on every lock, and when the switch below changes.
+- **"Ask again before sending"** is on by default. Off = no window: an unlocked wallet sends until it locks.
+  The switch is stored inside the vault, so the wallet file cannot be edited to flip it; either direction needs
+  the password, and turning it off also needs the code when two-step unlock is on.
+- **The confirm rule**, enforced in rl-core for the GUI, the CLI and consolidation alike (`confirm_unlocked`):
+  unlocked, else `WalletLocked`; the draft known, else `UnknownDraft`; the switch off or the window open, else
+  `SpendingWindowClosed` with the draft **kept**; then sign and broadcast. The window is checked once, before
+  signing.
+- **Changed behaviour, same signatures.** `confirm(draft, password)` still checks the password first and then
+  applies the confirm rule: without two-step unlock it works as before (the password opens the window); with
+  it on, the password alone neither unlocks a locked wallet (`SecondFactorRequired`) nor opens a window.
+  `lock()` also closes the window and drops every draft, so a draft made before a lock is never confirmable
+  after the next unlock.
+
+**Two-step unlock (2FA) (P6-V17b; finding 066; Michael 11-22).** Additive again.
+
+```rust
+    pub async fn unlock_with_code(&self, password: SecretString, code: Option<SecretString>) -> Result<LockStatus, CoreError>;
+    pub async fn export_words_with_code(&self, password: SecretString, code: Option<SecretString>)
+        -> Result<Zeroizing<Vec<String>>, CoreError>;
+    pub async fn change_password_with_code(&self, old: SecretString, new: SecretString, code: Option<SecretString>)
+        -> Result<(), CoreError>;
+    pub async fn begin_second_factor_setup(&self) -> Result<SecondFactorSetup, CoreError>;   // key, QR text, reset code
+    pub async fn cancel_second_factor_setup(&self);
+    pub async fn confirm_second_factor_setup(&self, password: SecretString, code: SecretString) -> Result<LockStatus, CoreError>;
+    pub async fn disable_second_factor(&self, password: SecretString, code: SecretString) -> Result<LockStatus, CoreError>;
+    pub async fn reset_second_factor_with_words(&self, password: SecretString, words: SecretString,
+        passphrase: Option<SecretString>) -> Result<(), CoreError>;
+    pub async fn reset_second_factor_with_code(&self, password: SecretString, reset_code: SecretString) -> Result<(), CoreError>;
+```
+
+- **What it is.** TOTP (RFC 6238: SHA-1, 6 digits, 30 s; the step before and after are accepted). A rule the app
+  enforces after the password has opened the vault: it protects this app on this computer; a copy of the wallet
+  file plus the password still opens the wallet. The GUI says so under the title, always.
+- **When a code is asked.** At every unlock, and to open each spending window (the code alone). Always, even
+  inside an open window: show words, change password, backup and export, turning "Ask again before sending"
+  off, turning two-step unlock off. `unlock`, `export_words` and `change_password` keep their signatures and
+  answer `SecondFactorRequired` on a wallet with it on.
+- **Order of every check.** The password first (`WrongPassword` says nothing about the code); no code =
+  `SecondFactorRequired`, no strike; a wait running = `SecondFactorWait`; then the code. A code works once, for
+  every purpose (one saved last step). A right code that was already used is `SecondFactorWait` with the seconds
+  to the next one and no strike. `SecondFactorWait` reads "Wait N seconds, then enter a new code."
+- **Wrong codes** are counted on disk before the answer goes out: 4 free, then 30 s doubling to 15 minutes; a
+  restart does not reset it.
+- **`ClockOff`** only ever replaces `SecondFactorWrong`, after a code failed, and only when the newest stored
+  block time points at the clock: the PC more than 2 minutes behind it, or more than 1 hour ahead of it while
+  synced (a block's age is normal; there is no peer clock to compare with).
+- **Setup** holds the new secret in memory only, for 5 minutes; the confirm call takes the password and a code
+  and does the one vault write. Abandoned, locked or timed out: nothing was written.
+- **Lost authenticator.** No list of recovery codes. A wallet with recovery words: the password and the words
+  (plus the BIP39 passphrase) turn it off; the words must give the vault's own seed. A wallet made only from
+  imported keys: setup shows one reset code (24 Base32 characters; only its hash is stored, in the vault), and
+  the password plus that code turn it off. A reset does not unlock, counts failures like wrong codes, answers
+  every failure with the same `SecondFactorWrong`, and is recorded in the vault
+  (`LockStatus::second_factor_reset`) until two-step unlock is on again.
+- `CoreRuntime::authorize(password, code)` is the one gate for later calls that hand out secrets (the encrypted
+  backup, exports).
+
 ---
 
 ## 5. Sync and verification
@@ -827,12 +901,50 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - Vault blob in `wallet.sqlite`: Argon2id (m = 64 MiB, t = 3, p = 1; ADR records the final values and
   measured unlock time < 1 s) → 32-byte key → XChaCha20-Poly1305 over the serialized secrets (mnemonic,
   passphrase, imported WIFs). Fresh 24-byte nonce per write.
+- **Vault payload version 2 (P6-V16b, Michael 11-22; findings 011, 047, 066).** Inside the ciphertext, after the
+  three base fields, come tagged extensions: (1) the default account's xpub, (2) flags, bit 0 = "Ask again before
+  sending" is off, (3) the two-step unlock (TOTP) secret, (4) the hash of the one reset code, (5) the reset record
+  (when and how two-step unlock was last reset). A version 1 payload loads unchanged (no xpub copy, ask again on,
+  two-step unlock off); writes are always version 2; an unknown tag is kept and written back. The payload version
+  (inside the ciphertext) and the envelope version (the password encoding, below) are separate numbers. An
+  in-place change (`update_vault`) re-seals under the same key with the header copied verbatim and a fresh nonce,
+  except that a v2 envelope is written as v3 (P6-V17c, below); a password change can be gated by a caller's check
+  between the old-password check and the commit (`change_password_gated`).
+- **The plain `second_factor` row (migration 9)** holds only what must be read or written without the password:
+  two hints for the lock screen (two-step unlock is on; which reset form), the wrong-code counter with its saved
+  wait (4 free tries, then 30 s doubling to 15 minutes) and the last accepted time step. The vault decides whether
+  two-step unlock is on; deleting or changing this row bypasses nothing.
+- **Password encoding** (P6-V09, finding 064): a new password is Unicode **NFC**-normalised before the KDF,
+  and the envelope records it — envelope **v3** (the v2 layout; the version byte says "NFC"). A **v2**
+  envelope (no encoding recorded) derives from the bytes as typed, so every existing wallet unlocks with its
+  existing password; its next write rewrites it as v3, once: a password change, or an in-place update
+  (P6-V17c: the same key and salt with the version byte changed when NFC leaves the password as it is,
+  otherwise one more KDF run from the NFC bytes with a fresh salt). Nothing is re-sealed under a key from
+  non-NFC bytes. The KDF is unchanged.
+- **The new-password rule** (Michael, 11-22; finding 064): Create, Restore (every source), Import and Change
+  password refuse a password unless, after NFC, it has **at least 12 characters, an upper-case letter, a
+  lower-case letter, a number and a special character** (printable, not a letter, digit or space; Unicode
+  classes). Also refused: empty, all whitespace, more than 256 characters, containing the wallet's name (names
+  of 3+ characters), or **common** even with all five met (`Password123!`): the base word left after
+  lower-casing, stripping leading/trailing digits and symbols and undoing leetspeak is on the embedded list
+  (`rl-core/src/password_common.txt`, several hundred base words, nothing downloaded), or the password is
+  mostly a repeat, a sequence or a keyboard walk. Enforced in rl-core (`CoreError::WeakPassword`), so the CLI
+  cannot differ; the GUI's checklist calls the same `rl_core::password_rule::check`. Unlock never runs the
+  rule: existing wallets are never locked out or forced to change.
 - Account xpubs, addresses and history are stored unencrypted so the wallet can sync and display while
   locked (Settings → "Require password to open" encrypts the whole metadata set too; post-v1 if SQLCipher
-  is needed).
+  is needed). These public rows are convenience copies, checked against the vault (P6-V16c, finding 047): at
+  every unlock the account-xpub row must equal the keychain's own account key (or, for a watch-only wallet, the
+  copy bound into its vault), else the unlock is refused with `WalletFileChanged` and nothing is repaired. While
+  unlocked, receive addresses are derived from the keychain, and a stored address is derived again before it is
+  handed out. A watch-only vault written before the binding binds its row at its first unlock.
 - Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
   10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
   Receive's Copy (addresses only) goes through `arboard`.
+- While unlocked, sending still needs the 5-minute spending window (§4.7, P6-V17a): the idle auto-lock ends the
+  unlocked session, the window bounds how long money can move without a fresh password or code. Both are
+  mitigations against a person at an unlocked wallet, not guarantees (SECURITY.md keeps physical access to an
+  unlocked machine out of scope).
 
 ### 6.3 Transaction and coin states
 

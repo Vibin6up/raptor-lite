@@ -67,7 +67,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 /// The vault password for this test's wallets (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
 /// either).
-const PASSWORD: &str = "restore-test-9";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 
 /// A valid 12-word BIP39 test vector — the only word oracle is
 /// `Core::check_words`; rl-gui never parses BIP39 itself (decision 1).

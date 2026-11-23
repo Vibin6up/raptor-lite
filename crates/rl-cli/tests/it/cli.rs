@@ -222,7 +222,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "m",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "restore without a source",
         ),
@@ -234,7 +234,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "m",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
                 "--file",
                 "a.txt",
                 "--xpub",
@@ -252,7 +252,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "a/b",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "invalid wallet name (slash)",
         ),
@@ -266,7 +266,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 ".hidden",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "invalid wallet name (leading dot)",
         ),
@@ -307,7 +307,7 @@ fn create_human_shows_mnemonic_exactly_once() {
         // asserts human mode writes nothing to stderr, and the inline
         // --password now warns there.
         "--password-file",
-        pw_file(dir.path(), "create-human", "pw\n")
+        pw_file(dir.path(), "create-human", "Rv8#nTq3!wLs\n")
             .to_str()
             .unwrap(),
     ]);
@@ -365,7 +365,7 @@ fn create_json_strict_mnemonic_field_once() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -427,7 +427,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -457,7 +457,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--file",
         dump.to_str().unwrap(),
         "--json",
@@ -498,7 +498,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--words",
         M12_WORDS,
         "--json",
@@ -540,7 +540,7 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--xpub",
         M12_XPUB,
         "--json",
@@ -561,7 +561,7 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--xpub",
         M12_ACCOUNT_XPUB,
         "--json",
@@ -615,7 +615,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -663,7 +663,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -687,7 +687,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -716,7 +716,7 @@ fn address_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(out.status.success(), "create first: {:?}", out.status);
 
@@ -760,7 +760,7 @@ fn address_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -787,7 +787,7 @@ fn create_twice_exit_3_wallet_exists() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(out.status.success(), "first create: {:?}", out.status);
     let out = run(&[
@@ -797,7 +797,7 @@ fn create_twice_exit_3_wallet_exists() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert_eq!(
         out.status.code(),
@@ -834,7 +834,7 @@ fn restore_bad_words_exit_4_import_parse() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--words",
         "definitely not twelve words at all",
         "--json",
@@ -868,7 +868,7 @@ fn import_garbage_wif_exit_4_import_parse() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -931,7 +931,7 @@ fn import_missing_file_exit_3() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "/nonexistent/wif-file-that-does-not-exist.txt",
     ]);
     assert_eq!(
@@ -954,7 +954,7 @@ fn import_file_without_wif_line_exit_4() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -978,7 +978,7 @@ fn xpub_success_matches_create() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1044,7 +1044,7 @@ fn xpub_truncated_store_exit_3_fail_closed() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1394,7 +1394,7 @@ fn v1_receive_after_create_advances_sequence() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1464,7 +1464,9 @@ fn v1_receive_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1570,7 +1572,7 @@ fn v1_send_invalid_address_exit_1() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(out.status.success());
@@ -1584,7 +1586,7 @@ fn v1_send_invalid_address_exit_1() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert_eq!(
@@ -1615,7 +1617,7 @@ fn v1_send_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(out.status.success());
@@ -1658,7 +1660,9 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1674,7 +1678,9 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "send", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--yes",
     ]);
     assert_eq!(
@@ -1697,7 +1703,7 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--yes",
         "--json",
     ]);
@@ -1760,7 +1766,9 @@ fn v1_send_fee_included_flag_surface() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1778,7 +1786,9 @@ fn v1_send_fee_included_flag_surface() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "send", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--yes",
     ]);
     assert_eq!(

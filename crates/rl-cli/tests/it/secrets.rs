@@ -181,7 +181,7 @@ fn help_hides_inline_secrets_shows_file_forms() {
 fn password_by_file_stdin_and_inline_all_unlock() {
     let dir = TmpDir::new("pw-forms");
     let ds = dir.path().to_str().unwrap();
-    let pw = secret_file(dir.path(), "pw", "pw\n"); // one trailing newline trimmed
+    let pw = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n"); // one trailing newline trimmed
     let pws = pw.to_str().unwrap();
 
     // file form: success, clean stderr (no warning for the file form).
@@ -213,7 +213,7 @@ fn password_by_file_stdin_and_inline_all_unlock() {
         "--network",
         "regtest",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(
         out.status.success(),
@@ -233,7 +233,7 @@ fn password_by_file_stdin_and_inline_all_unlock() {
             "--password-file",
             "-",
         ],
-        "pw\n",
+        "Rv8#nTq3!wLs\n",
     );
     assert!(
         out.status.success(),
@@ -254,7 +254,7 @@ fn password_env_stays_the_last_fallback() {
     let ds = dir.path().to_str().unwrap();
     let out = bin()
         .args(["create", "--data-dir", ds, "--network", "regtest"])
-        .env("RL_VAULT_PASSWORD", "pw-env")
+        .env("RL_VAULT_PASSWORD", "Env!Pw-9xQzT")
         .output()
         .unwrap();
     assert!(
@@ -266,7 +266,7 @@ fn password_env_stays_the_last_fallback() {
     // file beats env (the file content is the stored password).
     let dir2 = TmpDir::new("pw-file-wins-env");
     let ds2 = dir2.path().to_str().unwrap();
-    let pf = secret_file(dir2.path(), "file", "pw-file\n");
+    let pf = secret_file(dir2.path(), "file", "File!Pw-9xQz\n");
     let out = bin()
         .args([
             "create",
@@ -277,7 +277,7 @@ fn password_env_stays_the_last_fallback() {
             "--password-file",
             pf.to_str().unwrap(),
         ])
-        .env("RL_VAULT_PASSWORD", "pw-env")
+        .env("RL_VAULT_PASSWORD", "Env!Pw-9xQzT")
         .output()
         .unwrap();
     assert!(
@@ -295,9 +295,9 @@ fn password_env_stays_the_last_fallback() {
             "--network",
             "regtest",
             "--password",
-            "pw-file",
+            "File!Pw-9xQz",
         ])
-        .env("RL_VAULT_PASSWORD", "pw-env")
+        .env("RL_VAULT_PASSWORD", "Env!Pw-9xQzT")
         .output()
         .unwrap();
     assert!(
@@ -313,9 +313,9 @@ fn password_env_stays_the_last_fallback() {
             "--network",
             "regtest",
             "--password",
-            "pw-env",
+            "Env!Pw-9xQzT",
         ])
-        .env("RL_VAULT_PASSWORD", "pw-env")
+        .env("RL_VAULT_PASSWORD", "Env!Pw-9xQzT")
         .output()
         .unwrap();
     assert_eq!(
@@ -337,7 +337,7 @@ fn inline_password_and_passphrase_warn_once_each() {
         "--network",
         "regtest",
         "--password",
-        "a",
+        "Wn3!aQ7#rTz5",
         "--passphrase",
         "b",
     ]);
@@ -359,7 +359,7 @@ fn inline_password_and_passphrase_warn_once_each() {
 fn passphrase_file_and_inline_derive_same_xpub() {
     let dir = TmpDir::new("pp-file");
     let ds = dir.path().to_str().unwrap();
-    let pw = secret_file(dir.path(), "pw", "pw\n");
+    let pw = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let pp = secret_file(dir.path(), "pp", "pp\n");
 
     // create with both secrets from files.
@@ -460,10 +460,10 @@ fn password_file_bom_crlf_and_crcrlf_unlock_the_same_vault() {
     // and BOM+`x\r\n` all give `x`; `x\r\r\n` keeps one CR (exactly one line
     // ending is removed).
     let cases: [(&str, &str, &str); 4] = [
-        ("pw-lf", "pw\n", "pw"),
-        ("pw-crlf", "pw\r\n", "pw"),
-        ("pw-bom", "\u{feff}pw\r\n", "pw"),
-        ("pw-crcrlf", "pw\r\r\n", "pw\r"),
+        ("pw-lf", "Rv8#nTq3!wLs\n", "Rv8#nTq3!wLs"),
+        ("pw-crlf", "Rv8#nTq3!wLs\r\n", "Rv8#nTq3!wLs"),
+        ("pw-bom", "\u{feff}Rv8#nTq3!wLs\r\n", "Rv8#nTq3!wLs"),
+        ("pw-crcrlf", "Rv8#nTq3!wLs\r\r\n", "Rv8#nTq3!wLs\r"),
     ];
     for (tag, create_content, unlock_content) in cases {
         let dir = TmpDir::new(tag);
@@ -505,9 +505,9 @@ fn password_file_bom_crlf_and_crcrlf_unlock_the_same_vault() {
 #[test]
 fn password_stdin_bom_and_crlf_unlock_the_same_vault() {
     for (tag, stdin, unlock_content) in [
-        ("stdin-lf", "pw\n", "pw"),
-        ("stdin-crlf", "pw\r\n", "pw"),
-        ("stdin-bom", "\u{feff}pw\r\n", "pw"),
+        ("stdin-lf", "Rv8#nTq3!wLs\n", "Rv8#nTq3!wLs"),
+        ("stdin-crlf", "Rv8#nTq3!wLs\r\n", "Rv8#nTq3!wLs"),
+        ("stdin-bom", "\u{feff}Rv8#nTq3!wLs\r\n", "Rv8#nTq3!wLs"),
     ] {
         let dir = TmpDir::new(tag);
         let ds = dir.path().to_str().unwrap();
@@ -563,7 +563,7 @@ fn passphrase_file_bom_crlf_derive_the_same_xpub() {
         ("pp-crcrlf", "pp\r\r\n", None),
     ] {
         let dir = TmpDir::new(tag);
-        let pf = secret_file(dir.path(), "pw", "pw\n");
+        let pf = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
         let wf = secret_file(dir.path(), "words", &words);
         let ppf = secret_file(dir.path(), "pp", content);
         let out = run(&[
@@ -633,7 +633,7 @@ fn words_file_and_stdin_match_vector_xpub() {
     let words = format!("{M12_WORDS}\n");
 
     let dir = TmpDir::new("words-file");
-    let pf = secret_file(dir.path(), "pw", "pw\n");
+    let pf = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let wf = secret_file(dir.path(), "words", &words);
     let out = run(&[
         "restore",
@@ -700,7 +700,7 @@ fn words_inline_still_works_and_warns() {
         "--words",
         M12_WORDS,
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(
         out.status.success(),
@@ -726,7 +726,7 @@ fn wif_by_file_stdin_and_inline() {
     let wif = format!("{VECTOR_WIF}\n");
 
     let dir = TmpDir::new("wif-file");
-    let pf = secret_file(dir.path(), "pw", "pw\n");
+    let pf = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let wf = secret_file(dir.path(), "wif", &wif);
     let out = run(&[
         "restore",
@@ -785,7 +785,7 @@ fn wif_by_file_stdin_and_inline() {
         "--wif",
         VECTOR_WIF,
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(
         out.status.success(),
@@ -804,7 +804,7 @@ fn import_wif_file_and_stdin_dash() {
 
     // file form (one trailing newline trimmed).
     let dir = TmpDir::new("import-file");
-    let pf = secret_file(dir.path(), "pw", "pw\n");
+    let pf = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let wf = secret_file(dir.path(), "wif", &wif);
     let out = run(&[
         "import",
@@ -1083,7 +1083,7 @@ fn wait_for_cmdline(child: &mut StdChild) -> String {
 #[cfg(unix)]
 fn spawned_cmdline_holds_no_secret_stdin() {
     let dir = TmpDir::new("ps-stdin");
-    let pw = secret_file(dir.path(), "pw", "pw\n");
+    let pw = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let bin_path = std::env::var("CARGO_BIN_EXE_rl-cli").unwrap();
 
     let mut child = StdCommand::new(&bin_path)
@@ -1151,7 +1151,7 @@ fn spawned_cmdline_holds_no_secret_fifo() {
     let fifo = dir.path().join("words.fifo");
     let mk = StdCommand::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(mk.success(), "mkfifo failed");
-    let pw = secret_file(dir.path(), "pw", "pw\n");
+    let pw = secret_file(dir.path(), "Rv8#nTq3!wLs", "Rv8#nTq3!wLs\n");
     let bin_path = std::env::var("CARGO_BIN_EXE_rl-cli").unwrap();
 
     let mut child = StdCommand::new(&bin_path)

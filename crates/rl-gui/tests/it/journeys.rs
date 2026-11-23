@@ -68,7 +68,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for both wallets (a test constant, never printed —
 /// closed lane: the assertion messages below never repeat it either).
-const PASSWORD: &str = "journey-vault-7";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 
 /// A valid regtest address (the same fixture tests/ui_send_form.rs uses).
 const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";

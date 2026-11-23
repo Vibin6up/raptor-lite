@@ -531,7 +531,7 @@ pub const SCREENS: &[Shot] = &[
 const WALLET_NAME: &str = "shots";
 /// The vault password for the scripted onboarding (a shot constant, 16+ chars = Strong;
 /// it never leaves the process and is never written to a file by the shots).
-const VAULT_PASSWORD: &str = "raptor-lite-shots-2026";
+const VAULT_PASSWORD: &str = "Vq7#xZ2!mLp4";
 /// The deliberately WRONG vault password for the `lock-wrong-password` scene (a shot
 /// constant; the vault holds `VAULT_PASSWORD`, so the attempt always fails with the
 /// product's own "Wrong password" error line).

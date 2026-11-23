@@ -5607,6 +5607,8 @@ name = "rl-core"
 version = "1.0.0-rc.1"
 dependencies = [
  "bip39",
+ "bitcoin",
+ "rand 0.10.3",
  "reqwest",
  "rl-electrum",
  "rl-primitives",
@@ -5619,6 +5621,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -5724,6 +5727,7 @@ dependencies = [
  "rand 0.10.3",
  "rusqlite",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "zeroize",
 ]
 
