@@ -147,15 +147,21 @@ type Setup = (
 );
 
 fn setup() -> Setup {
+    // The sheet is ~765 logical px tall at the cap — give the window room
+    // so every element stays above the fold (default test window: 480x693).
+    setup_sized(1024.0, 900.0)
+}
+
+/// `setup` at a given window size (P6-V07: the real sizes, 480x360 and
+/// 1024x700, for the "is it seen" geometry checks).
+fn setup_sized(width: f32, height: f32) -> Setup {
     init_no_event_loop();
     let app = Rc::new(App::new().expect("app builds"));
     app.show().expect("app shows");
-    // The sheet is ~765 logical px tall at the cap — give the window room
-    // so every element stays above the fold (default test window: 480x693).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 900.0,
+            width,
+            height,
         }));
     for _ in 0..10 {
         flush();
@@ -180,6 +186,10 @@ fn setup() -> Setup {
     // wins over `wire`'s placeholder).
     send::wire_review(&app, &review, &send_vm, &door_dyn, None);
     send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
+    // P6-V05 (Fable 005): Next reads the amount back from the box, so the
+    // box holds what the user typed (the form is off-route here — route
+    // 10 — so the value is set, not typed).
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door)
 }
 
@@ -958,7 +968,11 @@ fn review_sheet_title_sits_a_theme_gap_below_the_top() {
     dump_geometry(&app, "[plain 1024x700]");
     let title = find(&app, "Review send");
     let y = title.absolute_position().y;
-    let panel_top = 700.0f32 - (700.0f32 * 0.85).min(820.0f32);
+    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the sheet's screen starts
+    // below it, so the panel is min(660*0.85, 820) = 561 px and its top is at
+    // 700 - 561 = 139.
+    let screen_h = 700.0f32 - 40.0;
+    let panel_top = 700.0f32 - (screen_h * 0.85).min(820.0f32);
     assert!(
         y >= panel_top + 15.0 && y <= panel_top + 16.0 + 40.0 - 8.0,
         "title top {y:.1} is not a Theme gap below the sheet top {panel_top:.0} (F1 dead space)"
@@ -1028,6 +1042,8 @@ fn setup_app_vm() -> AppVmSetup {
         sv.set_address(REGTEST_ADDR);
         sv.set_amount("2");
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box.
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door, app_vm)
 }
 
@@ -1180,6 +1196,50 @@ fn escape_on_the_sheet_returns_to_the_form_at_its_depth() {
     assert_eq!(sv.address(), REGTEST_ADDR, "the address stays");
     assert_eq!(sv.amount(), "2", "the amount stays");
     absent(&app, "Review send");
+}
+
+/// P6-V10 (finding 016): the top strip's Home on the review sheet cancels the
+/// draft FIRST (the Cancel path, `send_sheet_cancelled` exactly once) and then
+/// lands on Home with no back step — no draft is ever left open behind Home.
+#[test]
+fn home_on_the_sheet_cancels_the_draft_once() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert!(review.lock().unwrap().has_draft(), "a draft is open");
+    let cancels_before = app_vm.lock().unwrap().sheet_cancel_count();
+    // The app-level wiring (the strip's Home → the app VM), as the bootstrap
+    // runs it; after the sheet opened, so the form's real Next stays the one
+    // `wire_send` registered for the open above.
+    vm::wire(&app, &app_vm);
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the strip's Home button on the sheet")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        1,
+        "the stack is [Home]"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().sheet_cancel_count() - cancels_before,
+        1,
+        "send_sheet_cancelled ran once"
+    );
+    let v = review.lock().unwrap();
+    assert!(!v.has_draft(), "the sheet's draft dropped");
+    assert!(!v.can_confirm());
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+    assert!(door.confirms().0.is_empty(), "nothing was confirmed");
 }
 
 /// P5-FX-010: a broadcast failure after signing gets its OWN message and
@@ -1645,4 +1705,500 @@ fn fee_included_draft_shows_recipient_fee_and_total_sent() {
     absent(&app, "Total leaving your wallet 2");
     absent(&app, format!("Warning: {core_line}").as_str());
     absent(&app, "Make this a Future");
+}
+
+// ── P6-V01 (Fable 006 / 008 / 009): the sheet through its real controls ──
+//
+// Typed through the window (`support::type_into` / `type_append` — key events
+// into the focused box), clicked through `support::click` (which fails on a
+// hidden or disabled element). No `invoke_*` on the global, no VM setter: the
+// old tests reported the typing themselves (`invoke_days_edited`) and pressed
+// the disabled Build through the global, which is how MF-7 got through.
+
+use crate::support::input::{click, type_append, type_into, type_keys_focused};
+
+/// Open the expander with a real click.
+fn open_expander(app: &Rc<App>) {
+    click(app.as_ref(), &find(app, "Make this a Future"));
+    flush();
+    assert!(
+        find(app, "Make this a Future")
+            .accessible_checked()
+            .unwrap_or(false)
+    );
+}
+
+/// The future params of the last rebuild the door received.
+fn last_future(door: &FakeDoor) -> rl_core::api::FutureParams {
+    door.drafts()
+        .pop()
+        .expect("the door got the rebuild")
+        .future
+        .expect("FutureParams")
+}
+
+/// MF-7 (Fable 006): type 5 into "Unlock after (blocks)" — Build enables
+/// with no Enter, and a click on the ELEMENT sends maturity 5.
+#[test]
+fn typed_blocks_enable_build_and_the_click_sends_the_future() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "5");
+    flush();
+    assert!(
+        find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "typing alone enables Build (MF-7)"
+    );
+    assert_eq!(
+        review.lock().unwrap().blocks_text(),
+        "5",
+        "the VM saw the keystroke"
+    );
+    assert!(
+        app.global::<SendReview>()
+            .get_lock_line()
+            .starts_with("Locked until 5 blocks after the transaction confirms"),
+        "the lock sentence shows while typing"
+    );
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.maturity, Some(5));
+    assert_eq!(p.lock_time, None);
+}
+
+/// The days / hours / minutes fields report each keystroke too: 1 d 2 h 3 min
+/// typed, Build clicked → lock_time 93,780 s.
+#[test]
+fn typed_days_hours_minutes_enable_build() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    type_into(app.as_ref(), &find(&app, "Days"), "1");
+    type_into(app.as_ref(), &find(&app, "Hours"), "2");
+    type_into(app.as_ref(), &find(&app, "Minutes"), "3");
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.lock_time, Some(86_400 + 2 * 3_600 + 3 * 60));
+    assert_eq!(p.maturity, None);
+}
+
+/// P6-V10: the permanent top strip (finding 016) takes 40 px off the sheet's
+/// screen, so a long sheet body (the expander with both long-lock ack rows)
+/// overflows the 1024x900 test window and its lower controls sit below the
+/// body's fold. The body SCROLLS there — nothing is hidden or clipped: when
+/// `label` is not fully inside the body's viewport, the kit bar must show,
+/// and a pointer scroll on the body's Flickable (small steps; a negative delta
+/// scrolls down in 1.18, toward an element still below the fold) brings it
+/// fully into view. Returns the element, in view.
+fn sheet_find(app: &App, label: &str) -> ElementHandle {
+    let flick = ElementHandle::find_by_element_id(app, "SendReviewSheet::flick")
+        .next()
+        .expect("the review sheet's Flickable");
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        let mut dy = -24.0;
+        if let Some(e) = ElementHandle::find_by_accessible_label(app, label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0 && p.y >= fp.y - 0.5 && p.y + s.height <= fp.y + fs.height + 0.5 {
+                return e;
+            }
+            if p.y < fp.y - 0.5 {
+                dy = 24.0; // above the viewport: scroll back up
+            }
+        }
+        assert!(
+            ElementHandle::find_by_element_id(app, "SendReviewSheet::scroll-bar")
+                .next()
+                .is_some(),
+            "{label:?} is out of the sheet body's view, so the bar shows (the body scrolls)"
+        );
+        flick.scroll(0.0, dy);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the sheet body's viewport");
+}
+
+/// Over ten years: the ack switches are clicked (elements), Build stays
+/// disabled until every needed ack is on, then the click sends the tier.
+#[test]
+fn typed_long_locks_need_the_acks_clicked() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    // One block over ten years: both acks.
+    type_into(
+        app.as_ref(),
+        &find(&app, "Unlock after (blocks)"),
+        "2628001",
+    );
+    flush();
+    // P6-V10: with both ack rows up the sheet body overflows under the top
+    // strip — each control is scrolled into the body's viewport first.
+    assert!(
+        !sheet_find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "no ack yet: Build off"
+    );
+    click(
+        app.as_ref(),
+        &sheet_find(&app, "I understand — locked over one year"),
+    );
+    flush();
+    assert!(
+        !sheet_find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "one ack of two: Build off"
+    );
+    click(
+        app.as_ref(),
+        &sheet_find(&app, "I understand — locked over ten years"),
+    );
+    flush();
+    click(app.as_ref(), &sheet_find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.maturity, Some(2_628_001));
+    assert_eq!(p.long_lock, LongLockOverride::OverTenYears);
+}
+
+/// Over one year only: one ack clicked, Build clicked → the tier.
+#[test]
+fn typed_one_year_lock_needs_its_ack_clicked() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "262801");
+    flush();
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over one year"),
+    );
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.long_lock, LongLockOverride::OverOneYear);
+}
+
+/// Enter in an expander field presses Build once it is ready (and does
+/// nothing before).
+#[test]
+fn enter_in_an_expander_field_builds_when_ready() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+    let blocks = find(&app, "Unlock after (blocks)");
+    click(app.as_ref(), &blocks);
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    assert_eq!(
+        door.drafts().len(),
+        0,
+        "nothing typed: Enter builds nothing"
+    );
+    type_into(app.as_ref(), &blocks, "7");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    assert_eq!(last_future(&door).maturity, Some(7), "Enter built it");
+}
+
+/// MF-9 (Fable 008): after a confirmed send, the next sheet's password box
+/// is EMPTY (not the old dots) and Confirm is disabled until a password is
+/// typed again. Proven through the box itself: a key appended to it yields
+/// exactly that key (a box still holding the old password would yield
+/// old + key).
+#[test]
+fn second_send_starts_with_an_empty_password_box() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(door.confirms().1, [true]);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Ok(Txid::of(&[7])), false);
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 5, "home after the send");
+
+    // The second send's sheet.
+    open_with_plain(&app, &send, &review);
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10);
+    assert!(
+        !find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "no password yet: Confirm off"
+    );
+    type_append(app.as_ref(), &find(&app, "Password"), "x");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "x",
+        "the box was empty: nothing of the first password is left in it"
+    );
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "typed again: Confirm on"
+    );
+}
+
+/// A wrong password (Fable 008): the error shows, the box is empty and holds
+/// the focus — the next keys land in it with no click.
+#[test]
+fn wrong_password_empties_the_box_and_keeps_the_focus() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+
+    type_into(app.as_ref(), &find(&app, "Password"), "definitely-wrong");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(door.confirms().0.len(), 1);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(find(&app, "Wrong password").is_valid(), "the error line");
+    type_keys_focused(app.as_ref(), "y");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "y",
+        "the focus is back in the (empty) password box"
+    );
+}
+
+/// Cancel with a typed password (Fable 008/009): the reopened sheet's box
+/// is empty.
+#[test]
+fn cancel_empties_the_password_box() {
+    let (app, send, review, _door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_into(
+        app.as_ref(),
+        &find(&app, "Password"),
+        "typed-then-cancelled",
+    );
+    click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back to the form");
+    assert_eq!(app.global::<SendReview>().get_password().as_str(), "");
+
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_append(app.as_ref(), &find(&app, "Password"), "x");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "x",
+        "the reopened box was empty"
+    );
+}
+
+// ── P6-V07 (Fable 034 / 061 / 062 item 5 / 070 item 3c): the sheet is SEEN
+// at the real sizes ──
+//
+// The scrollbar tests prove the body's rows can be reached; these prove the
+// money is on screen whenever Confirm is: the total, the recipient row with
+// its full address, and the expander's Build button after the toggle. The
+// sheet opens through the product's `apply_plain_draft`, the toggle is
+// clicked for real, and the window sizes are the real ones (480x360 is the
+// minimum: under P6-V10's 40 px top strip the sheet gets 320 px of it).
+
+/// `(x, y, width, height)` of the first visible element with this id.
+fn rect_id(app: &App, id: &str) -> (f32, f32, f32, f32) {
+    let el = find_id(app, id);
+    let p = el.absolute_position();
+    let s = el.size();
+    (p.x, p.y, s.width, s.height)
+}
+
+/// The largest valid amount (the 21M supply less one sat) to the regtest
+/// address: the widest amount text a recipient row can carry.
+const LONG_AMOUNT_SATS: u64 = 2_099_999_999_999_999;
+
+fn assert_money_seen_with_confirm(w: f32, h: f32) {
+    let (app, send, review, _door) = setup_sized(w, h);
+    open_with(
+        &app,
+        &send,
+        &review,
+        fake_draft(REGTEST_ADDR, LONG_AMOUNT_SATS, None, Vec::new()),
+    );
+    for _ in 0..5 {
+        flush();
+    }
+    dump_geometry(&app, &format!("[money {w}x{h}]"));
+    let at = format!("at {w}x{h}");
+
+    // Confirm is on screen …
+    let (_, cy, _, ch) = rect_id(&app, "SendReviewSheet::confirm-btn");
+    assert!(cy + ch <= h + 0.5, "Confirm is inside the window {at}");
+    let (_, fly, _, _) = rect_id(&app, "SendReviewSheet::flick");
+    let (_, footer_top, _, _) = rect_id(&app, "SendReviewSheet::footer-rule");
+    let (_, pwy, _, _) = rect_id(&app, "SendReviewSheet::password-field");
+
+    // … so the total is too: inside the window, above the password box, and
+    // never half under the footer's edge.
+    let (_, ty, _, th) = rect_id(&app, "SendReviewSheet::fee-total");
+    assert!(
+        ty >= fly - 0.5,
+        "the total's top {ty:.1} is inside the sheet {at}"
+    );
+    assert!(
+        ty + th <= pwy + 0.5,
+        "the total's bottom {:.1} is above the password box {pwy:.1} {at}",
+        ty + th
+    );
+    assert!(
+        !(ty < footer_top - 0.5 && ty + th > footer_top + 0.5),
+        "the total straddles the footer edge {footer_top:.1} {at}"
+    );
+
+    // The recipient row: fully above the footer.
+    // P6-V05 (Fable 033a): the sheet's amounts group thousands.
+    let row_label = format!("{REGTEST_ADDR} 20,999,999.99999999 RTM");
+    let row = find(&app, &row_label);
+    let (rx, ry) = (row.absolute_position().x, row.absolute_position().y);
+    let (rw, rh) = (row.size().width, row.size().height);
+    assert!(
+        ry >= fly - 0.5,
+        "the recipient row's top {ry:.1} is in the body {at}"
+    );
+    assert!(
+        ry + rh <= footer_top + 0.5,
+        "the recipient row's bottom {:.1} is above the footer {footer_top:.1} {at}",
+        ry + rh
+    );
+
+    // Its full address: on its own line under the amount, the whole row
+    // width (minus the row's s3 paddings), inside the row — not sharing a
+    // line with the amount, which is what made it elide (Fable 061).
+    let (ax, ay, aw, ah) = rect_id(&app, "SendReviewSheet::addr-t");
+    let (mx, my, mw, mh) = rect_id(&app, "SendReviewSheet::amount-t");
+    assert!(
+        ay >= my + mh - 0.5,
+        "the address (y={ay:.1}) sits below the amount line (bottom {:.1}) {at}",
+        my + mh
+    );
+    assert!(
+        aw >= rw - 2.0 * 12.0 - 1.0,
+        "the address gets the whole row width ({aw:.1} of {rw:.1}) {at}"
+    );
+    assert!(
+        ax >= rx - 0.5 && ay + ah <= ry + rh + 0.5,
+        "the address stays inside its row {at}"
+    );
+    assert!(
+        mx + mw <= rx + rw + 0.5,
+        "the amount never leaves the row (right {:.1} vs {:.1}) {at}",
+        mx + mw,
+        rx + rw
+    );
+}
+
+#[test]
+fn total_and_recipient_are_seen_with_confirm_at_the_minimum_window() {
+    assert_money_seen_with_confirm(480.0, 360.0);
+}
+
+#[test]
+fn total_and_recipient_are_seen_with_confirm_at_the_default_window() {
+    assert_money_seen_with_confirm(1024.0, 700.0);
+}
+
+/// Opening "Make this a Future" with a real click (scrolled into view with
+/// real wheel events first) leaves the Build button inside the body's
+/// viewport — it used to open under the fixed footer.
+fn assert_build_seen_after_the_toggle(w: f32, h: f32) {
+    let (app, send, review, _door) = setup_sized(w, h);
+    open_with_plain(&app, &send, &review);
+    for _ in 0..5 {
+        flush();
+    }
+    let at = format!("at {w}x{h}");
+    let flick = find_id(&app, "SendReviewSheet::flick");
+    let (_, footer_top, _, _) = rect_id(&app, "SendReviewSheet::footer-rule");
+    let toggle_seen = |app: &App| {
+        ElementHandle::find_by_accessible_label(app, "Make this a Future")
+            .next()
+            .is_some_and(|t| t.absolute_position().y + t.size().height <= footer_top + 0.5)
+    };
+    for _ in 0..20 {
+        if toggle_seen(&app) {
+            break;
+        }
+        flick.scroll(0.0, -40.0);
+        flush();
+    }
+    assert!(toggle_seen(&app), "the toggle scrolls into view {at}");
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    for _ in 0..5 {
+        flush();
+    }
+    // The expander opened (at the minimum window the body then scrolls the
+    // toggle itself out of view to show Build, so read the state).
+    assert!(
+        app.global::<SendReview>().get_future_open(),
+        "the expander opened {at}"
+    );
+    let (_, fy, _, fh) = rect_id(&app, "SendReviewSheet::flick");
+    let (_, by, _, bh) = rect_id(&app, "SendReviewSheet::build-btn");
+    assert!(
+        by >= fy - 0.5 && by + bh <= fy + fh + 0.5,
+        "Build (y={by:.1}..{:.1}) is inside the body's viewport ({fy:.1}..{:.1}) {at}",
+        by + bh,
+        fy + fh
+    );
+}
+
+#[test]
+fn build_is_seen_after_the_toggle_at_the_minimum_window() {
+    assert_build_seen_after_the_toggle(480.0, 360.0);
+}
+
+#[test]
+fn build_is_seen_after_the_toggle_at_the_default_window() {
+    assert_build_seen_after_the_toggle(1024.0, 700.0);
+}
+
+/// Fable 062 item 5: a wrong password is printed ONCE (the line under the
+/// field), not also by the field's own error line.
+#[test]
+fn a_wrong_password_is_printed_once() {
+    let (app, send, review, _door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_into(app.as_ref(), &find(&app, "Password"), "definitely-wrong");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(find(&app, "Wrong password").is_valid(), "the error line");
+    let field_copies = find_id(&app, "SendReviewSheet::password-field")
+        .query_descendants()
+        .match_id("KitField::error-t")
+        .find_all()
+        .len();
+    assert_eq!(field_copies, 0, "the field's own error line stays off");
 }

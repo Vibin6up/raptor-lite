@@ -1,0 +1,7 @@
+# P6-G18 (finding 043a: frame reader cursor, magic check, per-command count caps)
+crates/rl-p2p/src/peer/transport.rs
+crates/rl-p2p/src/payload.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-p2p/tests/alloc_bounds.rs
+.cards/P6-G18.*
+.cards/P6-G18.owns

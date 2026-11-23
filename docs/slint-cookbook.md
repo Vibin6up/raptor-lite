@@ -1500,13 +1500,17 @@ in property<bool> rail-screen:
     (Router.route >= 16 && Router.route <= 19);
 in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
 in property<length> rail-w: root.rail-shown ? Theme.s8 * 3 : 0px;
-in property<length> topbar-h: (root.rail-screen && !root.rail-shown) ? Theme.s8 : 0px;
+// P6-V10: the top strip is permanent (KitTopStrip, components/top-strip.slint) on every
+// route but the lock screen and onboarding; Menu shows in it only on a rail screen below
+// the breakpoint, Home + the lock icon always (Home not on Home itself).
+in property<bool> strip-shown: Router.route >= 5 && Router.route <= 19;
+in property<length> topbar-h: root.strip-shown ? Theme.s7 : 0px;
 
 // Every screen (all 21) gets the same four lines:
 home-screen := HomeScreen { visible: Router.route == 5; x: root.rail-w; y: root.topbar-h;
                             width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
-// The top bar renders only below the breakpoint; the scrim and the rail
+// The strip's Menu renders only below the breakpoint; the scrim and the rail
 // instance are declared LAST in the FocusScope, so the open panel covers it.
 ```
 

@@ -66,6 +66,8 @@ fn linux() -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
+    check_release_version(&version, head_tag(&root).as_deref())?;
+    let commit = head_commit(&root)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build, if
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
@@ -100,6 +102,7 @@ fn linux() -> Result<(), String> {
             "--bin",
             "rl-cli",
         ])
+        .env("RL_BUILD_COMMIT", &commit)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("cargo build --profile dist: {e}"))?;
@@ -182,6 +185,41 @@ fn workspace_version(root: &Path) -> Result<String, String> {
         .and_then(crate::toml::Val::as_str)
         .ok_or("Cargo.toml has no [workspace.package] version")?;
     Ok(version.to_string())
+}
+
+/// The release version gate (finding 037), run before any build: a `0.0.0`
+/// workspace never ships, and a tagged HEAD must carry exactly `v{version}`.
+/// No tag is an untagged gate build (allowed).
+fn check_release_version(version: &str, tag: Option<&str>) -> Result<(), String> {
+    if version == "0.0.0" {
+        return Err("dist: refusing a 0.0.0 release (set [workspace.package] version)".into());
+    }
+    match tag {
+        Some(t) if t != format!("v{version}") => Err(format!(
+            "dist: tag `{t}` does not match the workspace version `{version}` (expected `v{version}`)"
+        )),
+        Some(_) => Ok(()),
+        None => {
+            println!("dist: untagged build");
+            Ok(())
+        }
+    }
+}
+
+/// The tag on HEAD exactly (`git describe --exact-match --tags HEAD`); any
+/// error (no tag, no git) = None.
+fn head_tag(root: &Path) -> Option<String> {
+    paths::git(root, &["describe", "--exact-match", "--tags", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// HEAD's short commit for About (`RL_BUILD_COMMIT`); build.rs may not run
+/// git (PLAN §9.6), so dist passes it to `cargo build`.
+fn head_commit(root: &Path) -> Result<String, String> {
+    let c = paths::git(root, &["rev-parse", "--short=8", "HEAD"])?;
+    Ok(c.trim().to_owned())
 }
 
 /// Byte length of a file.
@@ -703,6 +741,8 @@ fn windows() -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
     println!("dist windows: version {version}");
+    check_release_version(&version, head_tag(&root).as_deref())?;
+    let commit = head_commit(&root)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build.
     let target = crate::target_dir(&root)?;
@@ -735,6 +775,7 @@ fn windows() -> Result<(), String> {
             "--bin",
             "rl-cli",
         ])
+        .env("RL_BUILD_COMMIT", &commit)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("cargo build --profile dist: {e}"))?;
@@ -1682,6 +1723,21 @@ mod tests {
         ] {
             assert!(!is_windows_system_dll(rt), "{rt} must bundle");
         }
+    }
+
+    #[test]
+    fn release_version_gate() {
+        let e = check_release_version("0.0.0", None).unwrap_err();
+        assert!(e.contains("refusing a 0.0.0 release"), "{e}");
+        assert!(check_release_version("0.0.0", Some("v0.0.0")).is_err());
+        let e = check_release_version("1.0.0-rc.1", Some("v1.0.0-rc1")).unwrap_err();
+        assert!(e.contains("v1.0.0-rc1") && e.contains("1.0.0-rc.1"), "{e}");
+        assert!(check_release_version("1.0.0-rc.1", Some("1.0.0-rc.1")).is_err());
+        assert_eq!(
+            check_release_version("1.0.0-rc.1", Some("v1.0.0-rc.1")),
+            Ok(())
+        );
+        assert_eq!(check_release_version("1.0.0-rc.1", None), Ok(()));
     }
 
     #[test]

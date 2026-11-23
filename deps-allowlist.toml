@@ -28,6 +28,10 @@ bitcoin = { version = "0.32" }
 secp256k1 = { version = "0.29", features = ["recovery"] }
 # P6-W1: `zeroize` feature (Mnemonic zeroizes on drop).
 bip39 = { version = "3.0", features = ["zeroize"] }
+# P6-V09 (finding 064, card-named): Unicode NFC for wallet passwords — the
+# rl-core password rule and rl-store's KDF input (envelope v3). Already in
+# Cargo.lock through bip39; no new crate.
+unicode-normalization = { version = "0.1" }
 # Legacy Dash BLS (ChainLocks / InstantSend); pinned exactly, beta API.
 # P6-W3a (Fable F31): vendored at vendor/dash-pkc (path dep in Cargo.toml). The
 # version+features pin below stays the single value deps-check compares against

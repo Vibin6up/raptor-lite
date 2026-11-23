@@ -1,0 +1,26 @@
+# P6-V33 (finding 073: the change address is the first never-paid one, monotonic counter in one DB transaction; addition G: a confirmed draft's inputs held before the lock is released; stacked on P6-V32)
+crates/rl-core/src/send.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+.cards/P6-V33.*
+# carried from P6-V32
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-wallet/tests/it/asset_build.rs
+.cards/P6-V32.*
+# carried from P6-V08b (and P6-V08a, P6-V03, P6-V00 under it)
+.cards/P6-V08b.*
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/golden/send/*
+.cards/P6-V08a.*
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/coinselect.rs
+crates/rl-wallet/tests/it/coinselect_locked_props.rs
+crates/rl-wallet/tests/it/future_build.rs
+crates/rl-core/tests/send.rs
+docs/PLAN.md
+.cards/P6-V03.*
+crates/rl-core/src/api.rs
+.cards/P6-V00.*

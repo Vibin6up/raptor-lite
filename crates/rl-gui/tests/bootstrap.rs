@@ -39,7 +39,7 @@ use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const WORD: &str = "bootstrap-lock-vault";
+const WORD: &str = "Bs8!kLq2#vXn";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -849,5 +849,63 @@ fn bootstrap_live_home_rows_and_price_off() {
 
     // Stop the second app (same as above).
     stop_app(running);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V04 (finding 012): the GUI's start on a data folder another copy holds.
+/// `bootstrap` returns `StartFailure::AlreadyRunning` (not a generic start
+/// error), and the start-failure window main shows for it carries the plain
+/// message, no "Reset network settings" and a working "Quit". Once the other
+/// copy lets go, the same bootstrap starts.
+#[test]
+fn bootstrap_on_a_locked_folder_shows_the_already_running_window() {
+    use i_slint_backend_testing::AccessibleRole;
+    use rl_core::data_dir::DataDirLock;
+    use rl_gui::bootstrap::{StartFailure, StartFailureAction, start_failure_window};
+
+    let _lock = CORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    init_no_event_loop();
+    let dir = temp_dir("v04-locked");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.network = Chain::Regtest;
+    cfg.connect = vec![("127.0.0.1".to_string(), dead_port())];
+
+    // The first copy's lock (held by this test, as another process would).
+    let held = DataDirLock::acquire(&dir, Chain::Regtest).expect("hold the lock");
+    let failure = match bootstrap(&cfg) {
+        Ok(running) => {
+            running.stop();
+            panic!("a second copy started on a locked data folder");
+        }
+        Err(e) => e,
+    };
+    assert_eq!(failure, StartFailure::AlreadyRunning);
+
+    let (win, choice) = start_failure_window(&failure, &cfg).expect("the window builds");
+    win.show().expect("the window shows");
+    assert_eq!(
+        win.get_message().as_str(),
+        "Raptor Lite is already running with this wallet folder."
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&win, "Reset network settings")
+            .next()
+            .is_none(),
+        "no Reset button for an already-running start"
+    );
+    let quit = ElementHandle::find_by_accessible_label(&win, "Quit")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("a Quit button renders");
+    quit.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        *choice.lock().unwrap_or_else(|p| p.into_inner()),
+        StartFailureAction::Quit
+    );
+    drop(win);
+
+    // The other copy exits: the start goes through.
+    drop(held);
+    let running = bootstrap(&cfg).expect("starts once the lock is free");
+    running.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

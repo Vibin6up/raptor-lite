@@ -99,7 +99,7 @@ impl Payload {
                 check_empty(&mut d, "verack")?;
                 Payload::VerAck
             }
-            names::ADDR => Payload::Addr(read_vec(&mut d, Address::decode, "addr")?),
+            names::ADDR => Payload::Addr(read_vec(&mut d, Address::decode, "addr", MAX_VEC)?),
             names::GETADDR => {
                 check_empty(&mut d, "getaddr")?;
                 Payload::GetAddr
@@ -107,9 +107,13 @@ impl Payload {
             names::PING => Payload::Ping(d.u64()?),
             names::PONG => Payload::Pong(d.u64()?),
             names::REJECT => Payload::Reject(Reject::decode(&mut d)?),
-            names::INV => Payload::Inv(read_vec(&mut d, Inv::decode, "inv")?),
-            names::GETDATA => Payload::GetData(read_vec(&mut d, Inv::decode, "getdata")?),
-            names::NOTFOUND => Payload::Notfound(read_vec(&mut d, Inv::decode, "notfound")?),
+            names::INV => Payload::Inv(read_vec(&mut d, Inv::decode, "inv", MAX_INV_SZ)?),
+            names::GETDATA => {
+                Payload::GetData(read_vec(&mut d, Inv::decode, "getdata", MAX_INV_SZ)?)
+            }
+            names::NOTFOUND => {
+                Payload::Notfound(read_vec(&mut d, Inv::decode, "notfound", MAX_INV_SZ)?)
+            }
             names::GETBLOCKS => Payload::GetBlocks(GetBlocks::decode(&mut d)?),
             names::GETHEADERS => Payload::GetHeaders(GetHeaders::decode(&mut d)?),
             names::HEADERS => Payload::Headers(read_headers(&mut d)?),
@@ -247,16 +251,26 @@ impl Encodable for Payload {
     }
 }
 
-/// Read a compact-size-prefixed vector of `Decodable` items.
+/// The general list-count bound for `read_vec` users without a Core limit.
+const MAX_VEC: u64 = 1_000_000;
+/// Core's `MAX_INV_SZ`: the most entries an `inv`, `getdata` or `notfound`
+/// carries (finding 043a).
+const MAX_INV_SZ: u64 = 50_000;
+/// Core's `MAX_HEADERS_RESULTS`: the most headers one `headers` reply
+/// carries (finding 043a). An honest sync burst is exactly this long.
+const MAX_HEADERS_RESULTS: u64 = 2_000;
+
+/// Read a compact-size-prefixed vector of `Decodable` items, at most `max`.
 fn read_vec<T: Decodable>(
     d: &mut Decoder,
     decode_one: fn(&mut Decoder) -> Result<T, DecodeError>,
     what: &str,
+    max: u64,
 ) -> Result<Vec<T>, DecodeError> {
     let n = read_compact_size(d)?;
-    if n > 1_000_000 {
+    if n > max {
         return Err(DecodeError::Invalid(format!(
-            "unreasonably many {what} entries ({n}); max is 1000000"
+            "too many {what} entries ({n}); max is {max}"
         )));
     }
     (0..n).map(|_| decode_one(d)).collect()
@@ -273,9 +287,9 @@ fn read_vec<T: Decodable>(
 /// header-only blocks here (see ERRATA).
 fn read_headers(d: &mut Decoder) -> Result<Vec<rl_primitives::block::BlockHeader>, DecodeError> {
     let n = read_compact_size(d)?;
-    if n > 1_000_000 {
+    if n > MAX_HEADERS_RESULTS {
         return Err(DecodeError::Invalid(format!(
-            "unreasonably many headers ({n}); max is 1000000"
+            "too many headers entries ({n}); max is {MAX_HEADERS_RESULTS}"
         )));
     }
     // F21: bound by the frame (an entry is 80 header bytes + at least the

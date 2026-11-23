@@ -172,7 +172,7 @@ fn create_wallet(dir: &std::path::Path) {
         "regtest",
         "create",
         "--password",
-        "test-vault", // dummy; local-only test wallet
+        "So5!mVx2#jRt", // dummy (meets the P6-V09 rule); local-only test wallet
     ]);
     assert!(
         out.status.success(),

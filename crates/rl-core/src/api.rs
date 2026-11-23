@@ -33,6 +33,11 @@ use zeroize::Zeroizing;
 /// the alias keeps the frozen signatures verbatim.
 pub type SecretString = Zeroizing<String>;
 
+// P6-V17a (finding 011): the lock state, the spending window and its proof.
+pub use crate::lock_state::{LockStatus, ResetKind, SPEND_WINDOW_SECS, SpendProof};
+// P6-V17b (finding 066): what a two-step unlock setup shows once.
+pub use crate::second_factor::SecondFactorSetup;
+
 // ---------------------------------------------------------------------------
 // GUI read-only constants (P5-C1-1 decision 5): the GUI reads these and
 // copies nothing — both derive from rl-wallet at compile time, so a
@@ -139,8 +144,96 @@ pub enum CoreError {
     /// `resolve_asset` needs at least one to ask, and there is none to
     /// name in the GUI's verify sheet.
     NoElectrumServers,
+    /// A new wallet password was refused by the password rules (finding
+    /// 064, v1); the [`PasswordProblem`] names the first rule it breaks.
+    WeakPassword(PasswordProblem),
+    /// Another Raptor Lite process already holds this data dir's
+    /// single-instance lock (finding 012, v1).
+    AlreadyRunning,
+    /// The send would need more inputs than fit in one standard
+    /// transaction (finding 026, v1); `coins` is how many it would need.
+    TxTooLarge {
+        /// How many coins the transaction would have to spend.
+        coins: usize,
+    },
+    /// A node refused the send for its fee (finding 004, v1); the GUI
+    /// offers "Send again at Priority".
+    FeeTooLow,
+    /// The send names unique asset ids the wallet does not hold (finding
+    /// 027, v1).
+    UniqueIdsNotHeld {
+        /// The unique ids that are not in the wallet.
+        ids: Vec<u64>,
+    },
+    /// Unlock needs the second-step code as well as the password
+    /// (finding 066, v1).
+    SecondFactorRequired,
+    /// The second-step code was wrong (finding 066, v1). Also the one
+    /// answer of a failed reset, whichever of its inputs was wrong.
+    SecondFactorWrong,
+    /// No code is looked at for `seconds`: too many wrong second-step
+    /// codes, or the code typed was right but already used (a code works
+    /// once; the seconds then run to the next one) (finding 066, v1).
+    SecondFactorWait {
+        /// Seconds until the next try is allowed.
+        seconds: u64,
+    },
+    /// This computer's clock is more than two minutes off the latest
+    /// block time, so a time-based code cannot be checked (finding 066,
+    /// v1).
+    ClockOff,
+    /// The spending window is closed: sending needs the code or password
+    /// again (finding 011, v1).
+    SpendingWindowClosed,
+    /// The stored receive xpub no longer matches the vault (finding 047,
+    /// v1): the wallet file was changed outside Raptor Lite.
+    WalletFileChanged,
     /// Anything else (the string is a user-safe description).
     Other(String),
+}
+
+/// Why a new wallet password was refused ([`CoreError::WeakPassword`],
+/// finding 064, v1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordProblem {
+    /// The password is empty.
+    Empty,
+    /// The password is only spaces or other whitespace.
+    AllWhitespace,
+    /// Fewer than 12 characters.
+    TooShort,
+    /// More than 256 characters.
+    TooLong,
+    /// No upper-case letter.
+    NoUpper,
+    /// No lower-case letter.
+    NoLower,
+    /// No digit.
+    NoDigit,
+    /// No special character.
+    NoSpecial,
+    /// On the common-password list.
+    Common,
+    /// Contains the wallet's name.
+    ContainsWalletName,
+}
+
+impl std::fmt::Display for PasswordProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PasswordProblem::Empty => "Enter a password.",
+            PasswordProblem::AllWhitespace => "The password cannot be only spaces.",
+            PasswordProblem::TooShort => "The password needs at least 12 characters.",
+            PasswordProblem::TooLong => "The password can have at most 256 characters.",
+            PasswordProblem::NoUpper => "The password needs an upper-case letter.",
+            PasswordProblem::NoLower => "The password needs a lower-case letter.",
+            PasswordProblem::NoDigit => "The password needs a number.",
+            PasswordProblem::NoSpecial => "The password needs a special character, such as ! or #.",
+            PasswordProblem::Common => "This password is too common. Choose another.",
+            // 064 DECIDED: a common password and one containing the wallet name get the same one line.
+            PasswordProblem::ContainsWalletName => "This password is too common. Choose another.",
+        })
+    }
 }
 
 impl std::fmt::Display for CoreError {
@@ -192,6 +285,47 @@ impl std::fmt::Display for CoreError {
                 "you already have {count} unused receive addresses; reuse one of them, or wait for a payment before asking for another"
             ),
             CoreError::NoElectrumServers => write!(f, "no electrum servers are configured"),
+            CoreError::WeakPassword(problem) => write!(f, "{problem}"),
+            CoreError::AlreadyRunning => {
+                write!(f, "Raptor Lite is already running with this wallet folder.")
+            }
+            // 026 DECIDED (Michael 11-22): exactly this sentence; the GUI adds the "Open Input Consolidation"
+            // button. `coins` stays in the variant for logs and the GUI, not in the message.
+            CoreError::TxTooLarge { .. } => write!(
+                f,
+                "This wallet has too many small coins to send in one transaction."
+            ),
+            CoreError::FeeTooLow => write!(
+                f,
+                "The network refused this send because its fee is too low. Send again at Priority."
+            ),
+            CoreError::UniqueIdsNotHeld { ids } => {
+                let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+                let noun = if ids.len() == 1 { "id" } else { "ids" };
+                write!(
+                    f,
+                    "This wallet does not hold unique {noun} {}.",
+                    list.join(", ")
+                )
+            }
+            CoreError::SecondFactorRequired => {
+                write!(f, "Enter the code from your authenticator app.")
+            }
+            CoreError::SecondFactorWrong => write!(f, "That code is not right. Try again."),
+            CoreError::SecondFactorWait { seconds } => {
+                // One wording for both uses (P6-V17b): a wait after wrong
+                // codes, and a right code that was already used.
+                let unit = if *seconds == 1 { "second" } else { "seconds" };
+                write!(f, "Wait {seconds} {unit}, then enter a new code.")
+            }
+            CoreError::ClockOff => write!(f, "Check this computer's date and time."),
+            CoreError::SpendingWindowClosed => {
+                write!(f, "Sending needs your code (or password).")
+            }
+            CoreError::WalletFileChanged => write!(
+                f,
+                "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+            ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -306,7 +440,8 @@ pub struct PeerSummary {
     pub connected: u32,
     /// Configured outbound slots.
     pub limit: u32,
-    /// Distinct /16 subnets represented (diversity, §5.3).
+    /// Distinct /16 subnets among the peers that completed the handshake
+    /// on the last header pass (§5.3).
     pub distinct_subnets: u32,
 }
 
@@ -934,11 +1069,46 @@ impl Core {
     }
 
     /// Unlock the vault for keychain operations.
+    ///
+    /// P6-V17b (finding 066): the password alone. A wallet with two-step
+    /// unlock on answers `SecondFactorRequired` and stays locked — use
+    /// [`Self::unlock_with_code`]. P6-V17a: a successful unlock also opens
+    /// the 5-minute spending window.
     pub async fn unlock(&self, _password: SecretString) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| rt.unlock(_password.as_bytes()))
     }
 
+    /// Unlock with the password and, when two-step unlock (2FA) is on, a
+    /// current authenticator code (P6-V17b, finding 066; Michael 11-22).
+    ///
+    /// The password is judged first: a wrong one is `WrongPassword` and
+    /// says nothing about the code. Then, with two-step unlock on: no code
+    /// is `SecondFactorRequired` (no strike); a wrong one is
+    /// `SecondFactorWrong` — or `ClockOff` when the block time points at
+    /// this computer's clock — and counts; from the fifth wrong code in a
+    /// row, and for a right code that was already used, the answer is
+    /// `SecondFactorWait { seconds }`. A wallet without two-step unlock
+    /// ignores `code`. The wrong-code counter is saved on disk, so a
+    /// restart does not reset it.
+    ///
+    /// Two-step unlock is a rule this app enforces after the password has
+    /// opened the vault. It protects this app on this computer; someone
+    /// with a copy of the wallet file and the password can still open it.
+    pub async fn unlock_with_code(
+        &self,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<LockStatus, CoreError> {
+        crate::core::with_runtime(|rt| {
+            rt.unlock_with_code(password.as_bytes(), code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
     /// Lock the vault (drops in-memory key material).
+    ///
+    /// P6-V17a (finding 011): a lock also closes the spending window and
+    /// drops every draft awaiting confirmation — a draft made before a lock
+    /// is never confirmable after the next unlock.
     pub async fn lock(&self) {
         let _ = crate::core::with_runtime(|rt| {
             rt.lock();
@@ -965,6 +1135,23 @@ impl Core {
         crate::core::with_runtime(|rt| rt.export_words(&pw))
     }
 
+    /// [`Self::export_words`] for a wallet with two-step unlock on
+    /// (P6-V17b, finding 066): the password and a current code, every
+    /// time — also while the wallet is unlocked and inside an open
+    /// spending window. Without two-step unlock `code` is ignored.
+    /// [`Self::export_words`] itself answers `SecondFactorRequired` on
+    /// such a wallet.
+    pub async fn export_words_with_code(
+        &self,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<Zeroizing<Vec<String>>, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.export_words_with_code(&pw, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
     /// Change the wallet password (P5-C1-2 decision 2, closed lane):
     /// verify `old`, then re-encrypt the vault blob under `new` with a
     /// fresh nonce in ONE database transaction (PLAN §6.2) — a wrong old
@@ -979,6 +1166,111 @@ impl Core {
         let o = Zeroizing::new(old.as_bytes().to_vec());
         let n = Zeroizing::new(new.as_bytes().to_vec());
         crate::core::with_runtime(|rt| rt.change_password(&o, &n))
+    }
+
+    /// [`Self::change_password`] for a wallet with two-step unlock on
+    /// (P6-V17b, finding 066): the old password, then a current code,
+    /// checked between the old-password check and the commit — a wrong old
+    /// password says nothing about the code, and a refused code changes
+    /// nothing. Two-step unlock survives the change. Without two-step
+    /// unlock `code` is ignored; [`Self::change_password`] itself answers
+    /// `SecondFactorRequired` on such a wallet.
+    pub async fn change_password_with_code(
+        &self,
+        old: SecretString,
+        new: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<(), CoreError> {
+        let o = Zeroizing::new(old.as_bytes().to_vec());
+        let n = Zeroizing::new(new.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.change_password_with_code(&o, &n, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
+    /// Start turning two-step unlock (2FA) on (P6-V17b, finding 066): make
+    /// the authenticator secret and hand back what the setup page shows
+    /// once — the setup key, the QR content and, for a wallet without
+    /// recovery words, the one reset code. Nothing is written: the secret
+    /// is held in memory for five minutes, until
+    /// [`Self::confirm_second_factor_setup`], a lock or
+    /// [`Self::cancel_second_factor_setup`]. The wallet must be unlocked
+    /// and two-step unlock off. No password here: it is asked once, at the
+    /// confirm, which is the call that writes.
+    pub async fn begin_second_factor_setup(&self) -> Result<SecondFactorSetup, CoreError> {
+        crate::core::with_runtime(|rt| rt.begin_second_factor_setup())
+    }
+
+    /// Drop a setup that was started and not confirmed (the page was left).
+    pub async fn cancel_second_factor_setup(&self) {
+        let _ = crate::core::with_runtime(|rt| {
+            rt.pending_setup = None;
+            Ok(())
+        });
+    }
+
+    /// Finish the setup: only a correct `code` from the new secret turns
+    /// two-step unlock on, and only the `password` writes it into the
+    /// vault (P6-V17b). A wrong code is `SecondFactorWrong` and no strike;
+    /// a wrong password is `WrongPassword`; either leaves the setup open
+    /// for another try. From then on every unlock asks for a code.
+    pub async fn confirm_second_factor_setup(
+        &self,
+        password: SecretString,
+        code: SecretString,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.confirm_second_factor_setup(&pw, code.as_str()))
+    }
+
+    /// Turn two-step unlock off: the password and a current code
+    /// (P6-V17b). To move to a new phone, turn it off and set it up again.
+    pub async fn disable_second_factor(
+        &self,
+        password: SecretString,
+        code: SecretString,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.disable_second_factor(&pw, code.as_str()))
+    }
+
+    /// Lost the authenticator, a wallet with recovery words (P6-V17b;
+    /// Michael 11-22): the password and the words (plus the BIP39
+    /// passphrase if the wallet has one) turn two-step unlock off. The
+    /// words must give this wallet's own seed; they add no weakness, since
+    /// they already control the wallet. The wallet stays as it is — labels,
+    /// history, settings — and locked: unlock with the password next.
+    ///
+    /// Any failure (wrong password, wrong words, a wallet without words)
+    /// is the same `SecondFactorWrong` and one strike, counted and delayed
+    /// like a wrong code; nothing says which input was wrong. The reset is
+    /// recorded ([`LockStatus::second_factor_reset`]) until two-step
+    /// unlock is on again.
+    pub async fn reset_second_factor_with_words(
+        &self,
+        password: SecretString,
+        words: SecretString,
+        passphrase: Option<SecretString>,
+    ) -> Result<(), CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        let passphrase = passphrase.unwrap_or_default();
+        crate::core::with_runtime(|rt| {
+            rt.reset_second_factor_with_words(&pw, words.as_str(), passphrase.as_str())
+        })
+    }
+
+    /// Lost the authenticator, a wallet made only from imported keys
+    /// (P6-V17b; Michael 11-22): the password and the one reset code shown
+    /// at setup turn two-step unlock off. Only the code's hash is stored,
+    /// inside the vault; each new setup makes a new code. Same rules as
+    /// [`Self::reset_second_factor_with_words`].
+    pub async fn reset_second_factor_with_code(
+        &self,
+        password: SecretString,
+        reset_code: SecretString,
+    ) -> Result<(), CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.reset_second_factor_with_code(&pw, reset_code.as_str()))
     }
 
     // queries
@@ -1218,6 +1510,16 @@ impl Core {
     /// error and releases its reserved change index. The vault's at-rest
     /// lock is untouched (nothing persists the key); the runtime is left
     /// unlocked, as before.
+    ///
+    /// P6-V17a (finding 011, Michael 11-22): the password is still checked
+    /// first, then the one confirm rule applies (see
+    /// [`Self::confirm_unlocked`]). For a wallet without two-step unlock
+    /// nothing changes for the caller: the right password re-opens the
+    /// vault as before and, being the proof that opens the spending window,
+    /// opens it. With two-step unlock on, the password alone neither
+    /// unlocks a locked wallet (`SecondFactorRequired`) nor opens a window:
+    /// the send goes out only if the wallet is unlocked and its window is
+    /// open (or "Ask again before sending" is off).
     pub async fn confirm(&self, draft: DraftId, password: SecretString) -> Result<Txid, CoreError> {
         // P5-C1-2 decision 4: the password bytes are held in `Zeroizing`
         // from the first copy — the old `to_string().into_bytes()` left a
@@ -1226,34 +1528,88 @@ impl Core {
         // after a broadcast failure.
         let pw = Zeroizing::new(password.as_bytes().to_vec());
         let (tx, b) = crate::core::with_runtime(|rt| {
-            // Unlock first: a wrong password fails with the frozen
-            // `WrongPassword` before any other check.
-            rt.unlock(&pw)?;
-            // Fable F13: expired drafts are purged before the lookup — an
-            // expired id keeps its `UnknownDraft` error and releases its
-            // reserved change index.
-            crate::send::purge_expired_drafts(rt);
-            // Draft lookup before the broadcaster check (P3-G-F2): an
-            // unknown draft keeps its `UnknownDraft` error even on an
-            // unwired core. Same in-memory predicate `prepare_confirm`
-            // applies (`rt.drafts` is the per-session draft map).
-            if !rt.drafts.contains_key(&draft) {
-                return Err(CoreError::UnknownDraft);
-            }
-            // Broadcaster before signing (P3-G-F2): fail closed on the
-            // missing broadcaster instead of consuming the draft.
-            let b = crate::send::broadcaster_of(rt).ok_or_else(|| {
-                CoreError::Other(
-                    "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)"
-                        .into(),
-                )
-            })?;
-            // Fable F13: one KDF run per send — the runtime is unlocked
-            // above; `prepare_confirm` signs without re-running the KDF.
-            let tx = crate::send::prepare_confirm(rt, draft)?;
-            Ok((tx, b))
+            // The password first: a wrong one fails with the frozen
+            // `WrongPassword` before any other check. Fable F13: one KDF
+            // run per send — the confirm rule signs without another.
+            rt.authorize_legacy_confirm(&pw)?;
+            rt.confirm_gate(draft)
         })?;
+        let sent = b.broadcast(&tx).await;
+        // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
+        // change index across the broadcast; release them now it returned.
+        // A runtime that is gone has nothing left to release.
+        let _ = crate::core::with_runtime(|rt| {
+            crate::send::release_confirmed(rt, draft);
+            Ok(())
+        });
+        sent
+    }
+
+    /// Sign, finalize and broadcast the draft of an unlocked wallet, with
+    /// no password (P6-V17a, finding 011). The one confirm rule, enforced
+    /// here in Core for the GUI and the CLI alike:
+    ///
+    /// 1. the wallet is unlocked, else `WalletLocked`;
+    /// 2. the draft is known and not expired, else `UnknownDraft`;
+    /// 3. "Ask again before sending" is off, or the 5-minute spending
+    ///    window is open — else `SpendingWindowClosed`, and the draft is
+    ///    **kept**: open the window ([`Self::open_spending_window`]) and
+    ///    call again;
+    /// 4. a broadcaster is wired; then the draft is signed and sent.
+    ///
+    /// The window is checked once, before signing: a send that started
+    /// inside it finishes. Sends never extend the window.
+    pub async fn confirm_unlocked(&self, draft: DraftId) -> Result<Txid, CoreError> {
+        let (tx, b) = crate::core::with_runtime(|rt| rt.confirm_gate(draft))?;
         b.broadcast(&tx).await
+    }
+
+    /// The lock state for the lock screen, the review sheet and the lock
+    /// icon (P6-V17a): exists / unlocked, whether two-step unlock is on,
+    /// "Ask again before sending", and the seconds left in the spending
+    /// window. A slot read plus one small local row read — no network, no
+    /// KDF; before a `start` it is the no-wallet state. Callers keep their
+    /// own countdown from `spend_secs_left` and ask again when it reaches
+    /// zero; the idle auto-lock countdown is the GUI's own (Core sees no
+    /// input). It takes the runtime slot like every call, so a GUI asks
+    /// through its Core handle, not on the UI thread (an unlock in flight
+    /// holds the slot for its KDF run).
+    pub fn lock_status(&self) -> LockStatus {
+        crate::core::with_runtime(|rt| Ok(rt.lock_status())).unwrap_or_default()
+    }
+
+    /// Open the 5-minute spending window (P6-V17a, finding 011; Michael
+    /// 11-22), or restart it at 5:00. Two-step unlock on: a current
+    /// authenticator code opens it, no password. Off: the password does.
+    /// The wallet must be unlocked (`WalletLocked`). With "Ask again before
+    /// sending" off there is no window: `Ok`, nothing checked.
+    ///
+    /// Errors: `WrongPassword`; with two-step unlock on, a password proof
+    /// is `SecondFactorRequired` and a code is judged like any other
+    /// (`SecondFactorWrong`, `SecondFactorWait`, `ClockOff`).
+    pub async fn open_spending_window(&self, proof: SpendProof) -> Result<LockStatus, CoreError> {
+        crate::core::with_runtime(|rt| rt.open_spending_window(&proof))
+    }
+
+    /// Turn "Ask again before sending" on or off (P6-V17a, finding 011;
+    /// on by default). Off = no spending window: an unlocked wallet sends
+    /// without a further check until it locks — anyone at this computer
+    /// can send while the wallet is unlocked.
+    ///
+    /// The switch is stored inside the encrypted vault, so editing the
+    /// wallet file cannot flip it and **either direction needs the
+    /// password** (`WrongPassword` changes nothing). Turning it **off**
+    /// also needs a `code` when two-step unlock is on. The wallet must be
+    /// unlocked. Afterwards the window is closed: turning the switch back
+    /// on hands out no window.
+    pub async fn set_ask_again(
+        &self,
+        on: bool,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<LockStatus, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.set_ask_again(on, &pw, code.as_ref().map(|c| c.as_str())))
     }
 
     /// Build a sweep draft: move EVERY imported coin into a fresh address
@@ -1498,6 +1854,74 @@ mod tests {
     use rl_wallet::ledger::{Ledger, LedgerEvent};
     use std::path::{Path, PathBuf};
 
+    /// P6-V00: every v1 error variant has a plain-words message — non-empty,
+    /// no format braces, and no Debug output (no variant or field names).
+    #[test]
+    fn v1_error_messages_are_plain_words() {
+        let mut errors: Vec<CoreError> = [
+            PasswordProblem::Empty,
+            PasswordProblem::AllWhitespace,
+            PasswordProblem::TooShort,
+            PasswordProblem::TooLong,
+            PasswordProblem::NoUpper,
+            PasswordProblem::NoLower,
+            PasswordProblem::NoDigit,
+            PasswordProblem::NoSpecial,
+            PasswordProblem::Common,
+            PasswordProblem::ContainsWalletName,
+        ]
+        .into_iter()
+        .map(CoreError::WeakPassword)
+        .collect();
+        errors.extend([
+            CoreError::AlreadyRunning,
+            CoreError::TxTooLarge { coins: 700 },
+            CoreError::FeeTooLow,
+            CoreError::UniqueIdsNotHeld { ids: vec![3, 17] },
+            CoreError::SecondFactorRequired,
+            CoreError::SecondFactorWrong,
+            CoreError::SecondFactorWait { seconds: 30 },
+            CoreError::ClockOff,
+            CoreError::SpendingWindowClosed,
+            CoreError::WalletFileChanged,
+        ]);
+        for e in &errors {
+            let msg = e.to_string();
+            let debug = format!("{e:?}");
+            assert!(!msg.trim().is_empty(), "{debug}: empty message");
+            assert!(!msg.contains(['{', '}']), "{debug}: braces in {msg:?}");
+            assert_ne!(msg, debug, "{debug}: message is the Debug output");
+            let name = debug
+                .split(|c: char| !c.is_alphanumeric())
+                .next()
+                .unwrap_or_default();
+            assert!(!msg.contains(name), "{debug}: variant name in {msg:?}");
+            for field in ["coins:", "ids:", "seconds:", "PasswordProblem"] {
+                assert!(!msg.contains(field), "{debug}: Debug text in {msg:?}");
+            }
+        }
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::TooShort).to_string(),
+            "The password needs at least 12 characters."
+        );
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::Common).to_string(),
+            "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::ContainsWalletName).to_string(),
+            "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::TxTooLarge { coins: 700 }.to_string(),
+            "This wallet has too many small coins to send in one transaction."
+        );
+        assert_eq!(
+            CoreError::UniqueIdsNotHeld { ids: vec![3, 17] }.to_string(),
+            "This wallet does not hold unique ids #3, #17."
+        );
+    }
+
     /// P3-G-F2 helpers mirror `tests/send.rs` (a separate test crate, so
     /// its helpers are not importable here). Test helpers panic on failure
     /// (clippy.toml intent).
@@ -1592,7 +2016,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
@@ -1618,7 +2042,7 @@ mod tests {
 
             // No broadcaster wired: the typed error names --connect...
             let e = core
-                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -1654,7 +2078,7 @@ mod tests {
             // The draft survived: the retry fails on the broadcaster again,
             // not UnknownDraft.
             let e = core
-                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -1811,7 +2235,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
@@ -2016,7 +2440,7 @@ mod tests {
             let mock = mock_server(vec![
                 ("/releases/latest".to_string(),
                  200,
-                 br#"{"tag_name":"v9.9.9","html_url":"https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"}"#
+                 br#"{"tag_name":"v9.9.9","html_url":"https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9"}"#
                      .to_vec(),
                  None),
                 ("/simple/price".to_string(), 200, b"{}".to_vec(), None),
@@ -2031,7 +2455,7 @@ mod tests {
             assert_eq!(u.tag, "v9.9.9");
             assert_eq!(
                 u.url,
-                "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"
+                "https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9"
             );
             let build = env!("CARGO_PKG_VERSION");
             assert_eq!(u.newer, rl_services::release_is_newer("v9.9.9", build));

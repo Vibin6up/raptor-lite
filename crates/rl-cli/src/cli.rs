@@ -54,6 +54,8 @@ use rl_core::{
     // threads) runs beside `Core` in rl-core, shared with the GUI.
     driver::{LiveDriver, broadcaster_endpoints, load_address_book},
     embedded_seeds,
+    // P6-V04-F1: the read-only commands read without the data folder's lock.
+    read_only::ReadOnlyWallet,
     stored_account_xpub,
 };
 use serde_json::{Value, json};
@@ -1328,6 +1330,37 @@ fn report_error(msg: &str, json: bool, code: i32) -> i32 {
     code
 }
 
+/// Report a failed [`start_core`]. P6-V04-F1 (finding 012 item 4): a command
+/// that writes takes the data folder's lock, so while the GUI or
+/// `sync --follow` holds it the start is `AlreadyRunning` and nothing has
+/// been opened or written. That refusal also goes to stderr in `--json` mode
+/// (beside the strict JSON error object on stdout), so a script that only
+/// reads stderr still sees why the command stopped.
+fn report_start_error(e: &CoreError, json: bool, code: i32) -> i32 {
+    if json && matches!(e, CoreError::AlreadyRunning) {
+        eprintln!("error: {e}");
+    }
+    report_error(&e.to_string(), json, code)
+}
+
+/// P6-V04-F1 (finding 012 item 4): the read-only commands (`balance`,
+/// `history`, `assets`, `future list`, `status`, `peers`) open the wallet
+/// SQLite read-only through [`ReadOnlyWallet`] and never take the data
+/// folder's lock, so they answer while the GUI or `sync --follow` runs.
+/// They dial nothing; `--socks5` is still checked up front (P4F-12: fail
+/// closed on a bad proxy URL, as every command does). Errors are reported
+/// here; the `Err` carries the exit code.
+fn open_read_only(cli: &Cli, json: bool) -> Result<ReadOnlyWallet, i32> {
+    let data_dir =
+        resolve_data_dir(&cli.data_dir).map_err(|m| report_error(&m, json, EXIT_USAGE))?;
+    if let Some(url) = cli.socks5.as_deref() {
+        rl_core::socks5_addr(url)
+            .map_err(|e| report_error(&e.to_string(), json, v1_exit_code(&e)))?;
+    }
+    ReadOnlyWallet::open(&data_dir, cli.network.chain())
+        .map_err(|e| report_error(&e.to_string(), json, v1_exit_code(&e)))
+}
+
 /// P6-F005 (finding 005): `--fee-rate` above the ceiling — the refusal
 /// text. The caller reports it with `EXIT_USAGE` (exit 1) before Core
 /// starts, so nothing is drafted or broadcast.
@@ -1520,7 +1553,7 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, true)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1585,7 +1618,7 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, false)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1751,7 +1784,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, true)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1873,7 +1906,7 @@ fn run_receive(
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
+        Err(e) => return report_start_error(&e, json, core_exit_code(&e, false)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -2063,7 +2096,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -2470,29 +2503,13 @@ fn sync_json(
 /// future-locked). No wallet means all-zero balances — the API has no
 /// error channel for this read.
 fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     let b = snap.balances;
     if a.json {
         print_json_line(&json!({
@@ -2623,26 +2640,13 @@ fn asset_json(ab: &AssetBalance) -> Value {
 /// ranges. No wallet means an empty list — the API has no error channel for
 /// this read.
 fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let assets = match guard.run(|c, rt| rt.block_on(c.assets())) {
+    let assets = match w.assets() {
         Ok(list) => list,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -2687,39 +2691,24 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
 /// empty list, per the frozen API). Human mode: one row per line; strict
 /// JSON: one object with a `transactions` array.
 fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    // The current tip: the reference for "unconfirmed n/6" (None when the
-    // snapshot can't be read — the count then can't be computed).
-    let tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
-    let rows = match guard.run(|c, rt| {
-        rt.block_on(c.history(HistoryQuery {
-            from: a.from,
-            to: a.to,
-            label: a.label.clone(),
-            asset_id: a.asset.clone(),
-            direction: None,
-            futures_only: false,
-            before: None,
-            limit: a.limit,
-        }))
+    // The current tip — the wallet's persisted chain tip: the reference
+    // for "unconfirmed n/6".
+    let tip: Option<u32> = Some(w.snapshot().tip_height);
+    let rows = match w.history(&HistoryQuery {
+        from: a.from,
+        to: a.to,
+        label: a.label.clone(),
+        asset_id: a.asset.clone(),
+        direction: None,
+        futures_only: false,
+        before: None,
+        limit: a.limit,
     }) {
         Ok(r) => r,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2793,29 +2782,13 @@ fn tx_json(t: &TxSummary, tip: Option<u32>) -> Value {
 /// per tx as `TxStatus::Instant`), so `instant_send` is reported as
 /// `null`/n-a rather than guessed.
 fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     if a.json {
         print_json_line(&json!({
             "ok": true,
@@ -2865,29 +2838,13 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
 /// `peers`: the cached peer summary (connected / limit / distinct /16
 /// subnets — §5.3 diversity).
 fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     let p = snap.peers;
     if a.json {
         print_json_line(&json!({
@@ -2979,7 +2936,7 @@ fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3025,7 +2982,7 @@ fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3084,7 +3041,7 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3171,7 +3128,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3284,7 +3241,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3406,7 +3363,7 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3583,7 +3540,7 @@ fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let _guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3689,7 +3646,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3802,30 +3759,14 @@ fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>, now: i64
 /// tip, each with its unlock countdown. Read-only: no vault password, no
 /// unlock — the same read path as `balance`.
 fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let locks = match guard.run(|c, rt| rt.block_on(c.futures())) {
+    let snap = w.snapshot();
+    let locks = match w.futures() {
         Ok(l) => l,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };

@@ -484,6 +484,19 @@ impl Ledger {
         Ok(ledger)
     }
 
+    /// P6-V04-F1 (finding 012 item 4): open an existing ledger read-only
+    /// ([`WalletDb::open_read_only`]: SQLite read-only, 5 s busy timeout)
+    /// for readers beside a running writer. Nothing is migrated or
+    /// back-filled; every write through this handle fails.
+    pub fn open_read_only(
+        path: impl AsRef<std::path::Path>,
+        params: Params,
+    ) -> Result<Self, LedgerError> {
+        let db = WalletDb::open_read_only(path)?;
+        let chain = load_chain(&db)?;
+        Ok(Self { db, params, chain })
+    }
+
     /// The underlying store (for other wallet modules that own their tables).
     pub fn db(&self) -> &WalletDb {
         &self.db
@@ -2772,6 +2785,36 @@ mod tests {
     /// [`Ledger::balances_oracle`] byte for byte on a 2,000-row generated
     /// ledger — receives, spends, futures, assets, labels and equal
     /// timestamps all in play.
+    /// P6-V04-F1 (finding 012 item 4): a read-only ledger beside the open
+    /// writer reads the same balances and refuses to apply an event.
+    #[test]
+    fn read_only_ledger_reads_beside_the_writer_and_applies_nothing() {
+        let (path, mut ledger) = temp_ledger("ro");
+        generate(&mut ledger, 50);
+        let ro = Ledger::open_read_only(&path, Params::REGTEST).expect("read-only open");
+        assert_eq!(
+            ro.balances().expect("ro balances"),
+            ledger.balances().expect("rw balances")
+        );
+        assert!(ro.db().is_read_only());
+        let next = ro.chain().tip_height.unwrap_or(0) + 1_000;
+        let mut ro = ro;
+        assert!(
+            ro.apply(&LedgerEvent::Tip {
+                height: next,
+                pow_verified_through: next,
+                chainlocked_height: None,
+            })
+            .is_err(),
+            "a read-only ledger applies nothing"
+        );
+        drop(ro);
+        drop(ledger);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn balances_matches_oracle_on_2000_row_ledger() {
         let (dir, mut ledger) = temp_ledger("oracle");

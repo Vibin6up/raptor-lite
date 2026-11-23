@@ -430,7 +430,7 @@ fn restore_extends_a_high_based_store_and_books_the_coin_below_the_old_base() {
     // store's base (2026-10-27).
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "restore-1".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,
@@ -555,7 +555,7 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
         .expect("tokio runtime builds");
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "restore-2".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,
@@ -678,7 +678,7 @@ fn a_created_wallets_first_scan_is_fully_covered() {
     let t0 = now_secs();
     rt.block_on(core.create_wallet(CreateWallet {
         name: "created-1".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     }))
     .expect("create lands");
@@ -1187,7 +1187,7 @@ fn fast_restore_proves_the_coin_without_p2p_headers_from_genesis() {
     // machine's cold store sits at the new-wallet base.
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "fast-1".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,
@@ -1317,7 +1317,7 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
     // Fresh full-history restore (no birthday → scan_from = 1).
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "fast-2".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,
@@ -1486,7 +1486,7 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
         .expect("tokio runtime builds");
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "fast-3".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,

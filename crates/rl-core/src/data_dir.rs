@@ -101,6 +101,79 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|s| !s.is_empty())
 }
 
+/// The single-instance lock file under the per-chain dir (finding 012):
+/// `<data>/<network>/.lock`.
+pub const LOCK_FILE: &str = ".lock";
+
+/// One process per data folder (finding 012, PLAN §4.6): an exclusive OS
+/// file lock on `<data>/<network>/.lock`, held for as long as this value
+/// lives. `Core::start` takes one and `Core::shutdown` drops it, so the GUI
+/// and the CLI both honour it.
+///
+/// The file is empty — it holds no secret and is never read; only the OS
+/// lock on it matters. The OS releases that lock when the holding process
+/// dies, so a file left behind by a crash never blocks the next start.
+#[derive(Debug)]
+pub struct DataDirLock {
+    /// The open lock file; dropping it releases the lock.
+    _file: std::fs::File,
+}
+
+impl DataDirLock {
+    /// `<data>/<network>/.lock` for `data_dir` and `chain`.
+    pub fn path(data_dir: &std::path::Path, chain: rl_primitives::network::Chain) -> PathBuf {
+        data_dir.join(chain.name()).join(LOCK_FILE)
+    }
+
+    /// Take the lock, without waiting. Creates the per-chain dir and the
+    /// empty lock file when missing (nothing is ever written into it).
+    ///
+    /// Another process — or another open handle in this one — holding it is
+    /// [`CoreError::AlreadyRunning`](crate::api::CoreError::AlreadyRunning);
+    /// a file that cannot be opened or locked is `CoreError::Io`. A file
+    /// system with no lock support at all is let through without a lock
+    /// (one stderr line): the lock must never be what keeps a wallet shut.
+    pub fn acquire(
+        data_dir: &std::path::Path,
+        chain: rl_primitives::network::Chain,
+    ) -> Result<DataDirLock, crate::api::CoreError> {
+        use crate::api::CoreError;
+        let path = Self::path(data_dir, chain);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| CoreError::Io(format!("failed to create {}: {e}", dir.display())))?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts
+            .open(&path)
+            .map_err(|e| CoreError::Io(format!("failed to open {}: {e}", path.display())))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(CoreError::AlreadyRunning),
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+                eprintln!(
+                    "raptor-lite: cannot lock {} on this file system; \
+                     starting without the one-copy guard",
+                    path.display()
+                );
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(CoreError::Io(format!(
+                    "failed to lock {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(DataDirLock { _file: file })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

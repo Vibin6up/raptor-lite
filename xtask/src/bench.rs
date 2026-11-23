@@ -107,7 +107,7 @@ const ENV_PRINT_LIMITS: &str = "RL_BENCH_PRINT_LIMITS";
 
 /// Throwaway vault password for the bench's temp wallets (never a user
 /// secret; the temp dirs are destroyed after the run).
-const BENCH_PASSWORD: &str = "benchpw";
+const BENCH_PASSWORD: &str = "Bn5!qR8#tWx2";
 
 // ---------------------------------------------------------------------------
 // limits

@@ -16,6 +16,10 @@
 //! * `fill_id_fields` / `ui_create_wallet` take the wallet name and the vault
 //!   password as arguments — each test uses its own password and name tag.
 //!
+//! P6-V01 (Fable 010): the module also carries the real-input helpers
+//! (`input::type_into`, `input::type_append`, `input::click` — type and
+//! click through the controls, never around them); the `it` binary includes it for those.
+//!
 //! The including binary's crate-root `#![allow(clippy::expect_used,
 //! clippy::unwrap_used)]` covers this module (it is part of that crate), so
 //! the `.expect`/`.unwrap` below are fine in test code.
@@ -672,6 +676,137 @@ pub fn wait_mempool_contains(txid: &str, what: &str) {
         }
         last = m;
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// input through the real controls (P6-V01, Fable 010)
+//
+// `set_accessible_value` and `invoke_*` on a screen global go AROUND the
+// control: the first never assigned the box's own text (so a one-way
+// binding the first real keystroke removes stayed intact — Fable 001), the
+// second supplies a wire the screen may not have (Fable 006). These helpers
+// act like a user: a pointer click on an element that must be visible and
+// enabled, and key events through the window into the focused `TextInput`
+// (the testing backend routes `WindowEvent::KeyPressed` to the focus item;
+// `TextInput` inserts the text and fires `edited`, exactly as for a real
+// keyboard). The live binaries that include this module drive no typing,
+// hence the module-scoped allow.
+
+#[allow(dead_code)]
+pub mod input {
+    use i_slint_backend_testing::{ElementHandle, ElementRoot};
+    use slint::ComponentHandle;
+    use slint::SharedString;
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    /// Assert that `el` can take a user action: it still exists, it is still
+    /// visible (the testing backend yields only visible elements — the
+    /// element is found again by its label at the same place), it is
+    /// enabled, and its centre lies inside the window (a click there
+    /// reaches it).
+    pub fn assert_actionable<C: ComponentHandle>(c: &C, el: &ElementHandle) {
+        let name = format!("{:?}", el.accessible_label());
+        assert!(el.is_valid(), "{name}: the element is gone");
+        let label = el.accessible_label().unwrap_or_default();
+        let pos = el.absolute_position();
+        let size = el.size();
+        let found = c
+            .root_element()
+            .query_descendants()
+            .match_predicate(move |e| {
+                e.accessible_label().unwrap_or_default() == label
+                    && e.absolute_position() == pos
+                    && e.size() == size
+            })
+            .find_first();
+        assert!(
+            found.is_some(),
+            "{name} is not visible: a user cannot click or type into it"
+        );
+        assert!(
+            el.accessible_enabled() != Some(false),
+            "{name} is disabled: a user cannot act on it"
+        );
+        assert!(
+            size.width > 0.0 && size.height > 0.0,
+            "{name} has an empty box"
+        );
+        let win = c.window().size().to_logical(c.window().scale_factor());
+        let cx = pos.x + size.width / 2.0;
+        let cy = pos.y + size.height / 2.0;
+        let inside = cx >= 0.0 && cy >= 0.0 && cx < win.width && cy < win.height;
+        assert!(inside, "{name}: its centre is outside the window");
+    }
+
+    /// Click `el` the way a user does: assert it is visible and enabled
+    /// first (a click on a disabled control fails the test instead of
+    /// silently doing nothing — or, through the global, doing what no user
+    /// can), then a pointer press + release at its centre.
+    pub fn click<C: ComponentHandle>(c: &C, el: &ElementHandle) {
+        assert_actionable(c, el);
+        el.mock_single_click(PointerEventButton::Left);
+    }
+
+    /// One key press + release through the window (into the focus item).
+    pub fn press_key<C: ComponentHandle>(c: &C, text: impl Into<SharedString>) {
+        let text: SharedString = text.into();
+        c.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        c.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Ctrl+`k` into the focus item (Ctrl+A select all, Ctrl+C, Ctrl+V).
+    pub fn ctrl<C: ComponentHandle>(c: &C, k: &str) {
+        c.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        press_key(c, k);
+        c.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    }
+
+    /// Type `text` character by character into the focus item (no
+    /// focusing — the keys go wherever the focus is).
+    pub fn type_keys_focused<C: ComponentHandle>(c: &C, text: &str) {
+        for ch in text.chars() {
+            press_key(c, ch.to_string());
+        }
+    }
+
+    /// Replace the text of the input `el` by REAL typing: click it (it must
+    /// be visible and enabled), select all, then type `text` one key at a
+    /// time (an empty `text` deletes the selection with Backspace). Every
+    /// key goes through the window like a keyboard's: the `TextInput`
+    /// assigns its own text and fires `edited` per key.
+    pub fn type_into<C: ComponentHandle>(c: &C, el: &ElementHandle, text: &str) {
+        click(c, el);
+        ctrl(c, "a");
+        if text.is_empty() {
+            press_key(c, Key::Backspace);
+        } else {
+            type_keys_focused(c, text);
+        }
+    }
+
+    /// Append `text` to what the input `el` holds by real typing: click it,
+    /// End, then one key per character. What the box held before stays in
+    /// front — the way to prove what the box REALLY held (a box that
+    /// silently kept an old text reports old + new).
+    pub fn type_append<C: ComponentHandle>(c: &C, el: &ElementHandle, text: &str) {
+        click(c, el);
+        press_key(c, Key::End);
+        type_keys_focused(c, text);
+    }
+
+    /// Press Backspace `n` times at the end of the input `el` (click, End).
+    pub fn backspace_in<C: ComponentHandle>(c: &C, el: &ElementHandle, n: usize) {
+        click(c, el);
+        press_key(c, Key::End);
+        for _ in 0..n {
+            press_key(c, Key::Backspace);
+        }
     }
 }
 

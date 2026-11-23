@@ -1,0 +1,107 @@
+// Kit LockButton (P6-V10, finding 011 card 1 — MF-20's lock icon): the wallet's lock
+// state as an always-visible icon button in the top strip (KitTopStrip).
+//
+// - Unlocked: the OPEN padlock in the text colour, accessible name "Lock wallet"; a
+//   press asks the owner to lock (the VM runs the same `Core::lock` path as the idle
+//   timer — no confirm: locking is always safe).
+// - Locked: the CLOSED padlock, accessible name "Wallet locked" (the shape carries the
+//   state, never a colour alone). The strip is hidden on the lock screen, so in the app
+//   this state shows only if the VM ever reports locked off the lock screen — a press
+//   then brings the lock screen up.
+// - The hover / keyboard-focus tooltip: `detail` when set (V19 fills it with
+//   "Locks in mm:ss · Sending open for m:ss"), else the plain state line.
+//
+// Two literal KitIconButtons behind `if`, one per state: the icon grep test
+// (tests/it/ui_components.rs) checks every KitIconButton `icon:` as a literal, so the
+// key is never an expression. The state flips only through a lock or an unlock, which
+// replaces the whole screen anyway, so the swap never drops a focus the user relies on.
+//
+// Base kit components and theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitIconButton } from "icon-button.slint";
+
+export component KitLockButton {
+    // The wallet is locked (the VM's state — never the GUI's own guess).
+    in property<bool> locked: false;
+    // The tooltip's detail line ("" = the plain state line below). Filled by the
+    // spending-window card (V19): "Locks in 12:40 · Sending open for 3:10".
+    in property<string> detail: "";
+    callback clicked;
+
+    // The tooltip text (also each button's accessible description).
+    out property<string> tooltip-text: root.detail != "" ? root.detail
+        : root.locked ? "Wallet locked" : "Wallet unlocked — click to lock";
+
+    width: Theme.s6;
+    height: Theme.s6;
+
+    if !root.locked : unlocked-btn := KitIconButton {
+        icon: "🔓";
+        accessible-text: "Lock wallet";
+        tooltip: root.tooltip-text;
+        tooltip-end: true;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    if root.locked : locked-btn := KitIconButton {
+        icon: "🔒";
+        accessible-text: "Wallet locked";
+        tooltip: root.tooltip-text;
+        tooltip-end: true;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The test host (P6-V10): one lock button in its own window; ui_components drives
+// `locked` and `detail`, and counts the clicks.
+export component LockButtonHost inherits Window {
+    title: "kit — lock button";
+    background: Theme.bg;
+    width: Theme.s8 * 6;
+    height: Theme.s8 * 2;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<bool> locked: false;
+    in property<string> detail: "";
+    in-out property<int> clicks: 0;
+    out property<string> tooltip-text: lock.tooltip-text;
+    lock := KitLockButton {
+        x: parent.width - self.width - Theme.s2;
+        y: Theme.s2;
+        locked: root.locked;
+        detail: root.detail;
+        clicked => {
+            root.clicks += 1;
+        }
+    }
+}
+
+// The tooltip test host (P6-V10; here, not in tooltip.slint — icon-button.slint imports
+// that file): an icon button with a tooltip in its own window. ui_components
+// hovers it (the pointer path), Tabs onto it (the keyboard path) and steps the clock past
+// the 300 ms delay.
+export component TooltipHost inherits Window {
+    title: "kit — tooltip";
+    background: Theme.bg;
+    width: Theme.s8 * 6;
+    height: Theme.s8 * 3;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    out property<bool> tooltip-showing: button.tooltip-showing;
+    out property<bool> ring-shown: button.focus-ring-shown;
+    out property<bool> focused: button.has-focus;
+    in-out property<int> clicks: 0;
+    button := KitIconButton {
+        x: Theme.s4;
+        y: Theme.s4;
+        icon: "⌂";
+        accessible-text: "Home";
+        tooltip: "Home";
+        clicked => {
+            root.clicks += 1;
+        }
+    }
+}

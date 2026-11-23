@@ -300,6 +300,42 @@ pub enum BuildError {
         /// One past the range's last id.
         end: u64,
     },
+    /// A unique-id range in the outputs was not spent by the inputs (P6-V32,
+    /// finding 071: the ranges are compared both ways, after
+    /// `combine_unique_ranges`).
+    #[error(
+        "asset {asset_id}: unique range [{start}, {end}) in the outputs is not spent by the inputs"
+    )]
+    UniqueRangeNotSpent {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The range's first id.
+        start: u64,
+        /// One past the range's last id.
+        end: u64,
+    },
+    /// A transfer amount is zero or negative (P6-V32, finding 071; Core
+    /// rejects it — the builder refuses it itself).
+    #[error("asset {asset_id}: transfer amount {amount} is not positive")]
+    AssetAmountNotPositive {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+        /// The offending amount in base units.
+        amount: i64,
+    },
+    /// The per-asset sum of one side overflows `i64` (P6-V32, finding 071).
+    #[error("asset {asset_id}: the transfer amounts overflow")]
+    AssetSumOverflow {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
+    /// A unique transfer of an asset whose metadata says it is not unique
+    /// (P6-V32, finding 071).
+    #[error("asset {asset_id}: a unique transfer of an asset that is not unique")]
+    NotUniqueAsset {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
     /// No decimals were supplied for an asset id — `validateAmount` needs
     /// the asset's metadata (spec 06 §3.6/§6.8), not just the transfer data.
     #[error("asset {asset_id}: no metadata supplied (decimals required by validateAmount)")]
@@ -606,11 +642,13 @@ pub fn build_future_with(
 ///    "bad-asset-value-outofrange");
 /// 2. per asset id, Σ inputs == Σ outputs (`checkAssetsOutputs`,
 ///    "bad-asset-inputs-outputs-mismatch");
-/// 3. unique-id ranges spent by the inputs reappear exactly in the outputs
+/// 3. unique-id ranges spent by the inputs reappear exactly in the outputs,
+///    and every output range was spent (P6-V32: compared both ways)
 ///    ("bad-asset-id-inputs-outputs-mismatch" — both sides are compared
 ///    after [`crate::coinselect::combine_unique_ranges`], the port of
 ///    Core's `combineUniqueIdPairs`);
-/// 4. every transfer amount passes `validateAmount` (src/assets/assets.cpp
+/// 4. every transfer amount is positive (P6-V32), a unique transfer names a
+///    unique asset, and passes `validateAmount` (src/assets/assets.cpp
 ///    @458a069): `decimals ≤ 8` and `amount % 10^(8 - decimals) == 0`. The
 ///    decimals come from `meta` — the caller's resolved metadata keyed by
 ///    asset id (spec 06 §6.8); an id with no entry fails, because an asset
@@ -697,12 +735,17 @@ pub fn build_asset_with(
     }
 
     // Rule 2: per asset id, Σ inputs == Σ outputs.
+    // P6-V32 (finding 071): checked sums — an overflow is a typed error.
     let mut sums: BTreeMap<String, [i64; 2]> = BTreeMap::new();
-    for t in vin.iter().flatten() {
-        sums.entry(t.asset_id.clone()).or_insert([0; 2])[0] += t.amount;
-    }
-    for t in vout.iter().flatten() {
-        sums.entry(t.asset_id.clone()).or_insert([0; 2])[1] += t.amount;
+    for (side, transfers) in [(0usize, &vin), (1, &vout)] {
+        for t in transfers.iter().flatten() {
+            let sum = &mut sums.entry(t.asset_id.clone()).or_insert([0; 2])[side];
+            *sum = sum
+                .checked_add(t.amount)
+                .ok_or_else(|| BuildError::AssetSumOverflow {
+                    asset_id: t.asset_id.clone(),
+                })?;
+        }
     }
     for (asset_id, [vin_sum, vout_sum]) in &sums {
         if vin_sum != vout_sum {
@@ -715,7 +758,7 @@ pub fn build_asset_with(
     }
 
     // Rule 3: the unique-id ranges spent by the inputs reappear exactly in
-    // the outputs (both sides combined first).
+    // the outputs (both sides combined first), and no output range is new.
     let vin_ranges = unique_ranges(&vin);
     let vout_ranges = unique_ranges(&vout);
     for (asset_id, pairs) in &vin_ranges {
@@ -733,6 +776,27 @@ pub fn build_asset_with(
                 .is_some_and(|c| c.iter().any(|(s, e)| *s == start && *e == end));
             if !hit {
                 return Err(BuildError::UniqueRangeMismatch {
+                    asset_id: asset_id.clone(),
+                    start,
+                    end,
+                });
+            }
+        }
+    }
+    // P6-V32 (finding 071): and the other way — every output range was
+    // spent by the inputs (a range no input had is refused even when the
+    // sums balance).
+    for (asset_id, pairs) in &vout_ranges {
+        let combined_vout = crate::coinselect::combine_unique_ranges(pairs.clone());
+        let combined_vin = vin_ranges
+            .get(asset_id)
+            .map(|p| crate::coinselect::combine_unique_ranges(p.clone()));
+        for &(start, end) in &combined_vout {
+            let hit = combined_vin
+                .as_deref()
+                .is_some_and(|c| c.iter().any(|(s, e)| *s == start && *e == end));
+            if !hit {
+                return Err(BuildError::UniqueRangeNotSpent {
                     asset_id: asset_id.clone(),
                     start,
                     end,
@@ -804,12 +868,28 @@ fn asset_pkh_prefix(sc: &Script, index: usize) -> Result<(), BuildError> {
 /// decimals come from the caller's resolved metadata; `decimals > 8` is
 /// invalid, and the amount must be a multiple of `10^(8 - decimals)` base
 /// units.
+///
+/// P6-V32 (finding 071): a zero or negative amount is refused (Core
+/// rejects it; a negative amount could balance the sums of a forged
+/// output), and so is a unique transfer of an asset whose metadata says it
+/// is not unique.
 fn check_amount(t: &AssetTransfer, meta: &BTreeMap<String, AssetMeta>) -> Result<(), BuildError> {
+    if t.amount <= 0 {
+        return Err(BuildError::AssetAmountNotPositive {
+            asset_id: t.asset_id.clone(),
+            amount: t.amount,
+        });
+    }
     let Some(m) = meta.get(&t.asset_id) else {
         return Err(BuildError::AssetDecimalsMissing {
             asset_id: t.asset_id.clone(),
         });
     };
+    if t.is_unique && !m.unique {
+        return Err(BuildError::NotUniqueAsset {
+            asset_id: t.asset_id.clone(),
+        });
+    }
     let decimals = m.decimals;
     if decimals > 8 || t.amount % 10i64.pow(8 - decimals as u32) != 0 {
         return Err(BuildError::BadDecimals {
@@ -835,10 +915,12 @@ fn unique_ranges(transfers: &[Option<AssetTransfer>]) -> BTreeMap<String, Vec<(u
             continue;
         }
         let start = t.unique_id.unwrap_or(0);
-        let count = t.amount / 100_000_000; // COIN
+        // `check_amount` has refused a non-positive amount (P6-V32), so the
+        // count is never negative; the conversion and the end stay checked.
+        let count = u64::try_from(t.amount / 100_000_000).unwrap_or(0); // COIN
         map.entry(t.asset_id.clone())
             .or_default()
-            .push((start, start + count as u64));
+            .push((start, start.saturating_add(count)));
     }
     map
 }

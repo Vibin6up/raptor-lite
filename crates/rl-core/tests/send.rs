@@ -102,7 +102,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -226,7 +226,7 @@ fn seed_spork22(data_dir: &Path, value: i64) {
 async fn future_draft_covers_the_special_fee() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futurefee").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     // The live spork-22 value (spec 05 §3.5): futures fee 100 RTM.
@@ -288,7 +288,7 @@ async fn future_draft_covers_the_special_fee() {
 async fn inactive_spork_22_means_zero_futures_fee() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futureoff").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     seed_spork22(&dir, 4_070_908_800);
@@ -328,7 +328,7 @@ async fn inactive_spork_22_means_zero_futures_fee() {
 async fn future_without_any_trigger_is_refused() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futuretrig").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     seed_spork22(&dir, 25_700);
@@ -359,7 +359,7 @@ async fn future_without_any_trigger_is_refused() {
 async fn future_updatable_by_destination_is_refused() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futureupd").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     seed_spork22(&dir, 25_700);
@@ -396,7 +396,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
     // land BEFORE any state is touched (no draft, no change index).
     let _lock = lock().await;
     let (core, _dir) = start_wallet("futurespork").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let dest = core.receive_address(None).await;
@@ -426,7 +426,7 @@ async fn future_is_refused_when_spork22_is_unknown() {
 async fn asset_send_is_refused_without_verified_meta() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("asset").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let dest = core.receive_address(None).await;
@@ -453,11 +453,11 @@ async fn asset_send_is_refused_without_verified_meta() {
 async fn unknown_draft_is_refused() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("unknown").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let e = core
-        .confirm(DraftId(1), SecretString::new("pw".to_string()))
+        .confirm(DraftId(1), SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_err();
     assert!(
@@ -471,7 +471,7 @@ async fn unknown_draft_is_refused() {
 async fn insufficient_funds_is_typed() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("poor").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let dest = core.receive_address(None).await;
@@ -508,7 +508,7 @@ async fn sub_dust_amounts_are_refused_before_state() {
     for (amount, label) in [(0u64, "dustzero"), (545, "dust545")] {
         let _lock = lock().await;
         let (core, dir) = start_wallet(label).await;
-        core.unlock(SecretString::new("pw".to_string()))
+        core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
             .await
             .unwrap();
         let dest = core.receive_address(None).await;
@@ -560,7 +560,7 @@ async fn sub_dust_amounts_are_refused_before_state() {
 async fn dust_boundary_amount_drafts() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("dust546").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -593,7 +593,7 @@ async fn dust_boundary_amount_drafts() {
 async fn confirm_requires_a_wired_broadcaster() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("nobcast").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -615,7 +615,7 @@ async fn confirm_requires_a_wired_broadcaster() {
         .await
         .unwrap_or_else(|e| panic!("draft_send: {e}"));
     let e = core
-        .confirm(draft.id, SecretString::new("pw".to_string()))
+        .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_err();
     assert!(
@@ -629,7 +629,7 @@ async fn confirm_requires_a_wired_broadcaster() {
 async fn wrong_password_keeps_the_draft() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("wrongpw").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -662,7 +662,7 @@ async fn wrong_password_keeps_the_draft() {
     // Retry with the right password: the draft was not consumed — the
     // builder runs and only the missing broadcaster stops it.
     let e = core
-        .confirm(draft.id, SecretString::new("pw".to_string()))
+        .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_err();
     assert!(
@@ -687,7 +687,7 @@ async fn wrong_password_keeps_the_draft() {
 async fn fee_included_total_leaves_and_recipient_pays_the_fee() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("feetotal").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -741,7 +741,7 @@ async fn fee_included_total_leaves_and_recipient_pays_the_fee() {
 async fn fee_included_exact_match_no_change() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("feeexact").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -781,7 +781,7 @@ async fn fee_included_exact_match_no_change() {
 async fn fee_included_recipient_share_below_dust_is_refused() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("feedust").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let addr = core.receive_address(None).await;
@@ -816,7 +816,7 @@ async fn fee_included_recipient_share_below_dust_is_refused() {
 async fn fee_included_refuses_a_future_wrapper() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("feefuture").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let dest = core.receive_address(None).await;
@@ -846,7 +846,7 @@ async fn fee_included_refuses_a_future_wrapper() {
 async fn fee_included_insufficient_funds_is_typed() {
     let _lock = lock().await;
     let (core, _dir) = start_wallet("feepoor").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let dest = core.receive_address(None).await;
@@ -893,13 +893,13 @@ async fn start_wif_wallet(tag: &str, wif: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Wif(wif.to_string()),
         birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(wif): {e}"));
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
     (core, dir)
@@ -1028,13 +1028,13 @@ async fn start_mixed_wallet(tag: &str, wifs: &[(String, Address)]) -> (Core, Pat
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::DumpFile(dump),
         birthday: None,
     })
     .await
     .unwrap_or_else(|e| panic!("restore_wallet(dump): {e}"));
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
     (core, dir)
@@ -1419,7 +1419,7 @@ async fn sweep_is_locked_when_the_vault_is_locked() {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Wif(wif),
         birthday: None,
     })
@@ -1520,7 +1520,7 @@ async fn restore_registers_the_imported_rows_before_any_unlock() {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::DumpFile(dump),
         birthday: None,
     })
@@ -1600,7 +1600,7 @@ async fn regtest_draft_confirm_broadcast_e2e() {
     let env = regtest_env();
 
     let (core, dir) = start_wallet("e2e").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock: {e}"));
 
@@ -1706,7 +1706,7 @@ async fn regtest_draft_confirm_broadcast_e2e() {
 
     // Step 4b: confirm → sign → verify → broadcast → txid.
     let txid = core
-        .confirm(draft.id, SecretString::new("pw".to_string()))
+        .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("confirm: {e}"));
 
@@ -1889,7 +1889,7 @@ async fn regtest_restored_imported_coins_e2e() {
     )))
     .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
     let send_txid = core
-        .confirm(draft.id, SecretString::new("pw".to_string()))
+        .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("confirm send: {e}"));
     let want = send_txid.to_string();
@@ -1944,7 +1944,7 @@ async fn regtest_restored_imported_coins_e2e() {
         sweep.inputs
     );
     let swept = core
-        .confirm(sweep.id, SecretString::new("pw".to_string()))
+        .confirm(sweep.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("confirm sweep: {e}"));
     let want = swept.to_string();
@@ -1971,5 +1971,408 @@ async fn regtest_restored_imported_coins_e2e() {
         "mine failed:\n{}",
         String::from_utf8_lossy(&m.stderr)
     );
+    core.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-V03 (findings 025, 026a, 030): real input sizes for uncompressed
+// imported keys, the 100,000-byte standard size limit, the WIF-only asset
+// message.
+
+/// A broadcaster that records the signed tx and reports success — the
+/// unit tests read the REAL signed transaction (fee and serialized length)
+/// without a network.
+#[derive(Default)]
+struct CaptureBroadcaster(std::sync::Mutex<Vec<RawTx>>);
+
+impl rl_core::broadcast::Broadcaster for CaptureBroadcaster {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<rl_core::Txid, CoreError>> + Send + 'a>,
+    > {
+        self.0.lock().unwrap().push(tx.clone());
+        let id = tx.txid();
+        Box::pin(async move { Ok(id) })
+    }
+}
+
+/// Wire a fresh capture broadcaster, confirm `draft`, return the signed tx.
+async fn confirm_captured(core: &Core, draft: DraftId) -> RawTx {
+    let cap = std::sync::Arc::new(CaptureBroadcaster::default());
+    rl_core::set_broadcaster(cap.clone()).unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    core.confirm(draft, SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("confirm: {e}"));
+    let txs = cap.0.lock().unwrap();
+    assert_eq!(txs.len(), 1, "one broadcast");
+    txs[0].clone()
+}
+
+/// The serialized length of `tx` (what the node's fee check measures).
+fn serialized_len(tx: &RawTx) -> usize {
+    use rl_primitives::encoding::{Encodable, Encoder};
+    let mut e = Encoder::new();
+    tx.encode(&mut e).unwrap();
+    e.finish().len()
+}
+
+/// The signed tx's miner fee (`inputs − outputs − special fee`) clears the
+/// 1 sat/byte relay floor on its REAL serialized length.
+fn assert_pays_min_relay(d: &rl_core::api::Draft, tx: &RawTx, special: u64) {
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    let outputs: u64 = tx.outputs.iter().map(|o| o.value).sum();
+    let fee = inputs - outputs - special;
+    let len = serialized_len(tx) as u64;
+    assert!(
+        fee >= len,
+        "fee {fee} sat for {len} serialized bytes is below 1 sat/byte (draft size {}, miner fee {})",
+        d.size_bytes,
+        d.miner_fee_sats
+    );
+}
+
+/// A synthetic funding tx paying `addr` `n` outputs of `amount_sats`.
+fn synthetic_funding_many(addr: &Address, amount_sats: u64, n: usize) -> RawTx {
+    let mut tx = synthetic_funding(addr, amount_sats);
+    let out = tx.outputs[0].clone();
+    tx.outputs = vec![out; n];
+    tx
+}
+
+fn uncompressed_wif() -> (String, Address) {
+    imported_key_form(0x41, false)
+}
+
+/// 025: a WIF-only wallet with an UNCOMPRESSED key, a plain send at
+/// 1 sat/vB with change: the signed tx's fee ≥ its serialized length (the
+/// old 148-byte sizing paid 226 sat for 257-258 bytes).
+#[tokio::test]
+async fn v03_uncompressed_wif_plain_send_pays_min_relay() {
+    let _lock = lock().await;
+    let (wif, addr) = uncompressed_wif();
+    let (core, dir) = start_wif_wallet("v03plain", &wif).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"v03plain-block"),
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: imported_key(0x42).1,
+            amount: SendAmount::Sats(100_000_000),
+            label: None,
+            fee_rate_sats_per_vb: Some(1),
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert_eq!(d.outputs.len(), 2, "payment + change: {d:?}");
+    assert_eq!(d.size_bytes, 258, "180 + 2 × 34 + 10: {d:?}");
+    let tx = confirm_captured(&core, d.id).await;
+    assert_pays_min_relay(&d, &tx, 0);
+    core.shutdown().await;
+}
+
+/// 025: the same for a fee-included send.
+#[tokio::test]
+async fn v03_uncompressed_wif_fee_included_pays_min_relay() {
+    let _lock = lock().await;
+    let (wif, addr) = uncompressed_wif();
+    let (core, dir) = start_wif_wallet("v03feeinc", &wif).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_000_000),
+        100,
+        Hash256::of(b"v03feeinc-block"),
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: imported_key(0x42).1,
+            amount: SendAmount::FeeIncluded(100_000_000),
+            label: None,
+            fee_rate_sats_per_vb: Some(1),
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert_eq!(d.outputs.len(), 2, "payment + change: {d:?}");
+    let tx = confirm_captured(&core, d.id).await;
+    assert_pays_min_relay(&d, &tx, 0);
+    // Still exactly the typed total leaves the wallet (must not change).
+    let change: u64 = d.change_index.map(|i| tx.outputs[i].value).unwrap_or(0);
+    let inputs: u64 = d.inputs.iter().map(|v| v.value_sats.unwrap()).sum();
+    assert_eq!(inputs - change, 100_000_000);
+    core.shutdown().await;
+}
+
+/// 025: the same for a future send (the special fee is burned on top).
+#[tokio::test]
+async fn v03_uncompressed_wif_future_pays_min_relay() {
+    let _lock = lock().await;
+    let (wif, addr) = uncompressed_wif();
+    let (core, dir) = start_wif_wallet("v03future", &wif).await;
+    seed_spork22(&dir, 25_700); // futures fee 100 RTM
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 105 * 100_000_000),
+        100,
+        Hash256::of(b"v03future-block"),
+    );
+    let d = core
+        .draft_send(SendRequest {
+            to: imported_key(0x42).1,
+            amount: SendAmount::Sats(50_000_000),
+            label: None,
+            fee_rate_sats_per_vb: Some(1),
+            future: Some(FutureParams {
+                maturity: Some(5),
+                lock_time: None,
+                long_lock: LongLockOverride::None,
+                updatable_by_destination: false,
+            }),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("future draft: {e}"));
+    assert_eq!(d.special_fee_sats, Some(100 * 100_000_000));
+    let tx = confirm_captured(&core, d.id).await;
+    assert_pays_min_relay(&d, &tx, 100 * 100_000_000);
+    core.shutdown().await;
+}
+
+/// 026 (DECIDED: Send all refuses, never sends less than all): 675 coins
+/// fit one standard transaction — every coin into one output; the 676th
+/// coin pushes it to 100,000 bytes or more — the typed `TxTooLarge`.
+#[tokio::test]
+async fn v03_send_all_refuses_over_the_size_limit() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("v03max").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding_many(&addr, 1_000_000, 675),
+        100,
+        Hash256::of(b"v03max-block"),
+    );
+    let max = SendRequest {
+        to: imported_key(0x42).1,
+        amount: SendAmount::Max,
+        label: None,
+        fee_rate_sats_per_vb: None,
+        future: None,
+    };
+    let d = core
+        .draft_send(max.clone())
+        .await
+        .unwrap_or_else(|e| panic!("Max under the limit: {e}"));
+    assert_eq!(d.inputs.len(), 675, "every coin is spent");
+    assert_eq!(d.outputs.len(), 1, "into one output");
+    assert!(d.size_bytes < 100_000, "{}", d.size_bytes);
+    let out = d.outputs[0].value_sats.unwrap();
+    assert_eq!(out + d.miner_fee_sats, 675 * 1_000_000);
+    assert!(d.miner_fee_sats >= d.size_bytes as u64);
+
+    // One more coin: 676 inputs no longer fit — refused, never partial.
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&addr, 1_000_001),
+        101,
+        Hash256::of(b"v03max-block-2"),
+    );
+    let e = core.draft_send(max).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::TxTooLarge { coins: 676 }),
+        "unexpected: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// 026: a plain send that needs more coins than fit is the typed
+/// `TxTooLarge`, not a draft every node rejects.
+#[tokio::test]
+async fn v03_plain_send_over_the_size_limit_is_typed() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("v03plainbig").await;
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding_many(&addr, 100_000_000, 700),
+        100,
+        Hash256::of(b"v03plainbig-block"),
+    );
+    for amount in [
+        SendAmount::Sats(690 * 100_000_000),
+        SendAmount::FeeIncluded(690 * 100_000_000),
+    ] {
+        let e = core
+            .draft_send(SendRequest {
+                to: imported_key(0x42).1,
+                amount,
+                label: None,
+                fee_rate_sats_per_vb: None,
+                future: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::TxTooLarge { coins } if (676..=700).contains(&coins)),
+            "unexpected: {e:?}"
+        );
+    }
+    core.shutdown().await;
+}
+
+/// 026: the sweep of imported coins refuses over the limit too.
+#[tokio::test]
+async fn v03_sweep_refuses_over_the_size_limit() {
+    let _lock = lock().await;
+    let wifs = vec![imported_key(0x43), imported_key(0x44)];
+    let (core, dir) = start_mixed_wallet("v03sweep", &wifs).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding_many(&wifs[0].1, 1_000_000, 700),
+        100,
+        Hash256::of(b"v03sweep-block"),
+    );
+    let e = core.sweep(false).await.unwrap_err();
+    assert!(
+        matches!(e, CoreError::TxTooLarge { coins: 700 }),
+        "unexpected: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// 030 item 3: a WIF-only wallet's asset draft says what is true — asset
+/// sends need a wallet created from words — not "wallet is locked".
+#[tokio::test]
+async fn v03_wif_only_asset_send_names_the_real_reason() {
+    let _lock = lock().await;
+    let (wif, _addr) = imported_key(0x45);
+    let (core, dir) = start_wif_wallet("v03wifasset", &wif).await;
+    let id = "333333333333333333333333333333333333333333333333333333333333a55e";
+    let conn = rusqlite::Connection::open(ledger_path(&dir)).unwrap();
+    rl_core::asset_meta::cache_upsert(
+        &conn,
+        &rl_core::asset_meta::CachedMeta {
+            asset_id: id.into(),
+            name: "test".into(),
+            decimals: Some(4),
+            unique: false,
+            reference_hash: None,
+            source: rl_core::MetaSource::Verified,
+        },
+    )
+    .unwrap();
+    drop(conn);
+    let e = core
+        .draft_asset_send(AssetSendRequest {
+            to: imported_key(0x42).1,
+            asset_id: id.into(),
+            amount: 10_000,
+            unique_ids: vec![],
+            fee_rate_sats_per_vb: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, CoreError::Other(ref m) if m.contains("created from words")),
+        "unexpected: {e:?}"
+    );
+    core.shutdown().await;
+}
+
+/// 025 regtest: a WIF-only wallet with an UNCOMPRESSED key sends at
+/// 1 sat/vB with change, and a default node accepts the transaction (the
+/// old sizing was refused with "min relay fee not met").
+#[tokio::test]
+async fn regtest_uncompressed_wif_send_at_min_relay_e2e() {
+    let _lock = lock().await;
+    let _ = xtask_regtest("down", &[]);
+    let up = xtask_regtest("up", &[]);
+    assert!(
+        up.status.success(),
+        "regtest up failed:\n{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let _env_down_on_exit = HarnessDown;
+    let env = regtest_env();
+
+    let (wif, addr) = imported_key_form(0x46, false);
+    let (core, dir) = start_wif_wallet("v03e2e", &wif).await;
+    let before = mempool_ids();
+    let f = xtask_regtest("fund", &[&addr.display(&Params::REGTEST), "1"]);
+    assert!(
+        f.status.success(),
+        "fund failed:\n{}",
+        String::from_utf8_lossy(&f.stderr)
+    );
+    let new: Vec<String> = mempool_ids()
+        .into_iter()
+        .filter(|t| !before.contains(t))
+        .collect();
+    assert_eq!(new.len(), 1, "one new mempool tx after funding: {new:?}");
+    let m = xtask_regtest("mine", &["1"]);
+    assert!(m.status.success(), "mine failed");
+    let raw = xtask_regtest("rpc", &["0", "getrawtransaction", &new[0], "true"]);
+    assert!(raw.status.success(), "getrawtransaction failed");
+    let txv = parse_json(&raw.stdout);
+    let bytes = hex_decode(txv["hex"].as_str().expect("funding tx hex"));
+    let funding = RawTx::decode(&mut Decoder::new(&bytes)).unwrap();
+    let bh = Hash256::from_display_hex(txv["blockhash"].as_str().expect("blockhash")).unwrap();
+    feed_ledger(&dir, &funding, txv["height"].as_u64().expect("height"), bh);
+
+    let d = core
+        .draft_send(SendRequest {
+            to: imported_key(0x47).1,
+            amount: SendAmount::Sats(10_000_000),
+            label: None,
+            fee_rate_sats_per_vb: Some(1),
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+    assert_eq!(d.outputs.len(), 2, "payment + change: {d:?}");
+    let eps: Vec<(String, u16)> = env["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n["role"] == "smartnode")
+        .take(3)
+        .map(|n| {
+            (
+                "127.0.0.1".to_string(),
+                n["p2p_port"].as_u64().unwrap() as u16,
+            )
+        })
+        .collect();
+    assert_eq!(eps.len(), 3, "the env needs three smartnodes: {env}");
+    rl_core::set_broadcaster(std::sync::Arc::new(P2pBroadcaster::from_params(
+        &Params::REGTEST,
+        eps,
+    )))
+    .unwrap_or_else(|e| panic!("set_broadcaster: {e}"));
+    let txid = core
+        .confirm(d.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+        .unwrap_or_else(|e| panic!("confirm: {e}"));
+    let want = txid.to_string();
+    let mut seen = false;
+    for _ in 0..30 {
+        if mempool_ids().contains(&want) {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    assert!(seen, "the node never accepted the 1 sat/vB send {want}");
     core.shutdown().await;
 }

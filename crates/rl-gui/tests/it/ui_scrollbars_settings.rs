@@ -475,7 +475,7 @@ fn back_on_each_settings_subpage_lands_where_escape_lands_at_480x360() {
 // ── M8: Return in the lock screen's password box unlocks ──────────────────
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const LOCK_WORD: &str = "mt1c-lock-vault";
+const LOCK_WORD: &str = "Mt1!cLq7#vXz";
 
 /// Stops the process-wide Core slot even when an assertion fails, so a red
 /// run of this test cannot cascade into "core is already started" in the

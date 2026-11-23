@@ -15,6 +15,9 @@ thiserror = { workspace = true }
 # bitcoin crate: ONLY the `hashes` module (SHA-256 for the backup integrity
 # checksum; AGENTS rule 6 allows bip32/secp256k1/hashes/base58).
 bitcoin = { workspace = true }
+# P6-V09 (finding 064 card 2): NFC-normalise a new password before the KDF
+# (envelope v3). Already in Cargo.lock through bip39; allowlisted by this card.
+unicode-normalization = { workspace = true }
 
 [lints]
 workspace = true

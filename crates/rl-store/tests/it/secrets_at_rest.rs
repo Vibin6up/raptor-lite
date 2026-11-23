@@ -156,3 +156,72 @@ fn change_password_leaves_no_old_envelope_in_the_file() {
     assert_eq!(secrets.mnemonic(), MNEMONIC.as_bytes());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-V16b (finding 066): the authenticator secret and the reset-code hash
+/// rest only inside the encrypted vault. After turning two-step unlock on
+/// (an in-place vault update), using the plain state row, and turning it
+/// off again, neither byte pattern appears anywhere in the file on disk
+/// (main file + WAL) — not in the plain `second_factor` table, not in a
+/// leftover page.
+#[test]
+fn the_authenticator_secret_never_rests_outside_the_vault() {
+    // Distinct 20- and 32-byte patterns (test bytes, not real secrets).
+    let totp: [u8; 20] = core::array::from_fn(|i| 0x41 + i as u8);
+    let reset_hash: [u8; 32] = core::array::from_fn(|i| 0xA0 ^ (i as u8).wrapping_mul(7));
+
+    let dir = testing::temp_dir("totp-at-rest");
+    let path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&path).expect("create");
+    db.store_vault(OLD_PASSWORD, &fixture())
+        .expect("store vault");
+
+    let on: Result<(), ()> = db
+        .update_vault(OLD_PASSWORD, |s| {
+            s.set_second_factor(&totp, Some(&reset_hash));
+            Ok(())
+        })
+        .expect("turn on");
+    assert_eq!(on, Ok(()));
+    db.set_second_factor_hint(true, Some(rl_store::ResetKind::Code))
+        .expect("hint");
+    db.record_code_fail(1_800_000_000).expect("strike");
+    db.record_code_ok(Some(60_000_000)).expect("ok");
+
+    let scan = |when: &str| {
+        let main_bytes = std::fs::read(&path).expect("read main file");
+        let wal_bytes = std::fs::read(path.with_extension("sqlite-wal")).unwrap_or_default();
+        for (name, bytes) in [("main file", &main_bytes), ("WAL", &wal_bytes)] {
+            assert!(
+                !contains(bytes, &totp),
+                "{when}: the {name} holds the authenticator secret in the clear"
+            );
+            assert!(
+                !contains(bytes, &reset_hash),
+                "{when}: the {name} holds the reset-code hash in the clear"
+            );
+        }
+    };
+    scan("two-step unlock on");
+
+    // The vault does hold them (so the scan above is not vacuous).
+    let loaded = db.load_vault(OLD_PASSWORD).expect("load");
+    assert_eq!(loaded.totp_secret(), Some(&totp));
+    assert_eq!(loaded.reset_hash(), Some(&reset_hash));
+
+    let off: Result<(), ()> = db
+        .update_vault(OLD_PASSWORD, |s| {
+            s.clear_second_factor();
+            Ok(())
+        })
+        .expect("turn off");
+    assert_eq!(off, Ok(()));
+    db.clear_second_factor_state().expect("clear");
+    scan("two-step unlock off again");
+    assert!(
+        db.load_vault(OLD_PASSWORD)
+            .expect("load")
+            .totp_secret()
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

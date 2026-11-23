@@ -27,7 +27,7 @@ exclude = ["vendor/dash-pkc"]
 
 [workspace.package]
 edition = "2024"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 license = "MIT"
 # MSRV: Windows host toolchain (PLAN §14). WSL builds with 1.95.0 (rust-toolchain.toml).
 rust-version = "1.93"
@@ -57,6 +57,9 @@ secp256k1 = { version = "0.29" }
 # P6-W1 (P3 Fable F3): `zeroize` feature — bip39::Mnemonic derives
 # Zeroize/ZeroizeOnDrop so the mnemonic wrapper wipes its words on drop.
 bip39 = { version = "3.0", features = ["zeroize"] }
+# P6-V09 (finding 064): NFC for wallet passwords (rl-core rule, rl-store KDF
+# input). Already in Cargo.lock through bip39.
+unicode-normalization = "0.1"
 # P6-W3a (Fable F31): vendored at vendor/dash-pkc — a beta third-party crate on the
 # consensus-critical BLS path (ADR-0003). Path dep so a yanked/retracted crates.io
 # release can't move the protocol code under the pin; `version` retained for

@@ -38,6 +38,7 @@ fn coin(i: u8, amount: u64, status: TxStatus, flags: u32) -> Coin {
         amount_sat: amount,
         status,
         flags,
+        input_size: rl_wallet::coinselect::INPUT_SIZE_P2PKH,
     }
 }
 
@@ -619,6 +620,263 @@ proptest! {
             // Whatever path took it, the selection still covers the bill.
             prop_assert!(sel.inputs_sat >= target + sel.fee_sat);
             prop_assert_eq!(sel.change_index, (sel.change_sat > 0).then_some(0));
+        }
+    }
+}
+
+// ── P6-V03 (findings 025, 026a, 029a): real input sizes, the 100,000-byte
+// limit, the compact-size prefixes, the three-way branch-and-bound ────────
+
+mod v03 {
+    use super::*;
+    use rl_primitives::encoding::{Encodable, Encoder};
+    use rl_primitives::tx::{RawTx, TxIn, TxOut};
+    use rl_wallet::coinselect::{
+        INPUT_SIZE_P2PKH_UNCOMPRESSED, MAX_STANDARD_TX_SIZE, coins_tx_size, compact_prefix_len,
+        select_future, tx_size,
+    };
+
+    /// A coin with a distinct txid for up to 2^32 coins and a chosen input
+    /// size (148 compressed, 180 uncompressed).
+    fn coin_n(i: u32, amount: u64, input_size: usize) -> Coin {
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&i.to_le_bytes());
+        id[31] = 0xC3;
+        Coin {
+            outpoint: OutPoint {
+                txid: Txid::from_stored(id),
+                vout: 0,
+            },
+            amount_sat: amount,
+            status: TxStatus::Confirmed,
+            flags: 0,
+            input_size,
+        }
+    }
+
+    /// The serialized length of a P2PKH tx with one input per entry of
+    /// `script_sig_lens` (107 = 72-byte sig push + 33-byte key push; 139
+    /// with a 65-byte key) and `n_out` 25-byte P2PKH outputs.
+    fn serialized_len(script_sig_lens: &[usize], n_out: usize) -> usize {
+        let tx = RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs: script_sig_lens
+                .iter()
+                .enumerate()
+                .map(|(i, &len)| TxIn {
+                    prev_out: OutPoint {
+                        txid: Txid::from_stored([7; 32]),
+                        vout: i as u32,
+                    },
+                    script_sig: vec![0x51; len],
+                    sequence: 0xFFFF_FFFF,
+                })
+                .collect(),
+            outputs: (0..n_out)
+                .map(|_| TxOut {
+                    value: 1_000,
+                    script: vec![0x76; 25],
+                })
+                .collect(),
+            nlocktime: 0,
+            extra_payload: vec![],
+        };
+        let mut e = Encoder::new();
+        tx.encode(&mut e).expect("encode");
+        e.finish().len()
+    }
+
+    #[test]
+    fn standard_size_limit_is_cores() {
+        // core-src policy.h:25 `MAX_STANDARD_TX_SIZE = 100000`;
+        // policy.cpp:72 refuses `sz >= MAX_STANDARD_TX_SIZE`.
+        assert_eq!(MAX_STANDARD_TX_SIZE, 100_000);
+        assert_eq!(INPUT_SIZE_P2PKH_UNCOMPRESSED, 180);
+    }
+
+    /// 025: one 180-byte coin at 1,000 sat/kB, two outputs ⇒ 258 bytes and
+    /// a fee ≥ 258 (the old 148-byte sizing paid 226).
+    #[test]
+    fn uncompressed_coin_pays_its_real_size() {
+        let c = coin_n(1, 1_000_000, INPUT_SIZE_P2PKH_UNCOMPRESSED);
+        let one = std::slice::from_ref(&c);
+        let sel = select(one, 100_000, FeeRate::ECONOMY, Some(0)).unwrap();
+        assert!(sel.change_sat > 0, "{sel:?}");
+        assert_eq!(sel.size_bytes, 258, "{sel:?}");
+        assert!(sel.fee_sat >= 258, "{sel:?}");
+        assert!(sel.actual_fee(100_000) >= 258, "{sel:?}");
+
+        // Fee-included: the same coin, the fee sized on 258 bytes.
+        let sel = select_fee_included(one, 100_000, FeeRate::ECONOMY, Some(0)).unwrap();
+        assert_eq!(sel.size_bytes, 258, "{sel:?}");
+        assert!(sel.fee_sat >= 258, "{sel:?}");
+
+        // Future: 258 + the 84-byte payload + its 1-byte prefix.
+        let sel = select_future(one, 100_000, FeeRate::ECONOMY, Some(0), 84).unwrap();
+        assert_eq!(sel.size_bytes, 258 + 85, "{sel:?}");
+        assert!(sel.fee_sat >= 343, "{sel:?}");
+    }
+
+    /// Compressed coins keep the 148-byte sizes (must not change).
+    #[test]
+    fn compressed_sizes_are_unchanged() {
+        let c = coin_n(1, 1_000_000, INPUT_SIZE_P2PKH);
+        let sel = select(std::slice::from_ref(&c), 100_000, FeeRate::ECONOMY, Some(0)).unwrap();
+        assert_eq!(sel.size_bytes, 226, "{sel:?}");
+        assert_eq!(sel.fee_sat, 226, "{sel:?}");
+        assert_eq!(DUST_P2PKH, 546);
+    }
+
+    /// The one sizing function sums the real input sizes.
+    #[test]
+    fn mixed_input_sizes_are_summed_per_coin() {
+        let coins = [
+            coin_n(1, 1, INPUT_SIZE_P2PKH),
+            coin_n(2, 1, INPUT_SIZE_P2PKH_UNCOMPRESSED),
+            coin_n(3, 1, INPUT_SIZE_P2PKH_UNCOMPRESSED),
+        ];
+        assert_eq!(coins_tx_size(&coins, 2), 148 + 2 * 180 + 2 * 34 + 10);
+        assert_eq!(tx_size(3, 508, 2, 68), 586);
+        assert_eq!(p2pkh_tx_size(1, 1), 192);
+    }
+
+    /// 029 item 1: the compact-size prefix at its boundaries.
+    #[test]
+    fn compact_prefix_len_boundaries() {
+        assert_eq!(compact_prefix_len(0), 1);
+        assert_eq!(compact_prefix_len(252), 1);
+        assert_eq!(compact_prefix_len(253), 3);
+        assert_eq!(compact_prefix_len(65_535), 3);
+        assert_eq!(compact_prefix_len(65_536), 5);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(compact_prefix_len(0xFFFF_FFFF), 5);
+            assert_eq!(compact_prefix_len(0x1_0000_0000), 9);
+        }
+    }
+
+    /// 029 item 1: the estimate equals the serialized length of a tx with
+    /// worst-case (72-byte) signatures at 252/253 inputs and outputs.
+    #[test]
+    fn estimate_equals_serialized_length_at_252_and_253() {
+        for (n_in, n_out) in [
+            (252, 1),
+            (253, 1),
+            (252, 2),
+            (253, 2),
+            (1, 252),
+            (1, 253),
+            (253, 253),
+        ] {
+            assert_eq!(
+                p2pkh_tx_size(n_in, n_out),
+                serialized_len(&vec![107; n_in], n_out),
+                "{n_in} inputs, {n_out} outputs"
+            );
+        }
+        // Uncompressed inputs: 139-byte scriptSig (65-byte key push).
+        for n_in in [252u32, 253] {
+            let coins: Vec<Coin> = (0..n_in)
+                .map(|i| coin_n(i, 1, INPUT_SIZE_P2PKH_UNCOMPRESSED))
+                .collect();
+            assert_eq!(
+                coins_tx_size(&coins, 1),
+                serialized_len(&vec![139; n_in as usize], 1),
+                "{n_in} uncompressed inputs"
+            );
+        }
+    }
+
+    /// 026: 700 coins of 1 RTM, target 690 RTM ⇒ the typed size error,
+    /// never a selection over 100,000 bytes — on all three selectors.
+    #[test]
+    fn too_many_inputs_is_a_typed_size_error() {
+        let coins: Vec<Coin> = (0..700).map(|i| coin_n(i, 100_000_000, 148)).collect();
+        let target = 690 * 100_000_000;
+        let results = [
+            select(&coins, target, FeeRate::NORMAL, Some(0)),
+            select_fee_included(&coins, target, FeeRate::NORMAL, Some(0)),
+            select_future(&coins, target, FeeRate::NORMAL, Some(0), 84),
+        ];
+        for r in results {
+            match r {
+                Err(SelectError::TxTooLarge { coins: n }) => {
+                    assert!((676..=700).contains(&n), "{n}")
+                }
+                other => panic!("expected TxTooLarge, got {other:?}"),
+            }
+        }
+        // Under the limit the same wallet still pays (and stays < 100 kB).
+        let sel = select(&coins, 600 * 100_000_000, FeeRate::NORMAL, Some(0)).unwrap();
+        assert!(sel.size_bytes < MAX_STANDARD_TX_SIZE, "{}", sel.size_bytes);
+    }
+
+    /// 029 item 2: a fee-included total equal to the whole balance of a
+    /// 4,097-coin wallet (over the branch-and-bound coin guard) fails for
+    /// the size limit, never for "insufficient funds".
+    #[test]
+    fn unsearched_whole_balance_fails_for_size_not_funds() {
+        let coins: Vec<Coin> = (0..4_097).map(|i| coin_n(i, 100_000, 148)).collect();
+        let total: u64 = coins.iter().map(|c| c.amount_sat).sum();
+        assert_eq!(
+            select_fee_included(&coins, total, FeeRate::ECONOMY, Some(0)),
+            Err(SelectError::TxTooLarge { coins: 4_097 })
+        );
+        assert_eq!(
+            select_fee_included(&coins, total, FeeRate::ECONOMY, None),
+            Err(SelectError::TxTooLarge { coins: 4_097 })
+        );
+    }
+
+    /// 025: branch-and-bound sizes an uncompressed coin at 180 bytes — the
+    /// exact match `T + fee(180 + 34 + 10)` is found (no change), where the
+    /// old 148-byte sizing missed it and spent the large coin with change.
+    #[test]
+    fn exact_match_with_an_uncompressed_coin() {
+        let t = 1_000_000u64;
+        let exact = coin_n(1, t + 224, INPUT_SIZE_P2PKH_UNCOMPRESSED);
+        let big = coin_n(2, 10 * t, INPUT_SIZE_P2PKH);
+        let sel = select(&[big, exact.clone()], t, FeeRate::ECONOMY, Some(0)).unwrap();
+        assert_eq!(sel.coins, vec![exact], "{sel:?}");
+        assert_eq!(sel.change_sat, 0, "{sel:?}");
+        assert_eq!(sel.dropped_change_sat, 0, "{sel:?}");
+        assert_eq!(sel.size_bytes, 224, "{sel:?}");
+    }
+
+    proptest! {
+        // Property 4 with mixed input sizes: branch-and-bound still finds
+        // an exact match whenever one exists among ≤ 16 coins (its prune
+        // bound uses the largest input size present).
+        #[test]
+        fn exact_match_found_with_mixed_input_sizes(
+            specs in prop::collection::vec(
+                (100_000u64..1_000_000u64, any::<bool>(), any::<bool>()),
+                1..=16,
+            ),
+            rate_ix in 0usize..3,
+        ) {
+            let rate = RATES[rate_ix];
+            prop_assume!(specs.iter().any(|(_, picked, _)| *picked));
+            let size_of = |u: bool| {
+                if u { INPUT_SIZE_P2PKH_UNCOMPRESSED } else { INPUT_SIZE_P2PKH }
+            };
+            let coins: Vec<Coin> = specs.iter().enumerate()
+                .map(|(i, (amt, _, u))| coin_n(i as u32, *amt, size_of(*u)))
+                .collect();
+            let picked: Vec<Coin> = coins.iter().zip(&specs)
+                .filter(|(_, (_, p, _))| *p)
+                .map(|(c, _)| c.clone())
+                .collect();
+            let picked_sum: u64 = picked.iter().map(|c| c.amount_sat).sum();
+            let target = picked_sum - fee_for_size(rate, coins_tx_size(&picked, 1));
+
+            let sel = select(&coins, target, rate, Some(3))
+                .unwrap_or_else(|e| panic!("an exact match exists; got {e:?}"));
+            prop_assert_eq!(sel.change_sat, 0);
+            prop_assert_eq!(sel.dropped_change_sat, 0);
+            prop_assert_eq!(sel.inputs_sat, target + sel.fee_sat);
+            prop_assert_eq!(sel.size_bytes, coins_tx_size(&sel.coins, 1));
         }
     }
 }

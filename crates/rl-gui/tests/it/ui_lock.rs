@@ -34,7 +34,7 @@ use slint::SharedString;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const WORD: &str = "ui-lock-vault";
+const WORD: &str = "Ul4!kVq9#wPz";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -360,6 +360,69 @@ fn warning_flushes_do_not_postpone_auto_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-V10 (finding 011 card 1): the top strip's lock button. Unlocked, a
+/// click locks AT ONCE through the same path as the idle timer (one
+/// `Core::lock`, then the lock screen) — no confirm; the secret globals are
+/// cleared (the `show_lock` wipe); the Core itself reports locked; and the
+/// strip (Home + lock) is gone on the lock screen.
+#[test]
+fn lock_button_locks_at_once_through_the_core() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3600));
+    let requests_before = vm.lock().expect("vm lock").core_lock_requests();
+    // A secret the lock must wipe (the review-sheet password global).
+    app.global::<rl_gui::SendReview>()
+        .set_password(SharedString::from("pw-test"));
+
+    let lock_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Lock wallet")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the open-padlock button while unlocked");
+    lock_btn.mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| v.route() == Screen::Lock);
+
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.is_unlocked(), "the VM is locked");
+        assert_eq!(
+            v.core_lock_requests() - requests_before,
+            1,
+            "one Core::lock for one click"
+        );
+    }
+    assert_eq!(
+        app.global::<rl_gui::SendReview>().get_password().as_str(),
+        "",
+        "the secret globals are wiped"
+    );
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |core, _rt| core.wallet_status().unlocked,
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let unlocked = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("status arrives");
+    assert!(
+        matches!(unlocked, Ok(false)),
+        "the Core reports locked: {unlocked:?}"
+    );
+    for label in ["Lock wallet", "Wallet locked", "Home"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role()
+                    == Some(i_slint_backend_testing::AccessibleRole::Button))
+                .is_none(),
+            "no {label:?} button on the lock screen (the strip is hidden)"
+        );
+    }
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// P5-FX-007 (Fable 007): typing in the Send amount field at limit−1 s
 /// postpones the lock by exactly one interval. The field's VM handler
 /// lives in vm/send.rs, so the real-input signal here is the window's
@@ -664,4 +727,141 @@ fn lock_clears_every_secret_global() {
     let v = vm.lock().expect("vm lock");
     assert!(v.onboarding_create().words().is_empty());
     assert_eq!(v.onboarding_restore().words_snapshot().as_str(), "");
+}
+
+/// P6-V01 (Fable 001 / 009): a password TYPED into the lock screen (key
+/// events into the box), an unlock, then a lock again — the lock screen's
+/// box is empty, no visible element exposes the old password, and undo/redo
+/// cannot bring it back. Before P6-V01 the first keystroke detached the box
+/// from `Lock.password`: the unlock cleared the global, the box kept the old
+/// password (dots on the next lock screen, and a readable copy in the box's
+/// accessible value).
+#[test]
+fn lock_box_is_empty_after_a_typed_unlock_then_lock() {
+    use crate::support::input::{ctrl, press_key, type_append, type_into};
+    use i_slint_backend_testing::ElementRoot;
+    init_no_event_loop();
+
+    let dir = temp_dir("ui-lock-v01");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |core, rt| {
+            rt.block_on(core.create_wallet(CreateWallet {
+                name: "ui-lock".to_owned(),
+                password: SecretString::new(WORD.to_owned()),
+                passphrase: None,
+            }))
+        },
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("create result arrives")
+            .is_ok()
+    );
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+
+    // Lock, then unlock by TYPING the password and clicking Unlock.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.show_lock();
+    }
+    pump_until(&vm, |v| v.route() == Screen::Lock);
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Password")
+        .next()
+        .expect("the password field");
+    type_into(app.as_ref(), &pw, WORD);
+    assert_eq!(app.global::<rl_gui::Lock>().get_password().as_str(), WORD);
+    let unlock = ElementHandle::find_by_accessible_label(app.as_ref(), "Unlock")
+        .next()
+        .expect("the Unlock button");
+    crate::support::input::click(app.as_ref(), &unlock);
+    pump_until(&vm, |v| v.is_unlocked());
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+
+    // Lock again.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.show_lock();
+    }
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+
+    // No visible element carries the old password (value or label).
+    let leaks: Vec<String> = app
+        .root_element()
+        .query_descendants()
+        .find_all()
+        .into_iter()
+        .filter(|e| {
+            e.accessible_value().is_some_and(|v| v.contains(WORD))
+                || e.accessible_label().is_some_and(|l| l.contains(WORD))
+        })
+        .map(|e| format!("{:?}", e.accessible_label()))
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "elements still expose the password: {leaks:?}"
+    );
+
+    // Undo / redo in the box cannot bring the old password back.
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Password")
+        .next()
+        .expect("the password field");
+    crate::support::input::click(app.as_ref(), &pw);
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "z");
+    }
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "y");
+    }
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "z");
+    }
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    press_key(app.as_ref(), Key::End);
+    assert_eq!(
+        app.global::<rl_gui::Lock>().get_password().as_str(),
+        "",
+        "undo/redo restored nothing"
+    );
+
+    // The box is empty: one appended key is its whole text.
+    type_append(app.as_ref(), &pw, "x");
+    assert_eq!(
+        app.global::<rl_gui::Lock>().get_password().as_str(),
+        "x",
+        "the lock screen's box held nothing of the old password"
+    );
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }

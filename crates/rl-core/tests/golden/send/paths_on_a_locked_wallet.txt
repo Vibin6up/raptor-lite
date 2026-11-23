@@ -1,0 +1,29 @@
+# words wallet, locked
+
+== draft_send
+error: WalletLocked
+persisted: unchanged
+
+== draft_send, fee included
+error: WalletLocked
+persisted: unchanged
+
+== draft_send, dust amount
+error: Other("amount 100 sats is below the dust threshold (546 sats)")
+persisted: unchanged
+
+== draft_send, Max
+error: WalletLocked
+persisted: unchanged
+
+== draft_asset_send
+error: WalletLocked
+persisted: unchanged
+
+== sweep
+error: WalletLocked
+persisted: unchanged
+
+== sweep to internal
+error: WalletLocked
+persisted: unchanged

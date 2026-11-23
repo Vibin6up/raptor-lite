@@ -222,7 +222,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "m",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "restore without a source",
         ),
@@ -234,7 +234,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "m",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
                 "--file",
                 "a.txt",
                 "--xpub",
@@ -252,7 +252,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 "a/b",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "invalid wallet name (slash)",
         ),
@@ -266,7 +266,7 @@ fn usage_errors_exit_1() {
                 "--name",
                 ".hidden",
                 "--password",
-                "pw",
+                "Rv8#nTq3!wLs",
             ],
             "invalid wallet name (leading dot)",
         ),
@@ -307,7 +307,7 @@ fn create_human_shows_mnemonic_exactly_once() {
         // asserts human mode writes nothing to stderr, and the inline
         // --password now warns there.
         "--password-file",
-        pw_file(dir.path(), "create-human", "pw\n")
+        pw_file(dir.path(), "create-human", "Rv8#nTq3!wLs\n")
             .to_str()
             .unwrap(),
     ]);
@@ -365,7 +365,7 @@ fn create_json_strict_mnemonic_field_once() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -427,7 +427,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -457,7 +457,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--file",
         dump.to_str().unwrap(),
         "--json",
@@ -498,7 +498,7 @@ fn e2e_create_address_restore_generated_dump_address_continues() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--words",
         M12_WORDS,
         "--json",
@@ -540,7 +540,7 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--xpub",
         M12_XPUB,
         "--json",
@@ -561,7 +561,7 @@ fn restore_xpub_variant_reaches_runtime_and_stores_row() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--xpub",
         M12_ACCOUNT_XPUB,
         "--json",
@@ -615,7 +615,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -663,7 +663,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -687,7 +687,7 @@ fn import_wif_vector_succeeds_and_unlock_serves_imported_key() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -716,7 +716,7 @@ fn address_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(out.status.success(), "create first: {:?}", out.status);
 
@@ -760,7 +760,7 @@ fn address_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -787,7 +787,7 @@ fn create_twice_exit_3_wallet_exists() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert!(out.status.success(), "first create: {:?}", out.status);
     let out = run(&[
@@ -797,7 +797,7 @@ fn create_twice_exit_3_wallet_exists() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
     ]);
     assert_eq!(
         out.status.code(),
@@ -834,7 +834,7 @@ fn restore_bad_words_exit_4_import_parse() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--words",
         "definitely not twelve words at all",
         "--json",
@@ -868,7 +868,7 @@ fn import_garbage_wif_exit_4_import_parse() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -931,7 +931,7 @@ fn import_missing_file_exit_3() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "/nonexistent/wif-file-that-does-not-exist.txt",
     ]);
     assert_eq!(
@@ -954,7 +954,7 @@ fn import_file_without_wif_line_exit_4() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         wif_file.to_str().unwrap(),
         "--json",
     ]);
@@ -978,7 +978,7 @@ fn xpub_success_matches_create() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1044,7 +1044,7 @@ fn xpub_truncated_store_exit_3_fail_closed() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1394,7 +1394,7 @@ fn v1_receive_after_create_advances_sequence() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(
@@ -1464,7 +1464,9 @@ fn v1_receive_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1570,7 +1572,7 @@ fn v1_send_invalid_address_exit_1() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(out.status.success());
@@ -1584,7 +1586,7 @@ fn v1_send_invalid_address_exit_1() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert_eq!(
@@ -1615,7 +1617,7 @@ fn v1_send_wrong_password_exit_2() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--json",
     ]);
     assert!(out.status.success());
@@ -1658,7 +1660,9 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1674,7 +1678,9 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "send", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--yes",
     ]);
     assert_eq!(
@@ -1697,7 +1703,7 @@ fn v1_send_insufficient_funds_exit_3() {
         "--network",
         "mainnet",
         "--password",
-        "pw",
+        "Rv8#nTq3!wLs",
         "--yes",
         "--json",
     ]);
@@ -1760,7 +1766,9 @@ fn v1_send_fee_included_flag_surface() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "create", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "create", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--json",
     ]);
     assert!(out.status.success());
@@ -1778,7 +1786,9 @@ fn v1_send_fee_included_flag_surface() {
         "--network",
         "mainnet",
         "--password-file",
-        pw_file(dir.path(), "send", "pw\n").to_str().unwrap(),
+        pw_file(dir.path(), "send", "Rv8#nTq3!wLs\n")
+            .to_str()
+            .unwrap(),
         "--yes",
     ]);
     assert_eq!(
@@ -1797,4 +1807,232 @@ fn v1_send_fee_included_flag_surface() {
         "the error names the funds: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+// ---------------------------------------------------------------------------
+// P6-V04 (finding 012): one process per data folder
+
+/// Every file under `dir` with its bytes (sorted by path): "nothing written"
+/// is this map unchanged.
+fn tree_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let bytes = std::fs::read(&p).unwrap();
+                out.insert(p, bytes);
+            }
+        }
+    }
+    out
+}
+
+/// [`tree_snapshot`] without SQLite's reader scaffolding: a read-only
+/// connection to a WAL database may create the `-shm` index and an empty
+/// `-wal` file. Neither holds wallet data; every other byte must match.
+fn data_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    tree_snapshot(dir)
+        .into_iter()
+        .filter(|(p, bytes)| {
+            let name = p.to_string_lossy();
+            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
+        })
+        .collect()
+}
+
+/// The already-running message (rl-core `CoreError::AlreadyRunning`).
+const V04_MSG: &str = "Raptor Lite is already running with this wallet folder.";
+
+/// A regtest wallet with no peers configured (no `--connect`, no seeds):
+/// the Core runs alone. Returns the dir, its password file and one of its
+/// own addresses (taken before any lock is held).
+fn v04_wallet(tag: &str) -> (TmpDir, PathBuf, String) {
+    let dir = TmpDir::new(tag);
+    let ds = dir.path().to_str().unwrap().to_string();
+    let pw = pw_file(dir.path(), tag, "pw\n");
+    let out = run(&[
+        "create",
+        "--data-dir",
+        &ds,
+        "--network",
+        "regtest",
+        "--password-file",
+        pw.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run(&["address", "--data-dir", &ds, "--network", "regtest"]);
+    assert!(out.status.success());
+    let to = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (dir, pw, to)
+}
+
+/// Finding 012 item 4, the CLI test line: a write command while another
+/// process (the GUI) holds the data folder's lock prints the already-running
+/// message on stderr — in `--json` mode too, beside the strict JSON error
+/// object — exits non-zero (3), and writes not one byte under the data dir.
+/// `send` and `receive` (a new address is a write) shown; once the holder
+/// lets go, the same send gets past the lock.
+#[test]
+fn v04_write_commands_under_a_held_lock_refuse_and_write_nothing() {
+    use rl_core::Chain;
+    use rl_core::data_dir::DataDirLock;
+
+    let (dir, pw, to) = v04_wallet("v04-locked");
+    let ds = dir.path().to_str().unwrap();
+    let pws = pw.to_str().unwrap();
+    let send = |json: bool| {
+        let mut args = vec![
+            "send",
+            to.as_str(),
+            "100000",
+            "--data-dir",
+            ds,
+            "--network",
+            "regtest",
+            "--password-file",
+            pws,
+            "--yes",
+        ];
+        if json {
+            args.push("--json");
+        }
+        run(&args)
+    };
+
+    // The GUI's lock, held by this (other) process.
+    let held = DataDirLock::acquire(dir.path(), Chain::Regtest).expect("hold the lock");
+    let before = tree_snapshot(dir.path());
+
+    let out = send(false);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "stderr: {stderr}");
+    assert!(stderr.contains(V04_MSG), "stderr names the lock: {stderr}");
+    assert!(out.stdout.is_empty(), "no draft shown");
+
+    let out = send(true);
+    assert_eq!(out.status.code(), Some(3));
+    let v = json_stdout(&out);
+    assert_eq!(v.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(v.get("error").and_then(Value::as_str), Some(V04_MSG));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(V04_MSG),
+        "--json: the refusal reaches stderr too: {stderr:?}"
+    );
+
+    for json in [false, true] {
+        let mut args = vec!["receive", "--data-dir", ds, "--network", "regtest"];
+        if json {
+            args.push("--json");
+        }
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "receive (json {json}): {stderr}"
+        );
+        assert!(
+            stderr.contains(V04_MSG),
+            "receive (json {json}): {stderr:?}"
+        );
+        if json {
+            assert_eq!(
+                json_stdout(&out).get("error").and_then(Value::as_str),
+                Some(V04_MSG)
+            );
+        } else {
+            assert!(out.stdout.is_empty(), "no address handed out");
+        }
+    }
+
+    assert_eq!(
+        tree_snapshot(dir.path()),
+        before,
+        "nothing under the data dir changed while the lock was held"
+    );
+
+    // Released: the same send gets past the lock (and fails on funds).
+    drop(held);
+    let v = json_stdout(&send(true));
+    assert_ne!(v.get("error").and_then(Value::as_str), Some(V04_MSG), "{v}");
+}
+
+/// P6-V04-F1 (finding 012 items 4-5): the read-only commands answer while
+/// another process holds the lock — `balance`, `history`, `assets`,
+/// `future list`, `status`, `peers` (both modes) and `xpub` — opening the
+/// wallet SQLite read-only: no wallet byte changes and no lock is taken.
+#[test]
+fn v04f1_read_commands_answer_under_a_held_lock() {
+    use rl_core::Chain;
+    use rl_core::data_dir::DataDirLock;
+
+    let (dir, _pw, _to) = v04_wallet("v04f1-read");
+    let ds = dir.path().to_str().unwrap();
+    let held = DataDirLock::acquire(dir.path(), Chain::Regtest).expect("hold the lock");
+    let before = data_snapshot(dir.path());
+
+    let reads: [&[&str]; 7] = [
+        &["balance"],
+        &["history"],
+        &["assets"],
+        &["future", "list"],
+        &["status"],
+        &["peers"],
+        &["xpub"],
+    ];
+    for cmd in reads {
+        for json in [false, true] {
+            let mut args: Vec<&str> = cmd.to_vec();
+            args.extend(["--data-dir", ds, "--network", "regtest"]);
+            if json {
+                args.push("--json");
+            }
+            let out = run(&args);
+            assert!(
+                out.status.success(),
+                "{args:?} under a held lock: exit {:?}, stdout {}, stderr {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if json {
+                assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
+            }
+        }
+    }
+    let out = run(&[
+        "balance",
+        "--data-dir",
+        ds,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    assert_eq!(
+        json_stdout(&out)
+            .get("confirmed_sats")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    let out = run(&["history", "--data-dir", ds, "--network", "regtest"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no transactions"));
+
+    assert_eq!(
+        data_snapshot(dir.path()),
+        before,
+        "read-only commands change no wallet byte"
+    );
+    // The lock stayed with its holder the whole time.
+    assert!(DataDirLock::acquire(dir.path(), Chain::Regtest).is_err());
+    drop(held);
 }

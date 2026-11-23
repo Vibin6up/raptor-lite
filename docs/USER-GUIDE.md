@@ -198,14 +198,17 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   name; a label you typed is never overwritten.
 - **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
   spendable amount: while it is on, the box is read-only and shows what the recipient gets
-  after the fee (the fee and the total — your spendable balance — appear under the box).
+  after the fee, and the **Fee** and the **Total** (your spendable balance) show directly
+  under the box, above the switches. Turning Send all off puts the amount you had typed
+  back in the box; that is the amount Next sends.
   If you type more than you can spend, the error names both amounts and offers
   **Send all instead**.
   The **Fee included** switch beside it makes the amount you type the **total** that leaves
   your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
   your history shows a round number. The review shows **Recipient gets**, **Fee** and
-  **Total sent**. It is off for every new send, and it turns Send all off (Send all already
-  includes the fee); a Future can't be made from a fee-included send. A **Fiat** toggle
+  **Total sent**. It is off for every new send, and it is on, and locked, while Send all is
+  on (Send all already takes the fee out of the amount); a Future can't be made from a
+  fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.
@@ -435,6 +438,21 @@ refuse connections show up as "connect timed out" or "handshake failed", and the
 tries other peers. The log never contains seed words, passwords or keys.
 
 On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
+
+### "Raptor Lite is already running with this wallet folder"
+
+Only one copy of Raptor Lite can use a wallet folder at a time. If you start the app again while it
+is already open (for example, its window is minimized or behind another window), the second copy
+shows this message with a **Quit** button and does not open the wallet: find the first window on
+the taskbar instead. While the app (or `rl-cli sync --follow`) has the wallet open, the
+read-only `rl-cli` commands still work on the same folder: `balance`, `history`, `assets`,
+`future list`, `status`, `peers` and `xpub`. Every other command (`send`, `receive`, `sync`,
+`restore`, `import`, `services`, `price` and the rest) stops with the same message and exit
+code 3 and changes nothing; close the app first. After a crash nothing needs cleaning up: the
+next start works.
+
+Release check (Windows, manual): double-click `rl-gui.exe` twice; one wallet window opens, and the
+second start shows only this message.
 
 ### No peers / not syncing
 

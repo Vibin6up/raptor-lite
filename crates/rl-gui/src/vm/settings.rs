@@ -782,18 +782,22 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
 }
 
 /// Write the `SettingsNetwork` global from the VM (the app VM's sync path
-/// calls this): the read-only peers line, the SOCKS5 field (+ error),
-/// Electrum (+ error) and the "Reconnecting…" state (decision 1).
+/// calls this): the read-only peers line, the SOCKS5 error, Electrum
+/// (+ error) and the "Reconnecting…" state (decision 1).
+///
+/// P6-V01 (Fable 001): NOT the two field texts — the app VM writes those
+/// only when the VM's text moved (`AppVm::sync_network`). The fields report
+/// through the global's deferred `changed` handlers, so an unconditional
+/// write here (a peers flush between a keystroke and its handler) would put
+/// the VM's older text under the cursor of the two-way bound box.
 pub fn sync_network_to_global(app: &App, vm: &SettingsVm) {
     let g = app.global::<SettingsNetworkGlobal>();
     g.set_peers_text(SharedString::from(match vm.peers() {
         Some(p) => peers_line(p),
         None => "no peers reported yet".to_owned(),
     }));
-    g.set_socks5_value(SharedString::from(vm.socks5()));
     g.set_socks5_error(SharedString::from(vm.socks5_error()));
     g.set_electrum_enabled(vm.electrum_enabled());
-    g.set_electrum_value(SharedString::from(vm.electrum_servers_text()));
     g.set_electrum_error(SharedString::from(vm.electrum_error()));
     g.set_restarting(vm.restarting());
 }
