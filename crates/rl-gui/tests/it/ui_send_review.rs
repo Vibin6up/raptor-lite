@@ -1778,6 +1778,42 @@ fn typed_days_hours_minutes_enable_build() {
     assert_eq!(p.maturity, None);
 }
 
+/// P6-V10: the permanent top strip (finding 016) takes 40 px off the sheet's
+/// screen, so a long sheet body (the expander with both long-lock ack rows)
+/// overflows the 1024x900 test window and its lower controls sit below the
+/// body's fold. The body SCROLLS there — nothing is hidden or clipped: when
+/// `label` is not fully inside the body's viewport, the kit bar must show,
+/// and a pointer scroll on the body's Flickable (small steps; a negative delta
+/// scrolls down in 1.18, toward an element still below the fold) brings it
+/// fully into view. Returns the element, in view.
+fn sheet_find(app: &App, label: &str) -> ElementHandle {
+    let flick = ElementHandle::find_by_element_id(app, "SendReviewSheet::flick")
+        .next()
+        .expect("the review sheet's Flickable");
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        let mut dy = -24.0;
+        if let Some(e) = ElementHandle::find_by_accessible_label(app, label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0 && p.y >= fp.y - 0.5 && p.y + s.height <= fp.y + fs.height + 0.5 {
+                return e;
+            }
+            if p.y < fp.y - 0.5 {
+                dy = 24.0; // above the viewport: scroll back up
+            }
+        }
+        assert!(
+            ElementHandle::find_by_element_id(app, "SendReviewSheet::scroll-bar")
+                .next()
+                .is_some(),
+            "{label:?} is out of the sheet body's view, so the bar shows (the body scrolls)"
+        );
+        flick.scroll(0.0, dy);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the sheet body's viewport");
+}
+
 /// Over ten years: the ack switches are clicked (elements), Build stays
 /// disabled until every needed ack is on, then the click sends the tier.
 #[test]
@@ -1794,29 +1830,31 @@ fn typed_long_locks_need_the_acks_clicked() {
         "2628001",
     );
     flush();
+    // P6-V10: with both ack rows up the sheet body overflows under the top
+    // strip — each control is scrolled into the body's viewport first.
     assert!(
-        !find(&app, "Build future send")
+        !sheet_find(&app, "Build future send")
             .accessible_enabled()
             .unwrap_or(false),
         "no ack yet: Build off"
     );
     click(
         app.as_ref(),
-        &find(&app, "I understand — locked over one year"),
+        &sheet_find(&app, "I understand — locked over one year"),
     );
     flush();
     assert!(
-        !find(&app, "Build future send")
+        !sheet_find(&app, "Build future send")
             .accessible_enabled()
             .unwrap_or(false),
         "one ack of two: Build off"
     );
     click(
         app.as_ref(),
-        &find(&app, "I understand — locked over ten years"),
+        &sheet_find(&app, "I understand — locked over ten years"),
     );
     flush();
-    click(app.as_ref(), &find(&app, "Build future send"));
+    click(app.as_ref(), &sheet_find(&app, "Build future send"));
     let p = last_future(&door);
     assert_eq!(p.maturity, Some(2_628_001));
     assert_eq!(p.long_lock, LongLockOverride::OverTenYears);
