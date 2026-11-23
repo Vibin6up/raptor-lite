@@ -12,3 +12,4 @@ crates/rl-gui/tests/it/ui_start_error.rs
 # in the card comment.
 xtask/rl-gui-click-rule.allowlist
 .cards/P6-G16.*
+crates/rl-gui/tests/it/ui_security.rs
