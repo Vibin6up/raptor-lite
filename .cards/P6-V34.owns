@@ -15,3 +15,4 @@ crates/rl-gui/ui/screens/settings-security.slint
 crates/rl-gui/tests/it/ui_lock.rs
 xtask/src/checks.rs
 xtask/src/gate.rs
+crates/rl-gui/tests/it/ui_security.rs
