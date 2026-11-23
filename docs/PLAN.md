@@ -702,6 +702,9 @@ day the network resumes signing.
   names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
   config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4). The fail-closed rule covers
   gui.toml: a wrong-typed proxy value is an error (P6-G05).
+- Floods (P6-V40c, finding 043b): every peer session's inbound queue is bounded (scan peers push back; a
+  held mempool-pool peer whose queue stays full for 2 s is dropped), and a session drops a peer that sends
+  over 100 frames or 1 MiB per second of commands the wallet did not ask for (replies never count).
 
 ### 5.4 Header sync
 
