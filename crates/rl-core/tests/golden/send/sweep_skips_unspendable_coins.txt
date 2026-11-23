@@ -1,0 +1,23 @@
+== draft
+draft id: 1
+input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=300000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+output 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=299999808 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
+miner_fee_sats: 192
+special_fee_sats: -
+size_bytes: 192
+change_index: -
+asset_change_index: -
+warning: sweep left one asset coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — spend it with `asset send`
+warning: sweep left one frozen coin in place on ycEp3KVZaJxfmVRLb8rhhsRxmh3XyjiPiR — unfreeze it to include it
+warning: sweep left one immature coin in place on ycEp3KVZaJxfmVRLb8rhhsRxmh3XyjiPiR — it must mature before a sweep can take it
+warning: sweep: moving 1 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
+persisted: unchanged
+
+== confirm
+txid: cb622842630275110441f1cd78fa86519cf75ab4305666fd4c7666bbaba7a52b
+signed size: 192
+tx type: 0
+raw: 020000000144b5285d9440885c33de019a5b67b933353fcb3a79aae9602f7984d727af4d27000000006b483045022100c9d369ac017b5f9bfc8c591ed4527cac03276ff0c75674ff1dfd2d55086ad1b902200130e99de823915019cba4ae8b2274cdb0531a931c87604f0630ca6bab3956b3012102b21db47a75ceee5c010f69f66d48d5a017e4e2f46b47b496ddf03498c26e1cecffffffff0140a2e111000000001976a9145d98148b89fdf1ba41622f6e1531912985267b3388ac00000000
+persisted:
+  counter/0/external: 1005 -> 1006
+  + address chain=0 index=1005 yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg

@@ -1,0 +1,65 @@
+== no metadata row
+error: Other("unknown asset 111111111111111111111111111111111111111111111111111111111111f00d: no metadata resolved (run `sync` so the resolver lands a row)")
+persisted: unchanged
+
+== unverified metadata
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d send refused: decimals not verified (source unverified); sending stays disabled until the decimals come from the verified NewAsset payload")
+persisted: unchanged
+
+== raw metadata
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d send refused: decimals not verified (source unverified); sending stays disabled until the decimals come from the verified NewAsset payload")
+persisted: unchanged
+
+== verified row without decimals
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d: verified row carries no decimals (corrupt cache); run `sync`")
+persisted: unchanged
+
+== amount zero
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d amount must be positive (got 0 base units)")
+persisted: unchanged
+
+== negative amount
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d amount must be positive (got -5 base units)")
+persisted: unchanged
+
+== too many decimal places
+error: Other("asset 111111111111111111111111111111111111111111111111111111111111f00d amount 300000001 base units fails validateAmount (4 decimals): too many decimal places")
+persisted: unchanged
+
+== unique ids on a fungible asset
+error: Other("unique ids are only for unique assets (111111111111111111111111111111111111111111111111111111111111f00d)")
+persisted: unchanged
+
+== destination is not P2PKH
+error: Other("v0 builds P2PKH payments only (destination P2sh(Hash160([196, 16, 155, 184, 241, 76, 127, 68, 56, 233, 173, 53, 141, 4, 81, 78, 70, 108, 109, 2])) is not P2PKH)")
+persisted: unchanged
+
+== more than the wallet holds
+error: Other("insufficient asset funds: 111111111111111111111111111111111111111111111111111111111111f00d requires 1100000000 base units, 1000000000 available")
+persisted: unchanged
+
+== rate 0
+error: Other("fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)")
+persisted: unchanged
+
+== rate 1001
+error: Other("fee rate 1001 sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); the presets are economy 1, normal 2, priority 5 sat/vB")
+persisted: unchanged
+
+== a unique asset the wallet does not hold
+error: Other("no selectable unique coins for asset 222222222222222222222222222222222222222222222222222222222222e202 (named ids 3…3)")
+persisted: unchanged
+
+== a good draft
+draft id: 1
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=0 ours=true asset=AssetTransfer { asset_id: "111111111111111111111111111111111111111111111111111111111111f00d", is_unique: false, unique_id: None, amount: 1000000000 } script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988acbc4c4d72746d40313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131663030640000ca9a3b0000000075
+input 1: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=500000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=0 ours=false asset=AssetTransfer { asset_id: "111111111111111111111111111111111111111111111111111111111111f00d", is_unique: false, unique_id: None, amount: 300000000 } script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088acbc4c4d72746d40313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131663030640000a3e1110000000075
+output 1: address=yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM value=0 ours=true asset=AssetTransfer { asset_id: "111111111111111111111111111111111111111111111111111111111111f00d", is_unique: false, unique_id: None, amount: 700000000 } script=76a9141cb73920b5ac38f460e38deb684b9c4a408ff3c088acbc4c4d72746d4031313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313166303064000027b9290000000075
+output 2: address=yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM value=499999430 ours=true asset=- script=76a9141cb73920b5ac38f460e38deb684b9c4a408ff3c088ac
+miner_fee_sats: 570
+special_fee_sats: -
+size_bytes: 570
+change_index: 2
+asset_change_index: 1
+persisted: unchanged
