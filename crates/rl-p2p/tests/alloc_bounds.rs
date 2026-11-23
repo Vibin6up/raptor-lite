@@ -180,7 +180,6 @@ fn hostile_stream() -> (Vec<u8>, usize) {
 fn frame_reader_big_frame_then_tiny_frames_is_linear() {
     use rl_p2p::peer::transport::FrameReader;
     let (stream, want) = hostile_stream();
-    let t0 = std::time::Instant::now();
     let mut r = FrameReader::new(FR_MAGIC);
     r.read_target().extend_from_slice(&stream); // one buffer write
     let mut got = 0usize;
@@ -192,15 +191,19 @@ fn frame_reader_big_frame_then_tiny_frames_is_linear() {
         }
         got += 1;
     }
-    let took = t0.elapsed();
     assert_eq!(got, want);
     assert_eq!(r.pending(), 0);
-    assert!(
-        took < std::time::Duration::from_secs(2),
-        "100,001 frames took {took:?} (quadratic copying?)"
-    );
     // The next read shrinks the buffer back after the large frame.
     r.read_target();
+    // Deterministic work count instead of a wall-clock budget (P6-G18-R):
+    // a cursor moves O(stream) bytes in total; a per-frame `drain` moves
+    // the whole remaining buffer each frame (~120 GB for this stream).
+    let moved = r.bytes_moved();
+    assert!(
+        moved <= 2 * stream.len() as u64,
+        "{moved} bytes moved for a {}-byte stream (quadratic copying?)",
+        stream.len()
+    );
     assert!(r.capacity() <= 5 * 1024 * 1024, "capacity {}", r.capacity());
 }
 

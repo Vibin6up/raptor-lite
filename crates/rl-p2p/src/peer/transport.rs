@@ -291,6 +291,10 @@ pub struct FrameReader {
     buf: Vec<u8>,
     start: usize,
     magic: [u8; 4],
+    /// Bytes moved by removing the consumed front (every such move goes
+    /// through [`FrameReader::shift_front`]): the deterministic work count
+    /// behind the linear-time test (P6-G18-R, no wall-clock assert).
+    moved: u64,
 }
 
 impl FrameReader {
@@ -300,7 +304,22 @@ impl FrameReader {
             buf: Vec::with_capacity(READ_SPARE),
             start: 0,
             magic,
+            moved: 0,
         }
+    }
+
+    /// Remove the first `n` bytes, counting the bytes that shift down.
+    /// Every removal from the front must go through here, so
+    /// [`FrameReader::bytes_moved`] sees a per-frame `drain` regression.
+    fn shift_front(&mut self, n: usize) {
+        self.moved += (self.buf.len() - n) as u64;
+        self.buf.drain(..n);
+    }
+
+    /// Total bytes moved by front compaction so far (linear-time tests:
+    /// amortized O(stream length), never O(frames x buffer)).
+    pub fn bytes_moved(&self) -> u64 {
+        self.moved
     }
 
     /// The buffer to read into next (`read_buf(reader.read_target())`).
@@ -314,7 +333,7 @@ impl FrameReader {
     /// live peer (a false EOF).
     pub fn read_target(&mut self) -> &mut Vec<u8> {
         if self.start > 0 && (self.start >= self.buf.len() / 2 || self.start >= COMPACT_AT) {
-            self.buf.drain(..self.start);
+            self.shift_front(self.start);
             self.start = 0;
         }
         if self.buf.is_empty() && self.buf.capacity() > LARGE_FRAME {
