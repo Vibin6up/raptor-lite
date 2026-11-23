@@ -871,6 +871,17 @@ Conflicted and Dropped keep their words.
   refuses an over-ceiling `--fee-rate` before Core starts, and separately refuses a draft whose
   miner fee exceeds 1 RTM without `--allow-high-fee` (a usage refusal — the Core ceiling is hard
   and cannot be overridden).
+- Size estimate (one sizing function, `coinselect::tx_size`, for every draft path): 148 B per input
+  spent by a compressed key, **180 B per input of an uncompressed imported key** (65-byte key push;
+  finding 025), 34 B per P2PKH output, 4 + 4 B version/locktime plus the compact-size counts (1 B
+  below 253, 3 B from 253; finding 029).
+- **Standard size limit (finding 026, Michael 11-22):** a transaction of 100,000 bytes or more is
+  never built (Core `MAX_STANDARD_TX_SIZE`, `IsStandardTx` refuses `size >= 100000`). Every
+  selection path (send, fee-included, future, Send all, sweep, asset fee coins) refuses with the
+  typed `TxTooLarge { coins }`. **Send all refuses and never sends less than all**; the GUI points to
+  Input Consolidation (Tools). `confirm` re-checks the signed transaction's real size and its fee
+  (≥ 1 sat/byte of the real size, not far above the 1,000 sat/vB ceiling) before anything is stored
+  or broadcast.
 - Change to a fresh internal-chain address; no change below dust (3,000 sat/kB rule) — add it to the fee instead.
 - Fee included (Michael 11-21): the recipient's output pays the fee; the typed amount is the
   total sent (`SendAmount::FeeIncluded`, CLI `send --fee-included`). Refused with a future wrapper;
