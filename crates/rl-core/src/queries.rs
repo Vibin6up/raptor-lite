@@ -98,8 +98,14 @@ pub(crate) fn map_balances(b: rl_wallet::ledger::Balances) -> crate::api::Balanc
 pub(crate) fn open_ledger(rt: &CoreRuntime) -> Result<Ledger, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let path = db.path();
-    Ledger::open(path, rt.params)
-        .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))
+    // P6-V04-F1 (finding 012 item 4): a read-only runtime
+    // (`crate::read_only`) reads through a SQLite read-only handle too.
+    let ledger = if db.is_read_only() {
+        Ledger::open_read_only(path, rt.params)
+    } else {
+        Ledger::open(path, rt.params)
+    };
+    ledger.map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))
 }
 
 fn db_err(e: rusqlite::Error) -> CoreError {

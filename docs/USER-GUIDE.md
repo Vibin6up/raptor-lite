@@ -423,6 +423,21 @@ tries other peers. The log never contains seed words, passwords or keys.
 
 On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
 
+### "Raptor Lite is already running with this wallet folder"
+
+Only one copy of Raptor Lite can use a wallet folder at a time. If you start the app again while it
+is already open (for example, its window is minimized or behind another window), the second copy
+shows this message with a **Quit** button and does not open the wallet: find the first window on
+the taskbar instead. While the app (or `rl-cli sync --follow`) has the wallet open, the
+read-only `rl-cli` commands still work on the same folder: `balance`, `history`, `assets`,
+`future list`, `status`, `peers` and `xpub`. Every other command (`send`, `receive`, `sync`,
+`restore`, `import`, `services`, `price` and the rest) stops with the same message and exit
+code 3 and changes nothing; close the app first. After a crash nothing needs cleaning up: the
+next start works.
+
+Release check (Windows, manual): double-click `rl-gui.exe` twice; one wallet window opens, and the
+second start shows only this message.
+
 ### No peers / not syncing
 
 - The wallet finds peers in tiers: peers it has talked to before (best score first), then the
