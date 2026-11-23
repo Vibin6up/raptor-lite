@@ -275,7 +275,7 @@ fn show_words_and_change_password_round_trip() {
         );
     }
     // Show them again for the leave-wipe below (the password every time).
-    sec().set_words_password("backup-test-1".into());
+    sec().set_words_password("Bk3!tYw8#pQz".into());
     sec().invoke_show_words_requested();
     pump_until(&vm, |v| v.security().has_words());
     assert!(sec().get_has_words());

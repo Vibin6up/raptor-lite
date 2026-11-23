@@ -494,6 +494,55 @@ pub fn resolve_data_dir() -> Result<PathBuf, ConfigError> {
     rl_core::data_dir::resolve_data_dir().map_err(|_| ConfigError::NoBaseDir)
 }
 
+/// Whether the raw bytes of `<data_dir>/gui.toml` OR `gui.toml.bak` mention
+/// a proxy — a case-insensitive `socks5` anywhere in either file (Fable
+/// 052): the start-failure window tells the user whose damaged file set a
+/// proxy that the default settings connect without it, and makes Quit the
+/// default. Both files, because an empty `gui.toml` loads its backup, so the
+/// load error may come from either (P6-G16-F1). Works on a file that does
+/// not parse (lossy UTF-8 over the raw bytes); a missing file is "no
+/// proxy"; any other read error fails closed (a proxy).
+pub fn bad_config_mentions_proxy(data_dir: &Path) -> bool {
+    ["gui.toml", "gui.toml.bak"]
+        .iter()
+        .any(|name| file_mentions_proxy(&data_dir.join(name)))
+}
+
+/// One file of [`bad_config_mentions_proxy`]: `socks5` in the raw bytes;
+/// NotFound → false; any other read error → true (fail closed).
+fn file_mentions_proxy(path: &Path) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .to_ascii_lowercase()
+            .contains("socks5"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+/// Quarantine a damaged `<data_dir>/gui.toml` (Fable 052, the start-failure
+/// window's "Start with default settings"): rename it to
+/// `gui.toml.bad-YYYYMMDD-HHMMSS` (UTC, `unix_secs`; the civil date via
+/// `crate::vm::format::civil_from_days`) so the next load finds no file
+/// (the default) and the user's file is kept for inspection. A name already
+/// taken (a second quarantine in the same second) gets `-2`, `-3`, … — the
+/// file is never deleted and never overwritten. Returns the new path.
+pub fn quarantine_bad_config(data_dir: &Path, unix_secs: i64) -> Result<PathBuf, ConfigError> {
+    let (year, month, day) = crate::vm::format::civil_from_days(unix_secs.div_euclid(86_400));
+    let sod = unix_secs.rem_euclid(86_400);
+    let (hh, mm, ss) = (sod / 3_600, (sod % 3_600) / 60, sod % 60);
+    let base = format!("gui.toml.bad-{year:04}{month:02}{day:02}-{hh:02}{mm:02}{ss:02}");
+    let mut target = data_dir.join(base.clone());
+    let mut suffix = 1u32;
+    while target.exists() {
+        suffix += 1;
+        target = data_dir.join(format!("{base}-{suffix}"));
+    }
+    let src = data_dir.join("gui.toml");
+    std::fs::rename(&src, &target).map_err(|e| ConfigError::Io(e.to_string()))?;
+    Ok(target)
+}
+
 /// `network`: `mainnet`/`main` → mainnet, `regtest` → regtest; absent → the
 /// default (mainnet); a present value of the wrong type →
 /// [`ConfigError::InvalidValue`]; an unknown name →
