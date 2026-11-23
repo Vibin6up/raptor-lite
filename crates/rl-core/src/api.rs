@@ -872,6 +872,175 @@ pub struct Draft {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DraftId(pub u64);
 
+// ---------------------------------------------------------------------------
+// input consolidation (P6-V24a, finding 039; consolidation spec §2) —
+// additive contract change (PLAN §4.7)
+
+/// Opaque handle to a [`ConsolidationPlan`] awaiting confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PlanId(pub u64);
+
+/// Opaque handle to a confirmed input consolidation run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RunId(pub u64);
+
+/// One round of a plan: independent transactions sent together. A later
+/// round spends the earlier round's outputs, so it can only be sent once
+/// they are in a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsolidationRound {
+    /// Transactions in the round.
+    pub txs: u32,
+    /// Inputs over the round's transactions.
+    pub inputs: u32,
+    /// The round's miner fees in satoshi.
+    pub fee_sats: u64,
+}
+
+/// Why a plan has nothing to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsolidationEmpty {
+    /// No coin under the threshold is worth combining.
+    NoCoins,
+    /// Exactly one: nothing to combine it with.
+    OneCoin,
+}
+
+/// What [`Core::plan_consolidation`] would do. Nothing is signed or sent;
+/// a non-empty plan is the one pending plan until it is confirmed, replaced
+/// by a newer plan, expires (the draft TTL), or the wallet locks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationPlan {
+    /// The handle to confirm; `None` exactly when `rounds` is empty
+    /// (nothing was stored).
+    pub id: Option<PlanId>,
+    /// Coins strictly below this many satoshi were candidates.
+    pub threshold_sats: u64,
+    /// Where every transaction of every round pays (one of this wallet's
+    /// own addresses).
+    pub destination: Address,
+    /// The destination's own label, if it has one.
+    pub destination_label: Option<String>,
+    /// The fee rate every transaction pays, resolved (request, else the
+    /// wallet setting, else the default preset).
+    pub fee_rate_sats_per_vb: u32,
+    /// Wallet coins the plan combines (round 1's inputs).
+    pub coins: u32,
+    /// Their total value in satoshi.
+    pub total_in_sats: u64,
+    /// The miner fees of every round in satoshi: all that leaves the wallet.
+    pub total_fee_sats: u64,
+    /// The rounds in sending order; empty when there is nothing to do.
+    pub rounds: Vec<ConsolidationRound>,
+    /// Outputs no later round spends: the coins the wallet holds from the
+    /// plan once every round is in.
+    pub result_coins: u32,
+    /// Coins under the threshold left out because they cost at least their
+    /// own value to spend at this rate.
+    pub skipped_uneconomic: u32,
+    /// Spendable coins under the threshold that are not confirmed yet.
+    pub skipped_unconfirmed: u32,
+    /// Coins under the threshold past this run's cap (100 transactions in
+    /// round 1): the smallest ones, for a later run.
+    pub left_for_next_run: u32,
+    /// Coins still under the threshold after the last round (at most one in
+    /// a normal plan).
+    pub remaining_under_threshold: u32,
+    /// Set exactly when `rounds` is empty.
+    pub empty: Option<ConsolidationEmpty>,
+}
+
+/// Where one transaction of a run stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsolidationTxState {
+    /// Signed and waiting to be sent.
+    Queued,
+    /// Sent; not in a block yet.
+    Sent,
+    /// In a block.
+    Confirmed,
+    /// Sent but still not in a block after 30 minutes (it stays an
+    /// ordinary pending transaction).
+    TimedOut,
+    /// The network refused it.
+    NotAccepted,
+    /// Never sent (stopped, or a transaction it depends on failed).
+    NotSent,
+}
+
+/// One signed transaction of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationTx {
+    /// Its round, from 1.
+    pub round: u32,
+    /// Its id.
+    pub txid: Txid,
+    /// Its input count.
+    pub inputs: u32,
+    /// Its miner fee in satoshi.
+    pub fee_sats: u64,
+    /// Where it stands.
+    pub state: ConsolidationTxState,
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsolidationEnd {
+    /// Every transaction was sent.
+    Completed,
+    /// The user stopped it; unsent transactions were dropped.
+    Stopped,
+    /// Some transactions were sent, some not.
+    Partial,
+    /// None was sent.
+    Failed,
+}
+
+/// A run's progress: the payload of [`Event::Consolidation`], emitted on
+/// every state change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsolidationProgress {
+    /// The run.
+    pub run: RunId,
+    /// The round being sent or waited for, from 1.
+    pub round: u32,
+    /// Rounds in the run.
+    pub rounds: u32,
+    /// Transactions in the run.
+    pub total: u32,
+    /// Sent so far (including those since confirmed or timed out).
+    pub sent: u32,
+    /// In a block.
+    pub confirmed: u32,
+    /// Refused by the network.
+    pub not_accepted: u32,
+    /// Never sent.
+    pub not_sent: u32,
+    /// Wallet coins (round-1 inputs) of the sent transactions.
+    pub coins_combined: u32,
+    /// Wallet coins (round-1 inputs) of the transactions that were not.
+    pub coins_unchanged: u32,
+    /// While waiting for a block: when the next one is expected (unix
+    /// seconds, an estimate from the 2-minute block time).
+    pub next_block_eta_unix: Option<i64>,
+    /// Set once the run has ended.
+    pub end: Option<ConsolidationEnd>,
+    /// A refusal looked like "fee too low": offer to plan again at a higher
+    /// rate.
+    pub fee_too_low: bool,
+}
+
+/// The running or the last run ([`Core::consolidation_status`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationStatus {
+    /// The counts.
+    pub progress: ConsolidationProgress,
+    /// Every transaction, in sending order (round by round).
+    pub txs: Vec<ConsolidationTx>,
+    /// The last refusal or failure, as the network or the transport said it.
+    pub last_reason: Option<String>,
+}
+
 /// Wallet settings persisted per wallet (PLAN §4.7 `set_settings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -913,6 +1082,8 @@ pub enum Event {
     PeersChanged(PeerSummary),
     /// A warning the UI should surface.
     Warning(CoreWarning),
+    /// An input consolidation run changed state (P6-V24a, finding 039).
+    Consolidation(ConsolidationProgress),
 }
 
 // ---------------------------------------------------------------------------
@@ -1626,6 +1797,110 @@ impl Core {
     /// explaining why — there is no HD account to sweep into.
     pub async fn sweep(&self, to_internal: bool) -> Result<Draft, CoreError> {
         crate::core::with_runtime(|rt| crate::send::sweep_imported(rt, to_internal))
+    }
+
+    // input consolidation (P6-V24a, finding 039; consolidation spec §2)
+
+    /// Plan an input consolidation: every coin a normal send could spend
+    /// that is confirmed and holds less than `threshold_sats` is combined
+    /// into one output per transaction (at most 600 inputs and 99,000
+    /// bytes each, balanced), paying `destination`, in rounds. No key is
+    /// used and nothing is signed or sent.
+    ///
+    /// `destination`: `None` = "Your first address" (receive index 0; a
+    /// WIF-only wallet: its imported address). `Some(a)` must be one of
+    /// this wallet's receive addresses or imported addresses. For "Unused
+    /// address" pass [`Self::current_receive_address`]: the same address
+    /// until it is paid, so it never runs into the 20-unused brake.
+    ///
+    /// A non-empty plan (`id: Some`) becomes the one pending plan: it
+    /// replaces an earlier one and expires with the draft TTL (10
+    /// minutes); a lock drops it. An empty plan says why in `empty` and
+    /// stores nothing.
+    ///
+    /// Errors: `NoWallet`; `WalletLocked` (also a watch-only wallet);
+    /// `Other("Enter an amount above zero.")`; `Other("Choose one of this
+    /// wallet's own addresses.")`; the fee-rate texts of `draft_send`;
+    /// `Other("An input consolidation is already running.")`.
+    pub async fn plan_consolidation(
+        &self,
+        threshold_sats: u64,
+        destination: Option<Address>,
+        fee_rate_sats_per_vb: Option<u32>,
+    ) -> Result<ConsolidationPlan, CoreError> {
+        crate::core::with_runtime(|rt| {
+            crate::consolidate::plan(rt, threshold_sats, destination, fee_rate_sats_per_vb)
+        })
+    }
+
+    /// Confirm the pending plan with the password: sign and check every
+    /// transaction of every round now, inside one spending window, then
+    /// hand them to the run. The password rule is [`Self::confirm`]'s (a
+    /// wrong password, a missing code or a closed window keeps the plan);
+    /// a wallet with two-step unlock confirms through
+    /// [`Self::confirm_consolidation_unlocked`].
+    ///
+    /// Before signing, every round-1 coin must still be spendable and
+    /// confirmed, else `Other("The coins changed since this plan was made.
+    /// Nothing was sent. Review it again.")`. Every signed transaction is
+    /// checked against the plan (one output to the destination, the planned
+    /// value and fee, under the size limit) before it is kept. Any failure
+    /// after the plan was taken drops it and signs nothing further; nothing
+    /// is ever broadcast by this call. After it returns, the run holds
+    /// signed transactions only: a lock does not stop it.
+    ///
+    /// Errors: as `confirm` (`WrongPassword`, `SecondFactor*`,
+    /// `SpendingWindowClosed`, `WalletLocked`, `NoWallet`, the broadcaster
+    /// text); `UnknownDraft` for an unknown, expired or replaced plan;
+    /// `Other("An input consolidation is already running.")`; the coins
+    /// text above; `TxTooLarge` or a draft-mismatch text from the last
+    /// check.
+    pub async fn confirm_consolidation(
+        &self,
+        plan: PlanId,
+        password: SecretString,
+    ) -> Result<RunId, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        let signing = crate::core::with_runtime(|rt| {
+            rt.authorize_legacy_confirm(&pw)?;
+            crate::consolidate::confirm_begin(rt, plan)
+        })?;
+        crate::consolidate::confirm_finish(signing)
+    }
+
+    /// Confirm the pending plan of an unlocked wallet, with no password:
+    /// [`Self::confirm_unlocked`]'s rule (unlocked, else `WalletLocked`;
+    /// the plan known, else `UnknownDraft`; "Ask again before sending" off
+    /// or the spending window open, else `SpendingWindowClosed` and the
+    /// plan is kept). Otherwise as [`Self::confirm_consolidation`].
+    pub async fn confirm_consolidation_unlocked(&self, plan: PlanId) -> Result<RunId, CoreError> {
+        let signing = crate::core::with_runtime(|rt| crate::consolidate::confirm_begin(rt, plan))?;
+        crate::consolidate::confirm_finish(signing)
+    }
+
+    /// The running or the last run of this Core (`None` before the first
+    /// confirm, and after a restart: nothing of a run is on disk).
+    pub async fn consolidation_status(&self) -> Option<ConsolidationStatus> {
+        crate::core::with_runtime(|rt| Ok(crate::consolidate::status(rt)))
+            .ok()
+            .flatten()
+    }
+
+    /// Stop the run: every transaction not sent yet is dropped (sent ones
+    /// stay sent). Idempotent; `Ok` when nothing runs.
+    pub async fn stop_consolidation(&self) -> Result<(), CoreError> {
+        crate::core::with_runtime(|rt| {
+            crate::consolidate::stop(rt);
+            Ok(())
+        })
+    }
+
+    /// Test support (P6-V24a): the signed transactions of the current run,
+    /// in sending order. Public data only (signed transactions hold no
+    /// secret); no production caller.
+    #[doc(hidden)]
+    pub async fn consolidation_signed_txs(&self) -> Vec<rl_primitives::tx::RawTx> {
+        crate::core::with_runtime(|rt| Ok(crate::consolidate::signed_txs(rt))).unwrap_or_default()
     }
 
     // settings
