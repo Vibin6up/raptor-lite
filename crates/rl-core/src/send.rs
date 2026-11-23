@@ -1905,9 +1905,9 @@ fn mismatch(detail: impl std::fmt::Display) -> CoreError {
 /// P6-V32 (finding 071; P6-V03, finding 025): the last check on a SIGNED
 /// transaction before anything is persisted or broadcast — every send
 /// path runs it (`prepare_confirm`; input consolidation, finding 039, runs
-/// it on each transaction of a plan). `spent` is the RTM value of each
-/// spent coin, in input order, read from the ledger (an asset coin carries
-/// 0). Refuses:
+/// it on each transaction of a plan). `spent` is each coin of the draft
+/// (its outpoint and its RTM value), in input order, read from the ledger
+/// (an asset coin carries 0). Refuses:
 /// - a real serialized size of 100,000 bytes or more (Core's
 ///   `MAX_STANDARD_TX_SIZE`) → [`CoreError::TxTooLarge`];
 /// - a miner fee (`inputs − outputs − special fee`) below the 1 sat/byte
@@ -1918,9 +1918,12 @@ fn mismatch(detail: impl std::fmt::Display) -> CoreError {
 ///   per input (a signature may be shorter than the estimate's 72 bytes),
 ///   plus one change output and dust — the most a dropped sub-dust change
 ///   adds. So a short signature never trips it;
-/// - and, as a draft mismatch ([`DRAFT_MISMATCH`]): a miner fee that is
-///   not EXACTLY the draft's; outputs (script and value, in order — the
-///   recipients and the change) that differ from the draft's; an RTM
+/// - and, as a draft mismatch ([`DRAFT_MISMATCH`]): an input that is not
+///   the draft's coin at that position (P6-V33-R: the fee is computed
+///   from `spent`, so each value must belong to the outpoint really
+///   spent); a miner fee that is not EXACTLY the draft's; outputs (script
+///   and value, in order — the recipients and the change) that differ
+///   from the draft's; an RTM
 ///   output below dust (546 sat) other than an asset output (which must
 ///   carry 0) or a future's locked output; a future whose special fee is
 ///   not the draft's, or a special transaction where the draft shows none.
@@ -1930,7 +1933,7 @@ fn mismatch(detail: impl std::fmt::Display) -> CoreError {
 /// [`DRAFT_MISMATCH`].
 pub(crate) fn check_against_draft(
     tx: &RawTx,
-    spent: &[u64],
+    spent: &[(OutPoint, u64)],
     reviewed: &Reviewed,
 ) -> Result<(), CoreError> {
     let mut e = Encoder::new();
@@ -1948,6 +1951,17 @@ pub(crate) fn check_against_draft(
             spent.len(),
             tx.inputs.len()
         )));
+    }
+    // P6-V33-R: the inputs are exactly the draft's coins, in order. The
+    // fee below is computed from `spent`, so each value must belong to the
+    // outpoint the signed transaction really spends.
+    if let Some(i) = tx
+        .inputs
+        .iter()
+        .zip(spent)
+        .position(|(input, (coin, _))| input.prev_out != *coin)
+    {
+        return Err(mismatch(format!("input {i} is not the draft's coin")));
     }
     // The special fee the SIGNED transaction carries, and a future's locked
     // output (exempt from the dust rule).
@@ -1979,7 +1993,7 @@ pub(crate) fn check_against_draft(
     };
     let inputs = spent
         .iter()
-        .try_fold(0u64, |a, v| a.checked_add(*v))
+        .try_fold(0u64, |a, (_, v)| a.checked_add(*v))
         .ok_or_else(|| mismatch("the spent coins overflow"))?;
     let outputs = tx
         .outputs
@@ -2096,7 +2110,7 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // P6-V32 (finding 071): the RTM value of every spent coin, read from
     // the ledger row (an asset coin carries 0 RTM by rule), not from the
     // stored draft — the last check computes the real fee from these.
-    let mut spent: Vec<u64> = Vec::with_capacity(stored.inputs.len());
+    let mut spent: Vec<(OutPoint, u64)> = Vec::with_capacity(stored.inputs.len());
     for input in &stored.inputs {
         // P6-V03 (finding 030 item 1): the same coin rules the draft used.
         // `selectable_utxos` keeps immature, frozen and asset rows, so each
@@ -2105,13 +2119,14 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         let row = selectable
             .iter()
             .find(|v| v.txid == input.outpoint.txid && v.vout == input.outpoint.vout);
-        spent.push(row.map_or(0, |v| {
+        let value = row.map_or(0, |v| {
             if v.flags & FLAG_ASSET != 0 {
                 0
             } else {
                 v.amount_sat
             }
-        }));
+        });
+        spent.push((input.outpoint, value));
         let live = row.is_some_and(|v| {
             if v.flags & FLAG_ASSET != 0 {
                 stored.asset.is_some()
@@ -3959,14 +3974,88 @@ mod tests {
                 special_fee_sats: None,
                 size_bytes: est,
             };
-            check_against_draft(&tx, &[value + fee], &reviewed(fee))
+            let coin = tx.inputs[0].prev_out;
+            check_against_draft(&tx, &[(coin, value + fee)], &reviewed(fee))
                 .unwrap_or_else(|e| panic!("valid 1,000 sat/vB draft refused: {e:?}"));
             // The plain 1,000 sat/vB fee on the estimate passes too.
             let plain = (est as u64) * 1_000;
-            check_against_draft(&tx, &[value + plain], &reviewed(plain)).unwrap();
+            check_against_draft(&tx, &[(coin, value + plain)], &reviewed(plain)).unwrap();
             // Far above: refused.
             let far = 300_000;
-            assert!(check_against_draft(&tx, &[value + far], &reviewed(far)).is_err());
+            assert!(check_against_draft(&tx, &[(coin, value + far)], &reviewed(far)).is_err());
+        }
+
+        /// P6-V33-R: each draft comparison refuses by itself. The fee is
+        /// the draft's in every case but one, so only the named rule can
+        /// catch the change.
+        #[test]
+        fn each_draft_comparison_refuses_alone() {
+            let (value, change, fee) = (600_000, 300_000, 1_000);
+            let mut tx = one_input_tx(107, value);
+            let mut other_script = tx.outputs[0].script.clone();
+            other_script[5] ^= 1;
+            tx.outputs.push(TxOut {
+                value: change,
+                script: other_script,
+            });
+            let coin = tx.inputs[0].prev_out;
+            let spent = [(coin, value + change + fee)];
+            let mut e = Encoder::new();
+            tx.encode(&mut e).unwrap();
+            let reviewed = Reviewed {
+                outputs: tx
+                    .outputs
+                    .iter()
+                    .map(|o| (o.script.clone(), Some(o.value)))
+                    .collect(),
+                miner_fee_sats: fee,
+                special_fee_sats: None,
+                size_bytes: e.finish().len(),
+            };
+            check_against_draft(&tx, &spent, &reviewed).expect("the draft's own transaction");
+            let refused = |tx: &RawTx, spent: &[(OutPoint, u64)], shown: &Reviewed, what: &str| {
+                let e = check_against_draft(tx, spent, shown).unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.starts_with(DRAFT_MISMATCH) && m.contains(what)),
+                    "{what}: {e:?}"
+                );
+            };
+            // 1 sat moved from the payment to the change (same fee).
+            let mut moved = tx.clone();
+            moved.outputs[0].value -= 1;
+            moved.outputs[1].value += 1;
+            refused(&moved, &spent, &reviewed, "output 0 differs");
+            // The payment sent to another script (same value, same fee).
+            let mut redirected = tx.clone();
+            redirected.outputs[0].script[7] ^= 1;
+            refused(&redirected, &spent, &reviewed, "output 0 differs");
+            // The two outputs in the other order.
+            let mut swapped = tx.clone();
+            swapped.outputs.swap(0, 1);
+            refused(&swapped, &spent, &reviewed, "output 0 differs");
+            // Another coin spent in place of the draft's.
+            let mut other_coin = tx.clone();
+            other_coin.inputs[0].prev_out.vout = 1;
+            refused(
+                &other_coin,
+                &spent,
+                &reviewed,
+                "input 0 is not the draft's coin",
+            );
+            // The ledger holds 1 sat more than the draft's sums: the fee differs.
+            let richer = [(coin, value + change + fee + 1)];
+            refused(&tx, &richer, &reviewed, "a miner fee of");
+            // A special transaction where the draft shows a plain send.
+            let mut special = tx.clone();
+            special.tx_type = TxType::Future.to_u8() as u16;
+            refused(&special, &spent, &reviewed, "a special transaction");
+            // An output below dust, even when the draft shows the same.
+            let mut dusty = tx.clone();
+            dusty.outputs[1].value = 500;
+            let mut shown = reviewed.clone();
+            shown.outputs[1].1 = Some(500);
+            let less = [(coin, value + 500 + fee)];
+            refused(&dusty, &less, &shown, "dust threshold");
         }
 
         /// A tiny deterministic generator (xorshift64*): the "random valid

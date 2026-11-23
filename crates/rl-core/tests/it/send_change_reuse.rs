@@ -15,6 +15,10 @@
 //!    that shares a coin with a confirm still in flight is refused before
 //!    it is signed: the broadcaster sees exactly one transaction.
 //!
+//! 5. `a_confirm_in_flight_cannot_be_confirmed_again` (P6-V33-R) — a second
+//!    confirm of the SAME draft while its broadcast is in flight is
+//!    `UnknownDraft`, and nothing is signed twice.
+//!
 //! `Core` keeps one process-wide runtime slot: every test holds this file's
 //! slot for its whole body (send_change.rs pattern) and the gate runs the
 //! `it` binary single-threaded.
@@ -266,6 +270,17 @@ struct Gate {
     calls: AtomicUsize,
 }
 
+impl Gate {
+    /// Wait until the first broadcast is in flight. A confirm that fails
+    /// BEFORE its broadcast never gets there: fail then, never hang
+    /// (P6-V33-R: this wait had no limit, and a red run sat for hours).
+    async fn in_flight(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(60), self.entered.notified())
+            .await
+            .expect("the first confirm never reached the broadcaster");
+    }
+}
+
 impl Broadcaster for Gate {
     fn broadcast<'a>(
         &'a self,
@@ -508,7 +523,7 @@ async fn two_confirms_sharing_a_coin_sign_once() {
 
     let (r1, r2) = tokio::join!(core.confirm(d1.id, pw()), async {
         // The first confirm is signed and in flight (its broadcast waits).
-        gate.entered.notified().await;
+        gate.in_flight().await;
         let r = core.confirm(d2.id, pw()).await;
         gate.open.notify_one();
         r
@@ -527,5 +542,41 @@ async fn two_confirms_sharing_a_coin_sign_once() {
     // The refused draft is dropped, like any stale draft.
     let e2 = core.confirm(d2.id, pw()).await.unwrap_err();
     assert!(matches!(e2, CoreError::UnknownDraft), "{e2:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn a_confirm_in_flight_cannot_be_confirmed_again() {
+    let (mut guard, dir, _words) = start_wallet("again").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"again-1"),
+    );
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(core.confirm(d.id, pw()), async {
+        // The confirm is signed and in flight (its broadcast waits).
+        gate.in_flight().await;
+        let r = core.confirm(d.id, pw()).await;
+        gate.open.notify_one();
+        r
+    });
+    r1.unwrap_or_else(|e| panic!("the confirm goes out: {e}"));
+    assert!(matches!(r2, Err(CoreError::UnknownDraft)), "{r2:?}");
+    assert_eq!(
+        gate.calls.load(Ordering::SeqCst),
+        1,
+        "the draft is signed and broadcast once"
+    );
     release(&mut guard).await;
 }
