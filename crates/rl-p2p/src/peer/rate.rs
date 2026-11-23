@@ -11,8 +11,10 @@
 //! Replies to the session's own requests are never counted. [`ReplyLedger`]
 //! records what the session sent and admits only the matching answers:
 //! - a `getdata` admits the reply commands of the inv types it asked for
-//!   (`merkleblock` + `tx` for a filtered block, `tx` for a tx, `block`,
-//!   `islock`/`isdlock`, `clsig`), plus `notfound`;
+//!   (`merkleblock` + `tx` + `islock` for a filtered block, `tx` for a tx,
+//!   `block`, `islock`/`isdlock`, `clsig`), plus `notfound`. Core pushes
+//!   the `islock` of every matched tx right after a filtered block's txs
+//!   (`net_processing.cpp`, the `MSG_FILTERED_BLOCK` branch);
 //! - a `getheaders` admits `headers`, so a sync's header burst is never
 //!   counted;
 //! - a `mempool` admits Core's reply pages: full [`MAX_INV_ENTRIES`] `inv`
@@ -229,7 +231,9 @@ pub struct ReplyLedger {
     merkleblock: bool,
     /// A `getdata` asked for a full block.
     block: bool,
-    /// A `getdata` asked for a lock (`islock` / `isdlock` answer it).
+    /// A `getdata` asked for a lock or a filtered block (`islock` /
+    /// `isdlock` answer it: Core follows a filtered block's matched txs
+    /// with their locks).
     lock: bool,
     /// A `getdata` asked for a ChainLock.
     clsig: bool,
@@ -260,6 +264,7 @@ impl ReplyLedger {
                         3 => {
                             self.merkleblock = true;
                             self.tx = true;
+                            self.lock = true;
                         }
                         29 => self.clsig = true,
                         30 | 31 => self.lock = true,

@@ -134,8 +134,9 @@ fn honest_header_burst_during_sync_is_not_counted() {
     assert!(dropped, "unasked header pages are unsolicited traffic");
 }
 
-/// Replies to our own requests are never counted: the merkleblocks and txs
-/// of a filtered-block `getdata`, the `notfound`s, one `pong` per `ping`,
+/// Replies to our own requests are never counted: the merkleblocks, txs and
+/// tx locks of a filtered-block `getdata` (Core pushes each matched tx's
+/// `islock` after the txs), the `notfound`s, one `pong` per `ping`,
 /// and Core's `mempool` reply pages (full pages, closed by a short page).
 #[test]
 fn replies_to_our_own_requests_are_not_counted() {
@@ -147,13 +148,16 @@ fn replies_to_our_own_requests_are_not_counted() {
     assert!(probe.on_received("tx", &[], HEADER + 60).is_err());
 
     // getdata for 500 filtered blocks: 500 merkleblocks + 2,000 txs +
-    // 500 notfounds inside one second, all uncounted.
+    // 2,000 islocks + 500 notfounds inside one second, all uncounted.
     let mut g = guard(&ManualClock::new());
     g.on_sent("getdata", &inv_payload(3, 500));
     for _ in 0..500 {
         assert!(g.on_received("merkleblock", &[], HEADER + 200).is_ok());
         for _ in 0..4 {
             assert!(g.on_received("tx", &[], HEADER + 60).is_ok());
+        }
+        for _ in 0..4 {
+            assert!(g.on_received("islock", &[], HEADER + 220).is_ok());
         }
         assert!(g.on_received("notfound", &[], HEADER + 37).is_ok());
     }
