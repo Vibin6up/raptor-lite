@@ -369,31 +369,82 @@ pub fn is_release_page_url(url: &str) -> bool {
 }
 
 /// Whether a release `tag` (e.g. `v1.2.0`) is strictly newer than
-/// `build_version` (e.g. `0.9.1`): dot-separated numeric components
-/// compared left to right, missing components counting as 0. A leading
-/// `v`/`V` is stripped; a non-numeric tail (a prerelease marker) ends the
-/// comparison at the last numeric component.
+/// `build_version` (e.g. `1.0.0-rc.1`), by semantic-version precedence
+/// (finding 037; written in-house, no crate). A leading `v`/`V` and any
+/// `+build` part are stripped. `major.minor.patch` compare numerically
+/// (missing components count as 0). With equal cores a pre-release is
+/// lower than none (`1.0.0-rc.1` < `1.0.0`); two pre-releases compare
+/// their dot-separated identifiers left to right: numeric identifiers
+/// numerically and below alphanumeric ones, text by ASCII, and a shorter
+/// list that is a prefix of the other is lower. A tag (or build version)
+/// that does not parse is never newer.
 pub fn release_is_newer(tag: &str, build_version: &str) -> bool {
-    fn parts(s: &str) -> Vec<u64> {
+    use std::cmp::Ordering;
+
+    /// `(major.minor.patch, pre-release identifiers)`.
+    type Ver<'a> = ([u64; 3], Option<Vec<&'a str>>);
+
+    fn parse(s: &str) -> Option<Ver<'_>> {
         let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
-        let mut out = Vec::new();
-        for part in s.split('.') {
-            match part.parse::<u64>() {
-                Ok(n) => out.push(n),
-                Err(_) => break,
+        let s = s.split_once('+').map_or(s, |(v, _)| v);
+        let (core_s, pre) = match s.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (s, None),
+        };
+        let nums: Vec<&str> = core_s.split('.').collect();
+        if nums.len() > 3 {
+            return None;
+        }
+        let mut core = [0u64; 3];
+        for (slot, n) in core.iter_mut().zip(&nums) {
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
             }
+            *slot = n.parse().ok()?;
         }
-        out
+        let pre = match pre {
+            None => None,
+            Some(p) => {
+                let ids: Vec<&str> = p.split('.').collect();
+                if ids.iter().any(|i| i.is_empty()) {
+                    return None;
+                }
+                Some(ids)
+            }
+        };
+        Some((core, pre))
     }
-    let (tag_p, build_p) = (parts(tag), parts(build_version));
-    for i in 0..tag_p.len().max(build_p.len()) {
-        let t = tag_p.get(i).copied().unwrap_or(0);
-        let b = build_p.get(i).copied().unwrap_or(0);
-        if t != b {
-            return t > b;
+
+    fn cmp_id(a: &str, b: &str) -> Ordering {
+        let num = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+        match (num(a), num(b)) {
+            // Numbers numerically, without parsing (no overflow): leading
+            // zeros trimmed, then the longer number is the larger.
+            (true, true) => {
+                let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+                a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+            }
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => a.cmp(b),
         }
     }
-    false
+
+    let (Some((t_core, t_pre)), Some((b_core, b_pre))) = (parse(tag), parse(build_version)) else {
+        return false;
+    };
+    let ord = t_core.cmp(&b_core).then_with(|| match (&t_pre, &b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(tp), Some(bp)) => tp
+            .iter()
+            .zip(bp)
+            .map(|(x, y)| cmp_id(x, y))
+            .find(|o| o.is_ne())
+            .unwrap_or_else(|| tp.len().cmp(&bp.len())),
+    });
+    ord == Ordering::Greater
 }
 
 /// Read a response body to completion, refusing once it exceeds `max`

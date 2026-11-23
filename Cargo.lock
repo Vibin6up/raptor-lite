@@ -5583,14 +5583,14 @@ dependencies = [
 
 [[package]]
 name = "rl-bls"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "dash-pkc",
 ]
 
 [[package]]
 name = "rl-cli"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -5604,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "rl-core"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bip39",
  "bitcoin",
@@ -5627,7 +5627,7 @@ dependencies = [
 
 [[package]]
 name = "rl-electrum"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "rl-primitives",
  "serde_json",
@@ -5639,7 +5639,7 @@ dependencies = [
 
 [[package]]
 name = "rl-ghostrider"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "cc",
  "serde_json",
@@ -5647,7 +5647,7 @@ dependencies = [
 
 [[package]]
 name = "rl-gui"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "arboard",
  "bip39",
@@ -5667,7 +5667,7 @@ dependencies = [
 
 [[package]]
 name = "rl-p2p"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "rl-primitives",
  "serde",
@@ -5679,7 +5679,7 @@ dependencies = [
 
 [[package]]
 name = "rl-primitives"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "proptest",
  "secp256k1",
@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "rl-services"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -5697,7 +5697,7 @@ dependencies = [
 
 [[package]]
 name = "rl-spv"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bitcoin",
  "dash-pkc",
@@ -5719,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "rl-store"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "argon2",
  "bitcoin",
@@ -5733,7 +5733,7 @@ dependencies = [
 
 [[package]]
 name = "rl-wallet"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bip39",
  "bitcoin",
@@ -8300,7 +8300,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "xxhash-rust"

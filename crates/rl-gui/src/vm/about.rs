@@ -29,10 +29,22 @@ pub fn release_page_ok(url: &str) -> bool {
     url.starts_with(RELEASE_PAGE_PREFIX) && url.len() > RELEASE_PAGE_PREFIX.len()
 }
 
+/// The version line About shows (finding 037): `"1.0.0-rc.1 (afc2a807)"`
+/// when the build knows its commit, else the plain version. The commit comes
+/// from `RL_BUILD_COMMIT`, which `cargo xtask dist` sets for its builds
+/// (build.rs may not read the environment, PLAN §9.6).
+#[must_use]
+pub fn display_version(version: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(c) if !c.is_empty() => format!("{version} ({c})"),
+        _ => version.to_owned(),
+    }
+}
+
 /// The About screen view model (P5-B3-2 decision 4).
 #[derive(Default)]
 pub struct AboutVm {
-    /// The running build's version (`CARGO_PKG_VERSION`).
+    /// The running build's version line ([`display_version`]).
     version: String,
     /// The latest release metadata from `Core::update_info` (None = the check
     /// is off or failed — the tag line and link stay hidden).
@@ -51,11 +63,12 @@ impl AboutVm {
         Self::SCREEN.title()
     }
 
-    /// A fresh VM: the version is the build's `CARGO_PKG_VERSION`.
+    /// A fresh VM: the version is the build's `CARGO_PKG_VERSION`, plus the
+    /// commit when `cargo xtask dist` set `RL_BUILD_COMMIT` (finding 037).
     #[must_use]
     pub fn new() -> Self {
         Self {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: display_version(env!("CARGO_PKG_VERSION"), option_env!("RL_BUILD_COMMIT")),
             ..Self::default()
         }
     }
@@ -199,7 +212,26 @@ mod tests {
         v.apply_update(Some(info("v1.0.0", RELEASE_PAGE_PREFIX, false)));
         assert!(!v.checking());
 
-        // The version is the BUILD's CARGO_PKG_VERSION.
-        assert_eq!(v.version(), env!("CARGO_PKG_VERSION"));
+        // The version is the BUILD's CARGO_PKG_VERSION (plus the commit
+        // when dist set RL_BUILD_COMMIT).
+        assert_eq!(
+            v.version(),
+            display_version(env!("CARGO_PKG_VERSION"), option_env!("RL_BUILD_COMMIT"))
+        );
+    }
+
+    #[test]
+    fn display_version_adds_the_commit_when_known() {
+        assert_eq!(
+            display_version("1.0.0-rc.1", Some("afc2a807")),
+            "1.0.0-rc.1 (afc2a807)"
+        );
+        assert_eq!(display_version("1.0.0-rc.1", None), "1.0.0-rc.1");
+        assert_eq!(display_version("1.0.0-rc.1", Some("")), "1.0.0-rc.1");
+    }
+
+    #[test]
+    fn the_build_is_not_version_0_0_0() {
+        assert_ne!(env!("CARGO_PKG_VERSION"), "0.0.0", "finding 037");
     }
 }

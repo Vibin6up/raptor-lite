@@ -27,7 +27,7 @@ exclude = ["vendor/dash-pkc"]
 
 [workspace.package]
 edition = "2024"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 license = "MIT"
 # MSRV: Windows host toolchain (PLAN §14). WSL builds with 1.95.0 (rust-toolchain.toml).
 rust-version = "1.93"
