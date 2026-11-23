@@ -255,6 +255,39 @@ fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
     }
 }
 
+/// One mempool round's watcher events as runtime events. rl-spv's
+/// `Seen.peers` is the peer-index set; rl-core counts distinct deliverers
+/// (2+ ⇒ Pending). P6-V43 (finding 049): a `Seen` flagged `one_peer` (no
+/// second relay can count) becomes a [`SpvEvent::SeenByOnePeer`] after the
+/// round's other events, unless a second relay upgraded the same tx in this
+/// round anyway (an item set spanning both shares of the two-peer split).
+fn mempool_events(events: Vec<rl_spv::mempool::MempoolEvent>) -> Vec<SpvEvent> {
+    use rl_spv::mempool::MempoolEvent;
+    let mut out: Vec<SpvEvent> = events
+        .into_iter()
+        .map(|ev| match ev {
+            MempoolEvent::Seen { tx, peers, .. } => SpvEvent::Seen {
+                tx,
+                peers: peers.len() as u32,
+            },
+            MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
+            // The proven block's height/hash (P3-H1) — booked as-is,
+            // never re-derived from the tip.
+            MempoolEvent::Gone {
+                txid,
+                height,
+                block_hash,
+            } => SpvEvent::Gone {
+                txid,
+                height,
+                block_hash,
+            },
+        })
+        .collect();
+    out.shrink_to_fit(); // RED-STUB: no SeenByOnePeer yet
+    out
+}
+
 /// P5-FX-011: the distinct /16 networks `eps` span — the diversity
 /// metric of the published peer facts (P6-G10: over the last pass's
 /// handshaken peers). The key matches `rl-p2p`'s
@@ -442,30 +475,9 @@ impl SpvSide for LiveSide {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = watch.clone();
         }
-        // rl-spv's `Seen.peers` is the peer-index set; rl-core counts
-        // distinct deliverers (2+ ⇒ Pending).
-        let events = events
-            .into_iter()
-            .map(|ev| match ev {
-                rl_spv::mempool::MempoolEvent::Seen { tx, peers } => SpvEvent::Seen {
-                    tx,
-                    peers: peers.len() as u32,
-                },
-                rl_spv::mempool::MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
-                // The proven block's height/hash (P3-H1) — booked as-is,
-                // never re-derived from the tip.
-                rl_spv::mempool::MempoolEvent::Gone {
-                    txid,
-                    height,
-                    block_hash,
-                } => SpvEvent::Gone {
-                    txid,
-                    height,
-                    block_hash,
-                },
-            })
-            .collect();
-        Ok(MempoolPhase { events })
+        Ok(MempoolPhase {
+            events: mempool_events(events),
+        })
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
@@ -931,5 +943,55 @@ mod tests {
         s.note_handshake(8, eps(&EIGHT_IN_FIVE));
         s.note_handshake(3, eps(&["10.9.0.1", "10.9.0.2", "10.9.7.7"]));
         assert_eq!(s.peer_facts(), (3, 1), "the last pass, not a union");
+    }
+
+    /// P6-V43 (finding 049): a `Seen` the watcher flags `one_peer` reaches
+    /// the runtime as a trailing `SeenByOnePeer` (after the round's other
+    /// events), unless the same round's second relay upgraded the tx; the
+    /// `Seen`s themselves map one to one, in order.
+    #[test]
+    fn one_peer_seen_becomes_a_trailing_reason() {
+        use rl_primitives::tx::RawTx;
+        use rl_spv::mempool::MempoolEvent;
+        let tx = |n: u32| RawTx {
+            version: 3,
+            tx_type: 0,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            nlocktime: n,
+            extra_payload: Vec::new(),
+        };
+        let (only, upgraded, plain) = (tx(1), tx(2), tx(3));
+        let seen = |t: &RawTx, peers: Vec<usize>, one_peer: bool| MempoolEvent::Seen {
+            tx: t.clone(),
+            peers,
+            one_peer,
+        };
+        let out = mempool_events(vec![
+            seen(&only, vec![0], true),
+            seen(&upgraded, vec![1], true),
+            seen(&upgraded, vec![1, 0], false),
+            seen(&plain, vec![0], false),
+        ]);
+        let counts: Vec<u32> = out
+            .iter()
+            .filter_map(|e| match e {
+                SpvEvent::Seen { peers, .. } => Some(*peers),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, vec![1, 1, 2, 1]);
+        let reasons: Vec<Hash256> = out
+            .iter()
+            .filter_map(|e| match e {
+                SpvEvent::SeenByOnePeer { txid } => Some(*txid),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons, vec![only.txid()], "only the tx no second relay joined");
+        assert!(
+            matches!(out.last(), Some(SpvEvent::SeenByOnePeer { .. })),
+            "the reason trails the round's events: {out:?}"
+        );
     }
 }

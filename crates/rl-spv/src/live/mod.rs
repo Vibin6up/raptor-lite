@@ -4227,7 +4227,13 @@ impl LiveNet {
         // peers, where the pair would be both peers (each filter the full
         // set), so each element lands on its single stable share instead
         // (P4-A2-3, Fable F26). Decoys/sizing follow the scan load.
-        let load = mempool_load(watch, n, &partition_key, &mut rng);
+        // P6-V43 (finding 049): with the /16 gate on, the second holder is
+        // the peer the /16 keys put in a different /16 when the cohort
+        // allows (`mempool_load_in`); regtest (no gate) keeps the successor.
+        let load = match relay_networks(self.chain, &pool.endpoints) {
+            Some(keys) => policy::mempool_load_in(watch, &keys, &partition_key, &mut rng),
+            None => mempool_load(watch, n, &partition_key, &mut rng),
+        };
         let filters = load.filters();
         // A session loads its filter and asks for the `mempool` dump
         // when it is new this round (a fresh connect — no filter
@@ -4270,6 +4276,10 @@ impl LiveNet {
         if let Some(keys) = relay_networks(self.chain, &pool.endpoints) {
             watcher.with_peer_networks(keys);
         }
+        // P6-V43 (finding 049): who else holds each peer's items, so a
+        // delivery no second relay can join (the two-peer split, or
+        // partners only in the deliverer's /16) says so (`one_peer`).
+        watcher.with_relay_partners(policy::mempool_relay_partners(&load));
         watcher.set_tip(tip);
         // P4F-15 (finding 031): O(1) lookups in the shared hash map
         // (before: a linear `find` over the full pair vecs per isdlock

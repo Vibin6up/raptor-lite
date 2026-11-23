@@ -55,6 +55,14 @@ pub enum MempoolEvent {
         tx: RawTx,
         /// Peer indexes (into the watcher's peer set) that delivered it.
         peers: Vec<usize>,
+        /// P6-V43 (finding 049): no second relay can count for this tx —
+        /// every peer that shares the deliverer's watched items sits in the
+        /// deliverer's /16, or there is none (the two-peer split gives each
+        /// item to ONE peer). It stays `Unverified` until a block or a
+        /// verified lock: "seen by one peer; waiting for a block". Set only
+        /// on a first delivery, and only when the caller gave the split
+        /// ([`MempoolWatcher::with_relay_partners`]).
+        one_peer: bool,
     },
     /// A VERIFIED deterministic lock arrived for this tx: it is now
     /// "Instant" ([`TxConfirmState::Instant`]). Unverified locks never
@@ -234,6 +242,10 @@ pub struct MempoolWatcher<P: MempoolPeer> {
     /// that KNOWS the endpoints must call
     /// [`Self::with_peer_networks`] or the /16 gate silently does not run.
     peer_networks: Option<Vec<u64>>,
+    /// Per peer: the other peers holding any of its watched items in the
+    /// mempool split (P6-V43, [`crate::bloom::policy::mempool_relay_partners`]).
+    /// `None` when the caller gave no split: no `Seen` claims `one_peer`.
+    relay_partners: Option<Vec<Vec<usize>>>,
 }
 
 impl<P: MempoolPeer> MempoolWatcher<P> {
@@ -258,6 +270,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
             want_tx: (0..n).map(|_| HashSet::new()).collect(),
             want_lock: (0..n).map(|_| HashSet::new()).collect(),
             peer_networks: None,
+            relay_partners: None,
         }
     }
 
@@ -317,6 +330,27 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
     /// phase does, from the endpoints it dialed).
     pub fn with_peer_networks(&mut self, networks: Vec<u64>) {
         self.peer_networks = Some(networks);
+    }
+
+    /// Give the watcher the mempool split's relay partners, in peer-index
+    /// order (P6-V43, finding 049): for each peer, the other peers holding
+    /// any of the same watched items
+    /// ([`crate::bloom::policy::mempool_relay_partners`] of the load the
+    /// peers' filters came from). A first delivery from a peer none of whose
+    /// partners could make a second relay count — none at all (the two-peer
+    /// split) or all in its /16 under [`Self::with_peer_networks`] — is a
+    /// `Seen` with `one_peer` set: the tx stays `Unverified` until a block.
+    pub fn with_relay_partners(&mut self, partners: Vec<Vec<usize>>) {
+        self.relay_partners = Some(partners);
+    }
+
+    /// P6-V43: is a delivery from `p` the only relay that can count? True
+    /// when the caller gave the split and no partner of `p` would form a
+    /// different-/16 pair with it (the same test as the upgrade's). Without
+    /// the split nothing is claimed (`false`).
+    fn one_peer_only(&self, p: usize) -> bool {
+        let _ = p;
+        false
     }
 
     /// Whether any two of `delivered` sit in different /16 networks (F17
@@ -602,6 +636,8 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
         // would overlap). Only matters when the tx is already
         // `Unverified` and `p` is a NEW deliverer.
         let would_differ = self.upgrade_would_differ(&txid, p);
+        // P6-V43: read before the borrow as well; used by a first delivery.
+        let one_peer = self.one_peer_only(p);
         match self.tracked.entry(txid) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
                 let t = e.get_mut();
@@ -623,6 +659,7 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                         events.push(MempoolEvent::Seen {
                             tx,
                             peers: t.peers.iter().copied().collect(),
+                            one_peer: false,
                         });
                     }
                 }
@@ -634,7 +671,11 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
                     peers: [p].into_iter().collect(),
                     locked: false,
                 });
-                events.push(MempoolEvent::Seen { tx, peers: vec![p] });
+                events.push(MempoolEvent::Seen {
+                    tx,
+                    peers: vec![p],
+                    one_peer,
+                });
             }
         }
     }

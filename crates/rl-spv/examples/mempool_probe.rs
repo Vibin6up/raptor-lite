@@ -740,7 +740,7 @@ fn main() -> std::process::ExitCode {
             let mut g = ring.lock().unwrap();
             for ev in &events {
                 match ev {
-                    MempoolEvent::Seen { tx, peers } => {
+                    MempoolEvent::Seen { tx, peers, .. } => {
                         let id = tx.txid().to_display_hex();
                         if let Some(n) = g.node_txs.get_mut(&id) {
                             if n.seen_round.is_none() {
