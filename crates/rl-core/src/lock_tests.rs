@@ -1407,6 +1407,50 @@ async fn sensitive_actions_need_a_code_even_inside_an_open_window() {
     w.done().await;
 }
 
+/// P6-V17c (findings 064 + 066): with two-step unlock on, a weak new
+/// password is refused before the code is judged. A wrong code costs no
+/// strike, a right code is not used up, and nothing is written; the same
+/// code then changes the password to a strong one.
+#[tokio::test]
+async fn a_weak_new_password_is_refused_before_the_code_is_judged() {
+    let _g = guard().await;
+    let w = Wallet::new("weakcode").await;
+    let secret = enable(&w.core).await;
+    next_code();
+    let weak = || SecretString::new("short".to_string());
+    let nonce = vault_nonce(&w.dir);
+
+    let e = w
+        .core
+        .change_password_with_code(pw(), weak(), Some(wrong_code(&secret)))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, CoreError::WeakPassword(_)), "got {e:?}");
+    assert_eq!(plain(&w.dir).failed, 0, "a weak password costs no strike");
+
+    let e = w
+        .core
+        .change_password_with_code(pw(), weak(), Some(code_now(&secret)))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, CoreError::WeakPassword(_)), "got {e:?}");
+    assert_eq!(plain(&w.dir).failed, 0);
+    assert_eq!(vault_nonce(&w.dir), nonce, "nothing was written");
+
+    // The code was not used up: it still changes the password.
+    let strong = || SecretString::new("Qm4!zT8#rLw2$".to_string());
+    w.core
+        .change_password_with_code(pw(), strong(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    next_code();
+    w.core
+        .change_password_with_code(strong(), pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    w.done().await;
+}
+
 /// A wallet without two-step unlock is untouched by all of this: a code
 /// passed along is ignored, and a stray hint is put right.
 #[tokio::test]

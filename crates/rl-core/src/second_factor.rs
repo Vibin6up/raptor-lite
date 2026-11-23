@@ -602,12 +602,24 @@ impl CoreRuntime {
     /// between the old-password check and the commit, so a wrong old
     /// password says nothing about the code and a refused code writes
     /// nothing.
+    ///
+    /// P6-V09 + P6-V17c (findings 064, 066): the new password meets the
+    /// rule first — `WeakPassword` before any KDF run and before the code
+    /// is judged, so a weak new password never costs a code strike or uses
+    /// a code up.
     pub(crate) fn change_password_with_code(
         &mut self,
         old_password: &[u8],
         new_password: &[u8],
         code: Option<&str>,
     ) -> Result<(), CoreError> {
+        if self.db.is_none() {
+            return Err(CoreError::NoWallet);
+        }
+        // The API hands over a String's bytes, so this is always UTF-8.
+        let new_text = std::str::from_utf8(new_password)
+            .map_err(|_| CoreError::Other("the new password is not valid text".into()))?;
+        crate::password_rule::enforce(new_text, self.wallet_name().unwrap_or_default())?;
         let env = self.code_env();
         let (res, code_res, mono_wait) = {
             let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;

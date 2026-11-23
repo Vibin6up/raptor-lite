@@ -677,10 +677,6 @@ impl CoreRuntime {
         old_password: &[u8],
         new_password: &[u8],
     ) -> Result<(), CoreError> {
-        // The API hands over a String's bytes, so this is always UTF-8.
-        let new_text = std::str::from_utf8(new_password)
-            .map_err(|_| CoreError::Other("the new password is not valid text".into()))?;
-        crate::password_rule::enforce(new_text, self.wallet_name().unwrap_or_default())?;
         self.change_password_with_code(old_password, new_password, None)
     }
 

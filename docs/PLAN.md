@@ -898,9 +898,10 @@ Residual leaks the observer model accepts (documented, not mitigated):
   three base fields, come tagged extensions: (1) the default account's xpub, (2) flags, bit 0 = "Ask again before
   sending" is off, (3) the two-step unlock (TOTP) secret, (4) the hash of the one reset code, (5) the reset record
   (when and how two-step unlock was last reset). A version 1 payload loads unchanged (no xpub copy, ask again on,
-  two-step unlock off); writes are always version 2; an unknown tag is kept and written back. The envelope (its
-  version byte, KDF parameters, salt) is not touched. An in-place change (`update_vault`) re-seals under the same
-  key with the header copied verbatim and a fresh nonce; a password change can be gated by a caller's check
+  two-step unlock off); writes are always version 2; an unknown tag is kept and written back. The payload version
+  (inside the ciphertext) and the envelope version (the password encoding, below) are separate numbers. An
+  in-place change (`update_vault`) re-seals under the same key with the header copied verbatim and a fresh nonce,
+  except that a v2 envelope is written as v3 (P6-V17c, below); a password change can be gated by a caller's check
   between the old-password check and the commit (`change_password_gated`).
 - **The plain `second_factor` row (migration 9)** holds only what must be read or written without the password:
   two hints for the lock screen (two-step unlock is on; which reset form), the wrong-code counter with its saved
@@ -909,7 +910,10 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - **Password encoding** (P6-V09, finding 064): a new password is Unicode **NFC**-normalised before the KDF,
   and the envelope records it — envelope **v3** (the v2 layout; the version byte says "NFC"). A **v2**
   envelope (no encoding recorded) derives from the bytes as typed, so every existing wallet unlocks with its
-  existing password; its next password change rewrites it as v3. The KDF is unchanged.
+  existing password; its next write rewrites it as v3, once: a password change, or an in-place update
+  (P6-V17c: the same key and salt with the version byte changed when NFC leaves the password as it is,
+  otherwise one more KDF run from the NFC bytes with a fresh salt). Nothing is re-sealed under a key from
+  non-NFC bytes. The KDF is unchanged.
 - **The new-password rule** (Michael, 11-22; finding 064): Create, Restore (every source), Import and Change
   password refuse a password unless, after NFC, it has **at least 12 characters, an upper-case letter, a
   lower-case letter, a number and a special character** (printable, not a letter, digit or space; Unicode

@@ -777,6 +777,42 @@ fn change_password_moves_a_v2_vault_to_v3_nfc() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-V17c: an in-place update (`update_vault`, P6-V16b) of the old code's
+/// v2 vault, whose password was typed with a decomposed é, writes it as v3
+/// (NFC) under a fresh salt — never re-sealed under the as-typed key. Both
+/// forms of the password then open it, a wrong one does not, the payload
+/// is upgraded to version 2, and a second update keeps the v3 header.
+#[test]
+fn update_vault_moves_a_v2_vault_to_v3_nfc() {
+    let (dir, db) = v2_fixture_db("v2-update");
+    let before = stored_blob(&db).unwrap();
+    let out: Result<(), ()> = db
+        .update_vault(V2_PW_TYPED.as_bytes(), |s| {
+            s.set_account_xpub(Some("xpub-test".to_owned()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, Ok(()));
+    let after = stored_blob(&db).unwrap();
+    assert_eq!(after[0], 3, "rewritten as v3");
+    assert_ne!(&after[13..29], &before[13..29], "a fresh salt");
+    for pw in [V2_PW_TYPED, V2_PW_COMPOSED] {
+        let loaded = db.load_vault(pw.as_bytes()).unwrap();
+        assert_eq!(loaded.mnemonic(), M12.as_bytes());
+        assert_eq!(loaded.account_xpub(), Some("xpub-test"));
+    }
+    match db.load_vault(b"Cafe-Old-Vault-7!").unwrap_err() {
+        StoreError::Vault(VaultError::Authentication) => {}
+        other => panic!("expected Authentication, got {other:?}"),
+    }
+    let out: Result<(), ()> = db
+        .update_vault(V2_PW_COMPOSED.as_bytes(), |_| Ok(()))
+        .unwrap();
+    assert_eq!(out, Ok(()));
+    assert_eq!(&stored_blob(&db).unwrap()[..29], &after[..29], "runs once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn unknown_envelope_version_is_a_format_error() {
     let dir = testing::temp_dir("v4env");

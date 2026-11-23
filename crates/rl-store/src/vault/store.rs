@@ -200,8 +200,12 @@ impl WalletDb {
     /// change the secrets. When it returns `Ok`, the payload is re-sealed
     /// **under the same key**: the stored header bytes (KDF parameters,
     /// salt) are copied verbatim, only the nonce is fresh. Nothing is
-    /// re-derived, so the password that opened the vault keeps opening it,
-    /// in exactly the encoding the envelope records. When `f` returns
+    /// re-derived, so the password that opened the vault keeps opening it.
+    /// P6-V17c: a v2 envelope (the password bytes as typed, written before
+    /// P6-V09) is the one exception: its first update writes it as v3
+    /// (NFC) — the same key and salt with only the version byte changed
+    /// when NFC leaves the password as it is, otherwise one more KDF run
+    /// from the NFC bytes with a fresh salt. When `f` returns
     /// `Err`, nothing is written and the error comes back as the inner
     /// result.
     ///
@@ -232,8 +236,32 @@ impl WalletDb {
         }
 
         let repackaged = Zeroizing::new(secrets.serialize());
-        let header = blob::header_bytes(&envelope)?;
-        let (new_envelope, new_nonce) = blob::encrypt_with_header(&key, &repackaged, header)?;
+        let (new_envelope, new_nonce) = match encoding {
+            PasswordEncoding::Nfc => {
+                let header = blob::header_bytes(&envelope)?;
+                blob::encrypt_with_header(&key, &repackaged, header)?
+            }
+            // P6-V17c: a v2 envelope (the password bytes as typed) becomes
+            // v3 on its first write, so nothing is re-sealed under a key
+            // from non-NFC bytes. When NFC leaves the password as it is
+            // (every ASCII password), the key under the stored salt and
+            // parameters is the same: only the version byte changes, with
+            // no extra KDF run. Otherwise the key is derived again from
+            // the NFC bytes, with a fresh salt and the stored parameters.
+            PasswordEncoding::Raw => {
+                let nfc = kdf_input(password, PasswordEncoding::Nfc);
+                if nfc.as_slice() == password {
+                    let mut header = blob::header_bytes(&envelope)?.to_vec();
+                    header[0] = blob::ENVELOPE_VERSION;
+                    blob::encrypt_with_header(&key, &repackaged, &header)?
+                } else {
+                    let new_salt = blob::random_salt();
+                    let new_key = kdf::derive_key_with(&params, &nfc, &new_salt)?;
+                    drop(nfc);
+                    blob::encrypt(&new_key, &repackaged, &new_salt, &params)?
+                }
+            }
+        };
         tx.execute(UPSERT_ROW, rusqlite::params![new_nonce, new_envelope])?;
         tx.commit()?;
         if !self.settle_checkpoint_after_commit() {
@@ -329,6 +357,7 @@ mod tests {
             .unwrap();
 
         let loaded = db.load_vault(PASSWORD).unwrap();
+        assert!(db.load_vault(b"store-unit-test-wrong").is_err());
         assert_eq!(loaded.mnemonic(), MN);
         assert_eq!(loaded.imported_wifs().len(), 1);
         assert!(loaded.ask_again(), "a version 1 vault asks again");
@@ -352,6 +381,62 @@ mod tests {
         assert_eq!(again.mnemonic(), MN);
         assert_eq!(again.imported_wifs()[0].as_slice(), WIF);
         assert_eq!(again.account_xpub(), Some("xpub-test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V17c: the vault P6-V16b wrote before P6-V09 merged — payload
+    /// version 2 in a v2 envelope (key from the password bytes as typed),
+    /// sealed here by hand. It opens with its password and refuses a wrong
+    /// one; its first `update_vault` makes it v3 under the same salt (an
+    /// ASCII password is its own NFC), and a second update copies that
+    /// header verbatim: the move runs once.
+    #[test]
+    fn a_v2_envelope_with_payload_2_opens_and_its_first_update_makes_it_v3() {
+        let dir = crate::testing::temp_dir("store-v2-env-p2");
+        let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
+        let light = KdfParams {
+            m_kib: 8_192,
+            t: 1,
+            p: 1,
+        };
+        let mut secrets = VaultSecrets::new(MN.to_vec(), Vec::new(), vec![WIF.to_vec()]);
+        secrets.set_account_xpub(Some("xpub-v16b".to_owned()));
+        let payload = Zeroizing::new(secrets.serialize());
+        assert_eq!(payload[0], 2, "payload version 2");
+        let salt = blob::random_salt();
+        let key = kdf::derive_key_with(&light, PASSWORD, &salt).unwrap();
+        let (v3, _) = blob::encrypt(&key, &payload, &salt, &light).unwrap();
+        let mut header = blob::header_bytes(&v3).unwrap().to_vec();
+        header[0] = blob::ENVELOPE_VERSION_RAW_PASSWORD;
+        let (v2, nonce) = blob::encrypt_with_header(&key, &payload, &header).unwrap();
+        db.conn()
+            .execute(UPSERT_ROW, rusqlite::params![nonce, v2])
+            .unwrap();
+
+        assert_eq!(
+            db.load_vault(PASSWORD).unwrap().account_xpub(),
+            Some("xpub-v16b")
+        );
+        assert!(db.load_vault(b"store-unit-test-wrong").is_err());
+
+        let out: Result<(), ()> = db.update_vault(PASSWORD, |_| Ok(())).unwrap();
+        assert_eq!(out, Ok(()));
+        let (_, first) = read_row(db.conn(), ROW_ID).unwrap();
+        assert_eq!(first[0], blob::ENVELOPE_VERSION, "moved to v3");
+        assert_eq!(&first[1..29], &header[1..29], "same parameters and salt");
+        let again = db.load_vault(PASSWORD).unwrap();
+        assert_eq!(again.account_xpub(), Some("xpub-v16b"));
+        assert_eq!(again.imported_wifs()[0].as_slice(), WIF);
+        assert!(db.load_vault(b"store-unit-test-wrong").is_err());
+
+        let out: Result<(), ()> = db.update_vault(PASSWORD, |_| Ok(())).unwrap();
+        assert_eq!(out, Ok(()));
+        let (_, second) = read_row(db.conn(), ROW_ID).unwrap();
+        assert_eq!(
+            &second[..29],
+            &first[..29],
+            "a v3 header is copied verbatim"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
