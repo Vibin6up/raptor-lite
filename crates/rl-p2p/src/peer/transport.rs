@@ -46,6 +46,13 @@ pub enum TransportError {
         /// Protocol maximum (`MAX_PROTOCOL_MESSAGE`, 4 MiB).
         max: u32,
     },
+    /// A frame header carried another network's magic (finding 043):
+    /// the stream is not ours or is out of step, so the session ends.
+    #[error("frame magic {got:02x?} is not this network's")]
+    BadMagic {
+        /// The four magic bytes the frame carried.
+        got: [u8; 4],
+    },
 }
 
 /// A target host to connect to.
@@ -260,6 +267,140 @@ pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, TransportError> 
         return Ok(None); // payload not complete yet
     }
     Ok(Some(buf.drain(..total).collect()))
+}
+
+/// Spare room [`FrameReader::read_target`] guarantees before each read.
+const READ_SPARE: usize = 64 * 1024;
+/// Consumed bytes at the front that force a compaction on the next read.
+const COMPACT_AT: usize = 64 * 1024;
+/// A buffer whose capacity grew past this (a frame over 1 MiB went
+/// through it) is shrunk back to [`READ_SPARE`] once it is empty.
+const LARGE_FRAME: usize = 1024 * 1024;
+
+/// The cancel-safe read buffer of a long-lived peer session (finding 043).
+///
+/// The same contract as the free [`take_frame`] — feed every read into
+/// [`FrameReader::read_target`], pull frames out between reads — but frames
+/// leave through a cursor instead of `drain(..total)`, so a burst of tiny
+/// frames behind a large one costs one copy per frame, not one move of the
+/// whole remaining buffer each. The buffer compacts only when it is mostly
+/// consumed (or the consumed front passes 64 KiB) and shrinks back after a
+/// large frame. Every frame header must carry this network's magic.
+#[derive(Debug)]
+pub struct FrameReader {
+    buf: Vec<u8>,
+    start: usize,
+    magic: [u8; 4],
+    /// Bytes moved by removing the consumed front (every such move goes
+    /// through [`FrameReader::shift_front`]): the deterministic work count
+    /// behind the linear-time test (P6-G18-R, no wall-clock assert).
+    moved: u64,
+}
+
+impl FrameReader {
+    /// An empty reader for frames carrying `magic`.
+    pub fn new(magic: [u8; 4]) -> Self {
+        Self {
+            buf: Vec::with_capacity(READ_SPARE),
+            start: 0,
+            magic,
+            moved: 0,
+        }
+    }
+
+    /// Remove the first `n` bytes, counting the bytes that shift down.
+    /// Every removal from the front must go through here, so
+    /// [`FrameReader::bytes_moved`] sees a per-frame `drain` regression.
+    fn shift_front(&mut self, n: usize) {
+        self.moved += (self.buf.len() - n) as u64;
+        self.buf.drain(..n);
+    }
+
+    /// Total bytes moved by front compaction so far (linear-time tests:
+    /// amortized O(stream length), never O(frames x buffer)).
+    pub fn bytes_moved(&self) -> u64 {
+        self.moved
+    }
+
+    /// The buffer to read into next (`read_buf(reader.read_target())`).
+    ///
+    /// Compacts the consumed front first when it is at least half the
+    /// buffer or at least 64 KiB (the caller drains every complete frame
+    /// before reading, so at most one partial frame moves), shrinks the
+    /// buffer back after a large frame once it is empty, and guarantees
+    /// spare capacity for the rest of the frame in progress (at least
+    /// 64 KiB): a full `Vec` would make `read_buf` report 0 bytes on a
+    /// live peer (a false EOF).
+    pub fn read_target(&mut self) -> &mut Vec<u8> {
+        if self.start > 0 && (self.start >= self.buf.len() / 2 || self.start >= COMPACT_AT) {
+            self.shift_front(self.start);
+            self.start = 0;
+        }
+        if self.buf.is_empty() && self.buf.capacity() > LARGE_FRAME {
+            self.buf.shrink_to(READ_SPARE);
+        }
+        // Room for the rest of the frame in progress (one allocation for a
+        // large frame instead of doubling past it), never less than
+        // READ_SPARE.
+        let pending = &self.buf[self.start..];
+        let mut want = READ_SPARE;
+        if pending.len() >= crate::framing::HEADER_SIZE {
+            let len = u32::from_le_bytes([pending[16], pending[17], pending[18], pending[19]]);
+            if len <= MAX_PAYLOAD {
+                let total = crate::framing::HEADER_SIZE + len as usize;
+                want = want.max(total.saturating_sub(pending.len()));
+            }
+        }
+        if self.buf.capacity() - self.buf.len() < want {
+            self.buf.reserve_exact(want);
+        }
+        &mut self.buf
+    }
+
+    /// Bytes buffered but not yet taken as a frame (a partial frame).
+    pub fn pending(&self) -> usize {
+        self.buf.len() - self.start
+    }
+
+    /// The buffer's current capacity in bytes (memory-bound tests).
+    pub fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    /// Take the next complete frame's bytes, report that more bytes are
+    /// needed, or reject a frame with another network's magic
+    /// ([`TransportError::BadMagic`]) or a declared payload above the
+    /// protocol maximum ([`TransportError::PayloadTooLarge`]).
+    pub fn take_frame(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+        let avail = &self.buf[self.start..];
+        if avail.len() >= 4 && avail[..4] != self.magic {
+            return Err(TransportError::BadMagic {
+                got: [avail[0], avail[1], avail[2], avail[3]],
+            });
+        }
+        if avail.len() < crate::framing::HEADER_SIZE {
+            return Ok(None); // header not complete yet
+        }
+        // magic[0..4] | command[4..16] | length[16..20 LE] | checksum[20..24]
+        let len = u32::from_le_bytes([avail[16], avail[17], avail[18], avail[19]]);
+        if len > MAX_PAYLOAD {
+            return Err(TransportError::PayloadTooLarge {
+                len,
+                max: MAX_PAYLOAD,
+            });
+        }
+        let total = crate::framing::HEADER_SIZE + len as usize;
+        if avail.len() < total {
+            return Ok(None); // payload not complete yet
+        }
+        let frame = avail[..total].to_vec();
+        self.start += total;
+        if self.start == self.buf.len() {
+            self.buf.clear();
+            self.start = 0;
+        }
+        Ok(Some(frame))
+    }
 }
 
 impl Transport {
