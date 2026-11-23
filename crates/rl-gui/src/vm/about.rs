@@ -19,7 +19,7 @@ use crate::vm::router::Screen;
 /// The one release-page prefix this build may link (decision 4; mirrors
 /// `rl_services::is_release_page_url`, which the service client applies at
 /// fetch time — the GUI re-checks before RENDERING).
-pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/inodezRW/raptor-lite/releases/";
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/Vibin6up/raptor-lite/releases/";
 
 /// Whether `url` is a verified release page of THIS repo: the `github.com`
 /// host AND the repo's releases path (decision 4, Fable 027/046). Anything
@@ -138,7 +138,7 @@ mod tests {
         assert!(!v.update_newer());
 
         // A verified github.com releases URL: tag + link + hint.
-        let good = "https://github.com/inodezRW/raptor-lite/releases/tag/v0.5.1";
+        let good = "https://github.com/Vibin6up/raptor-lite/releases/tag/v0.5.1";
         v.apply_update(Some(info("v0.5.1", good, true)));
         assert_eq!(v.update_tag(), "v0.5.1");
         assert_eq!(v.release_notes_url(), good);
@@ -157,7 +157,7 @@ mod tests {
         // github.com but NOT the releases path (a tree URL): also hidden.
         v.apply_update(Some(info(
             "v9.9.9",
-            "https://github.com/inodezRW/raptor-lite/tree/main",
+            "https://github.com/Vibin6up/raptor-lite/tree/main",
             true,
         )));
         assert_eq!(v.release_notes_url(), "");
@@ -165,10 +165,23 @@ mod tests {
         // The prefix ALONE (no tag): hidden.
         v.apply_update(Some(info(
             "v9.9.9",
-            "https://github.com/inodezRW/raptor-lite/releases/",
+            "https://github.com/Vibin6up/raptor-lite/releases/",
             false,
         )));
         assert_eq!(v.release_notes_url(), "");
+
+        // P6-W15: the OLD owner (renamed 11-22; anyone may register the name
+        // again): hidden.
+        v.apply_update(Some(info(
+            "v9.9.9",
+            "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9",
+            true,
+        )));
+        assert_eq!(
+            v.release_notes_url(),
+            "",
+            "the old owner's pages never render"
+        );
 
         // The check is off / failed: None hides everything again.
         v.apply_update(None);

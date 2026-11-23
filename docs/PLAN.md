@@ -1237,7 +1237,7 @@ GitHub                                       remote "github", pushed by you only
   git -C ~/src/raptor-lite push github main phase-N
   ```
   Phase tags are lightweight; name the tag (--follow-tags skips lightweight tags).
-- One-time (done 2026-10-28): `git -C ~/src/raptor-lite remote add github git@github.com:inodezRW/raptor-lite.git`.
+- One-time (done 2026-10-28): `git -C ~/src/raptor-lite remote add github git@github.com:Vibin6up/raptor-lite.git`.
 
 ### 10.7 Orchestrator prompt per phase
 

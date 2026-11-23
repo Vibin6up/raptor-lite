@@ -496,7 +496,7 @@ async fn price_failure_returns_none_and_is_not_cached() {
 // decision 2: update check (GitHub Releases, once per local day)
 
 const GITHUB_BODY: &[u8] =
-    br#"{"tag_name":"v0.9.1","html_url":"https://github.com/inodezRW/raptor-lite/releases/tag/v0.9.1"}"#;
+    br#"{"tag_name":"v0.9.1","html_url":"https://github.com/Vibin6up/raptor-lite/releases/tag/v0.9.1"}"#;
 
 #[tokio::test]
 async fn update_info_caches_once_per_day_and_flags_newer() {
@@ -515,7 +515,7 @@ async fn update_info_caches_once_per_day_and_flags_newer() {
     assert_eq!(u1.tag, "v0.9.1");
     assert_eq!(
         u1.url,
-        "https://github.com/inodezRW/raptor-lite/releases/tag/v0.9.1"
+        "https://github.com/Vibin6up/raptor-lite/releases/tag/v0.9.1"
     );
     assert!(u1.newer, "v0.9.1 is newer than the 0.9.0 build");
     // Within the 24 h window: the second call (even for another build
@@ -1230,10 +1230,10 @@ fn release_url_must_point_at_the_verified_repo() {
     // P4F-9: a spoofed `html_url` must not steer the wallet's
     // release-notes link anywhere but the verified repo's release pages.
     assert!(is_release_page_url(
-        "https://github.com/inodezRW/raptor-lite/releases/tag/v1.2.3"
+        "https://github.com/Vibin6up/raptor-lite/releases/tag/v1.2.3"
     ));
     assert!(
-        !is_release_page_url("https://github.com/inodezRW/raptor-lite/releases"),
+        !is_release_page_url("https://github.com/Vibin6up/raptor-lite/releases"),
         "no release behind the prefix"
     );
     assert!(
@@ -1245,7 +1245,7 @@ fn release_url_must_point_at_the_verified_repo() {
         "foreign repo"
     );
     assert!(
-        !is_release_page_url("http://github.com/inodezRW/raptor-lite/releases/tag/v1"),
+        !is_release_page_url("http://github.com/Vibin6up/raptor-lite/releases/tag/v1"),
         "not https"
     );
     assert!(
@@ -1283,7 +1283,7 @@ async fn foreign_html_url_is_refused_and_verified_url_passes() {
         "application/json",
         release_body(
             "v9.9.9",
-            "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9",
+            "https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9",
         ),
         0,
         Cl::Actual,
@@ -1297,7 +1297,7 @@ async fn foreign_html_url_is_refused_and_verified_url_passes() {
     assert_eq!(u.tag, "v9.9.9");
     assert_eq!(
         u.url,
-        "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"
+        "https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9"
     );
     assert!(u.newer, "v9.9.9 is newer than the 0.9.0 build");
 }
@@ -1361,4 +1361,16 @@ async fn a_persistent_429_reports_the_status_after_two_attempts() {
         "{e:?}"
     );
     assert_eq!(m.hits.load(Ordering::SeqCst), 2, "still exactly one retry");
+}
+
+/// P6-W15: the repo moved from `inodezRW` to `Vibin6up` on 11-22. The old
+/// name can be registered again by anyone, so its release pages are refused.
+#[test]
+fn release_pages_follow_the_rename_and_refuse_the_old_owner() {
+    assert!(is_release_page_url(
+        "https://github.com/Vibin6up/raptor-lite/releases/tag/v1.0.0"
+    ));
+    assert!(!is_release_page_url(
+        "https://github.com/inodezRW/raptor-lite/releases/tag/v1.0.0"
+    ));
 }
