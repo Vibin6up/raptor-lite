@@ -157,3 +157,64 @@ fn a_held_lock_refuses_core_start_until_dropped() {
     assert_eq!(len, 0, "the lock file is empty");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-V04-F1 (finding 012 item 4): while a Core holds the folder (the GUI or
+/// `sync --follow`), a `ReadOnlyWallet` still opens it — without the lock —
+/// reads what the Core committed, and leaves the wallet file unchanged. A
+/// folder with no wallet reads empty and gains no file.
+#[test]
+fn read_only_wallet_reads_beside_a_running_core() {
+    use rl_core::api::{CreateWallet, HistoryQuery, SecretString};
+    use rl_core::read_only::ReadOnlyWallet;
+
+    let dir = fresh_dir("ro");
+    let core = Core::start(regtest_cfg(&dir)).expect("the writer Core starts");
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(core.create_wallet(CreateWallet {
+            name: "w".into(),
+            password: SecretString::new("pw".to_string()),
+            passphrase: None,
+        }))
+        .expect("create_wallet");
+    let wallet = dir.join("regtest").join("wallets").join("w.sqlite");
+    let before = std::fs::read(&wallet).expect("wallet bytes");
+
+    let ro = ReadOnlyWallet::open(&dir, Chain::Regtest).expect("opens beside the running Core");
+    assert!(
+        ro.history(&HistoryQuery::default())
+            .expect("history")
+            .is_empty()
+    );
+    assert_eq!(ro.snapshot().balances, core.snapshot().balances);
+    assert!(ro.assets().expect("assets").is_empty());
+    assert!(ro.futures().expect("futures").is_empty());
+    drop(ro);
+    assert_eq!(
+        std::fs::read(&wallet).expect("wallet bytes"),
+        before,
+        "a read-only reader writes nothing into the wallet file"
+    );
+    // The lock is still the Core's: the reader never took it.
+    assert!(matches!(
+        DataDirLock::acquire(&dir, Chain::Regtest),
+        Err(CoreError::AlreadyRunning)
+    ));
+    shutdown(core);
+
+    let empty = fresh_dir("ro-empty");
+    let ro = ReadOnlyWallet::open(&empty, Chain::Regtest).expect("no wallet reads empty");
+    assert!(
+        ro.history(&HistoryQuery::default())
+            .expect("history")
+            .is_empty()
+    );
+    drop(ro);
+    assert!(
+        std::fs::read_dir(&empty).unwrap().next().is_none(),
+        "a read-only reader creates no folder or file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty);
+}

@@ -245,6 +245,73 @@ fn receive(dir: &str) -> String {
         .to_string()
 }
 
+/// The already-running message (rl-core `CoreError::AlreadyRunning`).
+const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wallet folder.";
+
+/// P6-V04-F1 (finding 012 item 4): while `follow` holds the data folder,
+/// `receive` — a write (the new address must be stored) — refuses with the
+/// already-running message on stderr and exit 3, handing out no address.
+fn assert_receive_refused(dir: &str) {
+    let out = cli(&[
+        "receive",
+        "--data-dir",
+        dir,
+        "--network",
+        "regtest",
+        "--json",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "receive while follow runs must refuse: {stderr}"
+    );
+    assert!(
+        stderr.contains(ALREADY_RUNNING),
+        "the refusal names the running copy: {stderr:?}"
+    );
+    assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(false)));
+}
+
+/// The wallet's external (receive) addresses `0..count`, derived by node0
+/// from the account xpub (`rl-cli xpub` reads it without the lock) with a
+/// `pkh(<xpub>/0/*)` descriptor — the BIP44 receive chain. P6-V04-F1: the
+/// growth test pays addresses while `follow` holds the folder, where
+/// `receive` refuses; deriving them stores nothing, so the startup watch
+/// window is only what the wallet itself allocated (none).
+fn derived_receive_addresses(node: &Node, dir: &str, count: usize) -> Vec<String> {
+    let out = cli(&["xpub", "--data-dir", dir, "--network", "regtest", "--json"]);
+    assert!(
+        out.status.success(),
+        "xpub failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let xpub = json_stdout(&out)["xpub"]
+        .as_str()
+        .expect("xpub json carries the xpub")
+        .to_string();
+    let desc = format!("pkh({xpub}/0/*)");
+    let info = rpc(node, "getdescriptorinfo", json!([desc])).expect("getdescriptorinfo");
+    let checksum = info["checksum"]
+        .as_str()
+        .expect("getdescriptorinfo returns a checksum")
+        .to_string();
+    let addrs = rpc(
+        node,
+        "deriveaddresses",
+        json!([format!("{desc}#{checksum}"), [0, count - 1]]),
+    )
+    .expect("deriveaddresses");
+    let addrs: Vec<String> = addrs
+        .as_array()
+        .expect("deriveaddresses returns an array")
+        .iter()
+        .map(|a| a.as_str().expect("an address string").to_string())
+        .collect();
+    assert_eq!(addrs.len(), count, "one address per index");
+    addrs
+}
+
 /// One history row for a txid, or `None` while it is not booked yet
 /// (the follow process has not run a mempool/scan step covering it).
 fn row_for_opt(dir: &str, txid: &str) -> Option<Value> {
@@ -515,6 +582,11 @@ fn follow_regtest() {
     //    two-distinct-peers rule), and two relays reach Pending.
     let pre_mine = wait_row_status(dir, &txid, &["unconfirmed 0/6"]);
     println!("follow: pre-mine state observed: {pre_mine}");
+    // P6-V04-F1 (finding 012 item 4): the running follow holds the data
+    // folder. The read-only `history` (above) and `balance` (below) answer
+    // beside it; `receive`, a write, refuses — so the address was taken
+    // before `follow` started.
+    assert_receive_refused(dir);
     assert!(
         follow
             .try_wait()
@@ -591,11 +663,6 @@ const GROWTH_PAYMENTS: usize = 60;
 /// is killed at the end (a clean stop on window end is the base
 /// test's job, not this one's).
 const GROWTH_FOLLOW_SECS: u64 = 2400;
-/// Allocation batch size for the growth loop: P5-FX-019a's 20-unused
-/// brake (`TooManyUnused`) refuses a 21st unpaid receive address, so
-/// each batch is allocated, paid and CONFIRMED by the running process
-/// before the next one is allocated — the unpaid run never crosses 20.
-const GROWTH_BATCH: usize = 20;
 
 /// The faucet's spendable balance in RTM (the controller node), or 0.0
 /// when it cannot be read (a dead node reads as "cannot afford" → the
@@ -612,9 +679,9 @@ fn faucet_rtm(nodes: &[Node]) -> f64 {
 
 /// P4F-13 card test (Fable F017): start follow mode, then pay 60 fresh
 /// addresses past the gap one by one — each funded, mined, and waited
-/// on individually. Addresses are allocated in batches of at most
-/// [`GROWTH_BATCH`] (P5-FX-019a's 20-unused brake), each batch paid and
-/// confirmed before the next is allocated. Every payment is seen by the
+/// on individually. The addresses are derived from the wallet's xpub
+/// before `follow` starts (P6-V04-F1: `receive` refuses while `follow`
+/// holds the folder — checked here too). Every payment is seen by the
 /// SAME running process: the pump marks each paid own address used,
 /// grows the wallet's gap window, hands the grown set to the scan side
 /// and re-scans the round's range until the window stops growing — so
@@ -693,6 +760,14 @@ fn follow_watch_growth_regtest() {
     // InstantSend-locked within a few seconds, so `fund` returns fast —
     // no mainnet-mode switch (the base test's pending→confirmed concern
     // does not apply to the growth property).
+    // The 60 receive addresses (indices 0..59), derived from the xpub —
+    // P6-V04-F1: `receive` refuses while `follow` holds the folder, and
+    // deriving stores nothing, so the wallet allocates no address at all:
+    // its startup gap window is exactly 0..49.
+    let addrs = derived_receive_addresses(&nodes[0], dir, GROWTH_PAYMENTS);
+    let distinct: std::collections::HashSet<&String> = addrs.iter().collect();
+    assert_eq!(distinct.len(), GROWTH_PAYMENTS, "60 distinct addresses");
+
     // Start the follow process BEFORE the first payment: its startup
     // scan runs inside it, then the 5-s pump (peer tip probe → header
     // sync → scan from `scanned_height + 1` → mempool step).
@@ -700,63 +775,50 @@ fn follow_watch_growth_regtest() {
     let err_path = dir_path.join("grow.stderr");
     let mut follow = spawn_follow(dir, &endpoints, GROWTH_FOLLOW_SECS, &out_path, &err_path);
 
-    // 60 fresh receive addresses (indices 0..59), allocated in batches
-    // of at most [`GROWTH_BATCH`]: P5-FX-019a's 20-unused brake refuses
-    // a 21st unpaid `receive`, so each batch is paid one by one in
-    // derivation order and CONFIRMED by the running process before the
-    // next allocation — the run of unpaid addresses never crosses the
-    // brake. Indices 0..49 sit inside the startup gap window (50);
-    // 50..59 are past it and only become watched once payments mark
-    // earlier addresses used and the window grows during the pump.
-    // Each cycle: fund (IS-locked), mine one block, and wait for the
-    // SAME running process to book the tx confirmed — no restart in
-    // between.
-    let mut addrs: Vec<String> = Vec::with_capacity(GROWTH_PAYMENTS);
-    let mut distinct = std::collections::HashSet::new();
+    // Paid one by one in derivation order. Indices 0..49 sit inside the
+    // startup gap window (50); 50..59 are past it and only become watched
+    // once payments mark earlier addresses used and the window grows
+    // during the pump. Each cycle: fund (IS-locked), mine one block, and
+    // wait for the SAME running process to book the tx confirmed — no
+    // restart in between.
     let mut txids: Vec<String> = Vec::new();
-    for start in (0..GROWTH_PAYMENTS).step_by(GROWTH_BATCH) {
-        let end = (start + GROWTH_BATCH).min(GROWTH_PAYMENTS);
-        for _ in start..end {
-            let a = receive(dir);
-            assert!(
-                distinct.insert(a.clone()),
-                "receive must hand out fresh addresses: {a} twice"
-            );
-            addrs.push(a);
+    for (i, addr) in addrs.iter().enumerate() {
+        let fund_out = xtask_ok(&["fund", addr, FUND_RTM]);
+        let (txid, locked) = parse_fund(&fund_out);
+        if !locked {
+            // P5-A0-F1: the quorum occasionally misses the fund verb's
+            // 60 s IS-lock window (observed at i=29, mesh height ~911 —
+            // 3 of 4 gate runs). The growth property does not depend on
+            // HOW the payment is confirmed, so carry on PoW-confirmed:
+            // Core's miner excludes a non-IS-locked tx younger than
+            // WAIT_FOR_ISLOCK_TIMEOUT (600 s) (IsTxSafeForMining), so
+            // age it past that rule first — the same idiom as the base
+            // test's `mocktime(700)` and the harness mine-tx verb's 601 s
+            // bump — then mine. The confirmation asserts below are
+            // untouched.
+            println!("fund: no IS-lock in 60 s, continuing confirmed");
+            mocktime(700);
         }
-        for (i, addr) in (start..end).zip(&addrs[start..end]) {
-            let fund_out = xtask_ok(&["fund", addr, FUND_RTM]);
-            let (txid, locked) = parse_fund(&fund_out);
-            if !locked {
-                // P5-A0-F1: the quorum occasionally misses the fund verb's
-                // 60 s IS-lock window (observed at i=29, mesh height ~911 —
-                // 3 of 4 gate runs). The growth property does not depend on
-                // HOW the payment is confirmed, so carry on PoW-confirmed:
-                // Core's miner excludes a non-IS-locked tx younger than
-                // WAIT_FOR_ISLOCK_TIMEOUT (600 s) (IsTxSafeForMining), so
-                // age it past that rule first — the same idiom as the base
-                // test's `mocktime(700)` and the harness mine-tx verb's 601 s
-                // bump — then mine. The confirmation asserts below are
-                // untouched.
-                println!("fund: no IS-lock in 60 s, continuing confirmed");
-                mocktime(700);
-            }
-            mine(1);
-            // IS-locked payments read "confirmed" from their first block
-            // (the lock is the proof); a PoW-confirmed one reads
-            // "unconfirmed 1/6" (one of six — P6-BADGE-2 words).
-            let st = wait_row_status(dir, &txid, &["confirmed", "unconfirmed 1/6"]);
-            assert!(
-                matches!(st.as_str(), "confirmed" | "unconfirmed 1/6"),
-                "payment {i} (past the startup window for i >= 50) must be seen \
-                 by the running process (got {st})"
-            );
-            println!(
-                "growth: payment {}/{} confirmed (addr idx {i})",
-                i + 1,
-                GROWTH_PAYMENTS
-            );
-            txids.push(txid);
+        mine(1);
+        // IS-locked payments read "confirmed" from their first block
+        // (the lock is the proof); a PoW-confirmed one reads
+        // "unconfirmed 1/6" (one of six — P6-BADGE-2 words).
+        let st = wait_row_status(dir, &txid, &["confirmed", "unconfirmed 1/6"]);
+        assert!(
+            matches!(st.as_str(), "confirmed" | "unconfirmed 1/6"),
+            "payment {i} (past the startup window for i >= 50) must be seen \
+             by the running process (got {st})"
+        );
+        println!(
+            "growth: payment {}/{} confirmed (addr idx {i})",
+            i + 1,
+            GROWTH_PAYMENTS
+        );
+        txids.push(txid);
+        if i == 0 {
+            // The follow process has booked a payment, so it holds the
+            // folder: `receive` (a write) refuses beside it.
+            assert_receive_refused(dir);
         }
     }
 
