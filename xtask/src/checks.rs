@@ -1568,14 +1568,18 @@ pub fn vectors_check() -> Result<(), String> {
 }
 
 /// G0: the vector LOCK must match `main` unless the card owns test-vectors/**
-/// (vector cards). An owned-but-changed LOCK must still self-check.
+/// (vector cards). An owned-but-changed LOCK must still self-check. A LOCK
+/// file that cannot be read, or a base copy `git show` cannot read, is an
+/// error (P6-V38, finding 070 item 2): two empty strings used to pass.
 pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
-    let current = std::fs::read(root.join(VECTORS_LOCK)).unwrap_or_default();
+    let current = std::fs::read(root.join(VECTORS_LOCK))
+        .map_err(|e| format!("{VECTORS_LOCK}: cannot read it ({e})"))?;
     // Merge base, not the main tip (P0-01-R F6): a branch behind main must not
     // be accused of changing the LOCK via main-only commits.
     let base = merge_base(root);
-    let baseline = paths::git(root, &["show", &format!("{base}:test-vectors/LOCK.sha256")])
-        .unwrap_or_default();
+    let baseline = paths::git(root, &["show", &format!("{base}:{VECTORS_LOCK}")]).map_err(|e| {
+        format!("{VECTORS_LOCK}: cannot read the base copy at {base} (shallow clone or wrong base?): {e}")
+    })?;
     if current == baseline.as_bytes() {
         return Ok(());
     }
@@ -2013,5 +2017,80 @@ module crates/rl-gui/tests/support/mod.rs removed-by P6-W6d
             "stale click-rule allowlist entries (remove the entry with the violation):\n{}",
             stale.join("\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::{VECTORS_LOCK, lock_unchanged};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "lock-test")
+            .env("GIT_AUTHOR_EMAIL", "lock@test")
+            .env("GIT_COMMITTER_NAME", "lock-test")
+            .env("GIT_COMMITTER_EMAIL", "lock@test")
+            .status()
+            .expect("git runs");
+        assert!(st.success(), "git {args:?} failed in {}", dir.display());
+    }
+
+    /// A scratch repo on `main` whose one commit holds no LOCK file.
+    fn repo(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d =
+            std::env::temp_dir().join(format!("xtask-lock-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("README"), "x\n").unwrap();
+        git(&d, &["init", "-q", "-b", "main"]);
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "base"]);
+        d
+    }
+
+    fn write_lock(d: &Path, text: &str) {
+        std::fs::create_dir_all(d.join("test-vectors")).unwrap();
+        std::fs::write(d.join(VECTORS_LOCK), text).unwrap();
+    }
+
+    /// P6-V38 (finding 070 item 2): no LOCK file is an error, not an empty
+    /// value that equals an empty base.
+    #[test]
+    fn a_missing_lock_file_is_an_error() {
+        let d = repo("missing");
+        let err = lock_unchanged(&d, "P6-X").expect_err("a missing LOCK must fail");
+        assert!(err.contains(VECTORS_LOCK), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// P6-V38 (finding 070 item 2): a base copy `git show` cannot read
+    /// (shallow clone, wrong base) is an error too; an empty LOCK on disk
+    /// used to equal the failed show's empty string.
+    #[test]
+    fn a_failed_git_show_of_the_base_lock_is_an_error() {
+        let d = repo("noshow");
+        write_lock(&d, "");
+        let err = lock_unchanged(&d, "P6-X").expect_err("a failed git show must fail");
+        assert!(err.contains("base copy"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The ordinary card: the LOCK on disk equals its base copy and passes.
+    #[test]
+    fn an_unchanged_lock_passes() {
+        let d = repo("same");
+        write_lock(&d, "00  test-vectors/x\n");
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "lock"]);
+        assert_eq!(lock_unchanged(&d, "P6-X"), Ok(()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
