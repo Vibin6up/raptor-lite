@@ -108,3 +108,5 @@ crates/rl-wallet/tests/it/coinselect.rs
 crates/rl-wallet/tests/it/coinselect_locked_props.rs
 crates/rl-wallet/tests/it/future_build.rs
 .cards/P6-V03.*
+# merge fix (Claude 11-23): V04's single_instance test password meets V17's 12-character rule
+crates/rl-core/tests/it/single_instance.rs
