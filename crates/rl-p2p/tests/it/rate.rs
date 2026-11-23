@@ -83,7 +83,10 @@ fn frames_over_the_rate_drop_just_under_is_kept() {
         .on_received("junk", &[], HEADER)
         .expect_err("frame N + 1 inside one second is over the rate");
     assert_eq!(err.frames, n + 1);
-    assert!(err.to_string().contains("unsolicited traffic over the rate"));
+    assert!(
+        err.to_string()
+            .contains("unsolicited traffic over the rate")
+    );
 }
 
 /// M bytes a second is kept for several windows; one byte more is dropped.

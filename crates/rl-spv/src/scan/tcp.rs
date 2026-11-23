@@ -1303,12 +1303,7 @@ fn build_frame(magic: [u8; 4], command: &str, payload: Vec<u8>) -> Option<Frame>
 
 /// Write one frame to the peer. On a write failure the reason is reported
 /// to the owner and `false` is returned (the session must end).
-async fn write_or_die(
-    t: &mut Transport,
-    frame: Frame,
-    in_tx: &InboxTx,
-    what: &str,
-) -> bool {
+async fn write_or_die(t: &mut Transport, frame: Frame, in_tx: &InboxTx, what: &str) -> bool {
     match t.write_frame(&frame).await {
         Ok(()) => true,
         Err(_) => {
@@ -1798,7 +1793,10 @@ mod tests {
     fn drain_last_error_pulls_queued_error() {
         let (tx, rx) = peer_inbox(InboxBound::SCAN);
         let mut peer = test_peer(rx);
-        assert!(tx.send_msg(ScanMessage::NotFound(Hash256::ZERO), 61).is_ok());
+        assert!(
+            tx.send_msg(ScanMessage::NotFound(Hash256::ZERO), 61)
+                .is_ok()
+        );
         tx.send_control(Inbound::Error("payload: trailing byte(s)".to_string()));
         peer.drain_last_error("worker gone: send channel closed");
         assert_eq!(

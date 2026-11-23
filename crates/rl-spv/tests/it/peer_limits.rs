@@ -96,7 +96,9 @@ fn accept(listener: &TcpListener) -> TcpStream {
 /// worker handles frames in order, so the pong means everything before it
 /// was processed. `false` = the session closed instead (dropped).
 fn sync(s: &mut TcpStream, nonce: u64) -> bool {
-    if s.write_all(&frame(names::PING, nonce.to_le_bytes().to_vec())).is_err() {
+    if s.write_all(&frame(names::PING, nonce.to_le_bytes().to_vec()))
+        .is_err()
+    {
         return false;
     }
     loop {
@@ -130,8 +132,15 @@ fn connect(listener: &TcpListener, limits: SessionLimits) -> TcpScanPeer {
         host: "127.0.0.1".into(),
         port,
     };
-    TcpScanPeer::connect_with_limits(MAGIC, ep, index, Duration::from_secs(30), Proxy::None, limits)
-        .unwrap()
+    TcpScanPeer::connect_with_limits(
+        MAGIC,
+        ep,
+        index,
+        Duration::from_secs(30),
+        Proxy::None,
+        limits,
+    )
+    .unwrap()
 }
 
 fn limits(inbox: InboxBound, clock: &Arc<ManualClock>) -> SessionLimits {
@@ -219,7 +228,10 @@ fn pool_peer_streaming_invs_between_rounds_stays_bounded_and_is_dropped() {
         "the bound itself held the stream (peak {} bytes)",
         stats.peak_bytes
     );
-    assert!(processed < 1_000, "dropped before the stream ended ({processed} taken)");
+    assert!(
+        processed < 1_000,
+        "dropped before the stream ended ({processed} taken)"
+    );
 }
 
 /// Replies to our own `getdata` are never counted: 150 `tx` frames (more
@@ -270,7 +282,10 @@ fn replies_to_our_getdata_are_not_counted() {
     assert!(150 > UNSOLICITED_FRAMES_PER_SEC as usize);
     peer.request_txs(&txids).unwrap();
     let ponged = done_rx.recv_timeout(HANG_GUARD).unwrap();
-    assert!(ponged, "the session answered after 150 replies in one second");
+    assert!(
+        ponged,
+        "the session answered after 150 replies in one second"
+    );
     let mut txs = 0;
     while let Some(m) = peer.next_message() {
         if matches!(m, ScanMessage::Tx(_)) {
