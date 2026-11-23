@@ -1,0 +1,38 @@
+== with change
+draft id: 1
+input 0: address=yfHVNoc4VHZiA8J68YHHRVbzuUb6TXjFYB value=500000000 ours=true asset=- script=76a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=100000000 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yfHVNoc4VHZiA8J68YHHRVbzuUb6TXjFYB value=399999742 ours=true asset=- script=76a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac
+miner_fee_sats: 258
+special_fee_sats: -
+size_bytes: 258
+change_index: 1
+asset_change_index: -
+persisted: unchanged
+
+== confirm
+txid: 65a0e9a22b7ffdb0cf8444aa2de352bad9057f7b44918660b1314e778ba1e059
+signed size: 257
+tx type: 0
+raw: 0200000001a83fdca799a910cb40f8a52bf8cc26a18a070e47803c71dcdf10738ed30857f5000000008a47304402207fabea9b0926cd6109e4265e9bf79307d932c117a7b50bb251242329f5fb6085022063b3de1c3b1dd65eaa3442e21fdf56c68012b67b83d930a190f76a4c33ffa9ad014104eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f2836866198bd9fc8678e246f23f40bfe8d928d3f37a51642aed1d5b471a1a0db4f71891eaffffffff0200e1f505000000001976a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088acfe82d717000000001976a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac00000000
+persisted: unchanged
+
+== fee included
+draft id: 2
+input 0: address=yfHVNoc4VHZiA8J68YHHRVbzuUb6TXjFYB value=100000000 ours=true asset=- script=76a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=49999742 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yfHVNoc4VHZiA8J68YHHRVbzuUb6TXjFYB value=50000000 ours=true asset=- script=76a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac
+miner_fee_sats: 258
+special_fee_sats: -
+size_bytes: 258
+change_index: 1
+asset_change_index: -
+warning: fee included: total 50000000 sat = recipient 49999742 sat + fee 258 sat (the fee comes out of the recipient's output)
+persisted: unchanged
+
+== confirm fee included
+txid: 5f6bfdbb96cea75e9d42eeb17e44037208af7c332df607ea05e76e2b5cee7829
+signed size: 258
+tx type: 0
+raw: 0200000001a83fdca799a910cb40f8a52bf8cc26a18a070e47803c71dcdf10738ed30857f5010000008b483045022100999448892bac65186caa12f106914331133fbce0c924931d8ba816809182106a02205c3434b1bec5036f9d2f8c97a01019412082dcb0dfc8b0cf41e79c5917252c7a014104eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f2836866198bd9fc8678e246f23f40bfe8d928d3f37a51642aed1d5b471a1a0db4f71891eaffffffff027eeffa02000000001976a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac80f0fa02000000001976a914d00baafc1c7f120ab2ae0aa22160b516cfcf9cfe88ac00000000
+persisted: unchanged

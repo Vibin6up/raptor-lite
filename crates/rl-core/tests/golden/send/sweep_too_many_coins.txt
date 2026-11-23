@@ -1,0 +1,3 @@
+== 700 imported coins
+error: TxTooLarge { coins: 700 }
+persisted: unchanged
