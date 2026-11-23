@@ -43,6 +43,8 @@ mod runtime;
 mod scan_cancel;
 mod scan_resume;
 mod send_change;
+mod send_change_reuse;
+mod send_golden;
 mod spv_startup;
 mod wallet_status;
 mod xpub_binding;

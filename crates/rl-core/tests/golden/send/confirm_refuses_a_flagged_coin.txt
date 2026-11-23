@@ -1,0 +1,15 @@
+== draft
+draft id: 1
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=500000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=100000000 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM value=399999548 ours=true asset=- script=76a9141cb73920b5ac38f460e38deb684b9c4a408ff3c088ac
+miner_fee_sats: 452
+special_fee_sats: -
+size_bytes: 226
+change_index: 1
+asset_change_index: -
+persisted: unchanged
+
+== the coin was frozen after the draft
+error: Other("draft is stale: inputs changed")
+persisted: unchanged

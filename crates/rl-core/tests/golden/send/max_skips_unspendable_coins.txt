@@ -1,0 +1,21 @@
+== draft
+draft id: 1
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=100000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+input 1: address=yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw value=200000000 ours=true asset=- script=76a914d3c0870e8e13a9ec320f1280889127aa15a4c0a188ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=299999660 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+miner_fee_sats: 340
+special_fee_sats: -
+size_bytes: 340
+change_index: -
+asset_change_index: -
+warning: sweep left one asset coin in place on yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw — spend it with `asset send`
+warning: sweep left one immature coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — it must mature before a sweep can take it
+warning: sweep left one frozen coin in place on yfd64jEpzzTLrHnR1wq3iiYXh68AiU8mcw — unfreeze it to include it
+persisted: unchanged
+
+== confirm
+txid: 9f5dec22a83c21178c6b1bf1816b744741906edc47316202a5958f054586db70
+signed size: 340
+tx type: 0
+raw: 0200000002019fee39f90acb7a2383f736a0e009d08cd910168e3a7edae0d5047aeb69625e000000006b483045022100f9cd639b14bdbb499f97a5fe9bc5654caeba6f91260b24561ce9c13e6b5d354502201246c9f55620d63fbbeabb588ada7bc0e2819d88bb03d9fb02ee99d6f3028873012102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6ffffffffe336d9027a7123f79ba3b788980a4795aaae6871a50bc6b5bc42eed6a76d8e98010000006b483045022100b5c2881dec1456c952bb41b85fdbc54d97872980256288545cdd54bffc5dae7702202235eb26077f2a0010a300641c5ac9a52844a2badc0dd0a95e234c2c0fc29784012103589ae7c835ce76e23cf8feb32f1adf4a7f2ba0ed2ad70801802b0bcd70e99c1cffffffff01aca1e111000000001976a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac00000000
+persisted: unchanged
