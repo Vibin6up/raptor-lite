@@ -3055,6 +3055,19 @@ impl LiveNet {
             .unwrap_or(0)
     }
 
+    /// P6-G10 (finding 024 a): the peers that completed the handshake on
+    /// the last header pass — the endpoints `headers_async` stored in
+    /// `last_handshake_ms`, in stored order. Empty before the first pass.
+    /// rl-core counts their /16 spread for the published peer facts.
+    pub fn last_handshaken(&self) -> Vec<Endpoint> {
+        self.last_handshake_ms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(ep, _)| ep.clone())
+            .collect()
+    }
+
     /// A lightweight tip probe (P4-A4-1): handshake endpoints and return
     /// the highest tip any peer ANNOUNCED (the version message's starting
     /// height) — `None` when no peer answered. No header fetch: the

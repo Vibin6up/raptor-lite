@@ -430,7 +430,8 @@ pub struct PeerSummary {
     pub connected: u32,
     /// Configured outbound slots.
     pub limit: u32,
-    /// Distinct /16 subnets represented (diversity, §5.3).
+    /// Distinct /16 subnets among the peers that completed the handshake
+    /// on the last header pass (§5.3).
     pub distinct_subnets: u32,
 }
 

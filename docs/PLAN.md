@@ -982,7 +982,7 @@ tooltip.
 | Receive | QR, address, copy, new address, label, amount request → URI |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
-| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup), About (includes `AboutSlint`) |
+| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup, auto-hide after 5 minutes), About (includes `AboutSlint`) |
 
 ### 7.3 Design system
 
