@@ -958,7 +958,11 @@ fn review_sheet_title_sits_a_theme_gap_below_the_top() {
     dump_geometry(&app, "[plain 1024x700]");
     let title = find(&app, "Review send");
     let y = title.absolute_position().y;
-    let panel_top = 700.0f32 - (700.0f32 * 0.85).min(820.0f32);
+    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the sheet's screen starts
+    // below it, so the panel is min(660*0.85, 820) = 561 px and its top is at
+    // 700 - 561 = 139.
+    let screen_h = 700.0f32 - 40.0;
+    let panel_top = 700.0f32 - (screen_h * 0.85).min(820.0f32);
     assert!(
         y >= panel_top + 15.0 && y <= panel_top + 16.0 + 40.0 - 8.0,
         "title top {y:.1} is not a Theme gap below the sheet top {panel_top:.0} (F1 dead space)"
@@ -1180,6 +1184,50 @@ fn escape_on_the_sheet_returns_to_the_form_at_its_depth() {
     assert_eq!(sv.address(), REGTEST_ADDR, "the address stays");
     assert_eq!(sv.amount(), "2", "the amount stays");
     absent(&app, "Review send");
+}
+
+/// P6-V10 (finding 016): the top strip's Home on the review sheet cancels the
+/// draft FIRST (the Cancel path, `send_sheet_cancelled` exactly once) and then
+/// lands on Home with no back step — no draft is ever left open behind Home.
+#[test]
+fn home_on_the_sheet_cancels_the_draft_once() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+    assert!(review.lock().unwrap().has_draft(), "a draft is open");
+    let cancels_before = app_vm.lock().unwrap().sheet_cancel_count();
+    // The app-level wiring (the strip's Home → the app VM), as the bootstrap
+    // runs it; after the sheet opened, so the form's real Next stays the one
+    // `wire_send` registered for the open above.
+    vm::wire(&app, &app_vm);
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the strip's Home button on the sheet")
+        .mock_single_click(PointerEventButton::Left);
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
+    assert_eq!(
+        app_vm.lock().unwrap().route_depth(),
+        1,
+        "the stack is [Home]"
+    );
+    assert_eq!(
+        app_vm.lock().unwrap().sheet_cancel_count() - cancels_before,
+        1,
+        "send_sheet_cancelled ran once"
+    );
+    let v = review.lock().unwrap();
+    assert!(!v.has_draft(), "the sheet's draft dropped");
+    assert!(!v.can_confirm());
+    assert!(
+        !send.lock().unwrap().draft_in_flight(),
+        "the form un-busies"
+    );
+    assert!(door.confirms().0.is_empty(), "nothing was confirmed");
 }
 
 /// P5-FX-010: a broadcast failure after signing gets its OWN message and
@@ -1730,6 +1778,42 @@ fn typed_days_hours_minutes_enable_build() {
     assert_eq!(p.maturity, None);
 }
 
+/// P6-V10: the permanent top strip (finding 016) takes 40 px off the sheet's
+/// screen, so a long sheet body (the expander with both long-lock ack rows)
+/// overflows the 1024x900 test window and its lower controls sit below the
+/// body's fold. The body SCROLLS there — nothing is hidden or clipped: when
+/// `label` is not fully inside the body's viewport, the kit bar must show,
+/// and a pointer scroll on the body's Flickable (small steps; a negative delta
+/// scrolls down in 1.18, toward an element still below the fold) brings it
+/// fully into view. Returns the element, in view.
+fn sheet_find(app: &App, label: &str) -> ElementHandle {
+    let flick = ElementHandle::find_by_element_id(app, "SendReviewSheet::flick")
+        .next()
+        .expect("the review sheet's Flickable");
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        let mut dy = -24.0;
+        if let Some(e) = ElementHandle::find_by_accessible_label(app, label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0 && p.y >= fp.y - 0.5 && p.y + s.height <= fp.y + fs.height + 0.5 {
+                return e;
+            }
+            if p.y < fp.y - 0.5 {
+                dy = 24.0; // above the viewport: scroll back up
+            }
+        }
+        assert!(
+            ElementHandle::find_by_element_id(app, "SendReviewSheet::scroll-bar")
+                .next()
+                .is_some(),
+            "{label:?} is out of the sheet body's view, so the bar shows (the body scrolls)"
+        );
+        flick.scroll(0.0, dy);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the sheet body's viewport");
+}
+
 /// Over ten years: the ack switches are clicked (elements), Build stays
 /// disabled until every needed ack is on, then the click sends the tier.
 #[test]
@@ -1746,29 +1830,31 @@ fn typed_long_locks_need_the_acks_clicked() {
         "2628001",
     );
     flush();
+    // P6-V10: with both ack rows up the sheet body overflows under the top
+    // strip — each control is scrolled into the body's viewport first.
     assert!(
-        !find(&app, "Build future send")
+        !sheet_find(&app, "Build future send")
             .accessible_enabled()
             .unwrap_or(false),
         "no ack yet: Build off"
     );
     click(
         app.as_ref(),
-        &find(&app, "I understand — locked over one year"),
+        &sheet_find(&app, "I understand — locked over one year"),
     );
     flush();
     assert!(
-        !find(&app, "Build future send")
+        !sheet_find(&app, "Build future send")
             .accessible_enabled()
             .unwrap_or(false),
         "one ack of two: Build off"
     );
     click(
         app.as_ref(),
-        &find(&app, "I understand — locked over ten years"),
+        &sheet_find(&app, "I understand — locked over ten years"),
     );
     flush();
-    click(app.as_ref(), &find(&app, "Build future send"));
+    click(app.as_ref(), &sheet_find(&app, "Build future send"));
     let p = last_future(&door);
     assert_eq!(p.maturity, Some(2_628_001));
     assert_eq!(p.long_lock, LongLockOverride::OverTenYears);

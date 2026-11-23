@@ -1116,6 +1116,14 @@ title — hidden by default, shown on a press, hidden again on a second press or
 
 Windows: Raptor Lite draws its own title bar (Michael 11-21); Linux keeps the native one.
 
+Navigation (P6-V10, findings 016/013/011, Michael 11-22): a permanent 40 px top strip inside the
+window, on every route except the lock screen and onboarding — Menu at the left where the rail is
+hidden (below 720 px on the rail screens), a Home icon and the wallet's lock icon at the right. Home
+resets the stack to Home (hidden on Home itself; on a review sheet it cancels the draft first); the
+lock icon locks at once through the idle timer's `Core::lock` path. Back is the arrow alone, and
+Escape stays Back. Every icon-only control has an accessible name, a keyboard focus ring and a
+tooltip.
+
 ### 7.2 Screens
 
 | Screen | Contents |
@@ -1400,7 +1408,7 @@ GitHub                                       remote "github", pushed by you only
   git -C ~/src/raptor-lite push github main phase-N
   ```
   Phase tags are lightweight; name the tag (--follow-tags skips lightweight tags).
-- One-time (done 2026-10-28): `git -C ~/src/raptor-lite remote add github git@github.com:inodezRW/raptor-lite.git`.
+- One-time (done 2026-10-28): `git -C ~/src/raptor-lite remote add github git@github.com:Vibin6up/raptor-lite.git`.
 
 ### 10.7 Orchestrator prompt per phase
 

@@ -27,9 +27,9 @@ pub const COINGECKO_SIMPLE_PRICE: &str = "https://api.coingecko.com/api/v3/simpl
 /// The GitHub Releases endpoint of the Raptor Lite repo (latest release;
 /// PLAN §6.10: daily check, shows a release-notes link, never
 /// auto-installs). P4-B4-2 pins the verified repo (decision 2, 11-02):
-/// `inodezRW/raptor-lite`.
+/// `Vibin6up/raptor-lite`.
 pub const GITHUB_RELEASES_LATEST: &str =
-    "https://api.github.com/repos/inodezRW/raptor-lite/releases/latest";
+    "https://api.github.com/repos/Vibin6up/raptor-lite/releases/latest";
 
 /// The outbound services a wallet toggle can switch off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,9 +179,10 @@ pub const MAX_SERVICE_JSON_BODY: usize = 64 * 1024;
 pub const MAX_EXPLORER_BODY: usize = 256 * 1024;
 
 /// The only release-page URLs the wallet surfaces (P4F-9): the verified
-/// repo's release pages (P4-B4-2 pinned `inodezRW/raptor-lite`). A
+/// repo's release pages (P4-B4-2 pinned the repo; P6-W15 moved the pin to
+/// `Vibin6up/raptor-lite` after the 11-22 rename, and the old owner is refused). A
 /// spoofed `html_url` must not steer the release-notes link anywhere else.
-pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/inodezRW/raptor-lite/releases/";
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/Vibin6up/raptor-lite/releases/";
 
 /// The service endpoints a [`ServiceClient`] talks to. Production uses
 /// [`Default`] (the named consts); tests point both at a local mock.
@@ -488,7 +489,7 @@ impl ServiceClient {
             // CoinGecko's CDN rejects the default reqwest User-Agent with a
             // 403 ("add a descriptive User-Agent"); identify the wallet.
             .user_agent(format!(
-                "RaptorLite/{} (https://github.com/inodezRW/raptor-lite)",
+                "RaptorLite/{} (https://github.com/Vibin6up/raptor-lite)",
                 env!("CARGO_PKG_VERSION")
             ));
         if let Some(url) = &proxy {

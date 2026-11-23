@@ -4415,7 +4415,7 @@ impl LiveNet {
             "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
              ON CONFLICT(key) DO UPDATE SET\n\
                  value      = excluded.value,\n\
-                 updated_at = strftime('%Y-%m-%dT%H:%M:%Z','now')",
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')",
             params![Self::PARTITION_KEY_SETTING, Self::hex_encode(&k)],
         )
         .map_err(|e| e.to_string())?;
@@ -7828,5 +7828,63 @@ mod tests {
             !mem.keep(&pool, 1, 1_000 + 2 * DIAL_FAIL_SKIP_SECS - 1)
                 .contains(&a)
         );
+    }
+
+    /// P6-G17 (finding 055(2)): repairing a corrupt `bloom_partition_key`
+    /// row re-stamps `updated_at`. `strftime('%Z', 'now')` is not a SQLite
+    /// format — it yields NULL, and `settings.updated_at` is NOT NULL, so
+    /// the repair failed. The stamp must match rl-store's own format
+    /// (`db.rs` / the schema default: `%Y-%m-%dT%H:%M:%SZ`).
+    #[test]
+    fn partition_key_repair_stamps_updated_at() {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rl-spv-live-pkey-repair-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // The `settings` table exactly as rl-store's v1_initial.rs.
+            conn.execute_batch(
+                "CREATE TABLE settings (\n\
+                 key        TEXT PRIMARY KEY,\n\
+                 value      TEXT NOT NULL,\n\
+                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n\
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                params!["bloom_partition_key", "zz", "2000-01-01T00:00:00Z"],
+            )
+            .unwrap();
+        }
+        let mut rng = StdRng::seed_from_u64(1);
+        let k = LiveNet::wallet_partition_key(&path, &mut rng)
+            .expect("a corrupt stored value is regenerated and stored");
+        let (stored_value, stored_at): (String, String) = {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row(
+                "SELECT value, updated_at FROM settings WHERE key = ?1",
+                params![LiveNet::PARTITION_KEY_SETTING],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            stored_value,
+            LiveNet::hex_encode(&k),
+            "the stored value is the fresh key in hex"
+        );
+        assert_eq!(stored_at.len(), 20, "a full RFC 3339 second-stamp");
+        assert!(stored_at.ends_with('Z'), "the stamp ends in Z");
+        assert_ne!(
+            stored_at, "2000-01-01T00:00:00Z",
+            "the old stamp is replaced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
