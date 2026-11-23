@@ -67,6 +67,12 @@ pub enum VaultError {
     /// password had opened the vault (P6-V16b). Nothing was written.
     #[error("vault change refused by the caller's check")]
     Refused,
+
+    /// Another write changed the vault row between this change's read and
+    /// its write, on every try (P6-V17-F1). Nothing was written; the
+    /// caller can say "try again".
+    #[error("the vault changed during the write; try again")]
+    Changed,
 }
 
 /// Backup envelope failures (header magic / version / length / checksum).

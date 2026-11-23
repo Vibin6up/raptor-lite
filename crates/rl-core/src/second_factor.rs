@@ -116,6 +116,10 @@ pub(crate) struct CodeEnv {
     /// The in-memory copy of a running wait, as a monotonic deadline: a
     /// wall clock set forward must not shorten a wait within one run.
     pub(crate) mono_wait_until: Option<Duration>,
+    /// This run's last known count of wrong codes in a row (P6-V17-F1,
+    /// review C): the file's count after each strike, kept in memory so a
+    /// strike that cannot be written still counts.
+    pub(crate) failed: u32,
 }
 
 /// Equal without a data-dependent branch or early exit. A length mismatch
@@ -168,12 +172,23 @@ fn wait_left(db: &WalletDb, env: &CodeEnv) -> Result<u64, CoreError> {
 
 /// Count one failure (a wrong code or a failed reset) on disk and answer
 /// with the error to return: the wait it started, or `otherwise`.
+///
+/// P6-V17-F1 (review C): when the count cannot be written (a read-only
+/// file, a full disk), the failure still counts in this run's memory, from
+/// the last known count (the file's or this run's, whichever is higher)
+/// plus one; the wait then runs on the monotonic copy alone. The answer is
+/// still the code's own error, never the store error.
 fn strike(db: &WalletDb, env: &mut CodeEnv, otherwise: CoreError) -> CoreError {
-    let state = match db.record_code_fail(env.now.wall) {
-        Ok(state) => state,
-        Err(e) => return map_store(e),
+    let failed = match db.record_code_fail(env.now.wall) {
+        Ok(state) => state.failed,
+        Err(e) => {
+            eprintln!("raptor-lite: could not save a failed code try: {e}");
+            let on_disk = db.second_factor_state().map_or(0, |s| s.failed);
+            on_disk.max(env.failed).saturating_add(1)
+        }
     };
-    let wait = code_wait_secs(state.failed);
+    env.failed = failed;
+    let wait = code_wait_secs(failed);
     if wait == 0 {
         return otherwise;
     }
@@ -247,6 +262,7 @@ pub(crate) fn settle_verdict(
         Verdict::Accepted(step) => {
             db.record_code_ok(Some(step)).map_err(map_store)?;
             env.mono_wait_until = None;
+            env.failed = 0;
             Ok(())
         }
         Verdict::Refused(e) => Err(e),
@@ -302,14 +318,19 @@ impl<'a> CodeJudge<'a> {
         accepted
     }
 
-    /// After the transaction: the bookkeeping for whatever was decided
-    /// (`Ok` when no code was judged), and this run's wait copy.
-    fn settle(mut self) -> (Result<(), CoreError>, Option<Duration>) {
+    /// After the vault change: the bookkeeping for whatever was decided
+    /// (`Ok` when no code was judged), and this run's copy of it (the wait
+    /// and the count). `wrote`: the change the code allowed was committed.
+    /// P6-V17-F1 (review A): an accepted code is used up only then; when
+    /// the write failed nothing happened, so the code stays unused. A wrong
+    /// code's strike is saved either way.
+    fn settle(mut self, wrote: bool) -> (Result<(), CoreError>, CodeEnv) {
         let res = match self.verdict.take() {
+            Some(Verdict::Accepted(_)) if !wrote => Ok(()),
             Some(verdict) => settle_verdict(self.db, verdict, &mut self.env),
             None => Ok(()),
         };
-        (res, self.env.mono_wait_until)
+        (res, self.env)
     }
 }
 
@@ -410,7 +431,22 @@ impl CoreRuntime {
             tip_time,
             synced,
             mono_wait_until: self.code_wait_mono,
+            failed: self.code_failed,
         }
+    }
+
+    /// Keep this run's copy of the code bookkeeping (the wait and the
+    /// count) after a check.
+    fn keep_code_env(&mut self, env: &CodeEnv) {
+        self.code_wait_mono = env.mono_wait_until;
+        self.code_failed = env.failed;
+    }
+
+    /// Two-step unlock was turned off or reset: this run's copy of the
+    /// bookkeeping goes with the file's.
+    fn clear_code_memory(&mut self) {
+        self.code_wait_mono = None;
+        self.code_failed = 0;
     }
 
     /// The newest stored block header's time and whether the wallet is
@@ -459,7 +495,7 @@ impl CoreRuntime {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let mut env = self.code_env();
         let res = check_code(db, secret, code, &mut env);
-        self.code_wait_mono = env.mono_wait_until;
+        self.keep_code_env(&env);
         res
     }
 
@@ -500,7 +536,7 @@ impl CoreRuntime {
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let mut env = self.code_env();
         let res = check_code(db, &secret, Some(code), &mut env);
-        self.code_wait_mono = env.mono_wait_until;
+        self.keep_code_env(&env);
         res
     }
 
@@ -523,29 +559,33 @@ impl CoreRuntime {
     /// the vault (one KDF run), `f` judges and changes the secrets, and
     /// when it is written the secrets held in memory follow.
     ///
-    /// The code is only *judged* inside the vault transaction; its
-    /// bookkeeping runs after the transaction has ended, so the strike for
-    /// a wrong code is saved even though the update itself rolls back. A
-    /// refused code answers before any other refusal.
+    /// The code is only *judged* inside the vault update; its bookkeeping
+    /// runs after the update has ended, so the strike for a wrong code is
+    /// saved even though nothing is written, and an accepted code is used
+    /// up only when the update was written (P6-V17-F1). A refused code
+    /// answers before any other refusal. `f` runs again when the store
+    /// starts the update again (the row changed under it, P6-V17-F1); the
+    /// last run's verdict and secrets count.
     fn update_vault_checked(
         &mut self,
         password: &[u8],
-        f: impl FnOnce(&mut CodeJudge<'_>, &mut VaultSecrets) -> Result<(), Refusal>,
+        mut f: impl FnMut(&mut CodeJudge<'_>, &mut VaultSecrets) -> Result<(), Refusal>,
     ) -> Result<(), CoreError> {
         let env = self.code_env();
         let mut after: Option<VaultSecrets> = None;
-        let (res, code_res, mono_wait) = {
+        let (res, code_res, env) = {
             let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
             let mut judge = CodeJudge::new(db, env);
             let res: Result<Result<(), Refusal>, StoreError> = db.update_vault(password, |s| {
+                after = None;
                 f(&mut judge, s)?;
                 after = Some(s.clone());
                 Ok(())
             });
-            let (code_res, mono_wait) = judge.settle();
-            (res, code_res, mono_wait)
+            let (code_res, env) = judge.settle(matches!(res, Ok(Ok(()))));
+            (res, code_res, env)
         };
-        self.code_wait_mono = mono_wait;
+        self.keep_code_env(&env);
         code_res?;
         match res {
             Err(e) => Err(map_store(e)),
@@ -621,11 +661,12 @@ impl CoreRuntime {
             .map_err(|_| CoreError::Other("the new password is not valid text".into()))?;
         crate::password_rule::enforce(new_text, self.wallet_name().unwrap_or_default())?;
         let env = self.code_env();
-        let (res, code_res, mono_wait) = {
+        let (res, code_res, env) = {
             let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-            // Judged inside the store's transaction, settled after it (see
-            // `update_vault_checked`): a wrong code's strike survives the
-            // rollback of the refused change.
+            // Judged inside the store's change, settled after it (see
+            // `update_vault_checked`): a wrong code's strike is saved
+            // although nothing is written, and an accepted code is used up
+            // only when the new password was written.
             let mut judge = CodeJudge::new(db, env);
             let res = db.change_password_gated(old_password, new_password, &mut |s| match s
                 .totp_secret()
@@ -633,10 +674,10 @@ impl CoreRuntime {
                 None => true,
                 Some(secret) => judge.accepts(secret, code),
             });
-            let (code_res, mono_wait) = judge.settle();
-            (res, code_res, mono_wait)
+            let (code_res, env) = judge.settle(res.is_ok());
+            (res, code_res, env)
         };
-        self.code_wait_mono = mono_wait;
+        self.keep_code_env(&env);
         code_res?;
         res.map_err(|e| match e {
             StoreError::Vault(VaultError::Refused) => CoreError::SecondFactorWrong,
@@ -748,7 +789,7 @@ impl CoreRuntime {
             Ok(())
         })?;
         self.pending_setup = None;
-        self.code_wait_mono = None;
+        self.clear_code_memory();
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         db.clear_second_factor_state().map_err(map_store)?;
         Ok(self.lock_status())
@@ -820,7 +861,7 @@ impl CoreRuntime {
             // one error, nothing about which input was wrong.
             Err(StoreError::Vault(VaultError::Authentication)) | Ok(Err(Refusal::NoMatch)) => {
                 let e = strike(db, &mut env, CoreError::SecondFactorWrong);
-                self.code_wait_mono = env.mono_wait_until;
+                self.keep_code_env(&env);
                 Err(e)
             }
             Err(e) => Err(map_store(e)),
@@ -828,7 +869,7 @@ impl CoreRuntime {
             Ok(Ok(())) => {
                 db.clear_second_factor_state().map_err(map_store)?;
                 self.pending_setup = None;
-                self.code_wait_mono = None;
+                self.clear_code_memory();
                 if let Some(after) = after {
                     self.mirror_secrets(&after);
                 }

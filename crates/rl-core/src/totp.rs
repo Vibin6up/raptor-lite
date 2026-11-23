@@ -102,20 +102,38 @@ impl TotpSecret {
 
     /// The QR content (Fable 066): `otpauth://totp/Raptor%20Lite:<wallet name>?secret=<BASE32>&issuer=Raptor%20Lite&algorithm=SHA1&digits=6&period=30`,
     /// the wallet name percent-encoded.
+    ///
+    /// P6-V17-F1 (review B): the buffer is reserved once at its final
+    /// length (the escaped name is built first), so it never grows after
+    /// the secret is in it: a reallocation would free a copy of the secret
+    /// that `Zeroizing` never wipes.
     #[inline]
     #[must_use]
     pub fn otpauth_uri(&self, wallet_name: &str) -> Zeroizing<String> {
+        const PREFIX: &str = "otpauth://totp/";
+        const SECRET: &str = "?secret=";
+        const ISSUER: &str = "&issuer=";
+        const TAIL: &str = "&algorithm=SHA1&digits=6&period=30";
+        let name = percent_encode(wallet_name);
         let b32 = self.to_base32();
-        let mut uri = Zeroizing::new(String::with_capacity(160));
-        uri.push_str("otpauth://totp/");
+        let len = PREFIX.len()
+            + 2 * ISSUER_ESCAPED.len()
+            + 1
+            + name.len()
+            + SECRET.len()
+            + b32.len()
+            + ISSUER.len()
+            + TAIL.len();
+        let mut uri = Zeroizing::new(String::with_capacity(len));
+        uri.push_str(PREFIX);
         uri.push_str(ISSUER_ESCAPED);
         uri.push(':');
-        uri.push_str(&percent_encode(wallet_name));
-        uri.push_str("?secret=");
+        uri.push_str(&name);
+        uri.push_str(SECRET);
         uri.push_str(&b32);
-        uri.push_str("&issuer=");
+        uri.push_str(ISSUER);
         uri.push_str(ISSUER_ESCAPED);
-        uri.push_str("&algorithm=SHA1&digits=6&period=30");
+        uri.push_str(TAIL);
         uri
     }
 
@@ -556,6 +574,24 @@ mod tests {
             "otpauth://totp/Raptor%20Lite:My%20Wallet%20%26%20Co%3A%20%C3%A9\
              ?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\
              &issuer=Raptor%20Lite&algorithm=SHA1&digits=6&period=30"
+        );
+    }
+
+    /// P6-V17-F1 (review B): the URI buffer is reserved once at its final
+    /// size, so it never grows (and leaves an unwiped copy of the secret in
+    /// freed memory) after the secret is in it — even for a long non-ASCII
+    /// name whose escaped form is three times its bytes.
+    #[test]
+    fn otpauth_uri_is_reserved_once_for_a_long_non_ascii_name() {
+        let s = rfc_secret();
+        let name = "\u{e9}".repeat(64);
+        let uri = s.otpauth_uri(&name);
+        assert!(uri.contains(&"%C3%A9".repeat(64)), "the name is escaped");
+        assert!(uri.contains("?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&"));
+        assert_eq!(
+            uri.capacity(),
+            uri.len(),
+            "reserved at the final size: the buffer never grew"
         );
     }
 

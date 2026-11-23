@@ -1816,3 +1816,104 @@ async fn without_a_block_time_a_wrong_code_is_just_wrong() {
     );
     w.done().await;
 }
+
+// ---------------------------------------------------------------------------
+// P6-V17-F1: the security review's fixes (P6-V17-R)
+
+/// Make every write to `table` fail (reads still work): a trigger on its
+/// own connection, as a read-only or full disk would for that table.
+fn block_writes(dir: &Path, table: &str) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    db.conn()
+        .execute_batch(&format!(
+            "CREATE TRIGGER rl_test_block_{table}_insert BEFORE INSERT ON {table} \
+             BEGIN SELECT RAISE(ABORT, 'writes blocked by the test'); END; \
+             CREATE TRIGGER rl_test_block_{table}_update BEFORE UPDATE ON {table} \
+             BEGIN SELECT RAISE(ABORT, 'writes blocked by the test'); END;"
+        ))
+        .unwrap();
+}
+
+fn unblock_writes(dir: &Path, table: &str) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    db.conn()
+        .execute_batch(&format!(
+            "DROP TRIGGER rl_test_block_{table}_insert; \
+             DROP TRIGGER rl_test_block_{table}_update;"
+        ))
+        .unwrap();
+}
+
+/// Review C: when the strike cannot be written, a wrong code still counts
+/// in memory. Five wrong codes give the wait, as with a writable file, and
+/// the error is the code's own, never a store error.
+#[tokio::test]
+async fn wrong_codes_count_in_memory_when_the_strike_cannot_be_written() {
+    let _g = guard().await;
+    let w = Wallet::new("strike-blocked").await;
+    let secret = enable(&w.core).await;
+    w.core.lock().await;
+    block_writes(&w.dir, "second_factor");
+
+    for n in 1..=4 {
+        assert_eq!(
+            w.core
+                .unlock_with_code(pw(), Some(wrong_code(&secret)))
+                .await
+                .unwrap_err(),
+            CoreError::SecondFactorWrong,
+            "wrong code {n}"
+        );
+    }
+    assert_eq!(
+        w.core
+            .unlock_with_code(pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 30 },
+        "the fifth wrong code starts the wait"
+    );
+    assert!(matches!(
+        w.core
+            .unlock_with_code(pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { seconds: 1..=30 }
+    ));
+    assert_eq!(plain(&w.dir).failed, 0, "nothing reached the file");
+    unblock_writes(&w.dir, "second_factor");
+    w.done().await;
+}
+
+/// Review A: an accepted code is used up only when the vault write it
+/// allowed is committed. A failed write leaves the code unused (the same
+/// code then works) and the vault as it was.
+#[tokio::test]
+async fn an_accepted_code_is_not_used_up_when_the_vault_write_fails() {
+    let _g = guard().await;
+    let w = Wallet::new("write-fails").await;
+    let secret = enable(&w.core).await;
+    let before = plain(&w.dir);
+    let nonce = vault_nonce(&w.dir);
+    block_writes(&w.dir, "vault");
+
+    assert!(matches!(
+        w.core
+            .disable_second_factor(pw(), code_now(&secret))
+            .await
+            .unwrap_err(),
+        CoreError::Other(_)
+    ));
+    assert_eq!(plain(&w.dir), before, "the code is not used up");
+    assert_eq!(vault_nonce(&w.dir), nonce, "the vault is untouched");
+    assert!(w.status().second_factor);
+
+    unblock_writes(&w.dir, "vault");
+    let s = w
+        .core
+        .disable_second_factor(pw(), code_now(&secret))
+        .await
+        .unwrap();
+    assert!(!s.second_factor, "the same code works once the write can");
+    w.done().await;
+}

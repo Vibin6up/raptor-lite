@@ -104,6 +104,9 @@ pub(crate) struct CoreRuntime {
     /// monotonic deadline (the saved one is wall-clock time, which a clock
     /// set forward would shorten).
     pub(crate) code_wait_mono: Option<std::time::Duration>,
+    /// P6-V17-F1: this run's last known count of wrong codes in a row, so a
+    /// strike the file cannot take still counts.
+    pub(crate) code_failed: u32,
     /// The open wallet database (B1) — `None` until a wallet exists.
     pub(crate) db: Option<WalletDb>,
     /// Name of the open wallet (file stem under `wallets/`).
@@ -204,6 +207,7 @@ impl CoreRuntime {
             spend_window: None,
             pending_setup: None,
             code_wait_mono: None,
+            code_failed: 0,
             db,
             wallet_name,
             events,
@@ -2298,6 +2302,43 @@ mod tests {
         })
         .expect("check");
 
+        shutdown();
+        test_reset();
+    }
+
+    /// P6-V17-F1 (review D1, finding 047): while unlocked, a receive address
+    /// comes from the wallet's own keys, even when the in-memory xpub cache
+    /// holds another account's xpub. (Mutation `xpubderive`, which makes
+    /// `derive_external` ignore the keys, turns this red.)
+    #[test]
+    fn unlocked_receive_address_comes_from_the_keys_not_the_xpub_cache() {
+        let _g = guard();
+        let dir = new_dir("v17f1-keys-first");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("own"))).expect("create");
+        with_runtime(|rt| {
+            let own = rt
+                .keychain
+                .as_ref()
+                .expect("unlocked: the keys are at hand")
+                .address(DEFAULT_ACCOUNT, false, 0, &rt.params)
+                .expect("own address");
+            let m = Mnemonic::from_words(M12).expect("vector");
+            let foreign = Keychain::from_mnemonic(&m, "", &rt.params)
+                .expect("derive")
+                .xpub_for_account(0)
+                .expect("xpub")
+                .to_string();
+            let wo =
+                WatchOnly::from_xpub(&foreign, DEFAULT_ACCOUNT, &rt.params).expect("foreign cache");
+            let theirs = wo.address(false, 0, &rt.params).expect("theirs");
+            assert_ne!(own, theirs, "the swap is visible");
+            rt.watch_only = Some(wo);
+            let a0 = rt.receive_address(None).expect("receive");
+            assert_eq!(a0.display(&rt.params), own, "the wallet's own address");
+            Ok(())
+        })
+        .expect("check");
         shutdown();
         test_reset();
     }
