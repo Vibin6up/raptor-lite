@@ -1,0 +1,8 @@
+# P6-W15 (the release URLs follow the GitHub rename inodezRW -> Vibin6up; the old owner is refused)
+crates/rl-core/src/api.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-services/src/lib.rs
+crates/rl-services/tests/services.rs
+docs/PLAN.md
+.cards/P6-W15.owns

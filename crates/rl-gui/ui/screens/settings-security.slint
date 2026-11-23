@@ -101,13 +101,16 @@ export component SettingsSecurityScreen inherits Rectangle {
                 height: self.preferred-height;
 
                 // ── Auto-lock ──────────────────────────────────────────────────
-                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
+                // P6-UI2e: `t-subtitle` with a section gap above it, on
                 // the wrapper layout (`padding-top` is ignored on a plain
-                // item in 1.18.1 — layout elements only).
+                // item in 1.18.1 — layout elements only). P6-V10: the gap is
+                // s5 (was s6) — the permanent top strip (finding 016) takes
+                // 40 px of the 1024x700 window, and the three section gaps
+                // give back 24 of them so the page still fits unscrolled.
                 head-auto-lock := VerticalLayout {
                     horizontal-stretch: 1;
                     height: self.preferred-height;
-                    padding-top: Theme.s6;
+                    padding-top: Theme.s5;
 
                     auto-lock-section := Text {
                         text: "Auto-lock";
@@ -174,13 +177,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
 
                 // ── Change password (decision 2) ──────────────────────────
-                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
-                // the wrapper layout (`padding-top` is ignored on a plain
-                // item in 1.18.1 — layout elements only).
+                // The section gap above the subtitle (P6-UI2e; s5 since
+                // P6-V10 — see the Auto-lock head).
                 head-change := VerticalLayout {
                     horizontal-stretch: 1;
                     height: self.preferred-height;
-                    padding-top: Theme.s6;
+                    padding-top: Theme.s5;
 
                     change-section := Text {
                         text: "Change password";
@@ -275,13 +277,12 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
 
                 // ── Show words — the backup (decision 1) ──────────────────
-                // P6-UI2e: `t-subtitle` with the full `s6` above it, on
-                // the wrapper layout (`padding-top` is ignored on a plain
-                // item in 1.18.1 — layout elements only).
+                // The section gap above the subtitle (P6-UI2e; s5 since
+                // P6-V10 — see the Auto-lock head).
                 head-words := VerticalLayout {
                     horizontal-stretch: 1;
                     height: self.preferred-height;
-                    padding-top: Theme.s6;
+                    padding-top: Theme.s5;
 
                     words-section := Text {
                         text: "Show words (the backup)";
@@ -356,32 +357,41 @@ export component SettingsSecurityScreen inherits Rectangle {
                 // words grid (Fable 031): cells placed absolutely
                 // (`y = floor(i / cols) * pitch`), the grid's height is the
                 // row sum, no layout solver. The column count tracks the
-                // width — 4 columns (6 rows for 24 words, 3 for 12) when
-                // they fit, 2 (12 / 6 rows) at the narrow widths, where the
-                // PAGE scrolls instead (no inner scroll box). Closed lane:
-                // read-only Text cells — unselectable, no copy.
+                // width — 6 columns (4 rows for 24 words, 2 for 12) when
+                // they fit, else 4 (6 / 3 rows), 2 (12 / 6 rows) at the
+                // narrow widths, where the PAGE scrolls instead (no inner
+                // scroll box). Closed lane: read-only Text cells —
+                // unselectable, no copy.
                 // P6-UI2e (finding 019): the grid fills the column (848 px
-                // at 1024 wide → 4 columns; 448 px at the 480 minimum → 2,
-                // where the page scrolls). The column's width is explicit
+                // at 1024 wide → 6 columns since P6-V10; 448 px at the 480
+                // minimum → 2, where the page scrolls). The column's width is explicit
                 // from the screen root (the Flickable's own `width` binding
                 // above), so a child stretching to it stays acyclic — the
                 // P5-B3-1 loop only ran when the Flickable sized itself to
                 // this very content.
                 words-grid := Rectangle {
                     horizontal-stretch: 1;
+                    // One cell's width budget: 2 * s3 + s4 number + s2 gap +
+                    // a 72px word = 120px.
+                    out property<length> cell-min: 2 * Theme.s3 + Theme.s4 + Theme.s2 + 72px;
                     out property<int> cols:
-                        // 4 columns need 4 * (s4 indent + 72px word budget +
-                        // s2 padding) + 3 * s1 gaps = 492px of width; 448px
-                        // (the 480 minimum minus the page margins) has room
-                        // for 2 columns (304px) only.
-                        self.width >= 4 * (2 * Theme.s3 + Theme.s4 + Theme.s2 + 72px) + 3 * Theme.s1 ? 4 : 2;
+                        // P6-V10: 6 columns (4 rows for 24 words) need
+                        // 6 * 120 + 5 * s1 gaps = 740px — the 848px column at
+                        // 1024 wide (rail shown) has them, and the two rows
+                        // saved keep the worst case inside 1024x700 under the
+                        // permanent top strip (finding 016). 4 columns need
+                        // 4 * 120 + 3 * s1 = 492px; 448px (the 480 minimum
+                        // minus the page margins) has room for 2 columns
+                        // (304px) only.
+                        self.width >= 6 * self.cell-min + 5 * Theme.s1 ? 6
+                        : self.width >= 4 * self.cell-min + 3 * Theme.s1 ? 4 : 2;
                     out property<length> cell-w: (self.width - (self.cols - 1) * Theme.s1) / self.cols;
-                    // 4 columns is the FITTING mode — compact cells (the
-                    // onboarding 3-column formula, t-body × 1.25 ≈ the line
-                    // height) so all 24 words stay inside 1024x700 without
-                    // scrolling; 2 columns is the scrolling mode — roomier
-                    // cells.
-                    out property<length> cell-h: self.cols == 4 ? Theme.t-body * 1.25 : Theme.s5;
+                    // 4 and 6 columns are the FITTING modes — compact cells
+                    // (the onboarding 3-column formula, t-body × 1.25 ≈ the
+                    // line height) so all 24 words stay inside 1024x700
+                    // without scrolling; 2 columns is the scrolling mode —
+                    // roomier cells.
+                    out property<length> cell-h: self.cols >= 4 ? Theme.t-body * 1.25 : Theme.s5;
                     // Ceiling division (the onboarding `Math.ceil(len/cols)`
                     // form truncates for counts that don't divide evenly).
                     out property<int> rows: (Security.words.length + self.cols - 1) / self.cols;

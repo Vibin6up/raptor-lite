@@ -440,7 +440,8 @@ pub struct PeerSummary {
     pub connected: u32,
     /// Configured outbound slots.
     pub limit: u32,
-    /// Distinct /16 subnets represented (diversity, §5.3).
+    /// Distinct /16 subnets among the peers that completed the handshake
+    /// on the last header pass (§5.3).
     pub distinct_subnets: u32,
 }
 
@@ -2431,7 +2432,7 @@ mod tests {
             let mock = mock_server(vec![
                 ("/releases/latest".to_string(),
                  200,
-                 br#"{"tag_name":"v9.9.9","html_url":"https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"}"#
+                 br#"{"tag_name":"v9.9.9","html_url":"https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9"}"#
                      .to_vec(),
                  None),
                 ("/simple/price".to_string(), 200, b"{}".to_vec(), None),
@@ -2446,7 +2447,7 @@ mod tests {
             assert_eq!(u.tag, "v9.9.9");
             assert_eq!(
                 u.url,
-                "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9"
+                "https://github.com/Vibin6up/raptor-lite/releases/tag/v9.9.9"
             );
             let build = env!("CARGO_PKG_VERSION");
             assert_eq!(u.newer, rl_services::release_is_newer("v9.9.9", build));
