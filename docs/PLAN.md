@@ -497,7 +497,16 @@ Data dir from `directories` (`RaptorLite`): Linux `~/.local/share/raptorlite/`, 
   chain/chain.sqlite       meta, checkpoints, chainlocks, SML snapshots, quorums, sporks, peers
   wallets/<name>.sqlite    accounts, addresses, txs, coins, labels, asset_meta, futures, settings, vault
   logs/raptor-lite.log     rotated; never contains secrets
+  .lock                    empty; single-instance OS file lock (below)
 ```
+
+One process per data folder (finding 012), enforced by a lock file: `Core::start` takes an exclusive OS lock on
+`<data>/<network>/.lock` (GUI and CLI alike), a second process gets `CoreError::AlreadyRunning`, and the OS releases
+the lock when the holder exits or crashes, so a leftover file never blocks a start.
+While the wallet is open elsewhere (GUI or `rl-cli sync --follow`), the CLI's read-only commands (`balance`,
+`history`, `assets`, `future list`, `status`, `peers`, `xpub`) still work: they open the wallet SQLite read-only
+without the lock; every other command (`send`, `receive`, `sync`, restore, import, services, ...) refuses with the
+already-running message (P6-V04-F1).
 
 Header pruning: after a scan completes, keep headers from (latest checkpoint − 60) to tip plus headers of
 blocks containing wallet txs (with their merkle proofs); older ranges can be re-fetched.
