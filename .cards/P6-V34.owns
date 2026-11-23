@@ -1,0 +1,17 @@
+# P6-V34 (finding 063: auto-lock counts only real user input)
+.cards/P6-V34.*
+.cards/P6-V34.owns
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/auto-lock.slint
+crates/rl-gui/ui/components/amount-input.slint
+crates/rl-gui/ui/components/address-input.slint
+crates/rl-gui/ui/components/scrollbar.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/tests/it/ui_lock.rs
+xtask/src/checks.rs
+xtask/src/gate.rs
