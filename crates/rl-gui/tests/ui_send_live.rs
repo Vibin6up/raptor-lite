@@ -467,6 +467,9 @@ fn send_phase(dir: &Path) {
         g.set_label("harness");
         send::sync(&app, &mut g);
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box — type
+    // the same amount into the real box.
+    find(&app, "Amount (RTM)").set_accessible_value("1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
     find(&app, "Next").mock_single_click(PointerEventButton::Left);
     mark("send: Next pressed (the draft is in flight)");
@@ -629,6 +632,8 @@ fn send_phase(dir: &Path) {
         g.set_label("future");
         send::sync(&app, &mut g);
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box.
+    find(&app, "Amount (RTM)").set_accessible_value("1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
     find(&app, "Next").mock_single_click(PointerEventButton::Left);
     let res = wait_door_result(

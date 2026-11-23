@@ -72,6 +72,7 @@ pub mod onboarding_services;
 pub mod onboarding_welcome; // P5-FX-002a
 pub mod receive;
 pub mod send;
+pub mod send_all; // P6-V05
 pub mod send_review;
 pub mod send_review_changed; // P6-W6b
 pub mod send_review_future;
@@ -448,6 +449,16 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: send::render,
+    },
+    Shot {
+        // P6-V05 (Fable 002): Send all on with a landed preview — the
+        // read-only box shows the after-fee amount, the Fee and Total rows
+        // sit under it, Fee included shows locked on. The scene turns Send
+        // all off again after drawing (the next scene drafts a plain send).
+        name: "send-all",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: send_all::render,
     },
     Shot {
         name: "send-review",
@@ -1352,6 +1363,12 @@ impl ShotCtx {
         self.require_regtest()?.rt_fill_form(to, rtm, label, preset)
     }
 
+    /// Turns Send all on (waiting for the preview to land) or off (see
+    /// [`World::rt_send_all`]) — P6-V05 `send-all`.
+    pub fn rt_send_all(&mut self, on: bool) -> Result<(), ShotError> {
+        self.require_regtest()?.rt_send_all(on)
+    }
+
     /// Closes an open send sheet through the product's cancel button.
     pub fn rt_sheet_cancel(&mut self) -> Result<(), ShotError> {
         self.require_regtest()?.rt_sheet_cancel()
@@ -2137,6 +2154,24 @@ impl World {
             f.invoke_preset_changed(preset as i32);
         }
         self.pump("send form ready", 60, |_| f.get_next_enabled())
+    }
+
+    /// P6-V05: turns the form's Send all switch on or off through the
+    /// product's own callback (the switch's two-way value + `max-toggled`,
+    /// which fires the Send-all preview draft — nothing is broadcast). On,
+    /// it waits for the preview to land (the read-only box shows the
+    /// after-fee amount).
+    fn rt_send_all(&mut self, on: bool) -> Result<(), ShotError> {
+        let app = self.app()?;
+        let f = app.global::<rl_gui::SendForm>();
+        f.set_max(on);
+        f.invoke_max_toggled(on);
+        if on {
+            self.pump("send-all preview", 60, |_| !f.get_amount_value().is_empty())
+        } else {
+            self.pump_ticks(5);
+            Ok(())
+        }
     }
 
     /// Closes an open send sheet through the product's cancel button.
