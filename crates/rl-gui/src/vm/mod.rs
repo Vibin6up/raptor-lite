@@ -1061,6 +1061,13 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             return;
         }
+        // P6-V14 (finding 020): with the words shown, the first Escape (or
+        // Back — the same handler) only hides them; the next one goes back.
+        if self.router.current() == Screen::SettingsSecurity && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
+            return;
+        }
         // Leaving the security screen by back: the revealed words wipe
         // (closed lane — decision 1), before the route changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -2504,6 +2511,14 @@ impl AppVm {
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
         }
+        // P6-V14 (finding 020): the shown words — hidden when the window
+        // is no longer in front, else the 5:00 clock runs. Before the
+        // auto-lock guard on purpose: both run with auto-lock off too.
+        if self.security.has_words() {
+            let in_front = self.window_in_front();
+            self.on_window_front_changed(in_front);
+            self.on_words_tick(Instant::now());
+        }
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -3113,6 +3128,58 @@ impl AppVm {
         self.sync_security();
     }
 
+    /// "Hide words" fired (P6-V14, finding 020): the same wipe as leaving
+    /// the screen — the zeroized storage and the UI model clear, and the
+    /// password box and "Show words" come back (the box was cleared at the
+    /// reveal).
+    pub fn hide_words(&mut self) {
+        self.note_activity();
+        self.security.clear_words();
+        self.sync_security();
+    }
+
+    /// The shown words' clock at `now` (P6-V14): at the 5:00 limit they
+    /// hide; before it the Hide row's countdown moves (pushed only when its
+    /// text changes). The 200 ms tick calls it with `Instant::now()`; the
+    /// limit runs from the reveal, so activity never extends it.
+    pub fn on_words_tick(&mut self, now: Instant) {
+        if self.security.words_hide_due(now) {
+            self.security.clear_words();
+            self.sync_security();
+            return;
+        }
+        self.sync_words_countdown(now);
+    }
+
+    /// The window came to the front or left it (P6-V14): when it leaves —
+    /// another window in front, minimized, where a screen-share or a
+    /// screenshot tool may be starting — the shown words hide at once.
+    pub fn on_window_front_changed(&mut self, in_front: bool) {
+        if !in_front && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
+        }
+    }
+
+    /// Whether the window is in front: not minimized and, on the winit
+    /// backend, holding the focus. Other backends (the headless tests, the
+    /// software `--smoke` run) have no winit window and count as in front.
+    fn window_in_front(&self) -> bool {
+        use slint::winit_030::WinitWindowAccessor;
+        let w = self.app.window();
+        !w.is_minimized() && w.with_winit_window(|ww| ww.has_focus()).unwrap_or(true)
+    }
+
+    /// Push the Hide row when it changed (P6-V14).
+    fn sync_words_countdown(&mut self, now: Instant) {
+        if let Some(row) = self.security.take_countdown_change(now) {
+            let s = self.app.global::<SecurityGlobal>();
+            s.set_hide_countdown(row.text.into());
+            s.set_hide_warning(row.warning);
+            s.set_hide_countdown_label(row.label.into());
+        }
+    }
+
     /// The "Show words" button fired (P5-B3-2 decision 1): the password is
     /// read ONCE from the global (user input), validated, and
     /// `Core::export_words` is fired with a `SecretString` (closed lane —
@@ -3317,6 +3384,8 @@ impl AppVm {
         s.set_change_error(sec.change_error().into());
         s.set_strength_hint(sec.new_strength_hint().into());
         s.set_change_in_flight(sec.change_in_flight());
+        // P6-V14: the Hide row (a reveal starts it, a hide empties it).
+        self.sync_words_countdown(Instant::now());
     }
 
     /// Write the `About` global from the VM (P5-B3-2 decision 4): the
@@ -5220,6 +5289,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SecurityGlobal>()
         .on_show_words_requested(move || {
             with_vm(&v, |vm| vm.request_export_words());
+        });
+    // P6-V14 (finding 020): "Hide words".
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_hide_words_requested(move || {
+            with_vm(&v, |vm| vm.hide_words());
         });
     let v = vm.clone();
     app.global::<SecurityGlobal>().on_change_requested(move || {
