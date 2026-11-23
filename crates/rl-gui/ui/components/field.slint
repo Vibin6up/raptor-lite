@@ -31,6 +31,9 @@ export component KitField inherits FocusScope {
     // `submitted => { … }` handler on a KitField was dead code.
     callback submitted;
     callback edited(text: string);
+    // P6-V11 (Fable 015): the input lost focus (Tab away, a click elsewhere) —
+    // Receive saves its label on blur as well as on Enter. Unhandled = no-op.
+    callback left-field;
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> input-border: input-box.border-color;
@@ -125,6 +128,11 @@ export component KitField inherits FocusScope {
         // press while the input is focused — i-slint-core textinput, 1.18.1).
         accepted => {
             root.submitted();
+        }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.left-field();
+            }
         }
         // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
         // simulation is behind the testing backend's `ffi` feature; the documented

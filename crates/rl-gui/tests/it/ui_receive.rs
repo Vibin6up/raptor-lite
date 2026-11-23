@@ -10,17 +10,29 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
+use rl_core::Chain;
+use rl_core::api::{CoreConfig, CoreError, CreateWallet, ReceiveAddress, SecretString, WalletInfo};
+use rl_core::driver::LiveDriver;
 use rl_core::{Address, Params};
+use rl_gui::clipboard::{Clipboard, ClipboardError};
+use rl_gui::config::GuiConfig;
+use rl_gui::core_handle::CoreHandle;
 use rl_gui::qr::qr_to_pixels;
 use rl_gui::vm::receive::ReceiveData;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
-use slint::ComponentHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, Model};
 
 /// A node-captured mainnet vector address (test-vectors/addresses/mainnet.json
 /// — base58 only, ADR-0004; the wallet emits no bech32): `0` = the P2PKH
@@ -109,11 +121,6 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
         "the placeholder line renders before any address"
     );
     assert_eq!(receive().get_address_text().as_str(), "");
-    assert_eq!(
-        receive().get_address_display().as_str(),
-        "",
-        "the grouped display form is empty with the address (P6-UI2a)"
-    );
     assert!(
         receive().get_qr().to_rgba8().is_none(),
         "no QR until an address lands"
@@ -135,13 +142,6 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
         expected.as_str(),
         "the address renders in its display form"
     );
-    // P6-UI2a: the main line's form is GROUPED in fours (a view-model string,
-    // display only) — Copy and the QR keep the RAW `address-text` above.
-    assert_eq!(
-        receive().get_address_display().as_str(),
-        "RM8D tKBN KwKw deEP j1EJ ygtd Wrbc Qg5U Fh",
-        "the shown address is grouped in fours (34-char p2pkh vector)"
-    );
     assert_eq!(
         receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
         Some(qr_bytes),
@@ -154,10 +154,13 @@ fn opening_receive_shows_the_placeholder_then_the_address_and_qr() {
         "the placeholder is gone once the address lands"
     );
     assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "address")
-            .next()
-            .is_some(),
-        "the address line is announced"
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            &format!("Receiving address {expected}")
+        )
+        .next()
+        .is_some(),
+        "the address line is announced by the address itself (038)"
     );
 }
 
@@ -232,62 +235,6 @@ fn copy_without_a_handle_toasts_a_typed_error() {
         "Copy failed",
         "the toast announces the failure"
     );
-}
-
-#[test]
-fn copy_is_the_primary_button_and_new_address_the_secondary() {
-    // Fable 031 (B2): Copy is THE action on Receive — the primary (accent)
-    // button; "New address" is the quiet secondary one (surface + border).
-    // The fill contrast itself is the component contract pinned in
-    // tests/ui_components.rs (primary = accent fill, secondary = surface +
-    // outline) and shot-verified; headless we assert both actions render as
-    // buttons with their labels, enabled together with the address.
-    let (app, vm) = setup();
-    let receive = || app.global::<rl_gui::Receive>();
-
-    enter_receive(&app, &vm);
-    // Room for the whole screen first (the Flickable culls below the fold —
-    // the actions sit under the two fields; the 1024×900 room pattern from
-    // the amount-label test above).
-    app.window()
-        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 900.0,
-        }));
-    // No address yet: Copy is disabled, New address is the only live action.
-    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy")
-        .next()
-        .expect("the Copy button renders");
-    assert_eq!(copy.accessible_role(), Some(AccessibleRole::Button));
-    assert_eq!(
-        copy.accessible_enabled(),
-        Some(false),
-        "Copy waits for an address"
-    );
-    let new_address = ElementHandle::find_by_accessible_label(app.as_ref(), "New address")
-        .next()
-        .expect("the New address button renders");
-    assert_eq!(new_address.accessible_role(), Some(AccessibleRole::Button));
-    assert_eq!(new_address.accessible_enabled(), Some(true));
-
-    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
-    slint::platform::update_timers_and_animations();
-    assert!(
-        !receive().get_address_text().as_str().is_empty(),
-        "the address lands"
-    );
-    let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy")
-        .next()
-        .expect("the Copy button still renders");
-    assert_eq!(
-        copy.accessible_enabled(),
-        Some(true),
-        "Copy enables with the address — it is the primary action"
-    );
-    let new_address = ElementHandle::find_by_accessible_label(app.as_ref(), "New address")
-        .next()
-        .expect("the New address button still renders");
-    assert_eq!(new_address.accessible_enabled(), Some(true));
 }
 
 #[test]
@@ -542,45 +489,508 @@ fn an_invalid_amount_keeps_the_bare_address_qr_with_an_error_line_and_no_toast()
 }
 
 #[test]
-fn a_labeled_receive_address_shows_its_saved_label_and_unlabelled_clears() {
-    // P6-BOOK-2: own labels left the book list — the current address's own
-    // label (the book's OWN half, Core::own_labels) shows under the address
-    // on this screen; the book and the Send picker hold contacts only.
+fn a_labeled_receive_address_fills_the_label_field_and_unlabelled_clears() {
+    // P6-BOOK-2 + P6-V11 (Fable 015): the shown address's saved own label
+    // (Core::own_labels) is the Label field's text — the field IS the
+    // address's label now (it saves); the old read-only "Label: …" line is
+    // gone. An unlabelled next address clears the field.
     let (app, vm) = setup();
     let receive = || app.global::<rl_gui::Receive>();
 
     enter_receive(&app, &vm);
-    assert_eq!(receive().get_address_label().as_str(), "");
+    assert_eq!(receive().get_label_value().as_str(), "");
 
-    // A result carrying the address's own label: the line renders under the
-    // address (the VM owns the text: "Label: <name>").
-    let data = labeled_data_for(0, "Rent");
-    vm.lock().expect("vm lock").apply_receive(Ok(data));
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Ok(labeled_data_for(0, "Rent")));
     assert_eq!(
-        receive().get_address_label().as_str(),
-        "Label: Rent",
-        "the saved label renders under the address"
-    );
-    assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "address label")
-            .next()
-            .is_some(),
-        "the label line is announced"
-    );
-
-    // An unlabelled next address clears the line (the row collapses —
-    // no empty band, the hint-row pattern).
-    let second = data_for(1);
-    vm.lock().expect("vm lock").apply_receive(Ok(second));
-    assert_eq!(
-        receive().get_address_label().as_str(),
-        "",
-        "the line clears with the unlabelled address"
+        receive().get_label_value().as_str(),
+        "Rent",
+        "the saved label fills the field"
     );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "address label")
             .next()
             .is_none(),
-        "the collapsed line is gone from the screen"
+        "no separate read-only label line"
     );
+
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(1)));
+    assert_eq!(
+        receive().get_label_value().as_str(),
+        "",
+        "the field follows the shown address"
+    );
+}
+
+// ── P6-V11 (Fable 015 / 038 / 062 item 9) ───────────────────────────────────
+
+/// A fake clipboard (pattern 25) installed through `AppVm::set_test_clipboard`:
+/// records every write, so a test presses the REAL copy control and reads
+/// what reached the clipboard.
+struct FakeClip(Rc<RefCell<Vec<String>>>);
+
+impl Clipboard for FakeClip {
+    fn copy_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        self.0.borrow_mut().push(text.to_owned());
+        Ok(())
+    }
+}
+
+fn install_fake_clipboard(vm: &Rc<Mutex<AppVm>>) -> Rc<RefCell<Vec<String>>> {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    vm.lock()
+        .expect("vm lock")
+        .set_test_clipboard(Box::new(FakeClip(log.clone())));
+    log
+}
+
+/// The app at an explicit logical size (node-less), wired, on Home.
+fn setup_at(width: f32, height: f32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    let (app, vm) = setup();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width,
+            height,
+        }));
+    for _ in 0..4 {
+        mock_elapsed_time(Duration::from_millis(10));
+    }
+    (app, vm)
+}
+
+/// A mouse-wheel scroll over the page (a real user gesture — the Flickable
+/// moves; the testing backend then yields the elements now on screen).
+fn wheel(app: &Rc<rl_gui::App>, dy: f32) {
+    let size = app.window().size().to_logical(app.window().scale_factor());
+    app.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(size.width / 2.0, size.height / 2.0),
+        delta_x: 0.0,
+        delta_y: dy,
+    });
+    mock_elapsed_time(Duration::from_millis(500));
+}
+
+fn click(app: &Rc<rl_gui::App>, label: &str) {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .unwrap_or_else(|| panic!("no button labelled {label:?} on screen"))
+        .mock_single_click(PointerEventButton::Left);
+}
+
+fn pump_results(vm: &Rc<Mutex<AppVm>>) {
+    let _ = vm.lock().expect("vm lock").pump_results();
+}
+
+/// One list row for the node-less seed (what `Core::receive_addresses`
+/// returns).
+fn list_row(which: u8, label: Option<&str>, used: bool, payments: u32) -> ReceiveAddress {
+    ReceiveAddress {
+        address: sample_address(which),
+        index: u32::from(which),
+        label: label.map(str::to_owned),
+        used,
+        payments,
+        received_sats: u64::from(payments) * 100_000_000,
+        last_used: None,
+    }
+}
+
+/// 038: the main line is the PLAIN address (no grouping), the copy icon sits
+/// on the same row, pressing it writes the raw address (a toast confirms),
+/// and the old word button "Copy" is gone. Red on main: the line showed
+/// "RM8D tKBN …" and there was no "Copy address" control.
+#[test]
+fn the_copy_icon_sits_beside_the_plain_address_and_copies_it() {
+    let (app, vm) = setup_at(1024.0, 700.0);
+    let log = install_fake_clipboard(&vm);
+    enter_receive(&app, &vm);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    let raw = sample_address(0).display(&Params::MAINNET);
+
+    let line =
+        ElementHandle::find_by_accessible_label(app.as_ref(), &format!("Receiving address {raw}"))
+            .next()
+            .expect("the address line is named by the address itself");
+    assert_eq!(
+        line.accessible_value()
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+        "",
+        "a text, not an input"
+    );
+    let icon = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy address")
+        .next()
+        .expect("the copy icon renders");
+    let (ly, lh) = (line.absolute_position().y, line.size().height);
+    let (iy, ih) = (icon.absolute_position().y, icon.size().height);
+    assert!(
+        iy < ly + lh && ly < iy + ih,
+        "the icon shares the address's row: line {ly}+{lh}, icon {iy}+{ih}"
+    );
+    assert!(
+        icon.absolute_position().x > line.absolute_position().x,
+        "the icon is to the right of the address"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Copy")
+            .next()
+            .is_none(),
+        "no word button \"Copy\" remains"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Receive>().get_address_text().as_str(),
+        raw,
+        "the shown text is the raw address (no spaces)"
+    );
+
+    icon.mock_single_click(PointerEventButton::Left);
+    pump_results(&vm);
+    assert_eq!(*log.borrow(), vec![raw.clone()], "exactly the raw address");
+    assert_eq!(app.get_toast_message().as_str(), "Address copied");
+}
+
+/// 038 layout: at the minimum window (480x360) the address and its icon fit
+/// inside the window, unclipped.
+#[test]
+fn at_the_minimum_window_the_address_and_icon_fit() {
+    let (app, vm) = setup_at(480.0, 360.0);
+    enter_receive(&app, &vm);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    mock_elapsed_time(Duration::from_millis(10));
+    let raw = sample_address(0).display(&Params::MAINNET);
+    let line =
+        ElementHandle::find_by_accessible_label(app.as_ref(), &format!("Receiving address {raw}"))
+            .next()
+            .expect("the address line is on screen at 480x360");
+    let icon = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy address")
+        .next()
+        .expect("the icon is on screen at 480x360");
+    let lx = line.absolute_position().x;
+    let ix = icon.absolute_position().x;
+    assert!(lx >= 0.0, "the address starts inside the window: {lx}");
+    assert!(
+        ix + icon.size().width <= 480.0,
+        "the icon ends inside the window: {ix}+{}",
+        icon.size().width
+    );
+    assert!(
+        lx + line.size().width <= ix,
+        "the address is not overlapped by the icon"
+    );
+    let bottom = icon.absolute_position().y + icon.size().height;
+    assert!(bottom <= 360.0, "the row is above the fold: {bottom}");
+}
+
+/// 062 item 9: with an amount set, "Copy payment link" copies exactly the
+/// URI the QR holds ("Payment link copied"); the icon keeps copying the bare
+/// address. Red on main: Copy copied the bare address only.
+#[test]
+fn copy_payment_link_copies_what_the_qr_holds() {
+    let (app, vm) = setup_at(1024.0, 700.0);
+    let log = install_fake_clipboard(&vm);
+    enter_receive(&app, &vm);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    let raw = sample_address(0).display(&Params::MAINNET);
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Copy payment link")
+            .next()
+            .is_none(),
+        "no request: no link button"
+    );
+
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Amount (RTM)")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the amount field")
+        .set_accessible_value("2.5");
+    mock_elapsed_time(Duration::from_millis(10));
+    let uri = rl_gui::vm::send::uri::build(&raw, Some("2.5"), None).expect("uri builds");
+    click(&app, "Copy payment link");
+    pump_results(&vm);
+    assert_eq!(*log.borrow(), vec![uri.clone()], "the link is the QR's URI");
+    assert_eq!(app.get_toast_message().as_str(), "Payment link copied");
+    assert_eq!(
+        app.global::<rl_gui::Receive>()
+            .get_qr()
+            .to_rgba8()
+            .map(|b| b.as_slice().to_vec()),
+        Some(qr_to_pixels(&uri).expect("encodes").as_slice().to_vec()),
+        "and the QR holds the same URI"
+    );
+
+    click(&app, "Copy address");
+    pump_results(&vm);
+    assert_eq!(
+        log.borrow().last(),
+        Some(&raw),
+        "the icon: the bare address"
+    );
+}
+
+/// Fable 015 (node-less half): "Your addresses" renders the rows (label or
+/// "No label", status chip, the full address for a screen reader); a row's
+/// copy icon copies ITS address; a click on a row swaps part 1's address and
+/// QR. Red on main: there was no list.
+#[test]
+fn the_address_list_renders_copies_and_a_row_click_swaps_the_qr() {
+    let (app, vm) = setup_at(1024.0, 700.0);
+    let log = install_fake_clipboard(&vm);
+    enter_receive(&app, &vm);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    vm.lock().expect("vm lock").apply_receive_list(
+        Ok(vec![
+            list_row(1, None, false, 0),
+            list_row(0, Some("Rent"), true, 3),
+        ]),
+        100,
+        false,
+    );
+    let first = sample_address(0).display(&Params::MAINNET);
+    let second = sample_address(1).display(&Params::MAINNET);
+    wheel(&app, -2000.0); // down to the list
+
+    for label in [
+        "Your addresses",
+        "No label",
+        "Rent",
+        "Unused",
+        "Used · 3 payments",
+        "Received 3 RTM",
+        first.as_str(),
+        second.as_str(),
+    ] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .next()
+                .is_some(),
+            "{label:?} renders in the list"
+        );
+    }
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            "Using a new address for each payment keeps your payments harder to link."
+        )
+        .next()
+        .is_some(),
+        "the privacy line"
+    );
+
+    click(&app, &format!("Copy {second}"));
+    pump_results(&vm);
+    assert_eq!(*log.borrow(), vec![second.clone()], "the row's own address");
+
+    let qr_before = app.global::<rl_gui::Receive>().get_qr().to_rgba8();
+    click(&app, &format!("Show {second}"));
+    mock_elapsed_time(Duration::from_millis(10));
+    let r = app.global::<rl_gui::Receive>();
+    assert_eq!(
+        r.get_address_text().as_str(),
+        second,
+        "part 1 shows the row"
+    );
+    assert_eq!(
+        r.get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),
+        Some(qr_to_pixels(&second).expect("encodes").as_slice().to_vec()),
+        "the QR swapped to the row's address"
+    );
+    assert_ne!(
+        qr_before.map(|b| b.as_slice().to_vec()),
+        r.get_qr().to_rgba8().map(|b| b.as_slice().to_vec())
+    );
+    assert_eq!(r.get_label_value().as_str(), "", "the row's (empty) label");
+}
+
+/// Stops the shared Core slot even when the test fails, so the next test in
+/// the binary does not meet "core is already started".
+struct StopOnDrop(Option<CoreHandle>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.stop();
+        }
+    }
+}
+
+/// One real node-less Core on a fresh regtest dir with a created wallet
+/// (the ui_security shape; the connect target is a closed port).
+fn real_core(tag: &str) -> (CoreHandle, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rl-gui-ui-receive-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let cfg = CoreConfig {
+        data_dir: dir.clone(),
+        network: Chain::Regtest,
+        peer_limit: 4,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    };
+    let (core, driver) = LiveDriver::start(cfg, Some(vec![("127.0.0.1".to_string(), 1)]))
+        .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let (ctx, crx) = std::sync::mpsc::channel::<Result<WalletInfo, CoreError>>();
+    handle.call(
+        move |core, rt| {
+            rt.block_on(core.create_wallet(CreateWallet {
+                name: "receive-test".into(),
+                password: SecretString::new("receive-test-1".to_owned()),
+                passphrase: None,
+            }))
+        },
+        move |res| {
+            let _ = ctx.send(res.and_then(|r| r));
+        },
+    );
+    crx.recv_timeout(Duration::from_secs(60))
+        .expect("create_wallet returns")
+        .expect("the wallet is created");
+    (handle, dir)
+}
+
+fn pump_until(vm: &Rc<Mutex<AppVm>>, what: &str, pred: impl Fn(&AppVm) -> bool) {
+    let start = Instant::now();
+    loop {
+        {
+            let mut v = vm.lock().expect("vm lock");
+            let _ = v.pump_results();
+            if pred(&v) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "pump_until: {what} not reached within 60 s"
+        );
+    }
+    mock_elapsed_time(Duration::from_millis(10));
+}
+
+fn rows(app: &Rc<rl_gui::App>) -> Vec<rl_gui::ReceiveRow> {
+    app.global::<rl_gui::Receive>().get_rows().iter().collect()
+}
+
+/// Fable 015 with a REAL Core (offline regtest wallet), through the real
+/// controls: the list fills on entry; "New address" adds a row at the top
+/// (five rows); a row's edit icon shows that address and typing a label +
+/// Enter saves it through `Core::set_label` (the row updates, "Label saved");
+/// a label typed for the current address survives leaving the screen and
+/// coming back; the 20-unused refusal still shows. Red on main: no list, and
+/// the label field saved nothing.
+#[test]
+fn receive_list_labels_and_new_address_with_a_real_core() {
+    let (handle, dir) = real_core("list");
+    let guard = StopOnDrop(Some(handle.clone()));
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle),
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        let mut cfg = GuiConfig::defaults(dir.clone());
+        cfg.network = Chain::Regtest;
+        v.apply_gui_config(cfg);
+    }
+    vm::wire(&app, &vm);
+    let r = || app.global::<rl_gui::Receive>();
+
+    // Entry: the current address lands, then the list (one row).
+    vm.lock().expect("vm lock").navigate(Screen::Receive);
+    pump_until(&vm, "the first list", |_| r().get_rows().row_count() == 1);
+    let first = r().get_address_text().to_string();
+    assert_eq!(rows(&app)[0].address_full.as_str(), first);
+    assert!(rows(&app)[0].current, "the shown address is marked");
+    assert_eq!(rows(&app)[0].status.as_str(), "Unused");
+
+    // "New address" ×4 through the button: each lands at the top.
+    for n in 2..=5 {
+        click(&app, "New address");
+        pump_until(&vm, "a new row", |_| r().get_rows().row_count() == n);
+        assert_eq!(
+            rows(&app)[0].address_full.as_str(),
+            r().get_address_text().as_str(),
+            "the new address is the top row and the shown one"
+        );
+    }
+    assert_eq!(rows(&app)[4].address_full.as_str(), first, "oldest last");
+
+    // Typing a label for the CURRENT address, leaving and coming back.
+    let current = r().get_address_text().to_string();
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Label")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the label field")
+        .set_accessible_value("Rent from Bob");
+    mock_elapsed_time(Duration::from_millis(10));
+    vm.lock().expect("vm lock").navigate(Screen::Settings);
+    pump_until(&vm, "the label write", |v| {
+        v.receive().address_label() == "Rent from Bob"
+    });
+    vm.lock().expect("vm lock").escape();
+    pump_until(&vm, "back on Receive", |v| {
+        v.route() == Screen::Receive && !v.receive().in_flight()
+    });
+    pump_until(&vm, "the list reload", |_| {
+        rows(&app)
+            .iter()
+            .any(|row| row.title.as_str() == "Rent from Bob")
+    });
+    assert_eq!(r().get_address_text().as_str(), current);
+    assert_eq!(
+        r().get_label_value().as_str(),
+        "Rent from Bob",
+        "the label survived leaving the screen"
+    );
+
+    // A row's edit icon: that address shows; a label + Enter saves it.
+    let oldest = rows(&app)[4].address_full.to_string();
+    wheel(&app, -3000.0);
+    click(&app, &format!("Edit label of {oldest}"));
+    mock_elapsed_time(Duration::from_millis(10));
+    assert_eq!(r().get_address_text().as_str(), oldest, "the row shows");
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Label")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("the label field is back in view")
+        .set_accessible_value("Savings");
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    pump_until(&vm, "the edit-label write", |_| {
+        rows(&app)
+            .iter()
+            .any(|row| row.address_full.as_str() == oldest && row.title.as_str() == "Savings")
+    });
+    assert_eq!(r().get_label_note().as_str(), "Label saved");
+
+    // The 20-unused brake still refuses (5 allocated so far).
+    for _ in 0..15 {
+        vm.lock().expect("vm lock").new_address();
+        pump_until(&vm, "an allocation", |v| !v.receive().in_flight());
+    }
+    assert_eq!(r().get_new_address_error().as_str(), "");
+    vm.lock().expect("vm lock").new_address();
+    pump_until(&vm, "the refusal", |v| !v.receive().in_flight());
+    assert_eq!(
+        r().get_new_address_error().as_str(),
+        "You already have 20 unused addresses: share one of those, or wait for a payment."
+    );
+    drop(vm);
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&dir);
 }

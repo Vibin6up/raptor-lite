@@ -700,7 +700,7 @@ fn a_long_name_elides_before_the_send_button() {
     // Both rows render their name and their Send button. Row order is book
     // order, so the SHORT name sits above the long one.
     let mut names: Vec<ElementHandle> =
-        ElementHandle::find_by_element_id(app.as_ref(), "AddressBookScreen::name-t").collect();
+        ElementHandle::find_by_element_id(app.as_ref(), "KitAddressRow::title-t").collect();
     let mut sends: Vec<ElementHandle> =
         ElementHandle::find_by_element_id(app.as_ref(), "AddressBookScreen::send-b").collect();
     assert_eq!(names.len(), 2, "both rows' names are on screen");
