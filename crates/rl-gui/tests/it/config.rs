@@ -287,3 +287,129 @@ fn save_with_no_file_writes_a_fresh_one() {
     assert!(loaded.connect.is_empty(), "a fresh file has no connect");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn socks5_not_a_string_is_an_error() {
+    // Finding 046: `socks5 = 9050` used to read as "no proxy" and a Tor user
+    // silently started direct. A present key with the wrong type is an
+    // error, never a default (P6-G05).
+    let dir = temp_dir("socks-type");
+    for bad in ["socks5 = 9050", "socks5 = true"] {
+        std::fs::write(dir.join("gui.toml"), format!("{bad}\n")).expect("write");
+        let e = GuiConfig::load(&dir).expect_err(&format!("{bad} must be an error"));
+        assert!(
+            matches!(e, rl_gui::config::ConfigError::InvalidValue(_)),
+            "{bad}: got {e:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn socks5_empty_string_is_an_explicit_no_proxy() {
+    // `socks5 = ""` is the explicit "no proxy" form (P6-G05); it loads as
+    // `None`, same as an absent key — but only because it is a string.
+    let dir = temp_dir("socks-empty");
+    std::fs::write(dir.join("gui.toml"), "socks5 = \"\"\n").expect("write");
+    let cfg = GuiConfig::load(&dir).expect("an empty socks5 loads");
+    assert!(
+        cfg.socks5.is_none(),
+        "an empty string means no proxy (explicit)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wrong_typed_keys_are_errors_not_defaults() {
+    // Finding 046: a PRESENT key with the wrong type fails loudly instead
+    // of falling back to the default (P6-G05).
+    let dir = temp_dir("wrong-types");
+    for bad in [
+        "explorer_links = \"yes\"",
+        "peer_limit = \"8\"",
+        "network = 3",
+        "connect = \"127.0.0.1:18445\"",
+        "electrum = { enabled = 1 }",
+    ] {
+        std::fs::write(dir.join("gui.toml"), format!("{bad}\n")).expect("write");
+        let e = GuiConfig::load(&dir).expect_err(&format!("{bad} must be an error"));
+        assert!(
+            matches!(e, rl_gui::config::ConfigError::InvalidValue(_)),
+            "{bad}: got {e:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_lock_minutes_above_60_loads_as_60() {
+    // P6-G05: more than an hour of inactivity caps at 60 (the setting can't
+    // switch itself off; 0 stays an error — `invalid_values_are_errors`).
+    let dir = temp_dir("autolock-cap");
+    std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = 100000\n").expect("write");
+    let cfg = GuiConfig::load(&dir).expect("a large auto-lock loads capped");
+    assert_eq!(cfg.auto_lock_minutes, 60);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_file_loads_the_last_saved_backup() {
+    // Finding 046: a crash mid-save can no longer leave an empty gui.toml
+    // (the save is atomic), but an empty file that exists anyway recovers
+    // the last saved copy from gui.toml.bak instead of starting on
+    // defaults (P6-G05).
+    let dir = temp_dir("empty-bak");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.network = Chain::Regtest;
+    cfg.peer_limit = 5;
+    cfg.socks5 = Some("socks5://127.0.0.1:9050".to_string());
+    cfg.theme = Theme::Dark;
+    cfg.save().expect("save the values");
+
+    std::fs::write(dir.join("gui.toml"), "").expect("truncate gui.toml");
+    let loaded = GuiConfig::load(&dir).expect("an empty file with a backup loads the backup");
+    assert_eq!(loaded.network, Chain::Regtest);
+    assert_eq!(loaded.peer_limit, 5);
+    assert_eq!(loaded.socks5.as_deref(), Some("socks5://127.0.0.1:9050"));
+    assert_eq!(loaded.theme, Theme::Dark);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_damaged_backup_is_an_error() {
+    // P6-G05: the backup is recovered by parsing it, so a non-empty backup
+    // that is not valid TOML is a Parse error — never silent defaults.
+    let dir = temp_dir("bad-bak");
+    std::fs::write(dir.join("gui.toml"), "").expect("write an empty gui.toml");
+    std::fs::write(dir.join("gui.toml.bak"), "network = \n").expect("write a damaged backup");
+    let e = GuiConfig::load(&dir).expect_err("a damaged backup must be an error");
+    assert!(
+        matches!(e, rl_gui::config::ConfigError::Parse(_)),
+        "got {e:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_with_a_blocked_tmp_errors_and_keeps_the_file() {
+    // Finding 046: the save writes gui.toml.tmp first and renames over
+    // gui.toml, so a tmp path that cannot be created is an Io error and the
+    // live gui.toml stays byte-identical to before (a mid-write crash can
+    // never truncate it) (P6-G05).
+    let dir = temp_dir("tmp-dir");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.socks5 = Some("socks5://127.0.0.1:9050".to_string());
+    cfg.save().expect("first save");
+    let before = std::fs::read(dir.join("gui.toml")).expect("read gui.toml");
+
+    std::fs::create_dir(dir.join("gui.toml.tmp")).expect("block the tmp path");
+    cfg.save()
+        .expect_err("the blocked tmp path must be an Io error");
+
+    assert_eq!(
+        std::fs::read(dir.join("gui.toml")).expect("read back"),
+        before,
+        "gui.toml must be byte-identical when the tmp write fails"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

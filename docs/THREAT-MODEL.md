@@ -187,6 +187,11 @@ at rest and auto-lock. What bounds the exposure: auto-lock after 10 minutes
 idle (configurable; PLAN §6.2), zeroization at the vault boundary and on
 lock (P6-W1), and v1 never copies a seed or WIF — there is no copy button
 for them (PLAN §6.2).
+The GUI toolkit's strings are not zeroized: a typed password lives in the
+GUI process "until the field is cleared" (freed, not wiped). Every password
+box is cleared right after its call and when its screen is left or the lock
+screen shows, and a password box exposes no readable copy of its text
+(P6-V01; Fable 001/009).
 
 ## 6. Independent review
 

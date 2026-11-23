@@ -665,3 +665,140 @@ fn lock_clears_every_secret_global() {
     assert!(v.onboarding_create().words().is_empty());
     assert_eq!(v.onboarding_restore().words_snapshot().as_str(), "");
 }
+
+/// P6-V01 (Fable 001 / 009): a password TYPED into the lock screen (key
+/// events into the box), an unlock, then a lock again — the lock screen's
+/// box is empty, no visible element exposes the old password, and undo/redo
+/// cannot bring it back. Before P6-V01 the first keystroke detached the box
+/// from `Lock.password`: the unlock cleared the global, the box kept the old
+/// password (dots on the next lock screen, and a readable copy in the box's
+/// accessible value).
+#[test]
+fn lock_box_is_empty_after_a_typed_unlock_then_lock() {
+    use crate::support::input::{ctrl, press_key, type_append, type_into};
+    use i_slint_backend_testing::ElementRoot;
+    init_no_event_loop();
+
+    let dir = temp_dir("ui-lock-v01");
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |core, rt| {
+            rt.block_on(core.create_wallet(CreateWallet {
+                name: "ui-lock".to_owned(),
+                password: SecretString::new(WORD.to_owned()),
+                passphrase: None,
+            }))
+        },
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("create result arrives")
+            .is_ok()
+    );
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+
+    // Lock, then unlock by TYPING the password and clicking Unlock.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.show_lock();
+    }
+    pump_until(&vm, |v| v.route() == Screen::Lock);
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Password")
+        .next()
+        .expect("the password field");
+    type_into(app.as_ref(), &pw, WORD);
+    assert_eq!(app.global::<rl_gui::Lock>().get_password().as_str(), WORD);
+    let unlock = ElementHandle::find_by_accessible_label(app.as_ref(), "Unlock")
+        .next()
+        .expect("the Unlock button");
+    crate::support::input::click(app.as_ref(), &unlock);
+    pump_until(&vm, |v| v.is_unlocked());
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+
+    // Lock again.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.show_lock();
+    }
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+
+    // No visible element carries the old password (value or label).
+    let leaks: Vec<String> = app
+        .root_element()
+        .query_descendants()
+        .find_all()
+        .into_iter()
+        .filter(|e| {
+            e.accessible_value().is_some_and(|v| v.contains(WORD))
+                || e.accessible_label().is_some_and(|l| l.contains(WORD))
+        })
+        .map(|e| format!("{:?}", e.accessible_label()))
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "elements still expose the password: {leaks:?}"
+    );
+
+    // Undo / redo in the box cannot bring the old password back.
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Password")
+        .next()
+        .expect("the password field");
+    crate::support::input::click(app.as_ref(), &pw);
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "z");
+    }
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "y");
+    }
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    for _ in 0..4 {
+        ctrl(app.as_ref(), "z");
+    }
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    press_key(app.as_ref(), Key::End);
+    assert_eq!(
+        app.global::<rl_gui::Lock>().get_password().as_str(),
+        "",
+        "undo/redo restored nothing"
+    );
+
+    // The box is empty: one appended key is its whole text.
+    type_append(app.as_ref(), &pw, "x");
+    assert_eq!(
+        app.global::<rl_gui::Lock>().get_password().as_str(),
+        "x",
+        "the lock screen's box held nothing of the old password"
+    );
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

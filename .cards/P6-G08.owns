@@ -1,0 +1,7 @@
+# P6-G08 — a crafted dump can't panic the import; both address forms of a key are kept
+
+crates/rl-wallet/src/import/dumpwallet.rs
+crates/rl-wallet/src/keys/imported.rs
+crates/rl-wallet/tests/it/import_vectors.rs
+.cards/P6-G08.*
+RETRY-NOTES-p6-g08-import.md

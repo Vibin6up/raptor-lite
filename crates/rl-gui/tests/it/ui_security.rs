@@ -661,3 +661,113 @@ fn change_password_is_secondary_until_the_fields_are_filled() {
         "a cleared field → secondary again"
     );
 }
+
+// ── P6-V01 (Fable 001 / 009): the password boxes really clear ───────────
+
+/// Change password, typed for real (key events into the three boxes), the
+/// button clicked: the call takes the passwords and the three boxes are
+/// EMPTY — proven by appending one key to each (a box still holding the old
+/// text would report old + key). Node-less: the call itself answers "not
+/// started"; the clear happens when the call is taken.
+#[test]
+fn change_password_boxes_are_empty_after_the_press() {
+    use crate::support::input::{click, type_append, type_into};
+    let dir = temp_dir("v01-change");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    let sec = || app.global::<rl_gui::Security>();
+
+    let boxes = [
+        "Current password",
+        "New password",
+        "Repeat the new password",
+    ];
+    type_into(
+        app.as_ref(),
+        &by_label(app.as_ref(), boxes[0], AccessibleRole::TextInput),
+        "old-pass-typed-1",
+    );
+    for b in &boxes[1..] {
+        type_into(
+            app.as_ref(),
+            &by_label(app.as_ref(), b, AccessibleRole::TextInput),
+            "Fresh-Horse-Battery-77",
+        );
+    }
+    pump();
+    assert_eq!(sec().get_old_password().as_str(), "old-pass-typed-1");
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Change password", AccessibleRole::Button),
+    );
+    // The (node-less) call's answer lands — its one-shot clear runs too.
+    pump_until(&vm, |v| !v.security().change_in_flight());
+    pump();
+    for b in boxes {
+        assert_eq!(
+            by_label(app.as_ref(), b, AccessibleRole::TextInput)
+                .accessible_value()
+                .as_deref(),
+            Some(""),
+            "{b}: a password box hands out no text"
+        );
+        type_append(
+            app.as_ref(),
+            &by_label(app.as_ref(), b, AccessibleRole::TextInput),
+            "x",
+        );
+    }
+    pump();
+    assert_eq!(
+        sec().get_old_password().as_str(),
+        "x",
+        "the old box was empty"
+    );
+    assert_eq!(
+        sec().get_new_password().as_str(),
+        "x",
+        "the new box was empty"
+    );
+    assert_eq!(
+        sec().get_confirm_password().as_str(),
+        "x",
+        "the repeat box was empty"
+    );
+}
+
+/// A password typed into Settings → Security and left there (a rail pick
+/// to Home): leaving the screen clears it, so coming back finds an empty
+/// box.
+#[test]
+fn leaving_security_clears_a_typed_password() {
+    use crate::support::input::{click, type_append, type_into};
+    let dir = temp_dir("v01-leave");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    let sec = || app.global::<rl_gui::Security>();
+    type_into(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Current password", AccessibleRole::TextInput),
+        "typed-and-left",
+    );
+    pump();
+    assert_eq!(sec().get_old_password().as_str(), "typed-and-left");
+
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Home", AccessibleRole::ListItem),
+    );
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert_eq!(sec().get_old_password().as_str(), "", "cleared on leaving");
+
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::SettingsSecurity);
+    pump();
+    type_append(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Current password", AccessibleRole::TextInput),
+        "x",
+    );
+    pump();
+    assert_eq!(sec().get_old_password().as_str(), "x", "the box was empty");
+}
