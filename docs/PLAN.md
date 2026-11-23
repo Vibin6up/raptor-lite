@@ -816,9 +816,12 @@ mode back automatically.
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
 - Own broadcasts open 3 peers and write the tx to the senders only — one peer is left unwritten so
   its `inv` echo stays independent — and read all three connections (one reader task per peer,
-  aborted when the send returns, so no idle connections linger). A sender's reject fails the send
-  with the reason; the listener's `inv` echo or a verified islock is success; the 30 s deadline
-  with at least one write ok is **Unconfirmed** — the send is recorded exactly like a success
+  aborted when the send returns, so no idle connections linger). Each observation carries the
+  peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
+  sender's `inv` is ignored); a reject needs every written sender, and then fails the send with
+  the first reason (a listener echo after a reject still counts as success); locks are confirmed
+  by the mempool watcher, not on this path, which cannot verify their signature (P6-G03). The
+  30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
   confirm it" (the warning rides the existing Warning event, so no contract change) (P6-F002).
   Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
