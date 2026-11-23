@@ -748,7 +748,7 @@ fn stop_cancels_a_slow_scan_within_5s() {
         rt.block_on(async {
             core.create_wallet(CreateWallet {
                 name: "scanw".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
@@ -820,7 +820,7 @@ fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
         rt.block_on(async {
             core.create_wallet(CreateWallet {
                 name: "cancelw".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await

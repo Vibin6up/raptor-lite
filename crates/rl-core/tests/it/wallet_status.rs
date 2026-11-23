@@ -71,7 +71,7 @@ async fn wallet_status_lifecycle() {
     //    unlocked (the key material is held in memory).
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("wallet-status-test-password".to_string()),
+        password: SecretString::new("Ws4!pQ9#zLx7".to_string()),
         passphrase: None,
     })
     .await

@@ -51,6 +51,15 @@ pub enum ChainError {
         minimum: U256,
     },
 
+    /// A node resolved to the height of a seeded checkpoint but carries a
+    /// different hash (finding 048): it and its descendants stay unanchored.
+    #[error("header {hash} at height {height} conflicts with checkpoint {checkpoint}")]
+    ConflictsWithCheckpoint {
+        height: u64,
+        hash: BlockHash,
+        checkpoint: BlockHash,
+    },
+
     /// No such node in the chain.
     #[error("unknown node {hash}")]
     UnknownNode { hash: BlockHash },
@@ -96,6 +105,9 @@ pub struct HeaderChain {
     children: HashMap<BlockHash, Vec<BlockHash>>,
     /// Seeded trust points: `(height, hash) -> cumulative chainwork there`.
     anchors: HashMap<(u64, BlockHash), U256>,
+    /// Heights that carry a seeded trust point (index over `anchors`, so the
+    /// per-header checkpoint check is one set lookup).
+    anchor_heights: HashSet<u64>,
     best: Option<BlockHash>,
     /// ChainLock pin set: fork choice never orphans these (PLAN §5.4).
     pinned: HashSet<BlockHash>,
@@ -123,6 +135,7 @@ impl HeaderChain {
             nodes: HashMap::new(),
             children: HashMap::new(),
             anchors: HashMap::new(),
+            anchor_heights: HashSet::new(),
             best: None,
             pinned: HashSet::new(),
             min_height,
@@ -184,18 +197,51 @@ impl HeaderChain {
             });
         }
         self.anchors.insert((height, hash), work);
+        self.anchor_heights.insert(height);
+        let mut first_err: Option<ChainError> = None;
         // (a) the anchored block itself may already be connected, unlinked.
-        if self.nodes.get(&hash).is_some_and(|n| !n.is_anchored()) {
-            self.anchor_node(hash, height, work)?;
+        if self.nodes.get(&hash).is_some_and(|n| !n.is_anchored())
+            && let Err(e) = self.anchor_node(hash, height, work)
+        {
+            first_err.get_or_insert(e);
         }
-        // (b) children waiting on this parent.
+        // (b) children waiting on this parent. A refused child does not stop
+        // its siblings from anchoring.
         if let Some(kids) = self.children.get(&hash) {
             let kids = kids.clone();
             for k in kids {
-                self.resolve_child(k, height, work)?;
+                if let Err(e) = self.resolve_child(k, height, work) {
+                    first_err.get_or_insert(e);
+                }
             }
         }
-        Ok(())
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// Why a node resolving to `(height, work)` must not be anchored, if it
+    /// must not (finding 048): its height carries a seeded checkpoint with a
+    /// different hash, or it crosses the work floor with too little work.
+    /// Applied on every anchoring path, so arrival order cannot change the
+    /// answer. Regtest (no checkpoints above genesis, floor 0) never hits it.
+    fn refusal(&self, hash: BlockHash, height: u64, work: U256) -> Option<ChainError> {
+        if self.anchor_heights.contains(&height)
+            && !self.anchors.contains_key(&(height, hash))
+            && let Some(&(_, checkpoint)) = self.anchors.keys().find(|(ah, _)| *ah == height)
+        {
+            return Some(ChainError::ConflictsWithCheckpoint {
+                height,
+                hash,
+                checkpoint,
+            });
+        }
+        if height >= self.min_height && work < self.min_work {
+            return Some(ChainError::BelowMinimumChainWork {
+                height,
+                have: work,
+                minimum: self.min_work,
+            });
+        }
+        None
     }
 
     fn resolve_child(
@@ -215,6 +261,10 @@ impl HeaderChain {
 
     /// Set `(height, work)` on `h` (if still unanchored) and propagate to
     /// all unanchored descendants; update the best tip as it goes.
+    ///
+    /// A node that [`Self::refusal`] rejects stays unanchored and its
+    /// descendants are not visited (so none of them can become best); the
+    /// first such error is returned after the rest of the subtree is done.
     fn anchor_node(&mut self, h: BlockHash, height: u64, work: U256) -> Result<(), ChainError> {
         if self.nodes.get(&h).is_none_or(|n| n.is_anchored()) {
             return Ok(());
@@ -222,6 +272,13 @@ impl HeaderChain {
         let mut stack = vec![(h, height, work)];
         let mut first_err: Option<ChainError> = None;
         while let Some((cur, ch, cw)) = stack.pop() {
+            if self.nodes.get(&cur).is_none_or(|n| n.is_anchored()) {
+                continue;
+            }
+            if let Some(e) = self.refusal(cur, ch, cw) {
+                first_err.get_or_insert(e);
+                continue;
+            }
             // Anchor only nodes that exist and are still unanchored.
             let anchored_now = match self.nodes.get_mut(&cur).filter(|n| n.work.is_none()) {
                 Some(n) => {
@@ -268,7 +325,11 @@ impl HeaderChain {
     ///
     /// Typed errors: a branch that hits the work floor fails with
     /// [`ChainError::BelowMinimumChainWork`] (the node is still recorded,
-    /// unlinked); a new best tip that would orphan a pinned block fails with
+    /// unlinked); so does a header at a seeded checkpoint's height whose hash
+    /// differs ([`ChainError::ConflictsWithCheckpoint`]). Both refusals also
+    /// apply when the header anchors later through a parent that arrived
+    /// after it, and nothing above a refused header is anchored. A new best
+    /// tip that would orphan a pinned block fails with
     /// [`ChainError::ReorgBelowPin`].
     pub fn connect(&mut self, header: &BlockHeader) -> Result<BlockHash, ChainError> {
         let h = header.hash();
@@ -303,13 +364,9 @@ impl HeaderChain {
             Some(Resolution::Parent(ph, pw)) => {
                 let hh = ph + 1;
                 let ww = pw + block_work(header.bits);
-                if hh >= self.min_height && ww < self.min_work {
+                if let Some(e) = self.refusal(h, hh, ww) {
                     self.store_unlinked(header, prev);
-                    return Err(ChainError::BelowMinimumChainWork {
-                        height: hh,
-                        have: ww,
-                        minimum: self.min_work,
-                    });
+                    return Err(e);
                 }
                 (Some(hh), Some(ww))
             }
@@ -337,13 +394,23 @@ impl HeaderChain {
         );
         self.children.entry(prev).or_default().push(h);
         if let (Some(hh), Some(ww)) = (height, work) {
+            // A refused child (checkpoint conflict, work floor) neither stops
+            // its siblings from anchoring nor keeps `h` out of fork choice.
+            let mut first_err: Option<ChainError> = None;
             if let Some(kids) = self.children.get(&h) {
                 let kids = kids.clone();
                 for k in kids {
-                    self.resolve_child(k, hh, ww)?;
+                    if let Err(e) = self.resolve_child(k, hh, ww) {
+                        first_err.get_or_insert(e);
+                    }
                 }
             }
-            self.consider_best(h)?;
+            if let Err(e) = self.consider_best(h) {
+                first_err.get_or_insert(e);
+            }
+            if let Some(e) = first_err {
+                return Err(e);
+            }
         }
         Ok(h)
     }

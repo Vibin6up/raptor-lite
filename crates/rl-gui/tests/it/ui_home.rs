@@ -608,7 +608,16 @@ fn one_paused_flag_drives_banner_and_pill_together() {
 /// (before, they were a separate block under the card).
 #[test]
 fn home_pending_locked_live_inside_the_balance_card() {
-    let (app, _vm) = app_on_home();
+    let (app, vm) = app_on_home();
+    // P6-V10 (finding 014): the Locked row shows only with a locked future.
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: 1_200_000_000,
+            unconfirmed_sats: 30_000_000,
+            future_locked_sats: 200_000_000,
+        }),
+        ..Default::default()
+    });
 
     // By ELEMENT ID (find_by_accessible_label is an exact match — the card's
     // label is "Available <amount>", not "Available").
@@ -647,6 +656,80 @@ fn home_pending_locked_live_inside_the_balance_card() {
             p.y
         );
     }
+}
+
+/// P6-V10 (finding 014, MF-2): "Locked (futures)" is right-aligned under the
+/// big amount and hidden when it is 0. At 1024x700 and at the 480x360
+/// minimum: locked = 0 ⇒ no Locked element; locked > 0 ⇒ the element exists,
+/// its right edge equals the amount text's right edge (±1 px) and it lies
+/// inside the card (the card's `height: self.preferred-height` rule must not
+/// clip it); back to 0 ⇒ gone again. Pending stays visible throughout.
+#[test]
+fn home_locked_row_right_aligned_and_hidden_at_zero() {
+    let (app, vm) = app_on_home();
+    let balances = |locked: u64| UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: 1_250_000_000,
+            unconfirmed_sats: 0,
+            future_locked_sats: locked,
+        }),
+        ..Default::default()
+    };
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let locked_el = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Locked futures balance").next()
+    };
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        vm.lock().expect("vm lock").handle_flush(&balances(0));
+        settle();
+        assert!(
+            locked_el(app.as_ref()).is_none(),
+            "{w}x{h}: locked = 0 ⇒ no Locked row"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Pending balance")
+                .next()
+                .is_some(),
+            "{w}x{h}: Pending stays visible"
+        );
+
+        vm.lock()
+            .expect("vm lock")
+            .handle_flush(&balances(200_000_000));
+        settle();
+        let el = locked_el(app.as_ref()).expect("locked > 0 ⇒ the Locked row");
+        let amount = ElementHandle::find_by_element_id(app.as_ref(), "AvailableCard::amount-t")
+            .next()
+            .expect("the amount text");
+        let card = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::available")
+            .next()
+            .expect("the balance card");
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        assert!(
+            (right(&el) - right(&amount)).abs() <= 1.0,
+            "{w}x{h}: Locked's right edge {:.1} = the amount's {:.1}",
+            right(&el),
+            right(&amount)
+        );
+        let (p, s) = (el.absolute_position(), el.size());
+        let (cp, cs) = (card.absolute_position(), card.size());
+        assert!(
+            p.y >= cp.y && p.y + s.height <= cp.y + cs.height,
+            "{w}x{h}: the Locked value lies inside the card (not clipped)"
+        );
+    }
+    vm.lock().expect("vm lock").handle_flush(&balances(0));
+    settle();
+    assert!(locked_el(app.as_ref()).is_none(), "back to 0 ⇒ hidden");
 }
 
 /// P6-UI2c: "See all" is a text link beside the "Recent activity" heading,

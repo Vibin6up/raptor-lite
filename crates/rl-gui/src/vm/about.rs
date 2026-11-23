@@ -19,7 +19,7 @@ use crate::vm::router::Screen;
 /// The one release-page prefix this build may link (decision 4; mirrors
 /// `rl_services::is_release_page_url`, which the service client applies at
 /// fetch time — the GUI re-checks before RENDERING).
-pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/inodezRW/raptor-lite/releases/";
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/Vibin6up/raptor-lite/releases/";
 
 /// Whether `url` is a verified release page of THIS repo: the `github.com`
 /// host AND the repo's releases path (decision 4, Fable 027/046). Anything
@@ -29,10 +29,22 @@ pub fn release_page_ok(url: &str) -> bool {
     url.starts_with(RELEASE_PAGE_PREFIX) && url.len() > RELEASE_PAGE_PREFIX.len()
 }
 
+/// The version line About shows (finding 037): `"1.0.0-rc.1 (afc2a807)"`
+/// when the build knows its commit, else the plain version. The commit comes
+/// from `RL_BUILD_COMMIT`, which `cargo xtask dist` sets for its builds
+/// (build.rs may not read the environment, PLAN §9.6).
+#[must_use]
+pub fn display_version(version: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(c) if !c.is_empty() => format!("{version} ({c})"),
+        _ => version.to_owned(),
+    }
+}
+
 /// The About screen view model (P5-B3-2 decision 4).
 #[derive(Default)]
 pub struct AboutVm {
-    /// The running build's version (`CARGO_PKG_VERSION`).
+    /// The running build's version line ([`display_version`]).
     version: String,
     /// The latest release metadata from `Core::update_info` (None = the check
     /// is off or failed — the tag line and link stay hidden).
@@ -51,11 +63,12 @@ impl AboutVm {
         Self::SCREEN.title()
     }
 
-    /// A fresh VM: the version is the build's `CARGO_PKG_VERSION`.
+    /// A fresh VM: the version is the build's `CARGO_PKG_VERSION`, plus the
+    /// commit when `cargo xtask dist` set `RL_BUILD_COMMIT` (finding 037).
     #[must_use]
     pub fn new() -> Self {
         Self {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: display_version(env!("CARGO_PKG_VERSION"), option_env!("RL_BUILD_COMMIT")),
             ..Self::default()
         }
     }
@@ -138,7 +151,7 @@ mod tests {
         assert!(!v.update_newer());
 
         // A verified github.com releases URL: tag + link + hint.
-        let good = "https://github.com/inodezRW/raptor-lite/releases/tag/v0.5.1";
+        let good = "https://github.com/Vibin6up/raptor-lite/releases/tag/v0.5.1";
         v.apply_update(Some(info("v0.5.1", good, true)));
         assert_eq!(v.update_tag(), "v0.5.1");
         assert_eq!(v.release_notes_url(), good);
@@ -157,7 +170,7 @@ mod tests {
         // github.com but NOT the releases path (a tree URL): also hidden.
         v.apply_update(Some(info(
             "v9.9.9",
-            "https://github.com/inodezRW/raptor-lite/tree/main",
+            "https://github.com/Vibin6up/raptor-lite/tree/main",
             true,
         )));
         assert_eq!(v.release_notes_url(), "");
@@ -165,10 +178,23 @@ mod tests {
         // The prefix ALONE (no tag): hidden.
         v.apply_update(Some(info(
             "v9.9.9",
-            "https://github.com/inodezRW/raptor-lite/releases/",
+            "https://github.com/Vibin6up/raptor-lite/releases/",
             false,
         )));
         assert_eq!(v.release_notes_url(), "");
+
+        // P6-W15: the OLD owner (renamed 11-22; anyone may register the name
+        // again): hidden.
+        v.apply_update(Some(info(
+            "v9.9.9",
+            "https://github.com/inodezRW/raptor-lite/releases/tag/v9.9.9",
+            true,
+        )));
+        assert_eq!(
+            v.release_notes_url(),
+            "",
+            "the old owner's pages never render"
+        );
 
         // The check is off / failed: None hides everything again.
         v.apply_update(None);
@@ -186,7 +212,26 @@ mod tests {
         v.apply_update(Some(info("v1.0.0", RELEASE_PAGE_PREFIX, false)));
         assert!(!v.checking());
 
-        // The version is the BUILD's CARGO_PKG_VERSION.
-        assert_eq!(v.version(), env!("CARGO_PKG_VERSION"));
+        // The version is the BUILD's CARGO_PKG_VERSION (plus the commit
+        // when dist set RL_BUILD_COMMIT).
+        assert_eq!(
+            v.version(),
+            display_version(env!("CARGO_PKG_VERSION"), option_env!("RL_BUILD_COMMIT"))
+        );
+    }
+
+    #[test]
+    fn display_version_adds_the_commit_when_known() {
+        assert_eq!(
+            display_version("1.0.0-rc.1", Some("afc2a807")),
+            "1.0.0-rc.1 (afc2a807)"
+        );
+        assert_eq!(display_version("1.0.0-rc.1", None), "1.0.0-rc.1");
+        assert_eq!(display_version("1.0.0-rc.1", Some("")), "1.0.0-rc.1");
+    }
+
+    #[test]
+    fn the_build_is_not_version_0_0_0() {
+        assert_ne!(env!("CARGO_PKG_VERSION"), "0.0.0", "finding 037");
     }
 }

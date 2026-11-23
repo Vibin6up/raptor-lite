@@ -8164,10 +8164,12 @@ pub(crate) mod tests {
         (out, lagged)
     }
 
-    /// Replaces every `YYYY-MM-DDTHH:MM:SSZ` stamp (the only wall-clock
+    /// Replaces every `YYYY-MM-DDTHH:MM:SSZ` stamp (the only TEXT wall-clock
     /// value the ledger persists — `settings.updated_at`) with a fixed
     /// marker so two byte-identical restores written in different
-    /// seconds compare equal.
+    /// seconds compare equal. The INTEGER wall-clock columns
+    /// (`transactions.time`, `first_seen`) are zeroed by the caller
+    /// before the checkpoint (P6-W14).
     fn batch_test_normalize_ts(bytes: &[u8]) -> Vec<u8> {
         const MARKER: &[u8] = b"1970-01-01T00:00:00Z";
         let mut out = Vec::with_capacity(bytes.len());
@@ -8229,6 +8231,12 @@ pub(crate) mod tests {
         for ev in &events {
             rt_a.on_event(ev.clone()).expect("per-event apply");
         }
+        // P6-W14: start B in a later wall-clock second than A, so the
+        // ledger-bytes compare below always covers the stamps that differ
+        // between runs (`transactions.time` / `first_seen`). Before this,
+        // the test flaked only when a slow (loaded) run crossed a second.
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+
         // B: the batched path — the applies per tx, the emissions at
         // the batch's close.
         rt_b.apply_scan_batch(&events).expect("batched apply");
@@ -8334,6 +8342,24 @@ pub(crate) mod tests {
         // second boundary; normalize every ISO-8601 stamp first (nothing
         // else in the db has that shape — `confirmed_time` is an
         // INTEGER unix ts).
+        // P6-W14: `transactions.time` and `first_seen` are INTEGER
+        // wall-clock seconds (rl-wallet `now_secs` on insert; a scripted
+        // Mined carries no block time), which the ISO-stamp normalizer
+        // can't see. Zero them on both sides; the same UPDATE on both
+        // keeps the two write sequences equal.
+        const ZERO_WALL_CLOCK: &str = "UPDATE transactions SET time = 0, first_seen = 0";
+        rt_a.ledger()
+            .expect("runtime a keeps its ledger")
+            .db()
+            .conn()
+            .execute(ZERO_WALL_CLOCK, [])
+            .expect("a zeroes its wall-clock stamps");
+        rt_b.ledger()
+            .expect("runtime b keeps its ledger")
+            .db()
+            .conn()
+            .execute(ZERO_WALL_CLOCK, [])
+            .expect("b zeroes its wall-clock stamps");
         rt_a.ledger()
             .expect("runtime a keeps its ledger")
             .db()

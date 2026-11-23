@@ -34,7 +34,7 @@ use slint::SharedString;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const WORD: &str = "ui-lock-vault";
+const WORD: &str = "Ul4!kVq9#wPz";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -354,6 +354,69 @@ fn warning_flushes_do_not_postpone_auto_lock() {
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.is_unlocked(), "the Core is locked too");
+    }
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V10 (finding 011 card 1): the top strip's lock button. Unlocked, a
+/// click locks AT ONCE through the same path as the idle timer (one
+/// `Core::lock`, then the lock screen) — no confirm; the secret globals are
+/// cleared (the `show_lock` wipe); the Core itself reports locked; and the
+/// strip (Home + lock) is gone on the lock screen.
+#[test]
+fn lock_button_locks_at_once_through_the_core() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3600));
+    let requests_before = vm.lock().expect("vm lock").core_lock_requests();
+    // A secret the lock must wipe (the review-sheet password global).
+    app.global::<rl_gui::SendReview>()
+        .set_password(SharedString::from("pw-test"));
+
+    let lock_btn = ElementHandle::find_by_accessible_label(app.as_ref(), "Lock wallet")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the open-padlock button while unlocked");
+    lock_btn.mock_single_click(PointerEventButton::Left);
+    pump_until(&vm, |v| v.route() == Screen::Lock);
+
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    {
+        let v = vm.lock().expect("vm lock");
+        assert!(!v.is_unlocked(), "the VM is locked");
+        assert_eq!(
+            v.core_lock_requests() - requests_before,
+            1,
+            "one Core::lock for one click"
+        );
+    }
+    assert_eq!(
+        app.global::<rl_gui::SendReview>().get_password().as_str(),
+        "",
+        "the secret globals are wiped"
+    );
+    let (tx, rx) = mpsc::channel();
+    handle.call(
+        |core, _rt| core.wallet_status().unlocked,
+        move |res| {
+            let _ = tx.send(res);
+        },
+    );
+    let unlocked = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("status arrives");
+    assert!(
+        matches!(unlocked, Ok(false)),
+        "the Core reports locked: {unlocked:?}"
+    );
+    for label in ["Lock wallet", "Wallet locked", "Home"] {
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role()
+                    == Some(i_slint_backend_testing::AccessibleRole::Button))
+                .is_none(),
+            "no {label:?} button on the lock screen (the strip is hidden)"
+        );
     }
 
     handle.stop();

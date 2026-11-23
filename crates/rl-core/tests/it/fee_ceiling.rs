@@ -64,7 +64,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -137,7 +137,7 @@ fn send_req(to: Address, amount: SendAmount, fee: Option<u32>) -> SendRequest {
 async fn draft_send_refuses_rate_above_the_ceiling() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("ceiling-1001").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let a = core.receive_address(None).await;
@@ -184,7 +184,7 @@ async fn draft_send_refuses_rate_above_the_ceiling() {
 async fn draft_send_max_refuses_rate_above_the_ceiling() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("ceiling-max").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let a = core.receive_address(None).await;

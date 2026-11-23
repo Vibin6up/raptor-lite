@@ -112,16 +112,16 @@ pub struct LiveSide {
     /// the first round is quiet unless a peer announces a higher tip. Every
     /// later round advances only on a higher announced height.
     first_pump: AtomicBool,
-    /// P5-FX-011: the endpoint list this side dials — the diversity
-    /// metric of the published peer facts (the distinct /16 subnets it
-    /// spans, [`distinct_sixteens`]).
-    endpoints: Vec<Endpoint>,
     /// P5-FX-011: the handshake count of the side's last header pass
     /// (`LiveTip.peers`) — the startup phase or a pump round that
-    /// re-synced on an announced tip. A quiet round keeps the last
-    /// value; the runtime publishes it unchanged (only a real change
-    /// emits `PeersChanged`). `None` before the first pass.
-    handshaken: Mutex<Option<usize>>,
+    /// re-synced on an announced tip — and (P6-G10, finding 024 a) the
+    /// peers that completed that pass's handshake
+    /// ([`LiveNet::last_handshaken`]), whose distinct /16 subnets are the
+    /// diversity metric of the published peer facts
+    /// ([`distinct_sixteens`]). A quiet round keeps the last value; the
+    /// runtime publishes it unchanged (only a real change emits
+    /// `PeersChanged`). `None` before the first pass.
+    handshaken: Mutex<Option<(usize, Vec<Endpoint>)>>,
     /// P6-A2q: when this process's STARTUP finished its header pass (its
     /// [`LiveSide::headers`] — the startup phase; a pump re-sync goes through
     /// `LiveNet::headers` directly and does not touch this). `None` until
@@ -142,12 +142,11 @@ pub struct LiveSide {
 
 impl LiveSide {
     #[must_use]
-    pub fn new(net: LiveNet, endpoints: Vec<Endpoint>) -> Self {
+    pub fn new(net: LiveNet) -> Self {
         Self {
             net,
             last_watch: Mutex::new(WatchSet::default()),
             first_pump: AtomicBool::new(true),
-            endpoints,
             handshaken: Mutex::new(None),
             startup_headers_at: Mutex::new(None),
             startup_mempool_at: Mutex::new(None),
@@ -240,10 +239,12 @@ impl LiveSide {
     }
 
     /// P5-FX-011: record the handshake count a header pass just saw
-    /// (`LiveTip.peers` — the peers that answered its version exchange).
-    /// The steady round reads it through [`SpvSide::peer_facts`].
-    fn note_handshake(&self, peers: usize) {
-        *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = Some(peers);
+    /// (`LiveTip.peers` — the peers that answered its version exchange)
+    /// and, P6-G10, those peers' endpoints (`eps`, the pass's
+    /// [`LiveNet::last_handshaken`]). The steady round reads both through
+    /// [`SpvSide::peer_facts`]. Each pass replaces the last (no union).
+    fn note_handshake(&self, peers: usize, eps: Vec<Endpoint>) {
+        *self.handshaken.lock().unwrap_or_else(|p| p.into_inner()) = Some((peers, eps));
     }
 }
 
@@ -255,7 +256,8 @@ fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
 }
 
 /// P5-FX-011: the distinct /16 networks `eps` span — the diversity
-/// metric of the published peer facts. The key matches `rl-p2p`'s
+/// metric of the published peer facts (P6-G10: over the last pass's
+/// handshaken peers). The key matches `rl-p2p`'s
 /// `sixteen_key` (rl-core may not depend on rl-p2p, so it is
 /// replicated here): IPv4 → its first two octets; IPv6 → the tagged
 /// first two octets; a hostname → a per-name hash (each name is its own
@@ -300,7 +302,7 @@ impl SpvSide for LiveSide {
         let t = self.net.headers().map_err(|e| phase("headers", e))?;
         // P5-FX-011: the pass's handshake count is the side's peer
         // fact (the startup phase AND a pump re-sync both land here).
-        self.note_handshake(t.peers);
+        self.note_handshake(t.peers, self.net.last_handshaken());
         // P6-A2q: this is the STARTUP's header pass (a pump re-sync goes
         // through `LiveNet::headers` directly, not this method) — remember
         // when it finished so the first steady round need not repeat it
@@ -322,16 +324,17 @@ impl SpvSide for LiveSide {
     }
 
     /// P5-FX-011: the side's peer facts — the last header pass's
-    /// handshake count and the distinct /16 subnets the dial list spans
-    /// (the diversity the UI shows next to the limit). Before the first
-    /// pass: no handshakes yet — a zero count, which the runtime
-    /// publishes once (its limit becomes visible instead of "0/0").
+    /// handshake count and (P6-G10, finding 024 a) the distinct /16
+    /// subnets among the peers that completed that pass's handshake (the
+    /// diversity the UI shows next to the limit; never the dial list's).
+    /// Before the first pass: no handshakes yet — `(0, 0)`, which the
+    /// runtime publishes once (its limit becomes visible instead of "0/0").
     fn peer_facts(&self) -> (u32, u32) {
-        let connected = match self.handshaken.lock() {
-            Ok(g) => g.unwrap_or(0),
-            Err(p) => p.into_inner().unwrap_or(0),
-        };
-        (connected as u32, distinct_sixteens(&self.endpoints))
+        let g = self.handshaken.lock().unwrap_or_else(|p| p.into_inner());
+        match g.as_ref() {
+            Some((count, eps)) => (*count as u32, distinct_sixteens(eps)),
+            None => (0, 0),
+        }
     }
 
     /// Fable 016 (D3): pass the runtime's cover floor through — the
@@ -535,7 +538,7 @@ impl SpvSide for LiveSide {
                 Ok(t) => {
                     // P5-FX-011: a pump re-sync is a header pass too —
                     // its handshake count refreshes the peer fact.
-                    self.note_handshake(t.peers);
+                    self.note_handshake(t.peers, self.net.last_handshaken());
                     // P3-B4-10: a fork followed while running rolls back
                     // first — the startup Headers phase order (Reorg
                     // before Tip; the runtime caps the resume point).
@@ -680,9 +683,9 @@ pub fn wire_live_side(endpoints: Vec<(String, u16)>) -> Result<(), CoreError> {
             port: *port,
         })
         .collect();
-    // P5-FX-011: the side keeps its dial list for the peer facts (the
-    // distinct /16 subnets it spans).
-    crate::spv::set_spv_side(Arc::new(LiveSide::new(net, eps.clone())))?;
+    // P6-G10: the peer facts' /16 count comes from the handshaken peers
+    // (`LiveNet::last_handshaken`), not this dial list.
+    crate::spv::set_spv_side(Arc::new(LiveSide::new(net)))?;
     let magic = rl_primitives::network::Params::for_chain(chain).magic;
     crate::spv::set_hidden_fetcher(Arc::new(TcpHiddenFetcher::new(magic, eps, proxy)));
     Ok(())
@@ -862,4 +865,71 @@ fn ep_at_front(s: &str) -> Option<String> {
         return None;
     }
     Some(format!("{host}:{}", &rest[..port_len]))
+}
+
+#[cfg(test)]
+mod tests {
+    //! P6-G10 (finding 024 split a): the published "network groups" count
+    //! is the /16 spread of the peers that completed the handshake on the
+    //! last header pass — never the dial list's.
+    use super::*;
+    use rl_primitives::network::Chain;
+
+    fn ep(host: &str) -> Endpoint {
+        Endpoint {
+            host: host.to_string(),
+            port: 10226,
+        }
+    }
+
+    fn eps(hosts: &[&str]) -> Vec<Endpoint> {
+        hosts.iter().map(|h| ep(h)).collect()
+    }
+
+    /// An offline side (no connection is opened) whose dial list holds 30
+    /// endpoints in 30 different /16s.
+    fn side(tag: &str) -> LiveSide {
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-g10-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dial: Vec<(String, u16)> = (0..30u16)
+            .map(|i| (format!("172.{i}.0.1"), 10226))
+            .collect();
+        let hosts: Vec<Endpoint> = dial.iter().map(|(h, _)| ep(h)).collect();
+        assert_eq!(distinct_sixteens(&hosts), 30, "the dial list spans 30 /16s");
+        let net = LiveNet::new(Chain::Mainnet, &dir, dial, None).unwrap();
+        assert!(net.last_handshaken().is_empty(), "no pass yet");
+        LiveSide::new(net)
+    }
+
+    const EIGHT_IN_FIVE: [&str; 8] = [
+        "10.1.0.1", "10.1.0.2", "10.2.0.1", "10.2.0.2", "10.3.0.1", "10.3.0.2", "10.4.0.1",
+        "10.5.0.1",
+    ];
+
+    #[test]
+    fn peer_facts_zero_before_first_pass() {
+        assert_eq!(side("zero").peer_facts(), (0, 0));
+    }
+
+    #[test]
+    fn peer_facts_count_handshaken_sixteens() {
+        let s = side("eight");
+        s.note_handshake(8, eps(&EIGHT_IN_FIVE));
+        assert_eq!(s.peer_facts(), (8, 5));
+    }
+
+    #[test]
+    fn peer_facts_follow_the_last_pass() {
+        let s = side("last");
+        s.note_handshake(8, eps(&EIGHT_IN_FIVE));
+        s.note_handshake(3, eps(&["10.9.0.1", "10.9.0.2", "10.9.7.7"]));
+        assert_eq!(s.peer_facts(), (3, 1), "the last pass, not a union");
+    }
 }

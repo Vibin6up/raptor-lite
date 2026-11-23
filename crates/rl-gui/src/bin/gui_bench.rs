@@ -61,7 +61,7 @@ const WALLET_NAME: &str = "w";
 /// Fixed test password for the bench wallet (throwaway literal, like the
 /// `benchpw` of xtask bench; the dirs are scratch under the cargo build dir,
 /// `target/` by default).
-const TEST_PASSWORD: &str = "gui-bench-pw";
+const TEST_PASSWORD: &str = "Gb6!wK3#rNy8";
 /// The canonical BIP39 test vector (all-zero entropy) for the restore
 /// sub-bench — test vocabulary only, no real key.
 const VECTOR_12: &str =

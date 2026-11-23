@@ -45,3 +45,4 @@ mod scan_resume;
 mod send_change;
 mod spv_startup;
 mod wallet_status;
+mod xpub_binding;

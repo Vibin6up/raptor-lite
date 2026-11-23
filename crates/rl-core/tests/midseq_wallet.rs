@@ -290,13 +290,15 @@ fn wallet_created_during_the_startup_sequence_is_scanned_and_credited() {
     core_call(&rt, || {
         core.create_wallet(CreateWallet {
             name: "w".into(),
-            password: SecretString::new("pw".to_string()),
+            password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
             passphrase: None,
         })
     })
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    core_call(&rt, || core.unlock(SecretString::new("pw".to_string())))
-        .unwrap_or_else(|e| panic!("unlock: {e}"));
+    core_call(&rt, || {
+        core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+    })
+    .unwrap_or_else(|e| panic!("unlock: {e}"));
     let addr = core_call(&rt, || core.receive_address(None));
     eprintln!("wallet created mid-sequence; funding {addr:?}");
     fund_and_mine(&addr);
