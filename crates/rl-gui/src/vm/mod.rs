@@ -2497,27 +2497,66 @@ impl AppVm {
         }
     }
 
-    /// The screen's "Open in explorer" button (P5-B1-3 decision 2): open the
-    /// URL in the system browser. A spawn failure toasts — the link never
-    /// dies silently.
-    pub fn on_explorer_clicked(&mut self) {
+    /// P6-V13 (finding 019): an explorer link on the tx detail was clicked —
+    /// the txid (`None`) or an address (its display string, resolved to the
+    /// typed address of the shown tx). The first click ever shows the
+    /// one-time notice; later clicks open the browser.
+    pub fn on_explorer_link(&mut self, address: Option<String>) {
         self.note_activity();
-        let url = self.tx_detail.view().explorer_url;
-        if url.is_empty() {
+        let target = match address {
+            None => self.tx_detail.explorer_tx(),
+            Some(a) => self
+                .tx_detail
+                .explorer_address(&a)
+                .map(tx_detail::ExplorerTarget::Address),
+        };
+        let outcome = self.tx_detail.request_explorer(target);
+        self.explorer_outcome(outcome);
+    }
+
+    /// The notice's Open (`true`: persist "seen", then open) or Cancel.
+    pub fn on_explorer_notice(&mut self, open: bool) {
+        self.note_activity();
+        if !open {
+            self.tx_detail.cancel_notice();
+            self.sync_tx_detail();
             return;
         }
-        if let Err(e) = tx_detail::open_in_browser(&url) {
+        let outcome = self.tx_detail.confirm_notice();
+        if self.tx_detail.explorer_notice_seen()
+            && let Err(e) = self.settings.set_explorer_notice_seen()
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.explorer_outcome(outcome);
+    }
+
+    /// Apply an explorer click's outcome: a launch failure toasts (the link
+    /// never dies silently); the notice state syncs.
+    fn explorer_outcome(&mut self, outcome: tx_detail::ExplorerOutcome) {
+        if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
                 message: format!("Could not open the explorer: {e}"),
                 sticky: false,
             });
         }
+        self.sync_tx_detail();
+    }
+
+    /// Test seam (finding 019): replace the browser launcher, so UI tests
+    /// record the command instead of starting a browser.
+    pub fn set_browser_opener(&mut self, opener: Box<tx_detail::BrowserOpener>) {
+        self.tx_detail.set_opener(opener);
     }
 
     /// The gui.toml settings the screens read (set by `main` from the loaded
     /// config): the wallet's chain (address display + explorer base) and
-    /// whether history rows open explorer links (default off).
+    /// whether the tx detail shows explorer links (default on, finding 019).
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
@@ -3095,6 +3134,9 @@ impl AppVm {
         // umask). Best-effort.
         #[cfg(unix)]
         Self::tighten_gui_toml(&cfg.data_dir);
+        // P6-V13 (finding 019): whether the explorer notice was accepted.
+        self.tx_detail
+            .set_explorer_notice_seen(cfg.explorer_notice_seen);
         self.settings.apply_gui_config(cfg);
         if self.route() == Screen::Settings {
             self.sync_settings();
@@ -3523,7 +3565,8 @@ impl AppVm {
 
     /// The explorer-links toggle changed (decision 2: persists to
     /// `gui.toml` at once; a write failure toasts and the toggle reverts —
-    /// the VM keeps its last saved value on an `Err`).
+    /// the VM keeps its last saved value on an `Err`). P6-V13 (finding 019,
+    /// bug 1): the saved value reaches the tx detail at once — no restart.
     pub fn on_explorer_links(&mut self) {
         self.note_activity();
         let on = self.app.global::<SettingsGlobal>().get_explorer_links();
@@ -3534,6 +3577,9 @@ impl AppVm {
                 sticky: false,
             });
         }
+        self.tx_detail
+            .set_explorer_links(self.settings.explorer_links());
+        self.sync_tx_detail();
         self.sync_settings();
     }
 
@@ -5393,15 +5439,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Tx detail (P5-B1-3): an activity row tap opens the tx (the VM issues
     // the `Core::tx_detail` fetch and pushes the route), and the screen's
-    // "Open in explorer" button hands its URL to the system browser.
+    // explorer links (P6-V13: the txid, each address, the one-time notice)
+    // reach the system browser through the VM.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_row_clicked(move |txid| {
         with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
     });
     let v = vm.clone();
-    app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
-        with_vm(&v, |vm| vm.on_explorer_clicked());
-    });
+    app.global::<TxDetailGlobal>()
+        .on_open_tx_in_explorer(move || {
+            with_vm(&v, |vm| vm.on_explorer_link(None));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_open_address_in_explorer(move |a| {
+            with_vm(&v, |vm| vm.on_explorer_link(Some(a.to_string())));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_confirmed(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(true));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_cancelled(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(false));
+        });
     let v = vm.clone();
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());

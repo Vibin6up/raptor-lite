@@ -278,6 +278,20 @@ not see the icon there. "Final" is not a word you will read — it is the wallet
 for a payment confirmed six deep. The legend explaining the statuses sits behind the **info
 icon** beside the Activity title: a press shows it, a second press or Escape hides it.
 
+### Transaction detail
+
+Click a row to open its detail: the status, the transaction id, the amount and time, the label,
+and the inputs and outputs. A light wallet does not know the amounts of coins someone else
+spent, so a sender's address that paid with several coins shows once, as **×N inputs**. The
+**Fee** card appears only when the wallet knows the fee — your own sends; a payment you
+received shows none.
+
+On mainnet the transaction id and each address are **explorer links**: a click opens
+explorer.raptoreum.com in your browser. Nothing is sent until you click. The first click shows
+a one-time notice: the site sees the transaction or address you look up and your internet (IP)
+address, and the wallet's proxy setting does not apply to the browser. Choose **Open** to go
+on (the notice does not come back) or **Cancel**. Turn the links off in Settings.
+
 ---
 
 ## Assets
@@ -323,7 +337,9 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 Settings has three pages plus a general section (currency, explorer links, theme). The general
 section also has a **Colour scheme** choice beside Light/Dark: **Raptoreum Classic** (the
 raptoreum.com palette — the default), **Blue**, and **Ink**. Picking one applies at once and
-is saved in `gui.toml` as `scheme`.
+is saved in `gui.toml` as `scheme`. **Explorer links** (on by default) make the transaction id
+and the addresses in a transaction's detail open the block explorer in your browser; turning
+the switch off removes the links at once, no restart.
 
 ### Network and peers
 

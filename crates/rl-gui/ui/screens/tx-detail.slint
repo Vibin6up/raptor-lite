@@ -2,7 +2,9 @@
 // ("Unconfirmed n/6" / "Confirmed", P6-BADGE-2) plus the InstantSend lock,
 // the net amount and time, the fee breakdown
 // (miner + special fee), the label (read-only — P5-B2-2 adds editing), the
-// inputs/outputs and the opt-in explorer link (gui.toml `explorer_links`).
+// inputs/outputs and the explorer links (gui.toml `explorer_links`, on by
+// default — P6-V13, finding 019: the txid and each address are links, with a
+// one-time notice at the first click).
 //
 // Kit components only (Claude 11-10: screens build from ui/components/kit.slint),
 // Theme tokens only. All formatting lives in the view-model (PLAN §7 rule 1):
@@ -18,13 +20,68 @@ import { KitPageHeader } from "../components/page-header.slint";
 /// "Empty script" —, the formatted value ("" for an address with no known
 /// value, "—" for neither), whether the wallet is the holder, the asset ref).
 /// P6-M9: `copy-address` is the FULL address the row's copy icon copies
-/// ("" = no address, no icon).
+/// ("" = no address, no icon). P6-V13 (finding 017): `count` is how many
+/// inputs share the row (above 1 the VM's value reads "×N inputs").
 export struct ScriptRow {
     address: string,
     copy-address: string,
     value: string,
     ours: bool,
     asset: string,
+    count: int,
+}
+
+// P6-V13 (finding 019): an explorer link — accent text, underlined on hover
+// and on keyboard focus, a focusable button (Space/Return), named for screen
+// readers. Elides like the plain text it replaces.
+component ExplorerLink inherits FocusScope {
+    in property<string> text;
+    in property<string> link-label;
+    callback clicked;
+    // Test mirror: the underline shows.
+    out property<bool> underlined: touch.has-hover || root.has-focus;
+
+    horizontal-stretch: 1;
+    min-width: 0;
+    preferred-width: t.preferred-width;
+    height: t.preferred-height;
+
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    t := Text {
+        width: parent.width;
+        text: root.text;
+        overflow: elide;
+        color: Theme.accent-text;
+        font-size: Theme.t-body;
+        accessible-role: none;
+    }
+
+    underline := Rectangle {
+        visible: root.underlined;
+        x: 0;
+        y: t.height - Theme.s1 / 4;
+        width: min(t.preferred-width, root.width);
+        height: Theme.s1 / 4;
+        background: Theme.accent-text;
+    }
+
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.link-label;
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 /// The tx detail's view state (the VM writes; the explorer button fires the
@@ -54,6 +111,9 @@ export global TxDetail {
     // The fee lines ("" hides the element).
     in property<string> miner-fee: "";
     in property<string> special-fee: "";
+    // P6-V13 (finding 018): the fee card shows only with a known fee (a
+    // miner fee the wallet computed, or a special fee).
+    in property<bool> has-fee: false;
     // The user label ("" = none; the tx's own address is labelled through
     // `Core::set_label` — P5-B2-2 decision 1).
     in property<string> label: "";
@@ -66,17 +126,27 @@ export global TxDetail {
     // The input / output rows.
     in property<[ScriptRow]> inputs;
     in property<[ScriptRow]> outputs;
-    // The explorer URL ("" = hidden: the setting is off or the network has
-    // no public explorer — the VM decides, P5-B1-3 decision 2).
-    in property<string> explorer-url: "";
+    // P6-V13 (finding 017): the inputs heading with the total ("Inputs (11)").
+    in property<string> inputs-title: "Inputs";
+    // P6-V13 (finding 019): the txid and the addresses render as explorer
+    // links (the setting is on and the network is mainnet — the VM decides).
+    in property<bool> explorer-links: false;
+    // The one-time explorer notice is up (Open / Cancel).
+    in property<bool> explorer-notice-open: false;
     // P6-UI2b: the money colour decision — an output's value reads in the
     // TEXT colour (before: success green; on an outgoing payment that lit
     // every output, coins that left the wallet included). Direction is the
     // "Yours" badge alone. The row binds to this property, so the colour is
     // one place, not one per row (ui_tx_detail pins it to Theme.text).
     in property<color> out-value-color: Theme.text;
-    // Fired by the "Open in explorer" button.
-    callback explorer-clicked;
+    // P6-V13: the txid link was clicked (the VM opens the shown tx, typed).
+    callback open-tx-in-explorer;
+    // An address link was clicked (the VM opens it only when it is an
+    // address of the shown tx — the string never reaches the browser).
+    callback open-address-in-explorer(string);
+    // The notice's Open (never shown again) and Cancel.
+    callback explorer-notice-confirmed;
+    callback explorer-notice-cancelled;
     // P6-UI2b: the txid row's copy icon (the FULL txid to the clipboard —
     // the VM runs the write, pattern 25).
     callback copy-txid-requested;
@@ -166,6 +236,7 @@ export component TxDetailScreen inherits Rectangle {
                     spacing: Theme.s2;
                     cross-axis-alignment: center;
 
+                    if !TxDetail.explorer-links:
                     txid-t := Text {
                         text: TxDetail.txid-short;
                         color: Theme.muted;
@@ -173,6 +244,17 @@ export component TxDetailScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
                         accessible-label: "Transaction id";
+                    }
+
+                    // P6-V13 (finding 019): with explorer links on, the id
+                    // is the link (the copy icon stays beside it).
+                    if TxDetail.explorer-links:
+                    txid-link := ExplorerLink {
+                        text: TxDetail.txid-short;
+                        link-label: "Open transaction in the explorer";
+                        clicked => {
+                            TxDetail.open-tx-in-explorer();
+                        }
                     }
 
                     copy-txid-b := KitIconButton {
@@ -198,8 +280,11 @@ export component TxDetailScreen inherits Rectangle {
                     accessible-label: "Transaction time";
                 }
 
-                // The fee breakdown (miner fee always; the special fee for
-                // futures/assets when the wallet prices it).
+                // The fee breakdown. P6-V13 (finding 018, reverses P6-M9):
+                // the card shows only when a fee is known — the miner fee of
+                // the wallet's own send, or a special fee; each row keeps its
+                // own condition.
+                if TxDetail.has-fee:
                 fee-card := Rectangle {
                     background: Theme.surface;
                     border-radius: Theme.r-lg;
@@ -219,6 +304,7 @@ export component TxDetailScreen inherits Rectangle {
                             font-size: Theme.t-caption;
                         }
 
+                        if TxDetail.miner-fee != "":
                         miner-row := HorizontalLayout {
                             spacing: Theme.s3;
 
@@ -403,8 +489,10 @@ export component TxDetailScreen inherits Rectangle {
                     spacing: Theme.s2;
 
                     // P6-UI2b: a section heading — the label token (was 12 px).
-                    Text {
-                        text: "Inputs";
+                    // P6-V13 (finding 017): the total count ("Inputs (11)")
+                    // stays visible after grouping.
+                    inputs-title-t := Text {
+                        text: TxDetail.inputs-title;
                         color: Theme.muted;
                         font-size: Theme.t-label;
                         font-weight: 600;
@@ -419,7 +507,10 @@ export component TxDetailScreen inherits Rectangle {
                         border-width: 1px;
                         border-color: Theme.border;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
+                        // P6-V13: a grouped row reads "<address>, 11 inputs".
+                        accessible-label: inp.count > 1
+                            ? inp.address + ", " + inp.count + " inputs"
+                            : inp.address + (inp.ours ? " (yours)" : "") + " " + inp.value;
 
                         HorizontalLayout {
                             width: parent.width;
@@ -433,6 +524,7 @@ export component TxDetailScreen inherits Rectangle {
                             spacing: Theme.s3;
                             cross-axis-alignment: center;
 
+                            if !(TxDetail.explorer-links && inp.copy-address != ""):
                             Text {
                                 text: inp.address;
                                 horizontal-stretch: 1;
@@ -443,6 +535,17 @@ export component TxDetailScreen inherits Rectangle {
                                 // P6-UI2b: addresses read at body size (was 12).
                                 color: Theme.text;
                                 font-size: Theme.t-body;
+                            }
+
+                            // P6-V13 (finding 019): an address is an explorer
+                            // link while the links are on.
+                            if TxDetail.explorer-links && inp.copy-address != "":
+                            in-link := ExplorerLink {
+                                text: inp.address;
+                                link-label: "Open address " + inp.copy-address + " in the explorer";
+                                clicked => {
+                                    TxDetail.open-address-in-explorer(inp.copy-address);
+                                }
                             }
 
                             // P6-M9: the copy icon beside the (elided) address
@@ -493,11 +596,13 @@ export component TxDetailScreen inherits Rectangle {
                             // read the same — direction is the "Yours" badge
                             // alone (before: every output was success green,
                             // including the coins that left the wallet).
+                            // P6-V13 (finding 017): a grouped row's "×N inputs"
+                            // is a count, not money — muted, regular weight.
                             val-t := Text {
                                 text: inp.value;
-                                color: Theme.text;
+                                color: inp.count > 1 ? Theme.muted : Theme.text;
                                 font-size: Theme.t-body;
-                                font-weight: 600;
+                                font-weight: inp.count > 1 ? 400 : 600;
                             }
                         }
                     }
@@ -537,6 +642,7 @@ export component TxDetailScreen inherits Rectangle {
                             spacing: Theme.s3;
                             cross-axis-alignment: center;
 
+                            if !(TxDetail.explorer-links && out.copy-address != ""):
                             Text {
                                 text: out.address;
                                 horizontal-stretch: 1;
@@ -547,6 +653,16 @@ export component TxDetailScreen inherits Rectangle {
                                 // P6-UI2b: addresses read at body size (was 12).
                                 color: Theme.text;
                                 font-size: Theme.t-body;
+                            }
+
+                            // P6-V13 (finding 019): the output's explorer link.
+                            if TxDetail.explorer-links && out.copy-address != "":
+                            out-link := ExplorerLink {
+                                text: out.address;
+                                link-label: "Open address " + out.copy-address + " in the explorer";
+                                clicked => {
+                                    TxDetail.open-address-in-explorer(out.copy-address);
+                                }
                             }
 
                             // P6-M9: the output's copy icon (the FULL address).
@@ -607,19 +723,9 @@ export component TxDetailScreen inherits Rectangle {
                     }
                 }
 
-                // The explorer link (opt-in: gui.toml `explorer_links`; the VM
-                // keeps the URL "" when the setting is off or the network has
-                // no public explorer).
-                if TxDetail.explorer-url != "":
-                explorer-btn := KitButton {
-                    // Fable 031 (B2): an opt-in link, not an action — the
-                    // secondary look (surface + outline), not the filled primary.
-                    text: "Open in explorer";
-                    secondary: true;
-                    clicked => {
-                        TxDetail.explorer-clicked();
-                    }
-                }
+                // P6-V13 (finding 019): the bottom "Open in explorer" button
+                // went — the txid and the addresses above are the links (one
+                // link style, not two).
             }
             if TxDetail.loading:
             loading-col := VerticalLayout {
@@ -673,5 +779,84 @@ export component TxDetailScreen inherits Rectangle {
         viewport-height: flick.height;
         content-height: flick.content-height;
         viewport-y <=> flick.content-y;
+    }
+
+    // P6-V13 (finding 019, Michael 11-22): the one-time explorer notice — up
+    // after the first click on any explorer link, until Open (never again)
+    // or Cancel (Escape too). The scrim takes the pointer, so nothing behind
+    // it is clickable while the notice is up.
+    if TxDetail.explorer-notice-open:
+    notice-scrim := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                TxDetail.explorer-notice-cancelled();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.bg.with-alpha(0.85);
+        }
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        notice-card := Rectangle {
+            width: min(parent.width - 2 * Theme.s4, 30 * Theme.s4);
+            height: notice-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(Theme.s4, (parent.height - self.height) / 2);
+            background: Theme.surface;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.border;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "Explorer notice";
+
+            notice-col := VerticalLayout {
+                width: parent.width;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+
+                notice-t := Text {
+                    text: "This opens the block explorer in your browser. The site will see this transaction or address and your internet address; your proxy setting does not apply to the browser.";
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Explorer notice text";
+                }
+
+                notice-actions := HorizontalLayout {
+                    spacing: Theme.s3;
+                    alignment: end;
+
+                    notice-cancel-b := KitButton {
+                        text: "Cancel";
+                        secondary: true;
+                        clicked => {
+                            TxDetail.explorer-notice-cancelled();
+                        }
+                    }
+
+                    notice-open-b := KitButton {
+                        text: "Open";
+                        clicked => {
+                            TxDetail.explorer-notice-confirmed();
+                        }
+                    }
+                }
+            }
+        }
     }
 }
