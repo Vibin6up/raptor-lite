@@ -1,0 +1,5 @@
+# P6-G12 (verify-release.sh: unlisted files fail, the list drives the checks, SHA256SUMS is signed)
+tools/verify-release.sh
+xtask/tests/verify_release.rs
+.cards/P6-G12.owns
+.cards/P6-G12.*
