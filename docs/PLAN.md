@@ -842,6 +842,10 @@ recomputed from the new heights.
   (120 s + 2 s per request), so blank-line keep-alives can't hold it open forever.
 - **Replies are per-method capped** (P6-G04): `get_merkle`/`block.header` at 64 KiB, `transaction.get` at
   512 KiB, everything else at the 8 MiB blanket cap.
+- **Histories are capped** (P6-V40a): at most 10,000 entries per address and 50,000 per burst; beyond that
+  the server is refused (`HistoryTooLarge`) and the restore falls back to the P2P scan.
+- **Proofs verify as they stream** (P6-V40a): each proof reply is checked as it arrives and only the proven
+  result is kept, so a proof burst's memory follows the 32-reply window, not the history's size.
 - Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
   P2P scan; disagreement is a bug or an attack and is reported.
 
