@@ -454,6 +454,48 @@ fn a_truncated_file_with_a_proxy_is_an_error_and_mentions_the_proxy() {
     let _ = std::fs::remove_dir_all(&upper);
 }
 
+/// P6-G16-F1 (fail closed): a gui.toml that exists but will not READ (here a
+/// directory in its place — any error but NotFound) counts as a proxy
+/// mention, so the window makes Quit the default instead of guessing "no
+/// proxy".
+#[test]
+fn an_unreadable_gui_toml_counts_as_a_proxy() {
+    let dir = temp_dir("unreadable");
+    std::fs::create_dir(dir.join("gui.toml")).expect("a directory in gui.toml's place");
+    assert!(
+        GuiConfig::load(&dir).is_err(),
+        "an unreadable gui.toml must not load"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "a read error other than NotFound fails closed (proxy)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-G16-F1: an EMPTY gui.toml loads its backup, so a damaged
+/// gui.toml.bak is where the parse error comes from — the proxy check reads
+/// the backup too, not only gui.toml.
+#[test]
+fn an_empty_file_with_a_damaged_backup_mentions_the_backups_proxy() {
+    let dir = temp_dir("bak-proxy");
+    std::fs::write(dir.join("gui.toml"), "").expect("write an empty gui.toml");
+    std::fs::write(
+        dir.join("gui.toml.bak"),
+        "socks5 = \"socks5://127.0.0.1:9050\"\nnetwork = \n",
+    )
+    .expect("write a damaged backup with a proxy");
+    assert!(
+        matches!(GuiConfig::load(&dir), Err(ConfigError::Parse(_))),
+        "the damaged backup is the load error"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "the backup the error came from set a proxy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Finding 052: "Start with default settings" QUARANTINES the damaged
 /// gui.toml — renamed to `gui.toml.bad-YYYYMMDD-HHMMSS` (UTC), never
 /// deleted, never overwritten — and the next load finds no file (the

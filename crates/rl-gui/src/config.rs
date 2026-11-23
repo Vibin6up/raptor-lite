@@ -494,17 +494,29 @@ pub fn resolve_data_dir() -> Result<PathBuf, ConfigError> {
     rl_core::data_dir::resolve_data_dir().map_err(|_| ConfigError::NoBaseDir)
 }
 
-/// Whether the raw bytes of `<data_dir>/gui.toml` mention a proxy — a
-/// case-insensitive `socks5` anywhere in the file (Fable 052): the
-/// start-failure window tells the user whose damaged file set a proxy that
-/// the default settings connect without it. Works on a file that does not
-/// parse (lossy UTF-8 over the raw bytes); a missing file is "no proxy".
+/// Whether the raw bytes of `<data_dir>/gui.toml` OR `gui.toml.bak` mention
+/// a proxy — a case-insensitive `socks5` anywhere in either file (Fable
+/// 052): the start-failure window tells the user whose damaged file set a
+/// proxy that the default settings connect without it, and makes Quit the
+/// default. Both files, because an empty `gui.toml` loads its backup, so the
+/// load error may come from either (P6-G16-F1). Works on a file that does
+/// not parse (lossy UTF-8 over the raw bytes); a missing file is "no
+/// proxy"; any other read error fails closed (a proxy).
 pub fn bad_config_mentions_proxy(data_dir: &Path) -> bool {
-    match std::fs::read(data_dir.join("gui.toml")) {
+    ["gui.toml", "gui.toml.bak"]
+        .iter()
+        .any(|name| file_mentions_proxy(&data_dir.join(name)))
+}
+
+/// One file of [`bad_config_mentions_proxy`]: `socks5` in the raw bytes;
+/// NotFound → false; any other read error → true (fail closed).
+fn file_mentions_proxy(path: &Path) -> bool {
+    match std::fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes)
             .to_ascii_lowercase()
             .contains("socks5"),
-        Err(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
     }
 }
 

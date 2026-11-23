@@ -41,25 +41,26 @@ export component StartError inherits Window {
     /// Test mirrors (the kit convention): which button holds the focus.
     out property<bool> first-focused: first-btn.has-focus;
     out property<bool> quit-focused: quit-btn.has-focus;
-    /// Points the initial focus at the default action: Quit when
-    /// quit-is-default, otherwise the first (primary) button. The caller
-    /// invokes this after show() — the window's forward-focus grant happens
-    /// at construction, before the properties are set, so a focus-gained
-    /// handler here could not see quit-is-default (1.18.1).
+    /// Points the initial focus at the default action (settings kind only):
+    /// Quit when quit-is-default, otherwise the first (primary) button. The
+    /// network kind gets NO default focus, as on main: one Enter there must
+    /// not strip the proxy (P4F-12). The caller
+    /// (bootstrap::open_start_failure) invokes this after show(), once the
+    /// properties are set. No window forward-focus (P6-G16-F1): 1.18.1's
+    /// forward-focus takes a static element reference and grants it at
+    /// construction, which focused "Reset network settings" in the network
+    /// kind.
     public function focus-default-button() {
-        if (quit-is-default) {
-            quit-btn.focus();
-        } else {
-            first-btn.focus();
+        if (root.settings-error) {
+            if (root.quit-is-default) {
+                quit-btn.focus();
+            } else {
+                first-btn.focus();
+            }
         }
     }
 
     title: root.settings-error ? "Settings error" : "Network error";
-    // 1.18.1's forward-focus takes a static element reference (a ternary
-    // panics the compiler), so the construction-time focus always lands on
-    // the first button; focus-default-button() (invoked after show) moves
-    // it to Quit when quit-is-default.
-    forward-focus: first-btn;
     width: Theme.min-width;
     height: self.preferred-height;
 

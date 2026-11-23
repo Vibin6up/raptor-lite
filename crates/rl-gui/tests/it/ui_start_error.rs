@@ -2,18 +2,26 @@
 //! window shows the error and the `gui.toml` path, and its two buttons
 //! fire their callbacks ("Reset network settings" / "Quit").
 //!
+//! Every window here comes from `rl_gui::bootstrap::open_start_failure` —
+//! the same setup (properties + initial focus, no event loop) the real
+//! `show_start_failure` runs (P6-G16-F1), so a property the real path
+//! forgets to set turns these tests red.
+//!
 //! Per-thread testing backend: `init_no_event_loop()` at the top of every
 //! #[test] (the ui_cookbook pattern — i-slint's context slot is
 //! thread-local).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
+use rl_gui::bootstrap::{StartFailureKind, open_start_failure};
+use rl_gui::config::GuiConfig;
 use slint::ComponentHandle;
-use slint::platform::PointerEventButton;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The element labelled `label` with role `role` (the ui_settings pattern:
 /// the kit's gesture items self-label — the button's TouchArea carries the
@@ -24,23 +32,44 @@ fn by_label(c: &impl ComponentHandle, label: &str, role: AccessibleRole) -> Elem
         .unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
 }
 
+/// The window the real path shows for `kind` (no file I/O: the config only
+/// supplies the data dir for the `gui.toml` path).
+fn open(kind: StartFailureKind, message: &str) -> rl_gui::StartError {
+    let cfg = GuiConfig::defaults(PathBuf::from("/tmp/data"));
+    open_start_failure(kind, message, &cfg).expect("the window opens")
+}
+
+/// One Return keypress through the window (the testing backend has no real
+/// keyboard — `window().dispatch_event(KeyPressed)`): it reaches whichever
+/// button holds the focus, as a user's Enter would.
+fn press_return(win: &rl_gui::StartError) {
+    win.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+}
+
+/// A flag a callback sets.
+fn flag() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
 #[test]
 fn start_failure_window_buttons_fire_their_callbacks() {
     init_no_event_loop();
-    let win = rl_gui::StartError::new().expect("the window builds");
-    win.show().expect("the window shows");
+    let win = open(
+        StartFailureKind::Network,
+        "start failed: socks5 proxy: `socks5://oops` is not host:port",
+    );
 
     // The error and the gui.toml path show (the properties bind the texts).
-    win.set_message("start failed: socks5 proxy: `socks5://oops` is not host:port".into());
-    win.set_config_path("/tmp/data/gui.toml".into());
     assert_eq!(
         win.get_message().as_str(),
         "start failed: socks5 proxy: `socks5://oops` is not host:port"
     );
     assert_eq!(win.get_config_path().as_str(), "/tmp/data/gui.toml");
 
-    let reset_fired = Arc::new(AtomicBool::new(false));
-    let quit_fired = Arc::new(AtomicBool::new(false));
+    let reset_fired = flag();
+    let quit_fired = flag();
     let r = Arc::clone(&reset_fired);
     win.on_reset(move || {
         r.store(true, Ordering::SeqCst);
@@ -65,13 +94,10 @@ fn start_failure_window_buttons_fire_their_callbacks() {
 #[test]
 fn settings_error_window_offers_start_with_defaults_not_reset() {
     init_no_event_loop();
-    let win = rl_gui::StartError::new().expect("the window builds");
-    win.set_settings_error(true);
-    win.set_message(
-        "Raptor Lite could not read its settings file (gui.toml): gui.toml is not valid TOML: unterminated string."
-            .into(),
+    let win = open(
+        StartFailureKind::Settings { proxy: false },
+        "Raptor Lite could not read its settings file (gui.toml): gui.toml is not valid TOML: unterminated string.",
     );
-    win.show().expect("the window shows");
 
     // The title reads "Settings error" (the network title is gone).
     assert!(
@@ -87,7 +113,7 @@ fn settings_error_window_offers_start_with_defaults_not_reset() {
         "the network title is gone"
     );
 
-    let defaults_fired = Arc::new(AtomicBool::new(false));
+    let defaults_fired = flag();
     let d = Arc::clone(&defaults_fired);
     win.on_start_defaults(move || {
         d.store(true, Ordering::SeqCst);
@@ -128,31 +154,77 @@ fn settings_failure_text_names_the_proxy_only_when_the_file_set_one() {
     assert!(!without.contains("socks5"), "{without}");
 }
 
-/// Finding 052: with `quit-is-default`, QUIT holds the initial focus;
-/// without it, the first button (the primary) does. The production path
-/// (bootstrap::show_start_failure) sets the properties, shows, then calls
-/// `focus-default-button()` — the window's construction-time focus grant
-/// happens before the properties are set, so the redirect needs that
-/// post-show call (1.18.1's forward-focus takes a static reference).
+/// Finding 052 / P6-G16-F1: a damaged gui.toml that set a proxy makes QUIT
+/// the default — Quit holds the initial focus, so one Enter quits and never
+/// starts on the default (direct) settings.
 #[test]
-fn quit_is_default_gives_the_initial_focus_to_quit() {
+fn settings_kind_with_a_proxy_focuses_quit_and_enter_quits() {
     init_no_event_loop();
-    let win = rl_gui::StartError::new().expect("the window builds");
-    win.set_settings_error(true);
-    win.set_quit_is_default(true);
-    win.show().expect("the window shows");
-    win.invoke_focus_default_button();
+    let win = open(
+        StartFailureKind::Settings { proxy: true },
+        "Raptor Lite could not read its settings file (gui.toml): bad. This file set a proxy (socks5). Default settings connect without it.",
+    );
     assert!(win.get_quit_focused(), "Quit holds the initial focus");
     assert!(!win.get_first_focused(), "the defaults button does not");
-    let _ = win.hide();
 
-    let win2 = rl_gui::StartError::new().expect("the window builds");
-    win2.set_settings_error(true);
-    win2.show().expect("the window shows");
-    win2.invoke_focus_default_button();
+    let quit_fired = flag();
+    let defaults_fired = flag();
+    let q = Arc::clone(&quit_fired);
+    win.on_quit(move || {
+        q.store(true, Ordering::SeqCst);
+    });
+    let d = Arc::clone(&defaults_fired);
+    win.on_start_defaults(move || {
+        d.store(true, Ordering::SeqCst);
+    });
+    press_return(&win);
+    assert!(quit_fired.load(Ordering::SeqCst), "one Enter quits");
     assert!(
-        win2.get_first_focused(),
-        "the primary button holds the focus"
+        !defaults_fired.load(Ordering::SeqCst),
+        "one Enter must not start on the default (direct) settings"
     );
-    assert!(!win2.get_quit_focused(), "Quit does not");
+}
+
+/// P6-G16-F1: a damaged gui.toml with NO proxy keeps the first (primary)
+/// button, "Start with default settings", as the default focus.
+#[test]
+fn settings_kind_without_a_proxy_focuses_the_first_button() {
+    init_no_event_loop();
+    let win = open(
+        StartFailureKind::Settings { proxy: false },
+        "Raptor Lite could not read its settings file (gui.toml): bad.",
+    );
+    assert!(win.get_first_focused(), "the primary button holds the focus");
+    assert!(!win.get_quit_focused(), "Quit does not");
+}
+
+/// P6-G16-F1 (P4F-12): the NETWORK kind has no default focus, as on main —
+/// one Enter must not press "Reset network settings" (which strips the
+/// proxy) or anything else.
+#[test]
+fn network_kind_has_no_default_focus() {
+    init_no_event_loop();
+    let win = open(
+        StartFailureKind::Network,
+        "start failed: socks5 proxy: connection refused",
+    );
+    assert!(!win.get_first_focused(), "Reset does not hold the focus");
+    assert!(!win.get_quit_focused(), "nothing holds the focus");
+
+    let reset_fired = flag();
+    let quit_fired = flag();
+    let r = Arc::clone(&reset_fired);
+    win.on_reset(move || {
+        r.store(true, Ordering::SeqCst);
+    });
+    let q = Arc::clone(&quit_fired);
+    win.on_quit(move || {
+        q.store(true, Ordering::SeqCst);
+    });
+    press_return(&win);
+    assert!(
+        !reset_fired.load(Ordering::SeqCst),
+        "one Enter must not reset the network settings"
+    );
+    assert!(!quit_fired.load(Ordering::SeqCst), "nor quit");
 }

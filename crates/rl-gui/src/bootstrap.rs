@@ -157,16 +157,7 @@ pub fn show_start_failure(
     message: &str,
     cfg: &GuiConfig,
 ) -> Result<StartFailureAction, String> {
-    let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
-    win.set_message(message.into());
-    win.set_config_path(
-        cfg.data_dir
-            .join("gui.toml")
-            .to_string_lossy()
-            .into_owned()
-            .into(),
-    );
-    win.set_settings_error(matches!(kind, StartFailureKind::Settings { .. }));
+    let win = open_start_failure(kind, message, cfg)?;
     let choice = Arc::new(Mutex::new(StartFailureAction::Quit));
     {
         let c = Arc::clone(&choice);
@@ -185,13 +176,40 @@ pub fn show_start_failure(
     win.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
-    win.show().map_err(|e| format!("slint: {e}"))?;
-    // The window's construction-time focus grant happened before the
-    // properties were set; point the initial focus at the default action
-    // (Quit when quit-is-default, else the primary button) now.
-    win.invoke_focus_default_button();
     slint::run_event_loop().map_err(|e| format!("event loop: {e}"))?;
     Ok(*choice.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
+/// Build and show the start-failure window for `kind` — no callbacks, no
+/// event loop (P6-G16-F1): [`show_start_failure`] wires the buttons and
+/// runs the loop, and the headless tests call this same function, so they
+/// check the window the real path shows. Sets the message, the `gui.toml`
+/// path, the kind, and `quit-is-default` (the settings kind whose damaged
+/// file set a proxy: one Enter must never start direct, Fable 052), then —
+/// after `show()`, since the window's construction-time focus grant runs
+/// before the properties are set — the initial focus: Quit when
+/// quit-is-default, else the settings kind's first button; the network kind
+/// gets NO default focus (main's behaviour: one Enter must not strip the
+/// proxy, P4F-12).
+pub fn open_start_failure(
+    kind: StartFailureKind,
+    message: &str,
+    cfg: &GuiConfig,
+) -> Result<crate::StartError, String> {
+    let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
+    win.set_message(message.into());
+    win.set_config_path(
+        cfg.data_dir
+            .join("gui.toml")
+            .to_string_lossy()
+            .into_owned()
+            .into(),
+    );
+    win.set_settings_error(matches!(kind, StartFailureKind::Settings { .. }));
+    win.set_quit_is_default(matches!(kind, StartFailureKind::Settings { proxy: true }));
+    win.show().map_err(|e| format!("slint: {e}"))?;
+    win.invoke_focus_default_button();
+    Ok(win)
 }
 
 /// The one bootstrap (Fable 030): everything `main.rs::run()` used to do by
