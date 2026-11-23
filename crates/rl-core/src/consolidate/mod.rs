@@ -452,7 +452,8 @@ fn sign_one(rt: &CoreRuntime, sig: &mut Signing, r: usize, t: usize) -> Result<(
             &key_of,
         )?;
         input_bytes = input_bytes.saturating_add(pi.input_size);
-        spent.push(value);
+        // P6-V33-R: each spent value with the coin it belongs to.
+        spent.push((outpoint, value));
         outpoints.push(outpoint);
         inputs.push(input);
     }
@@ -463,7 +464,7 @@ fn sign_one(rt: &CoreRuntime, sig: &mut Signing, r: usize, t: usize) -> Result<(
             coins: inputs.len(),
         });
     }
-    let total = spent.iter().try_fold(0u64, |a, v| a.checked_add(*v));
+    let total = spent.iter().try_fold(0u64, |a, (_, v)| a.checked_add(*v));
     let fee = coinselect::fee_for_size(sig.plan.rate, size);
     if size != planned.size_bytes
         || fee != planned.fee_sat
@@ -563,6 +564,17 @@ pub(crate) fn signed_txs(rt: &CoreRuntime) -> Vec<RawTx> {
         .unwrap_or_default()
 }
 
+/// What the plan shows for one transaction, as V32's check reads it: one
+/// output to the destination, the planned fee and size, no special fee.
+fn reviewed_for(dest_script: &[u8], tx: &PlannedTx) -> Reviewed {
+    Reviewed {
+        outputs: vec![(dest_script.to_vec(), Some(tx.output_sat))],
+        miner_fee_sats: tx.fee_sat,
+        special_fee_sats: None,
+        size_bytes: tx.size_bytes,
+    }
+}
+
 /// Store `p` as the one pending plan (replacing an earlier one) and return
 /// its id.
 fn store_plan(
@@ -579,12 +591,7 @@ fn store_plan(
             round
                 .into_iter()
                 .map(|tx| Frozen {
-                    reviewed: Reviewed {
-                        outputs: vec![(dest_script.clone(), Some(tx.output_sat))],
-                        miner_fee_sats: tx.fee_sat,
-                        special_fee_sats: None,
-                        size_bytes: tx.size_bytes,
-                    },
+                    reviewed: reviewed_for(&dest_script, &tx),
                     tx,
                 })
                 .collect()
@@ -629,5 +636,77 @@ mod tests {
         assert!(slot.plan.is_some(), "a plan younger than the TTL stays");
         slot.purge_expired(1_000 + ttl, ttl);
         assert!(slot.plan.is_none(), "a plan as old as the TTL is gone");
+    }
+
+    /// P6-V33-R: a consolidation transaction's spent values reach the last
+    /// check with their coins — a round-1 coin and a later round's parent
+    /// output `(txid, 0)`. A pair naming another coin, or the right coin
+    /// with another value, is refused; nothing would be sent.
+    #[test]
+    fn a_wrong_spent_pair_is_refused() {
+        use rl_primitives::encoding::{Encodable, Encoder};
+        use rl_primitives::hash::Hash256;
+        use rl_primitives::tx::TxIn;
+
+        let mut dest_script = vec![0x76, 0xa9, 0x14];
+        dest_script.extend([7u8; 20]);
+        dest_script.extend([0x88, 0xac]);
+        let coin = OutPoint {
+            txid: Hash256::of(b"a wallet coin"),
+            vout: 3,
+        };
+        let parent = OutPoint {
+            txid: Hash256::of(b"a round-1 transaction"),
+            vout: 0,
+        };
+        let (a, b, fee) = (40_000_000u64, 60_000_000u64, 1_000u64);
+        let tx = RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs: [coin, parent]
+                .into_iter()
+                .map(|prev_out| TxIn {
+                    prev_out,
+                    script_sig: vec![0x30; 107],
+                    sequence: 0xFFFF_FFFF,
+                })
+                .collect(),
+            outputs: vec![TxOut {
+                value: a + b - fee,
+                script: dest_script.clone(),
+            }],
+            nlocktime: 0,
+            extra_payload: vec![],
+        };
+        let mut e = Encoder::new();
+        tx.encode(&mut e).expect("encode");
+        let planned = PlannedTx {
+            inputs: Vec::new(),
+            inputs_sat: a + b,
+            size_bytes: e.finish().len(),
+            fee_sat: fee,
+            output_sat: a + b - fee,
+        };
+        let shown = reviewed_for(&dest_script, &planned);
+        send::check_against_draft(&tx, &[(coin, a), (parent, b)], &shown)
+            .expect("the plan's own transaction passes");
+
+        let refused = |spent: &[(OutPoint, u64)], what: &str| {
+            let e = send::check_against_draft(&tx, spent, &shown).unwrap_err();
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(send::DRAFT_MISMATCH) && m.contains(what)),
+                "{what}: {e:?}"
+            );
+        };
+        // The parent's other output in place of the destination output.
+        let sibling = OutPoint { vout: 1, ..parent };
+        refused(
+            &[(coin, a), (sibling, b)],
+            "input 1 is not the draft's coin",
+        );
+        // The two pairs in the other order.
+        refused(&[(parent, b), (coin, a)], "input 0 is not the draft's coin");
+        // The right coins, one value 1 sat off: the fee no longer matches.
+        refused(&[(coin, a + 1), (parent, b)], "a miner fee of");
     }
 }
