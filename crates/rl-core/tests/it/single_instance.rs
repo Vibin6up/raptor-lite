@@ -178,6 +178,9 @@ fn read_only_wallet_reads_beside_a_running_core() {
             passphrase: None,
         }))
         .expect("create_wallet");
+    // The writer's own reads come first: its ledger handle may checkpoint
+    // the WAL (P6-G01), which is the writer's write, not the reader's.
+    let core_balances = core.snapshot().balances;
     let wallet = dir.join("regtest").join("wallets").join("w.sqlite");
     let before = std::fs::read(&wallet).expect("wallet bytes");
 
@@ -187,7 +190,7 @@ fn read_only_wallet_reads_beside_a_running_core() {
             .expect("history")
             .is_empty()
     );
-    assert_eq!(ro.snapshot().balances, core.snapshot().balances);
+    assert_eq!(ro.snapshot().balances, core_balances);
     assert!(ro.assets().expect("assets").is_empty());
     assert!(ro.futures().expect("futures").is_empty());
     drop(ro);

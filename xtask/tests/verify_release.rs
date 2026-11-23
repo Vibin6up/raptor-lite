@@ -1,0 +1,312 @@
+//! P6-G12 (finding 051 split 1): `tools/verify-release.sh` checks the files
+//! its checksum lists name, refuses files they do not name, and verifies the
+//! signature on every checksum file before the artifacts' signatures.
+//!
+//! Each case builds a release folder under `std::env::temp_dir()` and runs
+//! the script with `bash`. Signed cases make two throw-away minisign key
+//! pairs (no password, `-W`) inside that temp dir; nothing here is committed
+//! and no key is printed. `minisign` must be on PATH (`sudo apt install
+//! minisign`): a missing tool fails the test, it never skips.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Fixture setup panics loudly on failure (workspace lints deny
+/// unwrap/expect even in test files, so these match instead).
+fn ok<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("test fixture setup failed ({what}): {e}"),
+    }
+}
+
+fn script() -> PathBuf {
+    match Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        Some(root) => root.join("tools").join("verify-release.sh"),
+        None => panic!("test fixture setup failed: xtask has no parent dir"),
+    }
+}
+
+/// A fresh scratch dir holding `rel/` (the release folder) and `keys/`.
+struct Fixture {
+    base: PathBuf,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!(
+            "rl-verify-release-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        if base.exists() {
+            ok(fs::remove_dir_all(&base), "clear old fixture");
+        }
+        ok(fs::create_dir_all(base.join("rel")), "mkdir rel");
+        ok(fs::create_dir_all(base.join("keys")), "mkdir keys");
+        Fixture { base }
+    }
+
+    fn rel(&self) -> PathBuf {
+        self.base.join("rel")
+    }
+
+    fn write(&self, name: &str, body: &[u8]) {
+        let p = self.rel().join(name);
+        if let Some(parent) = p.parent() {
+            ok(fs::create_dir_all(parent), "mkdir artifact parent");
+        }
+        ok(fs::write(&p, body), "write artifact");
+    }
+
+    /// Writes `sums` listing `names` (each already written under rel/),
+    /// computed with `sha256sum` in rel/ so the format is exactly the tool's.
+    fn sums(&self, sums: &str, names: &[&str]) {
+        let out = ok(
+            Command::new("sha256sum")
+                .args(names)
+                .current_dir(self.rel())
+                .output(),
+            "run sha256sum",
+        );
+        assert!(out.status.success(), "sha256sum failed");
+        ok(fs::write(self.rel().join(sums), out.stdout), "write sums");
+    }
+
+    /// Makes a no-password key pair `keys/<k>.pub` + `keys/<k>.key`.
+    fn keygen(&self, k: &str) -> PathBuf {
+        let pubk = self.base.join("keys").join(format!("{k}.pub"));
+        let sec = self.base.join("keys").join(format!("{k}.key"));
+        let out = ok(
+            Command::new("minisign")
+                .arg("-G")
+                .arg("-W")
+                .arg("-p")
+                .arg(&pubk)
+                .arg("-s")
+                .arg(&sec)
+                .output(),
+            "minisign not on PATH (needs-tool: sudo apt install minisign)",
+        );
+        assert!(out.status.success(), "minisign -G failed");
+        pubk
+    }
+
+    /// Signs rel/<name> for each name with key `k`, writing rel/<name>.minisig.
+    fn sign(&self, k: &str, names: &[&str]) {
+        let sec = self.base.join("keys").join(format!("{k}.key"));
+        for n in names {
+            let out = ok(
+                Command::new("minisign")
+                    .arg("-S")
+                    .arg("-s")
+                    .arg(&sec)
+                    .arg("-m")
+                    .arg(self.rel().join(n))
+                    .output(),
+                "minisign not on PATH (needs-tool: sudo apt install minisign)",
+            );
+            assert!(out.status.success(), "minisign -S failed for {n}");
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut c = Command::new("bash");
+        c.arg(script()).arg(self.rel());
+        c.args(args);
+        ok(c.output(), "run bash")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap_or(-1)
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn show(o: &Output) -> String {
+    format!(
+        "exit {}\n--- stdout\n{}--- stderr\n{}",
+        code(o),
+        stdout(o),
+        stderr(o)
+    )
+}
+
+/// Two artifacts listed in `sums`, everything (sums file included) signed
+/// with key `signer`. Returns the path of key A's public key.
+fn signed_release(f: &Fixture, sums: &str, signer: &str) -> PathBuf {
+    let a = f.keygen("a");
+    if signer != "a" {
+        f.keygen(signer);
+    }
+    f.write("raptor-lite-linux-x86_64.tar.gz", b"linux tarball bytes");
+    f.write("raptor-lite-x86_64.AppImage", b"appimage bytes");
+    let arts = [
+        "raptor-lite-linux-x86_64.tar.gz",
+        "raptor-lite-x86_64.AppImage",
+    ];
+    f.sums(sums, &arts);
+    f.sign(signer, &arts);
+    f.sign(signer, &[sums]);
+    a
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn happy_path_signed_per_platform_sums_exit_0() {
+    let f = Fixture::new("happy");
+    let a = signed_release(&f, "SHA256SUMS-linux", "a");
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+    assert!(
+        stdout(&o).contains("minisign public key id"),
+        "{}",
+        show(&o)
+    );
+}
+
+#[test]
+fn unlisted_extra_file_exit_1_and_named() {
+    let f = Fixture::new("unlisted");
+    let a = signed_release(&f, "SHA256SUMS", "a");
+    f.write("raptor-lite-setup.exe", b"never checked");
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains("unlisted file: raptor-lite-setup.exe"),
+        "{}",
+        show(&o)
+    );
+}
+
+#[test]
+fn listed_name_in_sub_folder_refused_exit_1() {
+    let f = Fixture::new("subdir");
+    let a = f.keygen("a");
+    f.write("top.bin", b"top");
+    f.write("sub/a.bin", b"nested");
+    f.sums("SHA256SUMS", &["top.bin", "sub/a.bin"]);
+    f.sign("a", &["top.bin", "sub/a.bin", "SHA256SUMS"]);
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains("refusing listed name: sub/a.bin"),
+        "{}",
+        show(&o)
+    );
+}
+
+/// Changes one base64 character of the signature line (line 2) of a
+/// `.minisig` file to another valid base64 character.
+fn corrupt_sig(p: &Path) {
+    let text = ok(fs::read_to_string(p), "read minisig");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    assert!(lines.len() >= 2, "minisig too short");
+    let sig = &lines[1];
+    let i = sig.len() / 2;
+    let mut bytes = sig.clone().into_bytes();
+    bytes[i] = if bytes[i] == b'A' { b'B' } else { b'A' };
+    lines[1] = ok(String::from_utf8(bytes), "minisig utf8");
+    ok(fs::write(p, lines.join("\n") + "\n"), "write minisig");
+}
+
+#[test]
+fn tampered_sums_signature_exit_1() {
+    for sums in ["SHA256SUMS-linux", "SHA256SUMS"] {
+        let f = Fixture::new("badsums");
+        let a = signed_release(&f, sums, "a");
+        corrupt_sig(&f.rel().join(format!("{sums}.minisig")));
+        let o = f.run(&[&path_str(&a)]);
+        assert_eq!(code(&o), 1, "{sums}: {}", show(&o));
+    }
+}
+
+#[test]
+fn missing_sums_signature_exit_1() {
+    let f = Fixture::new("nosumssig");
+    let a = signed_release(&f, "SHA256SUMS", "a");
+    ok(
+        fs::remove_file(f.rel().join("SHA256SUMS.minisig")),
+        "rm sums sig",
+    );
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+}
+
+#[test]
+fn signed_with_other_key_exit_1() {
+    let f = Fixture::new("wrongkey");
+    let a = signed_release(&f, "SHA256SUMS-linux", "b");
+    let o = f.run(&[&path_str(&a)]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+}
+
+fn unsigned_release(f: &Fixture) {
+    f.write("raptor-lite-windows-x86_64.zip", b"zip bytes");
+    f.write("raptor-lite-setup.exe", b"setup bytes");
+    f.sums(
+        "SHA256SUMS-windows",
+        &["raptor-lite-windows-x86_64.zip", "raptor-lite-setup.exe"],
+    );
+}
+
+#[test]
+fn unsigned_exit_3_and_allow_unsigned_exit_0() {
+    let f = Fixture::new("unsigned");
+    unsigned_release(&f);
+    let o = f.run(&[]);
+    assert_eq!(code(&o), 3, "{}", show(&o));
+    let o = f.run(&["--allow-unsigned"]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+}
+
+#[test]
+fn unsigned_with_unlisted_file_and_allow_unsigned_exit_1() {
+    let f = Fixture::new("unsigned-extra");
+    unsigned_release(&f);
+    f.write("extra.exe", b"not listed");
+    let o = f.run(&["--allow-unsigned"]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains("unlisted file: extra.exe"),
+        "{}",
+        show(&o)
+    );
+}
+
+#[test]
+fn no_sums_file_exit_2() {
+    let f = Fixture::new("nosums");
+    f.write("a.bin", b"a");
+    let o = f.run(&["--allow-unsigned"]);
+    assert_eq!(code(&o), 2, "{}", show(&o));
+}
+
+#[test]
+fn checksum_mismatch_exit_1() {
+    let f = Fixture::new("flip");
+    unsigned_release(&f);
+    f.write("raptor-lite-setup.exe", b"setup bytez");
+    let o = f.run(&["--allow-unsigned"]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+}

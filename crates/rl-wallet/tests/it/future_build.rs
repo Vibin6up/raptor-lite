@@ -70,6 +70,7 @@ fn coin(i: u8, amount: u64) -> Coin {
         amount_sat: amount,
         status: TxStatus::Confirmed,
         flags: 0,
+        input_size: rl_wallet::coinselect::INPUT_SIZE_P2PKH,
     }
 }
 

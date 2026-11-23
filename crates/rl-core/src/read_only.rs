@@ -5,7 +5,7 @@
 //! process — `rl-cli history` beside the GUI or beside `rl-cli sync
 //! --follow` — cannot start a `Core` there. The CLI's read-only commands
 //! (`balance`, `history`, `assets`, `future list`, `status`, `peers`) open a
-//! [`ReadOnlyWallet`] instead: it never takes the lock, opens the wallet
+//! [`ReadOnlyWallet`](crate::read_only::ReadOnlyWallet) instead: it never takes the lock, opens the wallet
 //! database SQLite read-only with a 5 s busy timeout (finding 012 item 5),
 //! creates no file or folder, wires no live side, and answers through the
 //! same query code the `Core` uses — so the rows and balances are the

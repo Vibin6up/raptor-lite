@@ -4,6 +4,7 @@
 //! lane (P2-B2/B4) on top of this schema.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
 
@@ -53,6 +54,11 @@ fn tighten_wallet_file(path: &Path) -> bool {
 pub struct WalletDb {
     conn: Connection,
     path: PathBuf,
+    /// P6-G01 (finding 045): a WAL checkpoint is still owed — `true` when
+    /// `change_password`'s post-commit checkpoint stayed busy after its
+    /// retries. The pre-change envelope sits in the WAL until it runs;
+    /// `run_pending_checkpoint` clears it on success.
+    checkpoint_pending: AtomicBool,
 }
 
 impl WalletDb {
@@ -68,7 +74,11 @@ impl WalletDb {
         // create. Best-effort: a mode failure does not fail creation.
         #[cfg(unix)]
         tighten_wallet_file(&path);
-        Ok(Self { conn, path })
+        Ok(Self {
+            conn,
+            path,
+            checkpoint_pending: AtomicBool::new(false),
+        })
     }
 
     /// Open an existing wallet database, migrating any pending migrations.
@@ -95,10 +105,21 @@ impl WalletDb {
                 path.display()
             );
         }
-        Ok(Self {
+        let db = Self {
             conn,
             path: path.to_path_buf(),
-        })
+            checkpoint_pending: AtomicBool::new(false),
+        };
+        // P6-G01 (finding 045): a crash between `change_password`'s commit
+        // and its checkpoint leaves the pre-change envelope in the WAL. One
+        // checkpoint here covers that shape; a busy WAL (another connection
+        // still holds a read snapshot) is ignored — the pending checkpoint
+        // retries at the next quiet moment (lock, drop, open).
+        match db.checkpoint() {
+            Ok(()) | Err(StoreError::WalBusy) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(db)
     }
 
     /// P6-V04-F1 (finding 012 items 4-5): open an existing wallet database
@@ -134,9 +155,12 @@ impl WalletDb {
             ))
             .into());
         }
+        // A reader never checkpoints (P6-G01's pending checkpoint is the
+        // writer's), so its drop writes nothing either.
         Ok(Self {
             conn,
             path: path.to_path_buf(),
+            checkpoint_pending: AtomicBool::new(false),
         })
     }
 
@@ -228,6 +252,52 @@ impl WalletDb {
             return Err(StoreError::WalBusy);
         }
         Ok(())
+    }
+
+    /// P6-G01 (finding 045): run the checkpoint that `change_password` left
+    /// pending (its post-commit checkpoint stayed busy — a reader still
+    /// holds a WAL snapshot, likely during a sync). No-op when nothing is
+    /// pending. The flag clears only on success; a failure leaves it set so
+    /// the next quiet moment (lock, drop, open) retries.
+    pub fn run_pending_checkpoint(&self) -> Result<(), StoreError> {
+        if !self.checkpoint_pending.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.checkpoint()?;
+        self.checkpoint_pending.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// P6-G01 (finding 045): settle the WAL after a committed password
+    /// change — up to 3 `checkpoint()` attempts, 50 ms apart (a busy reader
+    /// during a sync is transient). Returns `true` once the WAL is
+    /// truncated (the pre-change envelope is gone from disk). If it stays
+    /// busy, sets the pending flag so [`Self::run_pending_checkpoint`]
+    /// retries at the next quiet moment and returns `false` (the caller
+    /// logs one line).
+    pub(crate) fn settle_checkpoint_after_commit(&self) -> bool {
+        const ATTEMPTS: u32 = 3;
+        for attempt in 0..ATTEMPTS {
+            if self.checkpoint().is_ok() {
+                return true;
+            }
+            if attempt + 1 < ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        self.checkpoint_pending.store(true, Ordering::Relaxed);
+        false
+    }
+}
+
+impl Drop for WalletDb {
+    fn drop(&mut self) {
+        // P6-G01 (finding 045): one last shot at the pending checkpoint —
+        // by the time the wallet drops the live readers are usually gone.
+        // The error is ignored: closing the handle must never fail.
+        if self.checkpoint_pending.load(Ordering::Relaxed) {
+            let _ = self.checkpoint();
+        }
     }
 }
 

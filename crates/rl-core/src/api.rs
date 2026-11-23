@@ -223,7 +223,8 @@ impl std::fmt::Display for PasswordProblem {
             PasswordProblem::NoDigit => "The password needs a number.",
             PasswordProblem::NoSpecial => "The password needs a special character, such as ! or #.",
             PasswordProblem::Common => "This password is too common. Choose another.",
-            PasswordProblem::ContainsWalletName => "The password cannot contain the wallet's name.",
+            // 064 DECIDED: a common password and one containing the wallet name get the same one line.
+            PasswordProblem::ContainsWalletName => "This password is too common. Choose another.",
         })
     }
 }
@@ -281,9 +282,11 @@ impl std::fmt::Display for CoreError {
             CoreError::AlreadyRunning => {
                 write!(f, "Raptor Lite is already running with this wallet folder.")
             }
-            CoreError::TxTooLarge { coins } => write!(
+            // 026 DECIDED (Michael 11-22): exactly this sentence; the GUI adds the "Open Input Consolidation"
+            // button. `coins` stays in the variant for logs and the GUI, not in the message.
+            CoreError::TxTooLarge { .. } => write!(
                 f,
-                "This wallet has too many small coins to send in one transaction ({coins} needed). Send a smaller amount, or combine coins first."
+                "This wallet has too many small coins to send in one transaction."
             ),
             CoreError::FeeTooLow => write!(
                 f,
@@ -1672,6 +1675,14 @@ mod tests {
         assert_eq!(
             CoreError::WeakPassword(PasswordProblem::Common).to_string(),
             "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::ContainsWalletName).to_string(),
+            "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::TxTooLarge { coins: 700 }.to_string(),
+            "This wallet has too many small coins to send in one transaction."
         );
         assert_eq!(
             CoreError::UniqueIdsNotHeld { ids: vec![3, 17] }.to_string(),

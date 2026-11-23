@@ -326,6 +326,17 @@ impl ActivityVm {
         &self.label
     }
 
+    /// The search text the box holds as far as the VM knows (P6-V01, Fable
+    /// 007): a text parked in the debounce, else the committed one — so the
+    /// chips' "the search overrides the filter" state follows the box
+    /// instead of lagging one debounce window behind it.
+    #[must_use]
+    pub fn label_shown(&self) -> &str {
+        self.label_pending
+            .as_ref()
+            .map_or(self.label.as_str(), |(t, _)| t.as_str())
+    }
+
     /// The held assets (metadata name per asset — the Assets filter's pages).
     #[must_use]
     pub fn assets(&self) -> &[AssetRef] {
@@ -370,7 +381,8 @@ impl ActivityVm {
     }
 
     /// Set the label search ("" clears it back to the chip filter). The text
-    /// is trimmed. Debounced (Fable 020 item 2): a call inside
+    /// is trimmed for the query only (P6-V01: the trimmed copy never goes
+    /// back into the box — the box is the only writer of its text). Debounced (Fable 020 item 2): a call inside
     /// [`LABEL_DEBOUNCE`] of the last committed text PARKS the value in the
     /// private `Self::label_pending` field and returns `false` (no query, no view reset);
     /// otherwise it commits immediately (view reset, first page due) and
@@ -902,8 +914,11 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     apply_rows(vm.row_model(), items);
     g.set_rows(vm.row_model_rc().clone());
     g.set_selected_filter(vm.filter().discriminant());
-    g.set_label_query(SharedString::from(vm.label()));
-    g.set_label_active(!vm.label().trim().is_empty());
+    // P6-V01 (Fable 007): the search text is NOT written back — the box is
+    // its only writer. Writing the committed text here replaced a newer
+    // keystroke parked in the debounce (the box's report echoed the old
+    // text) and left a stale filter behind an empty box.
+    g.set_label_active(!vm.label_shown().is_empty());
     g.set_loading_more(vm.outstanding() > 0);
     // The status legend sits behind the info button (item 2): three
     // constant lines, set on the screen's `[string]` property (a
@@ -1570,6 +1585,29 @@ mod tests {
             "an identical park drops silently"
         );
         assert_eq!(vm.label(), "ali");
+    }
+
+    /// P6-V01 (Fable 007): commit "zzz", then delete it with quick edits
+    /// inside one window — the box (`label_shown`) follows at once and, past
+    /// the window, the FINAL text "" commits with a first page planned. (The
+    /// screen no longer echoes the committed text back between keystrokes —
+    /// that echo, not this VM path, lost the edits; the UI test in
+    /// tests/it/ui_activity.rs types through the box to prove it.)
+    #[test]
+    fn quick_deletes_commit_the_final_empty_text() {
+        let mut vm = ActivityVm::new();
+        assert!(vm.set_label("zzz"));
+        let _ = vm.first_page_plan();
+        assert!(!vm.set_label("zz"));
+        assert!(!vm.set_label("z"));
+        assert!(!vm.set_label(""));
+        assert_eq!(vm.label(), "zzz", "still parked");
+        assert_eq!(vm.label_shown(), "", "the shown text follows the box");
+        std::thread::sleep(LABEL_DEBOUNCE + Duration::from_millis(10));
+        assert!(vm.commit_pending_label());
+        assert_eq!(vm.label(), "");
+        assert_eq!(vm.label_shown(), "");
+        assert!(!vm.first_page_plan().is_empty(), "a first page is planned");
     }
 
     /// Fable 020 item 3 (card item): `apply_tx` keeps zero-net rows out of

@@ -39,8 +39,12 @@ export global Activity {
     // The selected chip (0 All, 1 Received, 2 Sent, 3 Futures, 4 Assets).
     in property<int> selected-filter: 0;
     // The label search text ("" = none; overrides the chips while non-empty).
-    in property<string> label-query: "";
-    // Whether the label search is active (non-empty).
+    // P6-V01 (Fable 007): the search box is its ONLY writer — the VM never
+    // writes it back (a write-back of the committed text replaced newer
+    // keystrokes parked in the debounce and left a stale filter).
+    in-out property<string> label-query: "";
+    // Whether the label search is active (the box's text, committed or still
+    // parked in the debounce, is non-empty).
     in property<bool> label-active: false;
     // A page of history in flight (the screen's load-more guard).
     in property<bool> loading-more: false;
@@ -113,11 +117,12 @@ export component ActivityScreen inherits Rectangle {
                 placeholder: "Search label…";
                 value <=> Activity.label-query;
                 show-error-line: false;
-                // The search text changed (1.18.1 grammar: `changed <prop> =>`
-                // — parser_test PropertyChangedCallback; there is no
-                // `on <prop>-changed`): the VM re-plans from here.
-                changed value => {
-                    Activity.label-changed(self.value);
+                // P6-V01 (Fable 007): the kit's per-edit report (typing, paste)
+                // — a programmatic write never looks like user input, and the
+                // report is synchronous (a deferred `changed value` handler
+                // could run after a stale write). The VM re-plans from here.
+                edited(t) => {
+                    Activity.label-changed(t);
                 }
             }
 
