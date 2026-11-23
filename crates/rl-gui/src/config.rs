@@ -211,7 +211,8 @@ impl GuiConfig {
     /// each missing key falls back to its default. A key that is PRESENT but
     /// of the wrong type is a [`ConfigError::InvalidValue`] (finding 046: a
     /// wrong-typed proxy must not silently mean "no proxy"), and a present
-    /// `auto_lock_minutes` above 60 loads as 60 (0 stays an error).
+    /// integer `auto_lock_minutes` clamps to 1–60 (P6-V19a: 0 loads as 1,
+    /// above 60 as 60).
     ///
     /// An empty `gui.toml` with a non-empty `gui.toml.bak` (the backup the
     /// atomic `save` keeps, P6-G05) loads the backup with one stderr line; a
@@ -528,24 +529,25 @@ fn parse_peer_limit(value: &toml::Value) -> Result<u32, ConfigError> {
     positive_u32(n, "peer_limit")
 }
 
-/// `auto_lock_minutes`: a positive integer (default 10 when absent), capped
-/// at 60 — more than an hour loads as 60, never as "off" (0 stays an error;
-/// P6-G05).
+/// The auto-lock range in minutes (finding 011: the Security screen's
+/// 1–60; a hand-edited `gui.toml` clamps into it at load).
+pub const AUTO_LOCK_MINUTES: std::ops::RangeInclusive<u32> = 1..=60;
+
+/// `auto_lock_minutes`: an integer (default 10 when absent), clamped to
+/// 1–60 — more than an hour loads as 60 (P6-G05), and 0 or less loads as 1
+/// (P6-V19a, finding 011): a hand-edited file can never switch auto-lock
+/// off. A value that is not an integer stays an error.
 fn parse_auto_lock(value: &toml::Value) -> Result<u32, ConfigError> {
     let Some(raw) = value.get("auto_lock_minutes") else {
         return Ok(10);
     };
     let Some(n) = raw.as_integer() else {
         return Err(ConfigError::InvalidValue(
-            "auto_lock_minutes must be a positive integer".into(),
+            "auto_lock_minutes must be an integer".into(),
         ));
     };
-    if n < 1 {
-        return Err(ConfigError::InvalidValue(
-            "auto_lock_minutes must be a positive integer".into(),
-        ));
-    }
-    Ok(if n > 60 { 60 } else { n as u32 })
+    let (lo, hi) = (*AUTO_LOCK_MINUTES.start(), *AUTO_LOCK_MINUTES.end());
+    Ok(u32::try_from(n.clamp(i64::from(lo), i64::from(hi))).unwrap_or(lo))
 }
 
 /// `connect`: an array of `"host:port"` strings (default unset when absent).
