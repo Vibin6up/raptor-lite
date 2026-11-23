@@ -87,6 +87,40 @@ fn find(app: &App, label: &str) -> ElementHandle {
         .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
 }
 
+/// P6-V10: at the minimum window (480x360) the permanent top strip (finding
+/// 016) leaves the form taller than its viewport, so a lower control sits
+/// below the fold. The page SCROLLS there — nothing is hidden or clipped:
+/// the kit bar shows, and a pointer scroll on the form's Flickable (small
+/// steps; a negative delta scrolls down in 1.18) brings `label` fully inside
+/// the viewport and the window. Returns the element, in view.
+fn scroll_form_to(app: &App, label: &str, window_h: f32) -> ElementHandle {
+    let flick = ElementHandle::find_by_element_id(app, "SendScreen::flick")
+        .next()
+        .expect("the send form's Flickable");
+    assert!(
+        ElementHandle::find_by_element_id(app, "SendScreen::scroll-bar")
+            .next()
+            .is_some(),
+        "the bar shows (the form scrolls at this size)"
+    );
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        if let Some(e) = ElementHandle::find_by_accessible_label(app, label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0
+                && p.y >= fp.y - 0.5
+                && p.y + s.height <= fp.y + fs.height + 0.5
+                && p.y + s.height <= window_h + 0.5
+            {
+                return e;
+            }
+        }
+        flick.scroll(0.0, -24.0);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the form's viewport");
+}
+
 /// Absent: an element no longer findable (the testing backend only yields
 /// visible elements — the custom fee field's `visible` binding).
 fn absent(app: &App, label: &str) {
@@ -270,13 +304,11 @@ fn send_all_shows_the_after_fee_amount_and_lines() {
 #[test]
 fn funds_error_wraps_in_the_window_and_offers_send_all() {
     let (app, vm) = setup(Chain::Regtest);
-    // The minimum window WIDTH (Theme.min-width — a supported size). P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area:
-    // the height adds it back, so "Send all instead" stays above the fold
-    // (at 360 the page scrolls to it); the check is the wrap and the width.
+    // The minimum window (Theme.min-width/-height — a supported size).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
-            height: 400.0,
+            height: 360.0,
         }));
     for _ in 0..10 {
         flush();
@@ -319,7 +351,10 @@ fn funds_error_wraps_in_the_window_and_offers_send_all() {
         app.global::<SendForm>().get_offer_send_all(),
         "the offer is on"
     );
-    let offer = find(&app, "Send all instead");
+    // P6-V10: under the permanent top strip the offer sits below the fold
+    // at 480x360 — the form scrolls to it (asserted), then the click lands
+    // on the control in view.
+    let offer = scroll_form_to(&app, "Send all instead", 360.0);
     assert!(offer.is_valid());
 
     // A click on the offer turns Send all on: the error clears, the box
@@ -1298,13 +1333,10 @@ fn production_wiring_fee_included_reaches_the_draft_request() {
 #[test]
 fn fee_included_row_fits_the_minimum_window() {
     let (app, vm) = setup(Chain::Regtest);
-    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the height adds it back,
-    // so the row stays above the fold (at 360 the page scrolls to it); the
-    // check is the minimum WIDTH.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
-            height: 400.0,
+            height: 360.0,
         }));
     for _ in 0..5 {
         flush();
@@ -1315,12 +1347,15 @@ fn fee_included_row_fits_the_minimum_window() {
     for _ in 0..3 {
         flush();
     }
+    // P6-V10: under the permanent top strip the hint line sits below the
+    // fold at 480x360 — the form scrolls to each row (asserted: in the
+    // viewport and the window), then its width is checked.
     for label in [
         "Send all",
         "Fee included",
         "The fee comes out of this amount: it is the total that leaves your wallet",
     ] {
-        let e = find(&app, label);
+        let e = scroll_form_to(&app, label, 360.0);
         let (p, sz) = (e.absolute_position(), e.size());
         assert!(
             p.x >= 0.0 && p.x + sz.width <= 480.0 - 16.0,

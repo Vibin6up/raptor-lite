@@ -513,10 +513,7 @@ fn words_grid_fits_1024x700_without_scrolling() {
         None,
         GuiConfig::defaults(dir),
         1024.0,
-        // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: at 1024x700 the worst
-        // case below now needs a scroll; the grid fits the design size plus
-        // the strip.
-        740.0,
+        700.0,
     );
     reveal_24_words(&app);
     // The worst case (P6-UI2e-R F1): the auto-lock error line is up too —
@@ -540,8 +537,16 @@ fn words_grid_fits_1024x700_without_scrolling() {
             .expect("the form-flick Flickable renders");
     let view_top = flick.absolute_position().y;
     let view_bottom = view_top + flick.size().height;
+    // P6-V10: the page does not scroll at all — the kit bar (shown only
+    // while the content is taller than the viewport) is absent.
     assert!(
-        view_bottom <= 740.0 + 0.5,
+        ElementHandle::find_by_element_id(app.as_ref(), "SettingsSecurityScreen::form-bar")
+            .next()
+            .is_none(),
+        "no scroll bar at 1024x700 with 24 words and the error line up (the page fits)"
+    );
+    assert!(
+        view_bottom <= 700.0 + 0.5,
         "the viewport sits inside the window: bottom={view_bottom:.1}"
     );
     for i in 0..24 {
@@ -560,21 +565,26 @@ fn words_grid_fits_1024x700_without_scrolling() {
         );
     }
 
-    // Four columns: the fifth word starts row two, directly under the
-    // first, and the third sits two columns to its right.
+    // Six columns (P6-V10 — 4 rows, so the worst case fits under the
+    // permanent top strip): the seventh word starts row two, directly under
+    // the first, and words 2..6 run left to right along row one.
     let x = |i: usize| word_cell(&app, i).absolute_position().x;
     assert!(
-        (x(4) - x(0)).abs() < 2.0,
-        "words 1 and 5 share a column (4 cols): x1={:.1} x5={:.1}",
+        (x(6) - x(0)).abs() < 2.0,
+        "words 1 and 7 share a column (6 cols): x1={:.1} x7={:.1}",
         x(0),
-        x(4)
+        x(6)
     );
-    assert!(
-        x(2) > x(1),
-        "the columns run left to right: x2={:.1} x3={:.1}",
-        x(1),
-        x(2)
-    );
+    for i in 1..6 {
+        assert!(
+            x(i) > x(i - 1),
+            "the columns run left to right: x{}={:.1} x{}={:.1}",
+            i,
+            x(i - 1),
+            i + 1,
+            x(i)
+        );
+    }
 
     // Nothing scrolls: the first heading still sits at the top of the
     // flick (a scroll offset would push it above the window top), and the

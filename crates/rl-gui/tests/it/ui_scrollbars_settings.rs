@@ -276,11 +276,7 @@ fn assert_bar_scrolls_to_last(p: Page) {
 /// At the design size the content fits: no bar, and the last element shows
 /// unscrolled.
 fn assert_fits_without_bar(p: Page) {
-    assert_fits_without_bar_at(p, 700.0);
-}
-
-/// [`assert_fits_without_bar`] at a given window height.
-fn assert_fits_without_bar_at(p: Page, h: f32) {
+    let h = 700.0;
     let (app, _vm) = app_at(p.screen, 1024.0, h);
     assert!(
         find_id(&app, p.bar).is_none(),
@@ -354,9 +350,7 @@ fn settings_security_shows_the_bar_and_scrolls_to_show_words_at_480x360() {
 
 #[test]
 fn settings_security_fits_1024x700_without_the_bar() {
-    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: at 1024x700 Security now
-    // scrolls (the bar shows); it fits the design size plus the strip.
-    assert_fits_without_bar_at(SECURITY, 740.0);
+    assert_fits_without_bar(SECURITY);
 }
 
 #[test]

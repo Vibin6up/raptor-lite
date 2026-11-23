@@ -564,10 +564,42 @@ fn label_value_fits_at_default_size() {
 
 #[test]
 fn label_value_fits_at_minimum_size() {
-    // P6-V10: the permanent top strip (finding 016) takes 40 px (Theme.s7) off the screen area: the height adds it back, so
-    // the label row stays above the fold (at 360 the page scrolls to it); the
-    // check is the minimum WIDTH.
-    assert_label_fits(&labelled_at(480.0, 400.0), 480.0);
+    let app = labelled_at(480.0, 360.0);
+    scroll_detail_to(&app, "Transaction label", 360.0);
+    assert_label_fits(&app, 480.0);
+}
+
+/// P6-V10: at the minimum window (480x360) the permanent top strip (finding
+/// 016) puts the label row below the fold. The page SCROLLS there — nothing
+/// is hidden or clipped: the kit bar shows, and a pointer scroll on the
+/// page's Flickable (small steps; a negative delta scrolls down in 1.18)
+/// brings `label` fully inside the viewport and the window.
+fn scroll_detail_to(app: &Rc<rl_gui::App>, label: &str, window_h: f32) {
+    let flick = ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::flick")
+        .next()
+        .expect("the detail page's Flickable");
+    assert!(
+        ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::scroll-bar")
+            .next()
+            .is_some(),
+        "the bar shows (the page scrolls at this size)"
+    );
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        if let Some(e) = ElementHandle::find_by_accessible_label(app.as_ref(), label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0
+                && p.y >= fp.y - 0.5
+                && p.y + s.height <= fp.y + fs.height + 0.5
+                && p.y + s.height <= window_h + 0.5
+            {
+                return;
+            }
+        }
+        flick.scroll(0.0, -24.0);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the detail page's viewport");
 }
 
 /// P6-UI1-F1 (UI1-R F1): the amount card's value is drawn at the minimum window. With the
