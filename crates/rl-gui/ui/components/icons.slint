@@ -72,6 +72,21 @@ export component KitIcon {
         if (k == "🗗") {
             return "M 7 9 L 15 9 L 15 17 L 7 17 Z M 9 9 L 9 7 L 17 7 L 17 15 L 15 15";
         }
+        // P6-V10 (findings 016 / 011): the top strip's Home and lock icons.
+        // "⌂" (U+2302) home: a roof over a house body with a door.
+        if (k == "⌂") {
+            return "M 4 11 L 12 4 L 20 11 M 6 9.5 L 6 20 L 18 20 L 18 9.5 M 10 20 L 10 14 L 14 14 L 14 20";
+        }
+        // "🔒" (U+1F512) locked: a padlock body with the shackle closed into it, and the
+        // keyhole.
+        if (k == "🔒") {
+            return "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8.5 11 L 8.5 8 C 8.5 3.5 15.5 3.5 15.5 8 L 15.5 11 M 12 14.5 L 12 16.5";
+        }
+        // "🔓" (U+1F513) unlocked: the same body, the shackle's right leg lifted clear of it
+        // (the shape, not only the colour, tells the two apart).
+        if (k == "🔓") {
+            return "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8.5 11 L 8.5 7.5 C 8.5 3.5 15.5 3.5 15.5 6.5 M 12 14.5 L 12 16.5";
+        }
         return "";
     }
 

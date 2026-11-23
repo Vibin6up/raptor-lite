@@ -1,0 +1,108 @@
+// The permanent top strip (P6-V10, finding 016 option A, with finding 011 card 1's lock
+// icon): one 40 px row inside the window, above the screens, on every route except the
+// lock screen and onboarding (app.slint decides where it shows — this file only draws).
+//
+//   [Menu] [peers-slot] ……………………………… [Home] [Lock]
+//
+// - Menu (KitMenuButton): only where the rail is hidden on a rail screen (below the
+//   720 px breakpoint) — it opens the rail's list as an overlay, exactly as before.
+// - peers-slot: the reserved place for finding 024's peers pill (card V15). Empty and
+//   zero-wide today.
+// - Home (KitIconButton "⌂", accessible name "Home"): absent on Home itself (it would
+//   look clickable and do nothing). A press fires `TopStrip.home-pressed`; the VM resets
+//   the stack to [Home] (the rail's reset — Back never returns into a half-filled form)
+//   and, on a review sheet, cancels the draft first (the Cancel path).
+// - Lock (KitLockButton): the wallet's lock state; a press fires `TopStrip.lock-pressed`
+//   (the VM locks through the idle timer's `Core::lock` path).
+//
+// Escape stays Back (app.slint's KeyBinding); nothing here handles it.
+//
+// Base kit components and theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitIconButton } from "icon-button.slint";
+import { KitLockButton } from "lock-button.slint";
+import { KitMenuButton } from "nav-rail.slint";
+
+/// The strip's view state (the VM writes the lock state; the buttons fire the
+/// callbacks, which the VM wires — src/vm/mod.rs).
+export global TopStrip {
+    // The wallet is locked (the VM mirrors its lock state in sync_all). The shots and
+    // the kit hosts run no VM: the default shows the open padlock.
+    in-out property<bool> wallet-locked: false;
+    // The lock tooltip's detail line ("" = the plain state line). V19 writes
+    // "Locks in mm:ss · Sending open for m:ss" here.
+    in-out property<string> lock-detail: "";
+    // The Home button was pressed.
+    callback home-pressed;
+    // The lock button was pressed.
+    callback lock-pressed;
+}
+
+export component KitTopStrip inherits Rectangle {
+    // The Menu button shows (a rail screen below the breakpoint).
+    in property<bool> show-menu: false;
+    // The Home button shows (every strip route but Home).
+    in property<bool> show-home: true;
+    // The Menu button was pressed (app.slint toggles Nav.open).
+    callback menu-clicked;
+
+    // Test mirrors (app.slint forwards them).
+    out property<bool> home-focused: home-btn.has-focus;
+    out property<bool> home-ring-shown: home-btn.focus-ring-shown;
+
+    height: Theme.s7; // 40 px: a 32 px button and 4 px above and below
+    background: Theme.bg;
+
+    bottom-line := Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    if root.show-menu : menu-btn := KitMenuButton {
+        x: Theme.s2;
+        y: (parent.height - self.height) / 2;
+        clicked => {
+            root.menu-clicked();
+        }
+    }
+
+    // Finding 024 (V15): the peers pill goes here, after the Menu slot. Zero-wide and
+    // empty until then.
+    peers-slot := Rectangle {
+        x: Theme.s2 + (root.show-menu ? Theme.s6 + Theme.s2 : 0px);
+        y: (parent.height - self.height) / 2;
+        width: 0px;
+        height: Theme.s5;
+    }
+
+    // `visible` (not `if`) so the test mirrors above can name it; hidden (and
+    // disabled) it takes no focus and no input, and the testing backend does not
+    // report it.
+    home-btn := KitIconButton {
+        visible: root.show-home;
+        disabled: !root.show-home;
+        x: lock-btn.x - self.width - Theme.s2;
+        y: (parent.height - self.height) / 2;
+        icon: "⌂";
+        accessible-text: "Home";
+        tooltip: "Home";
+        tooltip-end: true;
+        clicked => {
+            TopStrip.home-pressed();
+        }
+    }
+
+    lock-btn := KitLockButton {
+        x: parent.width - self.width - Theme.s2;
+        y: (parent.height - self.height) / 2;
+        locked: TopStrip.wallet-locked;
+        detail: TopStrip.lock-detail;
+        clicked => {
+            TopStrip.lock-pressed();
+        }
+    }
+}
