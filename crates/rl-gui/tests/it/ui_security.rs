@@ -429,14 +429,14 @@ fn about_shows_the_version_and_hides_unverified_release_links() {
         let mut v = vm.lock().expect("vm lock");
         v.about_mut().apply_update(Some(UpdateInfo {
             tag: "v0.2.0".into(),
-            url: "https://github.com/inodezRW/raptor-lite/releases/tag/v0.2.0".into(),
+            url: "https://github.com/Vibin6up/raptor-lite/releases/tag/v0.2.0".into(),
             newer: true,
         }));
         v.sync_about();
     }
     assert_eq!(
         about().get_release_notes_url().as_str(),
-        "https://github.com/inodezRW/raptor-lite/releases/tag/v0.2.0",
+        "https://github.com/Vibin6up/raptor-lite/releases/tag/v0.2.0",
         "the verified link shows"
     );
     assert!(
