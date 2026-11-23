@@ -76,6 +76,22 @@ On first launch the app walks you through three steps.
 1. **Name and password.** Give the wallet a name (1–64 characters; no `/`, `\` or a leading
    `.`) and choose a **vault password**, then type it again. The password unlocks the keys;
    you will enter it when the app is locked and when sending.
+
+   **The password rule.** A new password needs all five: **12 characters**, an **upper-case
+   letter**, a **lower-case letter**, a **number** and a **special character** (any printable
+   character that is not a letter, a digit or a space). A checklist under the box turns each
+   line green with a tick as you meet it, and the button stays off until all five are met.
+   A password on the built-in common list (`Password123!`) or one that contains the wallet's
+   name is refused even with five green lines: "This password is too common. Choose
+   another." Paste works, **Show** reveals what you typed, and the limit is 256 characters.
+   Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
+   The same rule and checklist apply to **Restore**, **Import** and **Change password**, and
+   `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
+   words: if you forget its password, keep your original key or file.
+
+   *Existing wallets are never locked out.* If you unlock with a password made before this
+   rule and it does not meet it, the app says so once and **Settings → Security** shows a
+   line until you change it.
 2. **Write down the words.** The app generates a **24-word** BIP39 mnemonic and shows it on
    screen exactly once. Copy it onto paper. You can see it again later under
    **Settings → Security**, but only with your password.
@@ -360,7 +376,8 @@ the switch off removes the links at once, no restart.
 ![Security](../reports/p5-shots/settings-security-light-1024x700.png)
 
 - **Auto-lock** — the wallet locks itself after *N* idle minutes.
-- **Change password** — set a new vault password (current + new + repeat, with a strength hint).
+- **Change password** — set a new vault password (current + new + repeat), with the same
+  checklist as Create: the button turns on only when the new password meets the rule.
 - **Show words (the backup)** — with your password, re-display the 24 words. *Your password
   proves it's you. The words appear on this screen only — keep it private. The words ARE the
   backup: there is no file export.*

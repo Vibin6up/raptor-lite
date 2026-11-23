@@ -34,6 +34,7 @@ pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
+pub mod password_checklist;
 pub mod receive;
 pub mod router;
 pub mod send;
@@ -715,6 +716,12 @@ pub struct AppVm {
     /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
     /// (the same rule as `auto_lock_pushed`).
     net_pushed: (Option<String>, Option<String>),
+    /// P6-V20 (finding 064 item 7): the password typed for the unlock in
+    /// flight fails today's rule (judged before the field clears). Memory
+    /// only — nothing about a password's strength is written anywhere.
+    unlock_weak: bool,
+    /// P6-V20: the weak-password notice has been shown (once per run).
+    weak_notice_shown: bool,
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -886,6 +893,8 @@ impl AppVm {
             synced_route: initial,
             auto_lock_pushed: None,
             net_pushed: (None, None),
+            unlock_weak: false,
+            weak_notice_shown: false,
         }
     }
 
@@ -1384,6 +1393,7 @@ impl AppVm {
                 self.app.global::<SendReview>().set_password(clear());
             }
             Screen::SettingsSecurity => {
+                self.security.new_password_edited("");
                 let g = self.app.global::<SecurityGlobal>();
                 g.set_old_password(clear());
                 g.set_new_password(clear());
@@ -1391,16 +1401,19 @@ impl AppVm {
                 g.set_words_password(clear());
             }
             Screen::OnboardingCreate => {
+                self.onboarding_create.password_edited("", "");
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingRestore => {
+                self.onboarding_restore.clear_checklist();
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingImport => {
+                self.onboarding_import.clear_checklist();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -1422,6 +1435,9 @@ impl AppVm {
         // thread) instead of a plain `String`.
         let password: SecretString =
             Zeroizing::new(self.app.global::<LockGlobal>().get_password().to_string());
+        // P6-V20: judge the typed password against today's rule now (the
+        // field clears when the result lands); only a bool is kept.
+        self.unlock_weak = password_checklist::fails_rule_at_unlock(&password);
         self.lock.begin_unlock();
         self.sync_all();
         let tx = self.results_tx.clone();
@@ -1441,6 +1457,22 @@ impl AppVm {
                 let _ = tx.send(VmResult::Unlock(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-V20 (finding 064 item 7): after a successful unlock, a password
+    /// that fails today's rule is warned about, never forced — a notice once
+    /// per run of the app, and a line on the Security page while unlocked.
+    fn note_unlock_password_strength(&mut self, weak: bool) {
+        self.security.set_weak_password(weak);
+        if weak && !self.weak_notice_shown {
+            self.weak_notice_shown = true;
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                sticky: true,
+            });
+        }
+        self.sync_security();
     }
 
     /// The "Create wallet" button fired: validate the name + password pair,
@@ -1963,7 +1995,9 @@ impl AppVm {
                     self.app
                         .global::<LockGlobal>()
                         .set_password(SharedString::new());
+                    let weak = self.unlock_weak;
                     if ok {
+                        self.note_unlock_password_strength(weak);
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the
@@ -3242,7 +3276,11 @@ impl AppVm {
     /// (decision 1); the auto-lock field seeds from the settings VM (the
     /// `gui.toml` owner, decision 3).
     pub fn enter_security(&mut self) {
+        // P6-V20: the weak-password line belongs to the unlocked session,
+        // not to one visit — carry it into the fresh VM.
+        let weak = !self.security.weak_password_line().is_empty();
         self.security = settings_security::SettingsSecurityVm::new();
+        self.security.set_weak_password(weak);
         self.sync_security();
     }
 
@@ -3500,7 +3538,8 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
-        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_checks(sec.new_checklist().to_ui());
+        s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
         // P6-V14: the Hide row (a reveal starts it, a hide empties it).
         self.sync_words_countdown(Instant::now());
@@ -4870,7 +4909,7 @@ impl AppVm {
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
             o.set_step_subtitle(oc.step_subtitle().into());
-            o.set_strength_hint(oc.strength_hint().into());
+            o.set_checks(oc.checklist().to_ui());
             o.set_name_error(oc.name_error().into());
             o.set_password_error(oc.password_error().into());
             o.set_confirm_error(oc.confirm_error().into());
@@ -4918,6 +4957,7 @@ impl AppVm {
             });
             o.set_name_error(or_.name_error().into());
             o.set_password_error(or_.password_error().into());
+            o.set_checks(or_.checklist().to_ui());
             o.set_confirm_error(or_.confirm_error().into());
             o.set_word_error(or_.word_error().into());
             o.set_word_counter(or_.word_counter().into());
@@ -4962,6 +5002,7 @@ impl AppVm {
             o.set_step(oi.step().discriminant());
             o.set_name_error(oi.name_error().into());
             o.set_password_error(oi.password_error().into());
+            o.set_checks(oi.checklist().to_ui());
             o.set_confirm_error(oi.confirm_error().into());
             o.set_source_sel(oi.source_sel().discriminant());
             o.set_source_error(oi.source_error().into());
@@ -5205,13 +5246,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| vm.request_create());
         });
     let v = vm.clone();
-    app.global::<OnboardingGlobal>()
-        .on_password_edited(move |t: SharedString| {
+    app.global::<OnboardingGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
             with_vm(&v, |vm| {
-                vm.onboarding_create_mut().password_edited(t.as_str());
+                vm.onboarding_create_mut()
+                    .password_edited(t.as_str(), name.as_str());
                 vm.sync_all();
             });
-        });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_confirm_edited(move || {
         with_vm(&v, |vm| {
@@ -5260,6 +5303,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_words_edited(move |t: SharedString| {
             with_vm(&v, |vm| vm.words_edited(t.as_str()));
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -5295,6 +5349,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {
