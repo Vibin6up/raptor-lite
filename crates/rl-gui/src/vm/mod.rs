@@ -345,6 +345,23 @@ pub enum VmResult {
     /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
     /// clipboard write ran on the command thread.
     ReceiveCopy(Result<(), ClipboardError>),
+    /// The Receive payment-link copy finished (P6-V11, 062 item 9): "Payment
+    /// link copied" / "Copy failed".
+    LinkCopy(Result<(), ClipboardError>),
+    /// A `Core::receive_addresses` page landed (P6-V11, Fable 015): `append`
+    /// = a "Show more" page, else a reload from the top (`limit` rows asked).
+    ReceiveList {
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    },
+    /// A Receive label write finished (P6-V11, Fable 015: the label saves
+    /// through `Core::set_label`).
+    ReceiveLabel {
+        address: rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    },
     /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
     /// FULL txid write ran on the command thread.
     TxidCopy(Result<(), ClipboardError>),
@@ -510,6 +527,14 @@ impl fmt::Debug for VmResult {
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
             Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::LinkCopy(res) => write!(f, "LinkCopy({res:?})"),
+            Self::ReceiveList {
+                page: Ok(rows),
+                append,
+                ..
+            } => write!(f, "ReceiveList(Ok({} rows), append={append})", rows.len()),
+            Self::ReceiveList { page: Err(e), .. } => write!(f, "ReceiveList(Err({e:?}))"),
+            Self::ReceiveLabel { result, .. } => write!(f, "ReceiveLabel({result:?})"),
             Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
@@ -648,6 +673,11 @@ pub struct AppVm {
     preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
+    /// A test clipboard (P6-V11, pattern 25): when set, the Receive copies
+    /// write through it on the UI thread instead of `ArboardClipboard` on
+    /// the command thread — so a UI test can press the real copy controls
+    /// and read what was written. Production never sets it.
+    test_clipboard: Option<Box<dyn Clipboard>>,
     /// An assets fetch is on the command thread (P6-FSHOTS-F1a).
     assets_in_flight: bool,
     /// A refresh was asked for while that fetch was in flight.
@@ -836,6 +866,7 @@ impl AppVm {
             send_vm: None,
             preview_door: None,
             handle,
+            test_clipboard: None,
             assets_in_flight: false,
             assets_stale: false,
             assets_refreshes: 0,
@@ -932,6 +963,8 @@ impl AppVm {
     /// router directly.
     pub fn navigate(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen: the revealed words wipe (closed lane
         // — decision 1: "cleared when you leave"), in the VM AND in the
         // global's model (the one display surface).
@@ -954,6 +987,8 @@ impl AppVm {
     /// idle clock (see [`Self::navigate`]).
     pub fn nav_to(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by rail pick: same wipe as back
         // (closed lane — decision 1), before the stack changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -1053,6 +1088,8 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             return;
         }
+        // P6-V11 (Fable 015): leaving Receive by back saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by back: the revealed words wipe
         // (closed lane — decision 1), before the route changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -2216,6 +2253,39 @@ impl AppVm {
                         });
                     }
                 },
+                VmResult::LinkCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Payment link copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("payment link copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
+                VmResult::ReceiveList {
+                    page,
+                    limit,
+                    append,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_list(page, limit, append);
+                }
+                VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_label(&address, label, result);
+                }
                 VmResult::TxidCopy(res) => match res {
                     Ok(()) => {
                         self.push_toast(Toast {
@@ -2569,6 +2639,12 @@ impl AppVm {
     #[must_use]
     pub fn activity(&self) -> &activity::ActivityVm {
         &self.activity
+    }
+
+    /// The receive VM (P6-V11: the real-Core list test waits on its state).
+    #[must_use]
+    pub fn receive(&self) -> &receive::ReceiveVm {
+        &self.receive
     }
 
     /// The security screen VM (P5-B3-2; the UI test asserts its state — the
@@ -3523,6 +3599,8 @@ impl AppVm {
     /// one is in flight — the button stays disabled in between (the screen
     /// binds `busy`), so this is only reachable with a fresh request.
     pub fn new_address(&mut self) {
+        // P6-V11: a typed label belongs to the address shown so far.
+        self.commit_receive_label();
         if self.route() == Screen::Receive {
             self.receive.begin_fetch();
             self.sync_receive();
@@ -3530,41 +3608,191 @@ impl AppVm {
         self.issue_receive(true);
     }
 
-    /// A "Copy" press (decision 2): the address goes to the clipboard
-    /// THROUGH the Clipboard trait (pattern 25 — production is
-    /// `ArboardClipboard`) on the command thread; the outcome lands as
-    /// [`VmResult::ReceiveCopy`] (a toast). With no handle (node-less UI
-    /// tests) the copy cannot run — a typed error toasts.
-    pub fn copy_address(&mut self) {
+    /// Install a test clipboard (P6-V11): the Receive copies then write
+    /// through it on the UI thread, so a UI test presses the real copy
+    /// controls and reads what was written. Production never calls this.
+    pub fn set_test_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.test_clipboard = Some(clipboard);
+    }
+
+    /// Write `text` to the clipboard (pattern 25) and post the outcome
+    /// through `wrap` (a toast): the test clipboard when one is installed,
+    /// else `ArboardClipboard` created on the command thread. With neither
+    /// (a node-less UI test) the copy cannot run — a typed error toasts.
+    /// Only ever called from an explicit press (PLAN §7 closed lane).
+    fn write_clipboard(
+        &mut self,
+        text: Option<String>,
+        wrap: fn(Result<(), ClipboardError>) -> VmResult,
+    ) {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            let _ = self
+                .results_tx
+                .send(wrap(Err(ClipboardError::new("nothing to copy"))));
+            return;
+        };
+        if let Some(cb) = self.test_clipboard.as_mut() {
+            let _ = self.results_tx.send(wrap(cb.copy_text(&text)));
+            return;
+        }
         let Some(h) = self.handle.clone() else {
             let _ = self
                 .results_tx
-                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
-                    "clipboard unavailable",
-                ))));
+                .send(wrap(Err(ClipboardError::new("clipboard unavailable"))));
             return;
         };
-        // The display string is computed HERE (UI thread, cheap — the
-        // clipboard write itself still runs on the command thread).
-        let text = self.receive.address_text();
         let tx = self.results_tx.clone();
         h.call(
             move |_core, _rt| {
-                // The clipboard object is created HERE, on the command
-                // thread (headless: a typed error → a toast, never a panic).
+                // Created on the command thread (headless: a typed error →
+                // a toast, never a panic).
                 let mut cb = ArboardClipboard::new()?;
                 cb.copy_text(&text)
             },
             move |res| {
-                // Flatten the transport error into the clipboard error: the
-                // screen only needs one typed outcome (a toast either way).
                 let res: Result<(), ClipboardError> = match res {
                     Ok(inner) => inner,
                     Err(e) => Err(ClipboardError::new(e.to_string())),
                 };
-                let _ = tx.send(VmResult::ReceiveCopy(res));
+                let _ = tx.send(wrap(res));
             },
         );
+    }
+
+    /// The copy icon beside the address (038): the PLAIN address (never
+    /// the URI) — "Address copied" / "Copy failed".
+    pub fn copy_address(&mut self) {
+        let text = Some(self.receive.address_text());
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// "Copy payment link" (062 item 9): exactly the URI the QR holds —
+    /// "Payment link copied" / "Copy failed".
+    pub fn copy_payment_link(&mut self) {
+        let text = self.receive.payment_link();
+        self.write_clipboard(text, VmResult::LinkCopy);
+    }
+
+    /// A row's copy icon (Fable 015): that row's full address.
+    pub fn copy_receive_row(&mut self, index: usize) {
+        let text = self.receive.row_address(index);
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// A row's body or edit icon (Fable 015): save a typed label for the
+    /// address shown so far, then show that row's address (its QR, its
+    /// label) in part 1.
+    pub fn on_receive_row_selected(&mut self, index: usize) {
+        self.note_activity();
+        self.commit_receive_label();
+        if self.receive.select_row(index) {
+            self.sync_receive();
+        }
+    }
+
+    /// Enter in the label field, or the field lost focus (Fable 015).
+    pub fn on_receive_label_commit(&mut self) {
+        self.note_activity();
+        self.commit_receive_label();
+    }
+
+    /// Leaving the Receive route (navigate / rail pick / back): save a
+    /// typed label (Fable 015 — the label must not vanish with the screen).
+    fn commit_receive_label_on_leave(&mut self) {
+        if self.router.current() == Screen::Receive {
+            self.commit_receive_label();
+        }
+    }
+
+    /// Issue `Core::set_label` for the shown address when the label field
+    /// differs from its saved label (an empty field deletes it). Own
+    /// addresses upsert without the contact-overwrite flag (P6-BOOK-1).
+    fn commit_receive_label(&mut self) {
+        let Some((address, label)) = self.receive.pending_label_write() else {
+            return;
+        };
+        let Some(h) = self.handle.clone() else {
+            return; // node-less: nothing to write to
+        };
+        let tx = self.results_tx.clone();
+        let (a, l) = (address.clone(), label.clone());
+        h.call(
+            move |core, rt| rt.block_on(core.set_label(a, l, false)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result: flatten_result(res),
+                });
+            },
+        );
+    }
+
+    /// Apply a label write's outcome (`VmResult::ReceiveLabel`).
+    pub fn apply_receive_label(
+        &mut self,
+        address: &rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    ) {
+        if let Some(e) = self.receive.apply_label_write(address, label, result) {
+            tracing::error!("receive label save failed: {e}");
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Failed to save the label".into(),
+                sticky: false,
+            });
+        }
+        self.sync_receive();
+    }
+
+    /// "Show more" (Fable 015): the next page of addresses.
+    pub fn on_receive_more(&mut self) {
+        let (offset, limit) = self.receive.next_page();
+        self.issue_receive_list(offset, limit, true);
+    }
+
+    /// Issue a `Core::receive_addresses` page on the command thread; the
+    /// result lands through [`VmResult::ReceiveList`]. Node-less tests
+    /// issue nothing (they seed through [`Self::apply_receive_list`]).
+    fn issue_receive_list(&mut self, offset: u32, limit: u32, append: bool) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.receive_addresses(offset, limit)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveList {
+                    page: flatten_result(res),
+                    limit,
+                    append,
+                });
+            },
+        );
+    }
+
+    /// Apply one address-list page (`VmResult::ReceiveList`; node-less UI
+    /// tests call this directly as their seed). A failure keeps the rows
+    /// and toasts.
+    pub fn apply_receive_list(
+        &mut self,
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    ) {
+        match page {
+            Ok(rows) => self.receive.apply_list(rows, limit, append),
+            Err(e) => {
+                tracing::error!("receive_addresses failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to load your addresses".into(),
+                    sticky: false,
+                });
+            }
+        }
+        self.sync_receive();
     }
 
     /// The tx-detail txid row's copy press (P6-UI2b, pattern 25): the FULL
@@ -3725,6 +3953,10 @@ impl AppVm {
         match res {
             Ok(data) => {
                 self.receive.apply_receive(Ok(data));
+                // P6-V11 (Fable 015): the list reloads from the top — a new
+                // address joins it there (and screen entry fills it).
+                let limit = self.receive.reload_limit();
+                self.issue_receive_list(0, limit, false);
             }
             Err(e) => {
                 if !self.receive.apply_receive(Err(e.clone())) {
@@ -5166,6 +5398,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<ReceiveGlobal>().on_label_edited(move |t| {
         with_vm(&v, |vm| vm.on_receive_label_edited(t.to_string()));
+    });
+    // P6-V11 (Fable 015 / 062 item 9): the label save, the payment link,
+    // the address list's row presses and "Show more".
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_label_commit(move || {
+        with_vm(&v, AppVm::on_receive_label_commit);
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_link_copy_requested(move || {
+            with_vm(&v, AppVm::copy_payment_link);
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_row_selected(move |i| {
+        let i = usize::try_from(i).unwrap_or(usize::MAX);
+        with_vm(&v, |vm| vm.on_receive_row_selected(i));
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_row_copy_requested(move |i| {
+            let i = usize::try_from(i).unwrap_or(usize::MAX);
+            with_vm(&v, |vm| vm.copy_receive_row(i));
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_more_requested(move || {
+        with_vm(&v, AppVm::on_receive_more);
     });
     // Address book (P5-B2-2): the Add button, the form fields (typed text
     // is mirrored into the VM — it never reaches Core until Save), Save /
