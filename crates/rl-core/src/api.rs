@@ -1377,7 +1377,15 @@ impl Core {
             let tx = crate::send::prepare_confirm(rt, draft)?;
             Ok((tx, b))
         })?;
-        b.broadcast(&tx).await
+        let sent = b.broadcast(&tx).await;
+        // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
+        // change index across the broadcast; release them now it returned.
+        // A runtime that is gone has nothing left to release.
+        let _ = crate::core::with_runtime(|rt| {
+            crate::send::release_confirmed(rt, draft);
+            Ok(())
+        });
+        sent
     }
 
     /// Build a sweep draft: move EVERY imported coin into a fresh address

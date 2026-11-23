@@ -195,6 +195,16 @@ pub(crate) struct StoredDraft {
     /// broadcast. `None` only between `store_draft` and `seal`; a draft
     /// without it never confirms.
     pub reviewed: Option<Reviewed>,
+    /// P6-V33 (addendum 1 addition G): set while the draft's confirm is in
+    /// flight — signed, its change row persisted, the broadcast not back
+    /// yet. The entry stays in `rt.drafts` only to HOLD its inputs and its
+    /// change index before the runtime lock is released: a second confirm
+    /// of a draft sharing a coin is refused before it is signed, and
+    /// [`reserve_index`] skips the index. `Core::confirm` drops the entry
+    /// when the broadcast returns ([`release_confirmed`]); a confirming
+    /// draft never confirms again (`UnknownDraft`), and the expiry purge
+    /// still covers it (its clock restarts at the confirm).
+    pub confirming: bool,
 }
 
 /// P6-V32 (finding 071): the parts of a [`Draft`] the user reviewed that
@@ -351,11 +361,17 @@ pub(crate) enum DerivedChain {
 /// persists its target, so two drafts made before either confirm must not
 /// take the same index. A draft holds its index until it is confirmed (the
 /// counter then covers it) or expires (`purge_expired_drafts`).
+///
+/// P6-V33 (finding 073): "unused" means NEVER PAID — the lowest stored
+/// address of the chain with no `utxos` row (the rule
+/// `first_unpaid_external` gives the Receive screen), and only when there
+/// is none the next index past every row and the counter. A failed send
+/// leaves its change row unpaid, so the next send uses that address again
+/// instead of moving one further: twenty failed sends no longer push later
+/// change past a restore's scan gap. An address a broadcast transaction
+/// pays, confirmed or not, has a `utxos` row (the own broadcast's
+/// `upsert_incoming_utxos`) and is never handed out again.
 fn reserve_index(rt: &CoreRuntime, db: &WalletDb, chain: DerivedChain) -> Result<u32, CoreError> {
-    let base = match chain {
-        DerivedChain::Internal => crate::wallet_runtime::next_internal_index(db)?,
-        DerivedChain::External => crate::wallet_runtime::next_external_index(db)?,
-    };
     let reserved: BTreeSet<u32> = rt
         .drafts
         .values()
@@ -365,11 +381,49 @@ fn reserve_index(rt: &CoreRuntime, db: &WalletDb, chain: DerivedChain) -> Result
             _ => None,
         })
         .collect();
-    let mut index = base;
+    let chain_id = match chain {
+        DerivedChain::Internal => crate::wallet_runtime::CHAIN_INTERNAL,
+        DerivedChain::External => crate::wallet_runtime::CHAIN_EXTERNAL,
+    };
+    for index in unpaid_indexes(db, chain_id)? {
+        if !reserved.contains(&index) {
+            return Ok(index);
+        }
+    }
+    let mut index = match chain {
+        DerivedChain::Internal => crate::wallet_runtime::next_internal_index(db)?,
+        DerivedChain::External => crate::wallet_runtime::next_external_index(db)?,
+    };
     while reserved.contains(&index) {
         index += 1;
     }
     Ok(index)
+}
+
+/// P6-V33 (finding 073): the stored indexes of `chain` (account 0) whose
+/// address has no `utxos` row — never paid — lowest first.
+fn unpaid_indexes(db: &WalletDb, chain: i64) -> Result<Vec<u32>, CoreError> {
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT a.derivation_index FROM addresses a\n             WHERE a.account = ?1 AND a.chain = ?2\n               AND NOT EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address)\n             ORDER BY a.derivation_index ASC",
+        )
+        .map_err(|e| CoreError::Io(e.to_string()))?;
+    let rows = stmt
+        .query_map(rusqlite::params![ACCOUNT as i64, chain], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| CoreError::Io(e.to_string()))?;
+    let mut out = Vec::new();
+    for r in rows {
+        let i = r.map_err(|e| CoreError::Io(e.to_string()))?;
+        // A corrupt negative or oversized index is skipped, never a panic
+        // (AGENTS rule 5); the fallback path still finds a fresh index.
+        if let Ok(i) = u32::try_from(i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
 }
 
 /// One coin a draft spends, as block (c) needs it.
@@ -513,6 +567,7 @@ fn store_draft(
             future,
             asset,
             reviewed: None,
+            confirming: false,
         },
     );
     id
@@ -1984,7 +2039,26 @@ pub(crate) fn check_against_draft(
 /// `Other("draft is stale: inputs changed")`. Leaves the runtime unlocked
 /// (the caller broadcasts next).
 pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<RawTx, CoreError> {
+    // P6-V33 (addition G): a draft whose confirm is already in flight is
+    // not a draft any more — and its entry (the hold) stays where it is.
+    if rt.drafts.get(&draft).is_some_and(|d| d.confirming) {
+        return Err(CoreError::UnknownDraft);
+    }
     let stored = rt.drafts.remove(&draft).ok_or(CoreError::UnknownDraft)?;
+    // P6-V33 (addition G): a coin a confirm in flight spends is held until
+    // that broadcast returns (its own-broadcast hold lands only then). The
+    // draft is already removed: like a stale draft, a refusal drops it —
+    // before anything is signed.
+    let held = rt.drafts.values().filter(|d| d.confirming).any(|d| {
+        d.inputs
+            .iter()
+            .any(|h| stored.inputs.iter().any(|i| i.outpoint == h.outpoint))
+    });
+    if held {
+        return Err(CoreError::Other(
+            "draft is stale: an input is held by another send".into(),
+        ));
+    }
     // Fable F13 staleness re-check, BEFORE signing: re-read the ledger on
     // the same WAL file (read-only open; the handle is dropped before any
     // write path, as in `draft_send`). `selectable_utxos` is the exact
@@ -2114,11 +2188,38 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             DraftTarget::ImportedAddress => {}
         }
     }
+    // P6-V33 (addition G): hold the inputs (and the change index) BEFORE
+    // the runtime lock is released — the entry goes back as `confirming`
+    // until `Core::confirm` sees the broadcast return.
+    rt.drafts.insert(
+        draft,
+        StoredDraft {
+            confirming: true,
+            created_at: now_unix_secs(),
+            ..stored
+        },
+    );
     Ok(signed.tx)
+}
+
+/// P6-V33 (addition G): the broadcast of `draft` returned (sent or failed):
+/// drop its in-flight entry, releasing the hold on its inputs and change
+/// index. After a success the own-broadcast record holds both (the inputs
+/// spent, the change address paid); after a failure the coins are free
+/// again and the next send reuses the unpaid change address (finding 073).
+pub(crate) fn release_confirmed(rt: &mut CoreRuntime, draft: DraftId) {
+    if rt.drafts.get(&draft).is_some_and(|d| d.confirming) {
+        rt.drafts.remove(&draft);
+    }
 }
 
 /// Persist a derived destination index (P3-B4-11 item 3): the `addresses`
 /// row plus the per-chain counter, both before the broadcast.
+///
+/// P6-V33 (finding 073): the counter only moves forward —
+/// `max(stored, index + 1)`, so confirming an older draft after a newer one
+/// never lowers it — and the row and the counter commit in ONE database
+/// transaction.
 fn persist_derived_target(
     db: &WalletDb,
     chain: i64,
@@ -2126,17 +2227,25 @@ fn persist_derived_target(
     index: u32,
     address: &str,
 ) -> Result<(), CoreError> {
-    db.conn()
-        .execute(
+    let txn = db
+        .conn()
+        .unchecked_transaction()
+        .map_err(|e| CoreError::Io(e.to_string()))?;
+    txn.execute(
             "INSERT OR IGNORE INTO addresses\n             (account, chain, derivation_index, address)\n             VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![ACCOUNT as i64, chain, index as i64, address],
         )
         .map_err(|e| CoreError::Io(e.to_string()))?;
-    db.settings_set(
-        &format!("counter/{ACCOUNT}/{counter_name}"),
-        &(index + 1).to_string(),
-    )
-    .map_err(core_err)?;
+    let key = format!("counter/{ACCOUNT}/{counter_name}");
+    // An unparseable stored value counts as 0 (never a panic, rule 5).
+    let stored = db
+        .settings_get(&key)
+        .map_err(core_err)?
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let next = std::cmp::max(stored, index.saturating_add(1));
+    db.settings_set(&key, &next.to_string()).map_err(core_err)?;
+    txn.commit().map_err(|e| CoreError::Io(e.to_string()))?;
     Ok(())
 }
 
@@ -3887,8 +3996,15 @@ mod tests {
                 let Ok(d) = core.draft_send(req.clone()).await else {
                     continue; // not a valid request (funds, dust share)
                 };
-                crate::core::with_runtime(|rt| prepare_confirm(rt, d.id))
-                    .unwrap_or_else(|e| panic!("case {case} {req:?}: valid draft refused: {e:?}"));
+                // P6-V33: no broadcast follows here, so release the hold
+                // `prepare_confirm` puts on the inputs (as `Core::confirm`
+                // does when its broadcast returns) — cases share coins.
+                crate::core::with_runtime(|rt| {
+                    let tx = prepare_confirm(rt, d.id);
+                    release_confirmed(rt, d.id);
+                    tx
+                })
+                .unwrap_or_else(|e| panic!("case {case} {req:?}: valid draft refused: {e:?}"));
                 signed += 1;
             }
             assert!(signed >= 30, "only {signed} valid cases were signed");
