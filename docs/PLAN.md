@@ -617,7 +617,8 @@ day the network resumes signing.
 - SOCKS5: all P2P, Electrum and services traffic goes through the proxy when set; DNS is resolved through
   the proxy (no local DNS leaks). `socks5h://` is an alias of `socks5://` (P2P targets already go as
   names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
-  config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4).
+  config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4). The fail-closed rule covers
+  gui.toml: a wrong-typed proxy value is an error (P6-G05).
 
 ### 5.4 Header sync
 
