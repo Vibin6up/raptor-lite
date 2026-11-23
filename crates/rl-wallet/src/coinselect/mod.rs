@@ -3,10 +3,14 @@
 //! [`select`] picks spendable coins to fund a payment of `target` satoshi:
 //!
 //! 1. **Branch-and-bound** — a budget-bounded exhaustive search for an
-//!    *exact* subset whose sum is `target + fee` with no change output.
-//! 2. **Largest-first fallback** — when no exact match exists (or the search
-//!    hits its node budget), take coins from the largest down until the sum
-//!    covers `target + fee`; the surplus becomes change.
+//!    *exact* subset whose sum is `target + fee` with no change output. A
+//!    coin worth no more than its own input fee at the rate never joins it
+//!    (Addendum-1 A), and with change allowed the match is kept only when
+//!    it costs no more than the largest-first pick (P6-V37).
+//! 2. **Largest-first** — take coins from the largest down until the sum
+//!    covers `target + fee` of the ONE-output tx (finding 029 item 5); the
+//!    surplus becomes change when that change is ≥ dust after paying for
+//!    its own output, else it is dropped into the fee.
 //!
 //! Exclusions (PLAN §6.5): [`Coin::is_spendable`] is false for `Asset`,
 //! `FutureLocked`, `Immature`, `Frozen` and `Unverified` coins, and those
@@ -25,7 +29,8 @@
 //!
 //! Fees (spec 12): presets [`FeeRate::ECONOMY`] (1,000 sat/kB),
 //! [`FeeRate::NORMAL`] (2,000), [`FeeRate::PRIORITY`] (5,000); custom rates
-//! via [`FeeRate::custom`] are floored at the min relay (1,000 sat/kB). The
+//! via [`FeeRate::custom`] are floored at the min relay (1,000 sat/kB) and
+//! capped at [`FeeRate::MAX_CUSTOM`] (1,000 sat/vB, P6-V37). The
 //! sat/vB ↔ sat/kB (×1,000) conversion happens in exactly one place:
 //! [`fee_for_size`].
 //!
@@ -112,12 +117,26 @@ impl FeeRate {
     /// Priority preset: 5,000 sat/kB (PLAN §6.5).
     pub const PRIORITY: FeeRate = FeeRate(5_000);
 
-    /// Custom rate in sat/kB; must be at least [`FeeRate::MIN_RELAY`].
+    /// The ceiling for a custom rate: 1,000,000 sat/kB = 1,000 sat/vB, the
+    /// limit every caller already applies (rl-core
+    /// `MAX_FEE_RATE_SAT_PER_VB`, the GUI form, rl-cli). Held here too
+    /// (P6-V37, Addendum-1 item 7) so no lower layer is ever handed a
+    /// larger rate, and `size × rate` stays far from `u64` overflow.
+    pub const MAX_CUSTOM: u64 = 1_000_000;
+
+    /// Custom rate in sat/kB; must be at least [`FeeRate::MIN_RELAY`] and
+    /// at most [`FeeRate::MAX_CUSTOM`].
     pub fn custom(sat_per_kb: u64) -> Result<Self, SelectError> {
         if sat_per_kb < Self::MIN_RELAY {
             return Err(SelectError::FeeBelowMinRelay {
                 sat_per_kb,
                 min_relay: Self::MIN_RELAY,
+            });
+        }
+        if sat_per_kb > Self::MAX_CUSTOM {
+            return Err(SelectError::FeeAboveMax {
+                sat_per_kb,
+                max: Self::MAX_CUSTOM,
             });
         }
         Ok(Self(sat_per_kb))
@@ -345,17 +364,17 @@ pub struct Selection {
     /// caller's `GapPolicy::next_address_index(true)`; `None` when
     /// `change_sat == 0`.
     pub change_index: Option<u32>,
-    /// Sub-dust surplus in satoshi that was absorbed into the fee because
-    /// the change output would have been below [`DUST_P2PKH`]. 0 unless a
-    /// change was dropped.
+    /// What the miner gets beyond the quoted one-output fee when no change
+    /// output is made: `actual_fee − fee_sat` (finding 029 item 4) — the
+    /// surplus a change output could not carry at ≥ [`DUST_P2PKH`] after
+    /// paying for its own 34 bytes. 0 for an exact match and whenever a
+    /// change output is made.
     pub dropped_change_sat: u64,
 }
 
 impl Selection {
     /// The fee the built tx actually pays: `inputs − target − change`.
-    /// Equals `fee_sat` unless sub-dust change was dropped, in which case
-    /// the tx also carries the fee of the suppressed 34-byte change output
-    /// plus the dropped surplus (up to one sat off by rounding).
+    /// Equals `fee_sat + dropped_change_sat`.
     #[inline]
     pub fn actual_fee(&self, target: u64) -> u64 {
         self.inputs_sat
@@ -391,6 +410,20 @@ pub enum SelectError {
         /// The min relay floor, for the message.
         min_relay: u64,
     },
+    /// A custom fee rate above [`FeeRate::MAX_CUSTOM`] (P6-V37,
+    /// Addendum-1 item 7). Every caller refuses such a rate first; this is
+    /// the lower layer's own guard.
+    #[error("fee rate {sat_per_kb} sat/kB is above the max ({max} sat/kB = 1,000 sat/vB)")]
+    FeeAboveMax {
+        /// The rejected rate in sat/kB.
+        sat_per_kb: u64,
+        /// The ceiling, for the message.
+        max: u64,
+    },
+    /// A fee-included send of a total of 0 sat (P6-V37, Addendum-1 B):
+    /// there is nothing to pay, so no selection is made.
+    #[error("nothing to send: the fee-included total is 0 sat")]
+    ZeroTotal,
     /// Change was disabled (`change: None`) and no exact match exists: the
     /// smallest covering set overshoots by `excess_sat` (≥ dust) and the
     /// surplus has nowhere to go.
