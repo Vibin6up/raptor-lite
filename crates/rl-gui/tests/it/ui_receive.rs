@@ -836,7 +836,7 @@ fn real_core(tag: &str) -> (CoreHandle, PathBuf) {
         move |core, rt| {
             rt.block_on(core.create_wallet(CreateWallet {
                 name: "receive-test".into(),
-                password: SecretString::new("receive-test-1".to_owned()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_owned()),
                 passphrase: None,
             }))
         },
