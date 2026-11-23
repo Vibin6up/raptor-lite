@@ -1534,7 +1534,15 @@ impl Core {
             rt.authorize_legacy_confirm(&pw)?;
             rt.confirm_gate(draft)
         })?;
-        b.broadcast(&tx).await
+        let sent = b.broadcast(&tx).await;
+        // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
+        // change index across the broadcast; release them now it returned.
+        // A runtime that is gone has nothing left to release.
+        let _ = crate::core::with_runtime(|rt| {
+            crate::send::release_confirmed(rt, draft);
+            Ok(())
+        });
+        sent
     }
 
     /// Sign, finalize and broadcast the draft of an unlocked wallet, with

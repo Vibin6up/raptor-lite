@@ -6,7 +6,10 @@
 //! other filled body routes through [`with_runtime`].
 //!
 //! PLAN §4.7: "CLI/GUI hold at most one instance" — enforced: a second
-//! `start` while one is up is a typed error, not a second runtime.
+//! `start` while one is up is a typed error, not a second runtime. Across
+//! processes (P6-V04, finding 012) `start` also takes the data folder's OS
+//! lock (`<data>/<network>/.lock`): a second process gets
+//! `CoreError::AlreadyRunning`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +35,15 @@ const EVENT_CHANNEL_CAPACITY: usize = (rl_spv::live::SCAN_BATCH_BLOCKS as usize)
 /// The one process-wide slot; poisoned locks are recovered (a dropped
 /// guard holding no secret is harmless to re-take).
 static SLOT: Mutex<Option<CoreRuntime>> = Mutex::new(None);
+
+/// P6-V04 (finding 012): the running Core's data-folder lock, beside the
+/// slot (the runtime's fields are another card's). Filled by [`start`] and
+/// emptied by [`shutdown`], both under the slot's mutex.
+static DIR_LOCK: Mutex<Option<crate::data_dir::DataDirLock>> = Mutex::new(None);
+
+fn dir_lock() -> MutexGuard<'static, Option<crate::data_dir::DataDirLock>> {
+    DIR_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// P5-A0-F2: how many Cores have entered the slot — the generation of
 /// the runtime currently in it (`0` before the first [`start`]). A
@@ -147,6 +159,13 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
     #[cfg(unix)]
     tighten_data_dirs(&cfg.data_dir, &chain_dir, &wallets_dir);
 
+    // P6-V04 (finding 012): one process per data folder. Take the folder's
+    // OS lock before any wallet or chain file is opened; another process
+    // holding it is `AlreadyRunning`. Held for this Core's life (dropped by
+    // `shutdown`, or on any error return below; the OS drops it if the
+    // process dies).
+    let lock = crate::data_dir::DataDirLock::acquire(&cfg.data_dir, cfg.network)?;
+
     // At most one wallet per data dir in v0 (PLAN §6.1).
     let mut found: Vec<std::path::PathBuf> = Vec::new();
     for entry in std::fs::read_dir(&wallets_dir)
@@ -220,15 +239,18 @@ pub(crate) fn start(cfg: CoreConfig) -> Result<(), CoreError> {
     // restart happened while they were running).
     STARTED.fetch_add(1, Ordering::SeqCst);
     slot.replace(rt);
+    *dir_lock() = Some(lock);
     Ok(())
 }
 
 /// Clean shutdown (api.rs row 487): drop the runtime. `CoreRuntime`'s field
 /// order drops the unlocked material (zeroized) before the DB handle, whose
-/// drop flushes the WAL.
+/// drop flushes the WAL. The data-folder lock goes last (P6-V04), after
+/// every file of the runtime is closed.
 pub(crate) fn shutdown() {
     let mut slot = slot();
     *slot = None;
+    *dir_lock() = None;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,6 +282,7 @@ pub(crate) fn map_import(e: rl_wallet::import::ImportError) -> CoreError {
 pub(crate) fn test_reset() {
     let mut slot = slot();
     *slot = None;
+    *dir_lock() = None;
 }
 
 #[cfg(all(test, unix))]

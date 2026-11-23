@@ -1,0 +1,15 @@
+== recipient share under dust
+error: Other("fee-included amount 700 sats: the recipient share 474 sats is below the dust threshold (546 sats)")
+persisted: unchanged
+
+== total under dust
+error: Other("amount 545 sats is below the dust threshold (546 sats)")
+persisted: unchanged
+
+== more than the wallet holds
+error: InsufficientFunds { required_sats: 100000546, available_sats: 10000 }
+persisted: unchanged
+
+== with a future wrapper
+error: Other("fee-included sends refuse a future wrapper (the total is payment + miner fee; the futures special fee would sit on top of it)")
+persisted: unchanged

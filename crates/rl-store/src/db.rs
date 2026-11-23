@@ -11,6 +11,10 @@ use rusqlite::Connection;
 use crate::error::StoreError;
 use crate::migrations;
 
+/// How long a wallet-DB statement waits on another connection's lock before
+/// `SQLITE_BUSY` (P6-V04, finding 012).
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// P6-F006 item 1: tighten a wallet database file (and its `-wal` / `-shm`
 /// siblings, when present) to owner-only `0600`. Returns `true` when the
 /// main file was group- or other-readable before the fix — the "fix-on-open"
@@ -118,6 +122,53 @@ impl WalletDb {
         Ok(db)
     }
 
+    /// P6-V04-F1 (finding 012 items 4-5): open an existing wallet database
+    /// read-only (`SQLITE_OPEN_READ_ONLY`) with the same 5 s `busy_timeout`,
+    /// for readers that run while another process holds the data folder
+    /// (the CLI's read-only commands beside the GUI or `sync --follow`).
+    /// Nothing is migrated, tightened or written: a database whose schema
+    /// is not the current one is refused, since only a writer may migrate.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        use rusqlite::OpenFlags;
+        let path = path.as_ref();
+        if !path.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("wallet database not found: {}", path.display()),
+            )
+            .into());
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let have = migrations::current_version(&conn)?;
+        let want = migrations::MIGRATIONS.last().map_or(0, |m| m.version);
+        if have != want {
+            return Err(std::io::Error::other(format!(
+                "wallet database {} is at schema v{have}, not the current v{want}: \
+                 open it once with a write command or the app first",
+                path.display()
+            ))
+            .into());
+        }
+        // A reader never checkpoints (P6-G01's pending checkpoint is the
+        // writer's), so its drop writes nothing either.
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+            checkpoint_pending: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether this handle reads only ([`Self::open_read_only`]).
+    pub fn is_read_only(&self) -> bool {
+        self.conn.is_readonly(rusqlite::MAIN_DB).unwrap_or(false)
+    }
+
     /// WAL journal mode (PLAN §6.2), foreign keys, NORMAL synchronous
     /// (the standard WAL pairing), then forward migrations.
     ///
@@ -125,7 +176,14 @@ impl WalletDb {
     /// old vault row's ciphertext after a `change_password`) are zeroed
     /// rather than left for a file copy to recover — a user who rotates a
     /// weak password expects the old one to stop working on this file.
+    ///
+    /// P6-V04 (finding 012): a 5 s `busy_timeout`, so a write that meets
+    /// another connection's lock (a brief overlap with a read-only tool or a
+    /// backup) waits instead of failing at once with `SQLITE_BUSY`.
+    /// rusqlite's `Connection::open` already sets 5 s by default; the
+    /// explicit call pins it here, so a dependency change cannot drop it.
     fn prepare(conn: &Connection) -> Result<(), StoreError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));
@@ -240,5 +298,84 @@ impl Drop for WalletDb {
         if self.checkpoint_pending.load(Ordering::Relaxed) {
             let _ = self.checkpoint();
         }
+    }
+}
+
+#[cfg(test)]
+mod busy_timeout_tests {
+    use super::*;
+
+    /// P6-V04 (finding 012): the wallet connection waits 5 s on another
+    /// connection's lock instead of failing at once.
+    #[test]
+    fn wallet_connection_sets_busy_timeout() {
+        let dir = std::env::temp_dir().join(format!("rl-store-v04-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("w.sqlite");
+        drop(WalletDb::create(&path).expect("create"));
+        let db = WalletDb::open(&path).expect("open");
+        let ms: i64 = db
+            .conn()
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("pragma");
+        assert_eq!(ms, 5000);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V04-F1 (finding 012 items 4-5): a read-only handle reads, sees a
+    /// live writer's commits, waits 5 s on locks, and refuses every write.
+    #[test]
+    fn read_only_open_reads_beside_a_writer_and_never_writes() {
+        let dir = std::env::temp_dir().join(format!("rl-store-v04f1-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("w.sqlite");
+        let rw = WalletDb::create(&path).expect("create");
+        rw.settings_set("k", "one").expect("set");
+
+        let ro = WalletDb::open_read_only(&path).expect("open read-only");
+        assert!(ro.is_read_only());
+        assert!(!rw.is_read_only());
+        assert_eq!(ro.settings_get("k").expect("get").as_deref(), Some("one"));
+        let ms: i64 = ro
+            .conn()
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("pragma");
+        assert_eq!(ms, 5000);
+        assert!(
+            ro.settings_set("k", "two").is_err(),
+            "a read-only handle writes nothing"
+        );
+
+        // The writer keeps writing; the reader sees its commit.
+        rw.settings_set("k", "three").expect("writer still writes");
+        assert_eq!(ro.settings_get("k").expect("get").as_deref(), Some("three"));
+        drop(ro);
+        drop(rw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read-only open cannot migrate, so an old (or foreign) schema is
+    /// refused, never half-read.
+    #[test]
+    fn read_only_open_refuses_a_schema_it_cannot_migrate() {
+        let dir = std::env::temp_dir().join(format!("rl-store-v04f1-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("w.sqlite");
+        let conn = Connection::open(&path).expect("open");
+        conn.execute_batch("CREATE TABLE t (a INTEGER);")
+            .expect("table");
+        drop(conn);
+        let err = WalletDb::open_read_only(&path).expect_err("schema v0 is refused");
+        assert!(err.to_string().contains("schema v0"), "{err}");
+        assert!(
+            WalletDb::open_read_only(dir.join("missing.sqlite")).is_err(),
+            "a missing file is not created"
+        );
+        assert!(!dir.join("missing.sqlite").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

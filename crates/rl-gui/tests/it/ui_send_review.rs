@@ -186,6 +186,10 @@ fn setup_sized(width: f32, height: f32) -> Setup {
     // wins over `wire`'s placeholder).
     send::wire_review(&app, &review, &send_vm, &door_dyn, None);
     send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
+    // P6-V05 (Fable 005): Next reads the amount back from the box, so the
+    // box holds what the user typed (the form is off-route here — route
+    // 10 — so the value is set, not typed).
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door)
 }
 
@@ -1038,6 +1042,8 @@ fn setup_app_vm() -> AppVmSetup {
         sv.set_address(REGTEST_ADDR);
         sv.set_amount("2");
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box.
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door, app_vm)
 }
 
@@ -2066,7 +2072,8 @@ fn assert_money_seen_with_confirm(w: f32, h: f32) {
     );
 
     // The recipient row: fully above the footer.
-    let row_label = format!("{REGTEST_ADDR} 20999999.99999999 RTM");
+    // P6-V05 (Fable 033a): the sheet's amounts group thousands.
+    let row_label = format!("{REGTEST_ADDR} 20,999,999.99999999 RTM");
     let row = find(&app, &row_label);
     let (rx, ry) = (row.absolute_position().x, row.absolute_position().y);
     let (rw, rh) = (row.size().width, row.size().height);

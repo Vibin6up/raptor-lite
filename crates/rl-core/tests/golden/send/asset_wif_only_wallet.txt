@@ -1,0 +1,3 @@
+== draft
+error: Other("asset sends need a wallet created from words: this wallet was restored from WIF keys, so it has no address for the asset change")
+persisted: unchanged
