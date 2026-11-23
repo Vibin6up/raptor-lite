@@ -174,7 +174,7 @@ fn read_only_wallet_reads_beside_a_running_core() {
         .unwrap()
         .block_on(core.create_wallet(CreateWallet {
             name: "w".into(),
-            password: SecretString::new("pw".to_string()),
+            password: SecretString::new("Rv8#nTq3!wLs".to_string()),
             passphrase: None,
         }))
         .expect("create_wallet");

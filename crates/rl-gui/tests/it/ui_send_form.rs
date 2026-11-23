@@ -1351,27 +1351,65 @@ fn fee_and_total_rows_sit_between_the_box_and_the_switches() {
         for _ in 0..5 {
             flush();
         }
-        let amount = find(&app, "Amount (RTM)");
-        let box_bottom = amount.absolute_position().y + amount.size().height;
-        let fee = find(&app, "Fee 0.00000384 RTM");
-        let total = find(&app, "Total 1,000 RTM");
-        let switch_y = find(&app, "Send all").absolute_position().y;
-        let (fy, ty) = (fee.absolute_position().y, total.absolute_position().y);
-        assert!(
-            fy >= box_bottom && ty > fy && ty + total.size().height <= switch_y,
-            "{w}x{h}: box bottom {box_bottom} <= fee {fy} < total {ty} (+{}) <= switch {switch_y}",
-            total.size().height
-        );
-        for row in [&fee, &total] {
-            let (p, s) = (row.absolute_position(), row.size());
-            assert!(
-                p.x >= 0.0 && p.x + s.width <= w - 16.0,
-                "{w}x{h}: the row fits the width — {p:?} {s:?}"
-            );
-        }
         // The box (grouping-free: it is an input) and Available (grouped).
         assert_eq!(shown(&app, "Amount (RTM)"), "999.99999616");
         assert!(find(&app, "available 1,000 RTM").is_valid());
+        // P6-W17: under the permanent top strip (P6-V10, finding 016) the
+        // switches sit below the fold at 480x360 and the testing backend
+        // yields no element outside the form's viewport. The form scrolls
+        // (nothing is resized), so the order is checked pair by pair while it
+        // scrolls in small steps: box bottom <= Fee < Total, Total's bottom
+        // <= the switch, each asserted whenever both are in view at once.
+        let labels = [
+            "Amount (RTM)",
+            "Fee 0.00000384 RTM",
+            "Total 1,000 RTM",
+            "Send all",
+        ];
+        let flick = ElementHandle::find_by_element_id(app.as_ref(), "SendScreen::flick")
+            .next()
+            .expect("the send form's Flickable");
+        let mut seen = [false; 3];
+        for _ in 0..80 {
+            let at: Vec<Option<ElementHandle>> = labels
+                .iter()
+                .map(|l| ElementHandle::find_by_accessible_label(app.as_ref(), l).next())
+                .collect();
+            for i in 0..3 {
+                if let (Some(a), Some(b)) = (&at[i], &at[i + 1]) {
+                    let (ay, ah) = (a.absolute_position().y, a.size().height);
+                    let by = b.absolute_position().y;
+                    let ok = match i {
+                        0 => by >= ay + ah,
+                        1 => by > ay,
+                        _ => ay + ah <= by,
+                    };
+                    assert!(
+                        ok,
+                        "{w}x{h}: {:?} (y {ay}, h {ah}) then {:?} (y {by})",
+                        labels[i],
+                        labels[i + 1]
+                    );
+                    seen[i] = true;
+                }
+            }
+            for row in at[1..3].iter().flatten() {
+                let (p, s) = (row.absolute_position(), row.size());
+                assert!(
+                    p.x >= 0.0 && p.x + s.width <= w - 16.0,
+                    "{w}x{h}: the row fits the width — {p:?} {s:?}"
+                );
+            }
+            if seen.iter().all(|s| *s) {
+                break;
+            }
+            flick.scroll(0.0, -24.0);
+            flush();
+        }
+        assert!(
+            seen.iter().all(|s| *s),
+            "{w}x{h}: each adjacent pair was in view together: {seen:?}"
+        );
     }
 }
 
