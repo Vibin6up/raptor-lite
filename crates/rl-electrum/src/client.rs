@@ -50,6 +50,21 @@ pub const PIPELINE_WINDOW: usize = 32;
 /// (the old `read_line` grew a `String` unbounded until an OOM abort).
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
+/// The reply-line cap for one method (finding 041): most methods answer
+/// in a few hundred bytes, so the blanket [`MAX_REPLY_BYTES`] (8 MiB) is
+/// a generous worst case a malicious server (or a MITM, since TLS accepts
+/// any certificate) can lean on per request. The two branch-bearing
+/// methods are capped at 64 KiB — a 32-sibling `MAX_BRANCH_LEN` branch
+/// is ~2 KiB of hex — and the raw-tx `get` at 512 KiB (a max-size
+/// transaction is far smaller). Everything else keeps the blanket cap.
+fn reply_cap(method: &str) -> usize {
+    match method {
+        "blockchain.transaction.get_merkle" | "blockchain.block.header" => 64 * 1024,
+        "blockchain.transaction.get" => 512 * 1024,
+        _ => MAX_REPLY_BYTES,
+    }
+}
+
 /// Provenance of one connected ElectrumX server (PLAN §5.11: every fact
 /// is proven — this records *who* the facts came from).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +259,7 @@ impl ElectrumClient {
             "params": [USER_AGENT, PROTOCOL],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self.result(id, reply_cap("server.version")).await?;
         let banner = parse_version_result(&result).map_err(ElectrumError::Malformed)?;
         self.info.version = Some(banner.clone());
         Ok(banner)
@@ -268,7 +283,9 @@ impl ElectrumClient {
             "params": [scripthash],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.scripthash.get_history"))
+            .await?;
         decode_history_result(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -285,7 +302,9 @@ impl ElectrumClient {
             "params": [scripthash],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.scripthash.listunspent"))
+            .await?;
         decode_listunspent(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -304,7 +323,9 @@ impl ElectrumClient {
             "params": [scripthash],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.scripthash.subscribe"))
+            .await?;
         decode_status(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -319,7 +340,10 @@ impl ElectrumClient {
         &mut self,
         scripthash: &str,
     ) -> Result<String, ElectrumError> {
-        let line = self.read_line().await.map_err(read_end_error)?;
+        let line = self
+            .read_line(reply_cap("blockchain.scripthash.subscribe"))
+            .await
+            .map_err(read_end_error)?;
         let v: Value = serde_json::from_str(&line).map_err(|e| {
             ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
         })?;
@@ -368,7 +392,9 @@ impl ElectrumClient {
             "params": [txid_hex],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.transaction.get"))
+            .await?;
         decode_hex_string(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -388,7 +414,9 @@ impl ElectrumClient {
             "params": [txid_hex, block_height],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.transaction.get_merkle"))
+            .await?;
         decode_merkle_result(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -412,7 +440,9 @@ impl ElectrumClient {
             "params": [height, merkle_height],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.block.header"))
+            .await?;
         decode_header_proof(&result, height).map_err(ElectrumError::Malformed)
     }
 
@@ -433,7 +463,9 @@ impl ElectrumClient {
             "params": [],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.headers.subscribe"))
+            .await?;
         decode_headers_status(&result).map_err(ElectrumError::Malformed)
     }
 
@@ -449,7 +481,9 @@ impl ElectrumClient {
             "params": [],
         }))
         .await?;
-        let result = self.result(id).await?;
+        let result = self
+            .result(id, reply_cap("blockchain.headers.unsubscribe"))
+            .await?;
         result
             .as_bool()
             .ok_or_else(|| ElectrumError::Malformed("unsubscribe result is not a boolean".into()))
@@ -472,12 +506,44 @@ impl ElectrumClient {
         &mut self,
         reqs: &[(&str, Value)],
     ) -> Result<Vec<Value>, ElectrumError> {
+        // Finding 041: when the caller has not set a read deadline, bound
+        // the whole burst with one — a base of 120 s plus 2 s per request —
+        // so a server that answers with blank lines (or stalls) cannot
+        // hold the exchange open indefinitely. The prior deadline is
+        // restored on every exit (the inner burst completes either way).
+        let prev = self.read_deadline;
+        if prev.is_none() {
+            // 120 s base + 2 s per request, in one addition.
+            self.read_deadline =
+                Some(Instant::now() + Duration::from_secs(120 + 2 * reqs.len() as u64));
+        }
+        // The largest reply cap among the burst's methods: one in-flight
+        // `get` (512 KiB) must not be throttled by a `get_merkle`'s
+        // 64 KiB cap (finding 041).
+        let cap = reqs
+            .iter()
+            .map(|(method, _)| reply_cap(method))
+            .max()
+            .unwrap_or(MAX_REPLY_BYTES);
+        let result = self.burst(reqs, cap).await;
+        self.read_deadline = prev;
+        result
+    }
+
+    /// The pipelined burst itself (the [`Self::request_many`] body):
+    /// fire the requests up to the window, collect each reply by id.
+    /// `cap` is the largest reply cap among the burst's methods.
+    async fn burst(
+        &mut self,
+        reqs: &[(&str, Value)],
+        cap: usize,
+    ) -> Result<Vec<Value>, ElectrumError> {
         // Every reply still awaited, as `(id, position in reqs)`.
         let mut pending: Vec<(u64, usize)> = Vec::new();
         let mut out: Vec<Value> = vec![Value::Null; reqs.len()];
         for (i, (method, params)) in reqs.iter().enumerate() {
             while pending.len() == PIPELINE_WINDOW {
-                let (pos, result) = self.take_reply(&pending).await?;
+                let (pos, result) = self.take_reply(&pending, cap).await?;
                 out[pos] = result;
                 pending.retain(|&p| p.1 != pos);
             }
@@ -491,7 +557,7 @@ impl ElectrumClient {
             pending.push((id, i));
         }
         while !pending.is_empty() {
-            let (pos, result) = self.take_reply(&pending).await?;
+            let (pos, result) = self.take_reply(&pending, cap).await?;
             out[pos] = result;
             pending.retain(|&p| p.1 != pos);
         }
@@ -531,8 +597,9 @@ impl ElectrumClient {
     async fn take_reply(
         &mut self,
         pending: &[(u64, usize)],
+        cap: usize,
     ) -> Result<(usize, Value), ElectrumError> {
-        let line = self.read_line().await.map_err(read_end_error)?;
+        let line = self.read_line(cap).await.map_err(read_end_error)?;
         let v: Value = serde_json::from_str(&line).map_err(|e| {
             ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
         })?;
@@ -583,19 +650,30 @@ impl ElectrumClient {
         Ok(())
     }
 
-    /// Read one non-empty line within the effective read bound (the
+    /// Read one non-empty line within a single read bound (the
     /// per-request timeout, shortened by the read deadline's remaining
-    /// time, [`Self::with_read_deadline`]). A line that reaches
-    /// [`MAX_REPLY_BYTES`] without a newline is refused as
-    /// [`ReadEnd::OverCap`] (finding 011); [`ReadEnd::Timeout`] on
-    /// timeout, [`ReadEnd::Eof`] on close.
-    async fn read_line(&mut self) -> Result<String, ReadEnd> {
+    /// time, [`Self::with_read_deadline`]). The end instant is computed
+    /// once at entry; blank lines (a server — or a MITM on the path —
+    /// keep-alive arriving every < the timeout) are consumed against that
+    /// one budget and never restart it (finding 041). A line that reaches
+    /// the method's cap without a newline is refused as
+    /// [`ReadEnd::OverCap`]; [`ReadEnd::Timeout`] on timeout,
+    /// [`ReadEnd::Eof`] on close.
+    async fn read_line(&mut self, cap: usize) -> Result<String, ReadEnd> {
+        // One end instant for the whole read: the per-request timeout,
+        // shortened by the read deadline when one is set. A blank line
+        // loops back against this same end, so a keep-alive every N
+        // seconds cannot stretch the read past its budget (finding 041).
+        let end = match self.read_deadline {
+            Some(deadline) => (Instant::now() + self.read_timeout).min(deadline),
+            None => Instant::now() + self.read_timeout,
+        };
         loop {
-            let bound = self.read_bound();
+            let bound = end.saturating_duration_since(Instant::now());
             if bound.is_zero() {
                 return Err(ReadEnd::Timeout);
             }
-            let line = match timeout(bound, self.read_capped_line()).await {
+            let line = match timeout(bound, self.read_capped_line(cap)).await {
                 Ok(Ok(l)) => l,
                 Ok(Err(e)) => return Err(e),
                 Err(_) => return Err(ReadEnd::Timeout),
@@ -607,25 +685,14 @@ impl ElectrumClient {
         }
     }
 
-    /// The bound for the next read: the per-request timeout, shortened
-    /// by the read deadline's remaining time (an expired deadline →
-    /// zero, so the read fails immediately).
-    fn read_bound(&self) -> Duration {
-        match self.read_deadline {
-            Some(deadline) => self
-                .read_timeout
-                .min(deadline.saturating_duration_since(Instant::now())),
-            None => self.read_timeout,
-        }
-    }
-
     /// Read one line (up to and including the newline) into a byte
-    /// buffer bounded by [`MAX_REPLY_BYTES`] (P4F-6, finding 011): the
-    /// old unbounded `read_line` let a server streaming bytes without a
+    /// buffer bounded by the caller's `cap` (P4F-6, finding 011; the
+    /// per-method cap from [`reply_cap`], finding 041): the old
+    /// unbounded `read_line` let a server streaming bytes without a
     /// newline grow a `String` until the allocator failed — an abort,
     /// not a typed error. Here the buffer stops at the cap; the caller
     /// sees [`ReadEnd::OverCap`] and drops the connection.
-    async fn read_capped_line(&mut self) -> Result<Vec<u8>, ReadEnd> {
+    async fn read_capped_line(&mut self, cap: usize) -> Result<Vec<u8>, ReadEnd> {
         let mut line: Vec<u8> = Vec::with_capacity(4 * 1024);
         loop {
             let filled = self.reader.fill_buf().await.map_err(ReadEnd::Io)?;
@@ -640,14 +707,21 @@ impl ElectrumClient {
             match filled.iter().position(|&b| b == b'\n') {
                 Some(pos) => {
                     let n = pos + 1;
+                    // The cap is on the reply line regardless of how the
+                    // bytes arrive: a line whose first (only) read already
+                    // carries the newline must still be checked, or a
+                    // single-segment over-cap reply slips through.
+                    if line.len() + n > cap {
+                        return Err(ReadEnd::OverCap(cap));
+                    }
                     line.extend_from_slice(&filled[..n]);
                     self.reader.consume(n);
                     return Ok(line);
                 }
                 None => {
                     let n = filled.len();
-                    if line.len() + n > MAX_REPLY_BYTES {
-                        return Err(ReadEnd::OverCap);
+                    if line.len() + n > cap {
+                        return Err(ReadEnd::OverCap(cap));
                     }
                     line.extend_from_slice(&filled[..n]);
                     self.reader.consume(n);
@@ -658,8 +732,9 @@ impl ElectrumClient {
 
     /// Read the single-object reply for `id` and hand back its `result`
     /// value; a JSON-RPC error object becomes [`ElectrumError::Rpc`].
-    async fn result(&mut self, id: u64) -> Result<Value, ElectrumError> {
-        let line = self.read_line().await.map_err(read_end_error)?;
+    /// The reply line is bounded by the method's cap (`cap`).
+    async fn result(&mut self, id: u64, cap: usize) -> Result<Value, ElectrumError> {
+        let line = self.read_line(cap).await.map_err(read_end_error)?;
         let v: Value = serde_json::from_str(&line).map_err(|e| {
             ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
         })?;
@@ -693,10 +768,11 @@ enum ReadEnd {
     Eof,
     /// An I/O error on the socket.
     Io(std::io::Error),
-    /// The line reached [`MAX_REPLY_BYTES`] without a newline (P4F-6,
-    /// finding 011) — the reply is too large to serve; the caller
-    /// drops the connection.
-    OverCap,
+    /// The line reached the caller's reply cap without a newline
+    /// (P4F-6, finding 011; the per-method cap, finding 041) — the reply
+    /// is too large to serve; the caller drops the connection. Carries
+    /// the cap that was hit, so the error names the right number.
+    OverCap(usize),
 }
 
 fn read_end_error(e: ReadEnd) -> ElectrumError {
@@ -704,8 +780,8 @@ fn read_end_error(e: ReadEnd) -> ElectrumError {
         ReadEnd::Timeout => ElectrumError::Timeout,
         ReadEnd::Eof => ElectrumError::Disconnected,
         ReadEnd::Io(e) => ElectrumError::Io(e),
-        ReadEnd::OverCap => ElectrumError::Malformed(format!(
-            "reply line exceeds the {MAX_REPLY_BYTES}-byte cap — disconnecting"
+        ReadEnd::OverCap(cap) => ElectrumError::Malformed(format!(
+            "reply line exceeds the {cap}-byte cap — disconnecting"
         )),
     }
 }
