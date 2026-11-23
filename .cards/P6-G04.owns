@@ -1,0 +1,7 @@
+# P6-G04 (worker-gpu1): Electrum branch cap, burst deadline, per-method reply caps (finding 041)
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/tests/it/main.rs
+crates/rl-electrum/tests/it/electrum_bounds.rs
+docs/PLAN.md
+.cards/P6-G04.*
