@@ -210,6 +210,165 @@ fn work_floor_is_typed_error() {
     assert!(c4.node(child.hash()).is_some());
 }
 
+// --- P6-G06 (finding 048): the chain itself enforces checkpoints and the
+// work floor, whatever order the headers arrive in. ---
+
+const W_A: u64 = 100_000; // cumulative work seeded at checkpoint A
+const PER_BLOCK: u64 = 0x800; // block_work(BITS)
+
+/// `n` linked headers above `from` (not connected).
+fn synth_branch(from: BlockHash, n: usize, seed: u64) -> Vec<BlockHeader> {
+    let mut out = Vec::with_capacity(n);
+    let mut cur = from;
+    for i in 0..n {
+        let h = synth(cur, seed.wrapping_mul(1_000_003).wrapping_add(i as u64));
+        cur = h.hash();
+        out.push(h);
+    }
+    out
+}
+
+/// No work floor (regtest-like); checkpoints A at 10 and B at 20, where B
+/// is the header at 20 of the returned real branch (heights 11..=20).
+type CheckpointFixture = (HeaderChain, BlockHash, Vec<BlockHeader>);
+
+fn two_checkpoints() -> Result<CheckpointFixture, ChainError> {
+    let mut chain = HeaderChain::with_minimum(0, U256::ZERO);
+    let a = Hash256::of(b"checkpoint A");
+    chain.seed_anchor(10, a, U256::from(W_A))?;
+    let real = synth_branch(a, 10, 1);
+    let b = real[9].hash();
+    chain.seed_anchor(20, b, U256::from(W_A + 10 * PER_BLOCK))?;
+    Ok((chain, a, real))
+}
+
+#[test]
+fn branch_conflicting_with_checkpoint_refused_parent_first() {
+    let (mut chain, a, real) = two_checkpoints().expect("fixture");
+    let b = real[9].hash();
+    for h in &real {
+        chain.connect(h).expect("real branch");
+    }
+    assert_eq!(chain.best_hash(), Some(b));
+
+    // A longer branch from A whose header at height 20 is not B.
+    let fake = synth_branch(a, 12, 2);
+    for h in &fake[..9] {
+        chain.connect(h).expect("fake below B's height");
+    }
+    let err = chain.connect(&fake[9]).expect_err("header at 20 is not B");
+    assert_eq!(
+        err,
+        ChainError::ConflictsWithCheckpoint {
+            height: 20,
+            hash: fake[9].hash(),
+            checkpoint: b,
+        }
+    );
+    for h in &fake[10..] {
+        chain.connect(h).expect("descendants stay unlinked");
+    }
+    assert!(chain.node(fake[9].hash()).unwrap().height.is_none());
+    assert!(chain.node(fake[11].hash()).unwrap().height.is_none());
+    assert_eq!(chain.best_hash(), Some(b), "best tip unchanged");
+}
+
+#[test]
+fn branch_conflicting_with_checkpoint_refused_child_first() {
+    let (mut chain, a, real) = two_checkpoints().expect("fixture");
+    let b = real[9].hash();
+    for h in &real {
+        chain.connect(h).expect("real branch");
+    }
+    let fake = synth_branch(a, 12, 2);
+    for h in fake[1..].iter().rev() {
+        chain.connect(h).expect("unlinked until the root arrives");
+    }
+    let err = chain
+        .connect(&fake[0])
+        .expect_err("anchoring reaches 20 ≠ B");
+    assert_eq!(
+        err,
+        ChainError::ConflictsWithCheckpoint {
+            height: 20,
+            hash: fake[9].hash(),
+            checkpoint: b,
+        }
+    );
+    assert_eq!(chain.node(fake[8].hash()).unwrap().height, Some(19));
+    assert!(chain.node(fake[9].hash()).unwrap().height.is_none());
+    assert!(chain.node(fake[11].hash()).unwrap().height.is_none());
+    assert_eq!(chain.best_hash(), Some(b), "best tip unchanged");
+}
+
+#[test]
+fn real_branch_through_checkpoints_child_first_anchors() {
+    let (mut chain, _a, real) = two_checkpoints().expect("fixture");
+    let b = real[9].hash();
+    for h in real.iter().rev() {
+        chain.connect(h).expect("child-first real branch");
+    }
+    for (i, h) in real.iter().enumerate() {
+        assert_eq!(chain.node(h.hash()).unwrap().height, Some(11 + i as u64));
+    }
+    assert_eq!(chain.best_hash(), Some(b));
+    chain.verify(real[4].hash()).expect("anchored");
+    let next = synth(b, 99);
+    chain.connect(&next).expect("extend past B");
+    assert_eq!(chain.best_hash(), Some(next.hash()));
+}
+
+/// Floor at height 15 just above what any branch from A carries there.
+type FloorFixture = (HeaderChain, BlockHash, BlockHash, U256);
+
+fn floor_chain() -> Result<FloorFixture, ChainError> {
+    let min = U256::from(W_A + 5 * PER_BLOCK + 1);
+    let mut chain = HeaderChain::with_minimum(15, min);
+    let a = Hash256::of(b"checkpoint A");
+    chain.seed_anchor(10, a, U256::from(W_A))?;
+    let g = synth_branch(a, 4, 3); // heights 11..=14, under the floor height
+    for h in &g {
+        chain.connect(h)?;
+    }
+    Ok((chain, a, g[3].hash(), min))
+}
+
+#[test]
+fn work_floor_same_answer_in_any_arrival_order() {
+    let want = |min| ChainError::BelowMinimumChainWork {
+        height: 15,
+        have: U256::from(W_A + 5 * PER_BLOCK),
+        minimum: min,
+    };
+
+    // Parent-first.
+    let (mut chain, a, best, min) = floor_chain().expect("fixture");
+    let f = synth_branch(a, 7, 4); // heights 11..=17
+    for h in &f[..4] {
+        chain.connect(h).expect("under the floor height");
+    }
+    let e1 = chain.connect(&f[4]).expect_err("floor parent-first");
+    for h in &f[5..] {
+        chain.connect(h).expect("descendants stay unlinked");
+    }
+    assert_eq!(e1, want(min));
+    assert!(chain.node(f[6].hash()).unwrap().height.is_none());
+    assert_eq!(chain.best_hash(), Some(best), "best tip unchanged");
+
+    // Child-first.
+    let (mut chain, _, best, min) = floor_chain().expect("fixture");
+    for h in f[1..].iter().rev() {
+        chain.connect(h).expect("unlinked until the root arrives");
+    }
+    let e2 = chain.connect(&f[0]).expect_err("floor child-first");
+    assert_eq!(e2, want(min));
+    assert_eq!(e1, e2);
+    assert_eq!(chain.node(f[3].hash()).unwrap().height, Some(14));
+    assert!(chain.node(f[4].hash()).unwrap().height.is_none());
+    assert!(chain.node(f[6].hash()).unwrap().height.is_none());
+    assert_eq!(chain.best_hash(), Some(best), "best tip unchanged");
+}
+
 fn tiny_store_dir(name: &str) -> std::path::PathBuf {
     // Unique per case: proptest cases run concurrently and must never share
     // a store directory (one case's cold-open would wipe another's file).

@@ -1580,13 +1580,19 @@ fn asset_sheet_layout_renders_inside_the_1024x700_window() {
         fy + fh
     );
 
-    // Every line is ABOVE the flick's viewport bottom (visible, not scrolled
-    // off the panel's scrolling body) and within its width.
+    // Every body line is ABOVE the flick's viewport bottom (visible, not
+    // scrolled off the panel's scrolling body) and within its width.
     let (px, py, pw, ph) = geo("SendReviewSheet::flick");
+    // P6-V07 (Fable 034): the total is a line of the FIXED footer (seen
+    // whenever Confirm is), so it sits at or below the body's viewport.
+    assert!(
+        ty >= py + ph - 1.0,
+        "the total line is in the footer, below the body (total y={ty:.1}, body bottom {:.1})",
+        py + ph
+    );
     for (what, (x, y, w, h)) in [
         ("the output row", (ox, oy, ow, oh)),
         ("the miner fee line", (fx, fy, fw, fh)),
-        ("the total line", (tx, ty, tw, th)),
     ] {
         assert!(
             x >= px - 1.0 && x + w <= px + pw + 1.0,
