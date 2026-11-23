@@ -7,11 +7,14 @@
 //! uneconomic coins skipped and counted; 0 or 1 coin ⇒ an empty plan with
 //! the reason; 180-byte (uncompressed-key) inputs sized per coin; tiny coins
 //! need a second round that spends round 1's outputs; the plan does not
-//! depend on the coins' order.
+//! depend on the coins' order. Review fix (P6-V12-F1): round 1 is capped at
+//! `max_round1_txs` (the spec's 100 ⇒ 60,000 coins), the rest counted for
+//! a next run; unconfirmed and bad-size coins are counted, never dropped
+//! silently.
 //!
 //! Property: every candidate coin is in exactly one round-1 transaction or
-//! in the uneconomic count, the sums balance, and every transaction keeps
-//! the limits.
+//! in the uneconomic or next-run count, the sums balance, and every
+//! transaction keeps the limits.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -20,8 +23,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use proptest::prelude::*;
 use rl_primitives::tx::{OutPoint, Txid};
 use rl_wallet::coinselect::consolidate::{
-    CONSOLIDATE_MAX_INPUTS, ConsolidationCoin, ConsolidationPlan, EmptyReason, InputSource,
-    STANDARD_TX_SIZE_LIMIT, plan_consolidation,
+    CONSOLIDATE_MAX_INPUT_SIZE, CONSOLIDATE_MAX_INPUTS, CONSOLIDATE_MAX_ROUND1_TXS,
+    ConsolidationCoin, ConsolidationPlan, EmptyReason, InputSource, STANDARD_TX_SIZE_LIMIT,
+    is_economic, plan_consolidation,
 };
 use rl_wallet::coinselect::{Coin, DUST_P2PKH, FeeRate, fee_for_size};
 use rl_wallet::ledger::{
@@ -31,6 +35,8 @@ use rl_wallet::ledger::{
 const COIN: u64 = 100_000_000;
 const THRESHOLD: u64 = 200 * COIN;
 const DEST: &str = "dest";
+/// The spec's round-1 cap, as Core passes it.
+const CAP: usize = CONSOLIDATE_MAX_ROUND1_TXS;
 
 /// A coin with a distinct txid per `i`, built through the ledger view (so
 /// it compiles whatever fields `Coin` grows).
@@ -138,7 +144,7 @@ fn fifteen_hundred_mixed_coins_make_three_balanced_txs() {
     coins.extend(excluded.iter().cloned());
 
     let rate = FeeRate::ECONOMY;
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     check_tx_rules(&plan);
 
     assert_eq!(plan.empty_reason, None);
@@ -152,6 +158,10 @@ fn fifteen_hundred_mixed_coins_make_three_balanced_txs() {
     assert_eq!(plan.coins, 1_500);
     assert_eq!(plan.uneconomic, 0);
     assert_eq!(plan.remaining_under_threshold, 0);
+    // Pending and Instant are spendable but unconfirmed: counted. The other
+    // excluded kinds are not spendable at all.
+    assert_eq!(plan.skipped_unconfirmed, 2);
+    assert_eq!((plan.left_for_next_run, plan.bad_input_size), (0, 0));
 
     // Balanced: counts within one, sums within the largest candidate.
     let counts: Vec<usize> = txs.iter().map(|t| t.inputs.len()).collect();
@@ -198,7 +208,13 @@ fn uneconomic_coins_are_skipped_and_counted() {
     coins.push(coin(103, 180, TxStatus::Confirmed, 0, 180));
     // 149 sat (compressed) is economic and gets spent.
     coins.push(ok(104, 149));
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY);
+    // The rule is public (Core and the UI use the same one).
+    assert!(!is_economic(148, 148, FeeRate::ECONOMY));
+    assert!(is_economic(149, 148, FeeRate::ECONOMY));
+    assert!(!is_economic(180, 180, FeeRate::ECONOMY));
+    assert!(!is_economic(740, 148, FeeRate::PRIORITY));
+    assert!(is_economic(741, 148, FeeRate::PRIORITY));
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.uneconomic, 4);
     assert_eq!(plan.uneconomic_sat, 148 + 100 + 1 + 180);
@@ -215,7 +231,7 @@ fn uneconomic_coins_are_skipped_and_counted() {
 
     // At Priority (5 sat/B) a 740-sat coin is uneconomic, 741 is not.
     let coins = vec![ok(0, COIN), ok(1, COIN), ok(2, 740), ok(3, 741)];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::PRIORITY);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::PRIORITY, CAP);
     check_tx_rules(&plan);
     assert_eq!(
         (plan.uneconomic, plan.uneconomic_sat, plan.coins),
@@ -225,7 +241,7 @@ fn uneconomic_coins_are_skipped_and_counted() {
     // Two coins, each economic alone, whose combined output would be dust:
     // the smaller is dropped (counted), and one coin is left ⇒ empty plan.
     let coins = vec![ok(0, 400), ok(1, 300)];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.empty_reason, Some(EmptyReason::OneCoin));
     assert_eq!((plan.uneconomic, plan.uneconomic_sat), (1, 300));
@@ -234,12 +250,12 @@ fn uneconomic_coins_are_skipped_and_counted() {
 #[test]
 fn zero_or_one_coin_gives_an_empty_plan_with_the_reason() {
     let rate = FeeRate::ECONOMY;
-    let plan = plan_consolidation(&[], THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&[], THRESHOLD, DEST, 148, rate, CAP);
     assert!(plan.rounds.is_empty());
     assert_eq!(plan.empty_reason, Some(EmptyReason::NoCoins));
     assert_eq!((plan.coins, plan.total_fee_sat, plan.tx_count()), (0, 0, 0));
 
-    let plan = plan_consolidation(&[ok(0, COIN)], THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&[ok(0, COIN)], THRESHOLD, DEST, 148, rate, CAP);
     assert!(plan.rounds.is_empty());
     assert_eq!(plan.empty_reason, Some(EmptyReason::OneCoin));
 
@@ -250,17 +266,17 @@ fn zero_or_one_coin_gives_an_empty_plan_with_the_reason() {
         coin(2, COIN, TxStatus::Pending, 0, 148),
         coin(3, COIN, TxStatus::Confirmed, FLAG_IMMATURE, 148),
     ];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     assert_eq!(plan.empty_reason, Some(EmptyReason::NoCoins));
 
     // One economic coin plus uneconomic ones: one coin, uneconomic counted.
     let coins = vec![ok(0, COIN), ok(1, 10), ok(2, 20), ok(3, 30)];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     assert_eq!(plan.empty_reason, Some(EmptyReason::OneCoin));
     assert_eq!((plan.uneconomic, plan.uneconomic_sat), (3, 60));
 
     // A zero threshold has no candidate.
-    let plan = plan_consolidation(&[ok(0, COIN), ok(1, COIN)], 0, DEST, 148, rate);
+    let plan = plan_consolidation(&[ok(0, COIN), ok(1, COIN)], 0, DEST, 148, rate, CAP);
     assert_eq!(plan.empty_reason, Some(EmptyReason::NoCoins));
 }
 
@@ -271,7 +287,7 @@ fn uncompressed_inputs_are_sized_at_180_bytes() {
         .map(|i| coin(i, COIN + u64::from(i), TxStatus::Confirmed, 0, 180))
         .collect();
     coins.extend((10..15u32).map(|i| ok(i, COIN + u64::from(i))));
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     check_tx_rules(&plan);
     let tx = &plan.rounds[0].txs[0];
     assert_eq!(tx.size_bytes, 4 + 1 + 10 * 180 + 5 * 148 + 1 + 34 + 4);
@@ -282,7 +298,7 @@ fn uncompressed_inputs_are_sized_at_180_bytes() {
     let coins: Vec<ConsolidationCoin> = (0..1_200u32)
         .map(|i| coin(i, COIN, TxStatus::Confirmed, 0, 180))
         .collect();
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     check_tx_rules(&plan);
     let counts: Vec<usize> = plan.rounds[0].txs.iter().map(|t| t.inputs.len()).collect();
     assert_eq!(counts, vec![400, 400, 400]);
@@ -292,7 +308,7 @@ fn uncompressed_inputs_are_sized_at_180_bytes() {
 
     // 600 compressed coins fit one transaction (88,846 bytes).
     let coins: Vec<ConsolidationCoin> = (0..600u32).map(|i| ok(i, COIN / 10)).collect();
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.tx_count(), 1);
     assert_eq!(
@@ -308,7 +324,7 @@ fn tiny_coins_take_a_second_round_from_round_one_outputs() {
     // destination's key form.
     let coins: Vec<ConsolidationCoin> = (0..1_500u32).map(|i| ok(i, COIN / 100)).collect();
     let rate = FeeRate::ECONOMY;
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 180, rate);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 180, rate, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.round_count(), 2);
     assert_eq!(plan.rounds[0].txs.len(), 3);
@@ -363,15 +379,139 @@ fn plan_does_not_depend_on_coin_order() {
         .collect();
     // Equal amounts break ties by outpoint.
     coins.extend((900..920u32).map(|i| ok(i, COIN)));
-    let a = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL);
+    let a = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL, CAP);
     coins.reverse();
     let mut seed = 3u64;
     for i in (1..coins.len()).rev() {
         coins.swap(i, (lcg(&mut seed) as usize) % (i + 1));
     }
-    let b = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL);
+    let b = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL, CAP);
     assert_eq!(a, b);
     check_tx_rules(&a);
+}
+
+fn round1_sources(plan: &ConsolidationPlan<&str>) -> HashSet<InputSource> {
+    plan.rounds[0]
+        .txs
+        .iter()
+        .flat_map(|t| t.inputs.iter().map(|i| i.source))
+        .collect()
+}
+
+#[test]
+fn round_one_is_capped_at_max_round1_txs() {
+    // Coin i holds 1 RTM + i sat, so "the largest" is clear.
+    let coins: Vec<ConsolidationCoin> = (0..1_500u32).map(|i| ok(i, COIN + u64::from(i))).collect();
+    let rate = FeeRate::NORMAL;
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, 2);
+    check_tx_rules(&plan);
+    assert_eq!((plan.round_count(), plan.tx_count()), (1, 2));
+    assert_eq!(plan.coins, 1_200);
+    assert_eq!(plan.left_for_next_run, 300);
+    assert_eq!(
+        plan.left_for_next_run_sat,
+        (0..300u64).map(|i| COIN + i).sum::<u64>()
+    );
+    assert_eq!(plan.uneconomic, 0);
+    // The 300 smallest are the ones left.
+    let spent = round1_sources(&plan);
+    for c in &coins[..300] {
+        assert!(!spent.contains(&InputSource::Coin(outpoint(c))));
+    }
+    for c in &coins[300..] {
+        assert!(spent.contains(&InputSource::Coin(outpoint(c))));
+    }
+
+    // 0 counts as 1: one transaction of the 600 largest.
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, 0);
+    check_tx_rules(&plan);
+    assert_eq!(
+        (plan.tx_count(), plan.coins, plan.left_for_next_run),
+        (1, 600, 900)
+    );
+
+    // The spec's cap: 61,000 coins ⇒ 100 transactions of the 60,000
+    // largest; their ~60 RTM outputs still combine in round 2 (uncapped).
+    let coins: Vec<ConsolidationCoin> = (0..61_000u32)
+        .map(|i| ok(i, COIN / 10 + u64::from(i)))
+        .collect();
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
+    check_tx_rules(&plan);
+    assert_eq!(plan.rounds[0].txs.len(), CONSOLIDATE_MAX_ROUND1_TXS);
+    assert_eq!((plan.coins, plan.left_for_next_run), (60_000, 1_000));
+    assert_eq!(plan.round_count(), 2);
+    assert_eq!(
+        plan.rounds[1].txs[0].inputs.len(),
+        CONSOLIDATE_MAX_ROUND1_TXS
+    );
+
+    // Coins dropped for dust: the coins past the cap (smaller still) are
+    // uneconomic too, never "left for the next run". 297 sat at 2 sat/B is
+    // economic alone, but 600 of them leave a dust output.
+    let coins: Vec<ConsolidationCoin> = (0..700u32).map(|i| ok(i, 297)).collect();
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, 1);
+    assert_eq!(plan.empty_reason, Some(EmptyReason::OneCoin));
+    assert_eq!((plan.uneconomic, plan.left_for_next_run), (699, 0));
+}
+
+#[test]
+fn unconfirmed_and_bad_size_coins_are_counted_not_dropped_silently() {
+    let rate = FeeRate::ECONOMY;
+    let mut coins: Vec<ConsolidationCoin> = (0..10u32).map(|i| ok(i, COIN)).collect();
+    coins.extend([
+        // Spendable, under the threshold, not confirmed yet: counted.
+        coin(100, COIN, TxStatus::Pending, 0, 148),
+        coin(101, COIN, TxStatus::Instant, 0, 180),
+        // Not spendable, or at the threshold: counted nowhere.
+        coin(102, COIN, TxStatus::Pending, FLAG_FROZEN, 148),
+        coin(103, COIN, TxStatus::Unverified, 0, 148),
+        coin(104, THRESHOLD, TxStatus::Pending, 0, 148),
+        // Input sizes the planner cannot use: counted (a bad size is
+        // counted whatever the status).
+        coin(105, COIN, TxStatus::Confirmed, 0, 0),
+        coin(
+            106,
+            COIN,
+            TxStatus::Final,
+            0,
+            CONSOLIDATE_MAX_INPUT_SIZE + 1,
+        ),
+        coin(107, COIN, TxStatus::Pending, 0, 0),
+        // At the threshold or not spendable: counted nowhere, bad size or not.
+        coin(108, THRESHOLD, TxStatus::Confirmed, 0, 0),
+        coin(109, COIN, TxStatus::Confirmed, FLAG_ASSET, 0),
+    ]);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
+    check_tx_rules(&plan);
+    assert_eq!(plan.coins, 10);
+    assert_eq!(plan.skipped_unconfirmed, 2);
+    assert_eq!(plan.bad_input_size, 3);
+    assert_eq!((plan.uneconomic, plan.left_for_next_run), (0, 0));
+    let spent = round1_sources(&plan);
+    assert!(
+        coins[10..]
+            .iter()
+            .all(|c| !spent.contains(&InputSource::Coin(outpoint(c))))
+    );
+
+    // The largest accepted input size is used.
+    let coins = vec![
+        ok(0, COIN),
+        coin(1, COIN, TxStatus::Confirmed, 0, CONSOLIDATE_MAX_INPUT_SIZE),
+    ];
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
+    assert_eq!((plan.coins, plan.bad_input_size), (2, 0));
+
+    // A bad destination input size: round 1's outputs under the threshold
+    // cannot be sized for round 2, so they are counted (and remain).
+    let coins: Vec<ConsolidationCoin> = (0..1_500u32).map(|i| ok(i, COIN / 100)).collect();
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 0, rate, CAP);
+    check_tx_rules(&plan);
+    assert_eq!(plan.round_count(), 1);
+    assert_eq!(
+        (plan.bad_input_size, plan.remaining_under_threshold),
+        (3, 3)
+    );
 }
 
 proptest! {
@@ -386,6 +526,7 @@ proptest! {
         threshold in prop::sample::select(vec![1_000u64, COIN, 50 * COIN, THRESHOLD, 500 * COIN]),
         rate in prop::sample::select(vec![FeeRate::ECONOMY, FeeRate::NORMAL, FeeRate::PRIORITY]),
         dest_input_size in prop::sample::select(vec![148usize, 180]),
+        max_round1_txs in prop::sample::select(vec![0usize, 1, 2, CAP]),
     ) {
         let statuses = [
             TxStatus::Unverified, TxStatus::Pending, TxStatus::Instant,
@@ -397,7 +538,7 @@ proptest! {
             let amount = amt >> (8 * u32::from(*scale));
             coin(i as u32, amount, statuses[*st as usize], u32::from(*fl), if *big { 180 } else { 148 })
         }).collect();
-        let plan = plan_consolidation(&coins, threshold, DEST, dest_input_size, rate);
+        let plan = plan_consolidation(&coins, threshold, DEST, dest_input_size, rate, max_round1_txs);
         check_tx_rules(&plan);
 
         let candidates: HashMap<OutPoint, u64> = coins.iter()
@@ -425,16 +566,48 @@ proptest! {
         prop_assert_eq!(seen.len(), plan.coins);
         prop_assert_eq!(spent_sat, plan.total_in_sat);
         // The lone coin of a OneCoin plan is the only candidate neither spent
-        // nor counted uneconomic.
+        // nor counted uneconomic or for a next run.
         let (lone, lone_sat) = if plan.empty_reason == Some(EmptyReason::OneCoin) {
-            let rest = candidates.values().sum::<u64>() - plan.uneconomic_sat;
+            let rest = candidates.values().sum::<u64>() - plan.uneconomic_sat - plan.left_for_next_run_sat;
             prop_assert!(candidates.values().any(|a| *a == rest), "the rest is one coin");
             (1usize, rest)
         } else {
             (0, 0)
         };
-        prop_assert_eq!(seen.len() + plan.uneconomic + lone, candidates.len());
-        prop_assert_eq!(spent_sat + plan.uneconomic_sat + lone_sat, candidates.values().sum::<u64>());
+        prop_assert_eq!(seen.len() + plan.uneconomic + plan.left_for_next_run + lone, candidates.len());
+        prop_assert_eq!(
+            spent_sat + plan.uneconomic_sat + plan.left_for_next_run_sat + lone_sat,
+            candidates.values().sum::<u64>()
+        );
+
+        // Round 1 keeps the cap (0 counts as 1). The coins left for a next
+        // run are the economic unspent ones, none larger than a spent coin;
+        // an empty plan leaves none.
+        match plan.rounds.first() {
+            Some(r1) => prop_assert!(r1.txs.len() <= max_round1_txs.max(1)),
+            None => prop_assert_eq!(plan.left_for_next_run, 0),
+        }
+        if plan.left_for_next_run > 0 {
+            let left: Vec<u64> = coins.iter()
+                .filter(|c| candidates.contains_key(&outpoint(c)) && !seen.contains(&outpoint(c)))
+                .filter(|c| is_economic(c.coin.amount_sat, c.input_size, rate))
+                .map(|c| c.coin.amount_sat)
+                .collect();
+            prop_assert_eq!(left.len(), plan.left_for_next_run);
+            let min_spent = plan.rounds[0].txs.iter()
+                .flat_map(|t| t.inputs.iter().map(|i| i.amount_sat))
+                .min();
+            prop_assert!(left.iter().all(|a| Some(*a) <= min_spent));
+        }
+        // Spendable but unconfirmed coins under the threshold are counted;
+        // every size here is valid.
+        let unconfirmed = coins.iter()
+            .filter(|c| c.coin.flags & (FLAG_IMMATURE | FLAG_FUTURE_LOCKED | FLAG_ASSET | FLAG_FROZEN) == 0)
+            .filter(|c| matches!(c.coin.status, TxStatus::Pending | TxStatus::Instant))
+            .filter(|c| c.coin.amount_sat < threshold)
+            .count();
+        prop_assert_eq!(plan.skipped_unconfirmed, unconfirmed);
+        prop_assert_eq!(plan.bad_input_size, 0);
 
         // Later rounds: only earlier outputs under the threshold, each once.
         let mut used: BTreeSet<(usize, usize)> = BTreeSet::new();
