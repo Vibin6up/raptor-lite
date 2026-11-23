@@ -460,6 +460,17 @@ impl CoreRuntime {
         self.secrets = None;
         self.keychain = None;
         self.imported = None;
+        // P6-G01 (finding 045): a change_password whose post-commit WAL
+        // checkpoint stayed busy (a reader during a sync) left the
+        // pre-change envelope in the WAL. The wallet is now locked and the
+        // vault connection is quiet — finish that checkpoint here. A
+        // failure is one log line, never an error: the lock itself already
+        // succeeded, and the next quiet moment retries.
+        if let Some(db) = self.db.as_ref()
+            && let Err(e) = db.run_pending_checkpoint()
+        {
+            eprintln!("raptor-lite: pending WAL checkpoint still busy on lock: {e}");
+        }
     }
 
     /// Export the BIP39 mnemonic words of the active wallet (P5-C1-2,

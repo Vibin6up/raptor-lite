@@ -139,8 +139,94 @@ pub enum CoreError {
     /// `resolve_asset` needs at least one to ask, and there is none to
     /// name in the GUI's verify sheet.
     NoElectrumServers,
+    /// A new wallet password was refused by the password rules (finding
+    /// 064, v1); the [`PasswordProblem`] names the first rule it breaks.
+    WeakPassword(PasswordProblem),
+    /// Another Raptor Lite process already holds this data dir's
+    /// single-instance lock (finding 012, v1).
+    AlreadyRunning,
+    /// The send would need more inputs than fit in one standard
+    /// transaction (finding 026, v1); `coins` is how many it would need.
+    TxTooLarge {
+        /// How many coins the transaction would have to spend.
+        coins: usize,
+    },
+    /// A node refused the send for its fee (finding 004, v1); the GUI
+    /// offers "Send again at Priority".
+    FeeTooLow,
+    /// The send names unique asset ids the wallet does not hold (finding
+    /// 027, v1).
+    UniqueIdsNotHeld {
+        /// The unique ids that are not in the wallet.
+        ids: Vec<u64>,
+    },
+    /// Unlock needs the second-step code as well as the password
+    /// (finding 066, v1).
+    SecondFactorRequired,
+    /// The second-step code was wrong (finding 066, v1).
+    SecondFactorWrong,
+    /// Too many wrong second-step codes; try again after `seconds`
+    /// (finding 066, v1).
+    SecondFactorWait {
+        /// Seconds until the next try is allowed.
+        seconds: u64,
+    },
+    /// This computer's clock is more than two minutes off the latest
+    /// block time, so a time-based code cannot be checked (finding 066,
+    /// v1).
+    ClockOff,
+    /// The spending window is closed: sending needs the code or password
+    /// again (finding 011, v1).
+    SpendingWindowClosed,
+    /// The stored receive xpub no longer matches the vault (finding 047,
+    /// v1): the wallet file was changed outside Raptor Lite.
+    WalletFileChanged,
     /// Anything else (the string is a user-safe description).
     Other(String),
+}
+
+/// Why a new wallet password was refused ([`CoreError::WeakPassword`],
+/// finding 064, v1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordProblem {
+    /// The password is empty.
+    Empty,
+    /// The password is only spaces or other whitespace.
+    AllWhitespace,
+    /// Fewer than 12 characters.
+    TooShort,
+    /// More than 256 characters.
+    TooLong,
+    /// No upper-case letter.
+    NoUpper,
+    /// No lower-case letter.
+    NoLower,
+    /// No digit.
+    NoDigit,
+    /// No special character.
+    NoSpecial,
+    /// On the common-password list.
+    Common,
+    /// Contains the wallet's name.
+    ContainsWalletName,
+}
+
+impl std::fmt::Display for PasswordProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PasswordProblem::Empty => "Enter a password.",
+            PasswordProblem::AllWhitespace => "The password cannot be only spaces.",
+            PasswordProblem::TooShort => "The password needs at least 12 characters.",
+            PasswordProblem::TooLong => "The password can have at most 256 characters.",
+            PasswordProblem::NoUpper => "The password needs an upper-case letter.",
+            PasswordProblem::NoLower => "The password needs a lower-case letter.",
+            PasswordProblem::NoDigit => "The password needs a number.",
+            PasswordProblem::NoSpecial => "The password needs a special character, such as ! or #.",
+            PasswordProblem::Common => "This password is too common. Choose another.",
+            // 064 DECIDED: a common password and one containing the wallet name get the same one line.
+            PasswordProblem::ContainsWalletName => "This password is too common. Choose another.",
+        })
+    }
 }
 
 impl std::fmt::Display for CoreError {
@@ -192,6 +278,44 @@ impl std::fmt::Display for CoreError {
                 "you already have {count} unused receive addresses; reuse one of them, or wait for a payment before asking for another"
             ),
             CoreError::NoElectrumServers => write!(f, "no electrum servers are configured"),
+            CoreError::WeakPassword(problem) => write!(f, "{problem}"),
+            CoreError::AlreadyRunning => {
+                write!(f, "Raptor Lite is already running with this wallet folder.")
+            }
+            // 026 DECIDED (Michael 11-22): exactly this sentence; the GUI adds the "Open Input Consolidation"
+            // button. `coins` stays in the variant for logs and the GUI, not in the message.
+            CoreError::TxTooLarge { .. } => write!(
+                f,
+                "This wallet has too many small coins to send in one transaction."
+            ),
+            CoreError::FeeTooLow => write!(
+                f,
+                "The network refused this send because its fee is too low. Send again at Priority."
+            ),
+            CoreError::UniqueIdsNotHeld { ids } => {
+                let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+                let noun = if ids.len() == 1 { "id" } else { "ids" };
+                write!(
+                    f,
+                    "This wallet does not hold unique {noun} {}.",
+                    list.join(", ")
+                )
+            }
+            CoreError::SecondFactorRequired => {
+                write!(f, "Enter the code from your authenticator app.")
+            }
+            CoreError::SecondFactorWrong => write!(f, "That code is not right. Try again."),
+            CoreError::SecondFactorWait { seconds } => {
+                write!(f, "Too many wrong codes. Try again in {seconds} seconds.")
+            }
+            CoreError::ClockOff => write!(f, "Check this computer's date and time."),
+            CoreError::SpendingWindowClosed => {
+                write!(f, "Sending needs your code (or password).")
+            }
+            CoreError::WalletFileChanged => write!(
+                f,
+                "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
+            ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -1498,6 +1622,74 @@ mod tests {
     use rl_store::WalletDb;
     use rl_wallet::ledger::{Ledger, LedgerEvent};
     use std::path::{Path, PathBuf};
+
+    /// P6-V00: every v1 error variant has a plain-words message — non-empty,
+    /// no format braces, and no Debug output (no variant or field names).
+    #[test]
+    fn v1_error_messages_are_plain_words() {
+        let mut errors: Vec<CoreError> = [
+            PasswordProblem::Empty,
+            PasswordProblem::AllWhitespace,
+            PasswordProblem::TooShort,
+            PasswordProblem::TooLong,
+            PasswordProblem::NoUpper,
+            PasswordProblem::NoLower,
+            PasswordProblem::NoDigit,
+            PasswordProblem::NoSpecial,
+            PasswordProblem::Common,
+            PasswordProblem::ContainsWalletName,
+        ]
+        .into_iter()
+        .map(CoreError::WeakPassword)
+        .collect();
+        errors.extend([
+            CoreError::AlreadyRunning,
+            CoreError::TxTooLarge { coins: 700 },
+            CoreError::FeeTooLow,
+            CoreError::UniqueIdsNotHeld { ids: vec![3, 17] },
+            CoreError::SecondFactorRequired,
+            CoreError::SecondFactorWrong,
+            CoreError::SecondFactorWait { seconds: 30 },
+            CoreError::ClockOff,
+            CoreError::SpendingWindowClosed,
+            CoreError::WalletFileChanged,
+        ]);
+        for e in &errors {
+            let msg = e.to_string();
+            let debug = format!("{e:?}");
+            assert!(!msg.trim().is_empty(), "{debug}: empty message");
+            assert!(!msg.contains(['{', '}']), "{debug}: braces in {msg:?}");
+            assert_ne!(msg, debug, "{debug}: message is the Debug output");
+            let name = debug
+                .split(|c: char| !c.is_alphanumeric())
+                .next()
+                .unwrap_or_default();
+            assert!(!msg.contains(name), "{debug}: variant name in {msg:?}");
+            for field in ["coins:", "ids:", "seconds:", "PasswordProblem"] {
+                assert!(!msg.contains(field), "{debug}: Debug text in {msg:?}");
+            }
+        }
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::TooShort).to_string(),
+            "The password needs at least 12 characters."
+        );
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::Common).to_string(),
+            "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::WeakPassword(PasswordProblem::ContainsWalletName).to_string(),
+            "This password is too common. Choose another."
+        );
+        assert_eq!(
+            CoreError::TxTooLarge { coins: 700 }.to_string(),
+            "This wallet has too many small coins to send in one transaction."
+        );
+        assert_eq!(
+            CoreError::UniqueIdsNotHeld { ids: vec![3, 17] }.to_string(),
+            "This wallet does not hold unique ids #3, #17."
+        );
+    }
 
     /// P3-G-F2 helpers mirror `tests/send.rs` (a separate test crate, so
     /// its helpers are not importable here). Test helpers panic on failure

@@ -43,12 +43,20 @@ pub fn show_words_error_message(e: &CoreError) -> String {
 /// The user-facing message for a failed `Core::change_password` (closed
 /// lane: neither password is echoed back — PLAN §8; an unexpected error's
 /// payload is not interpolated, same rule as [`show_words_error_message`]).
+///
+/// P6-G01 (finding 045): a busy WAL checkpoint can surface as an error
+/// AFTER the vault commit — the password HAS changed and only the new one
+/// works. The catch-all arm therefore never claims "failed": it tells the
+/// user to unlock with their new password, and that the old one still
+/// works if it is refused.
 #[must_use]
 pub fn change_password_error_message(e: &CoreError) -> String {
     match e {
         CoreError::WrongPassword => "Wrong password".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        _ => "Changing the password failed — try again".to_owned(),
+        _ => "The change could not be confirmed. Unlock with your new \
+              password; if it is refused, your old password still works."
+            .to_owned(),
     }
 }
 
@@ -450,6 +458,31 @@ mod tests {
         assert_eq!(v.change_error(), "Wrong password");
         assert!(v.take_clear_change_fields(), "decision 2: the fields clear");
         assert_eq!(v.new_strength_hint(), "");
+    }
+
+    /// P6-G01 (finding 045): a busy WAL checkpoint surfaces as `Other`
+    /// AFTER the vault commit — the password HAS changed. The screen must
+    /// never say "failed"; it names the new password to try and that the
+    /// old one still works if it is refused.
+    #[test]
+    fn change_password_unexpected_error_never_claims_failure() {
+        let mut v = SettingsSecurityVm::new();
+        assert!(v.begin_change_password("old", "new", "new"));
+
+        assert!(!v.apply_change_password(Err(CoreError::Other(
+            "WAL checkpoint busy (another connection is writing)".to_owned(),
+        ))));
+        let msg = v.change_error().to_owned();
+        assert!(!msg.contains("failed"), "must not claim failure: {msg}");
+        assert!(
+            msg.contains("new password"),
+            "must name the new password: {msg}"
+        );
+        assert!(
+            msg.contains("old password"),
+            "must say the old password still works if refused: {msg}"
+        );
+        assert!(v.take_clear_change_fields(), "the fields still clear");
     }
 
     #[test]

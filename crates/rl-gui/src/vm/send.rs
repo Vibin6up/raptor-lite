@@ -167,6 +167,10 @@ pub struct SendVm {
     /// ([`SendVm::apply_picked`] — the field still holds the previous
     /// address text).
     uri_filled: bool,
+    /// P6-V01: the address text a pick hands the box (the contact's display
+    /// address, even when it fails this chain's check — the box shows it
+    /// next to its error line, like a typed one, instead of going blank).
+    picked_text: Option<String>,
     /// The last landed Send-all preview (P6-M4a, FINDINGS M4/M11): the
     /// fee the sweep pays and what the recipient gets, stamped with the
     /// inputs it was built for.
@@ -259,6 +263,7 @@ impl SendVm {
             spendable: None,
             in_flight: false,
             uri_filled: false,
+            picked_text: None,
             sweep: None,
             sweep_in_flight: false,
             in_flight_inputs: None,
@@ -366,6 +371,7 @@ impl SendVm {
     /// known-address rule once the book has landed; a typed label stays.)
     pub fn apply_picked(&mut self, recipient: &str) {
         self.set_address(recipient);
+        self.picked_text = Some(recipient.trim().to_owned());
         self.uri_filled = true;
     }
 
@@ -539,6 +545,7 @@ impl SendVm {
             (a.display(&self.params), l.clone())
         };
         self.set_address(&address);
+        self.picked_text = Some(address);
         self.label = name;
         self.label_from_book = true;
         // The fields still hold the old text: the next `sync` pushes the
@@ -710,6 +717,12 @@ impl SendVm {
             && p.inputs == self.sweep_inputs()
         {
             self.amount = format_rtm(p.amount_sats);
+        }
+        // P6-V01 (Fable 001/005): the box last showed the sweep amount (or
+        // "…" while the preview was pending) — hand it the amount the next
+        // request will use, so the box and the request never disagree.
+        if !on && was_on {
+            self.push_amount = true;
         }
         self.max = on;
         self.revalidate_amount();
@@ -1158,7 +1171,15 @@ fn preset_from_index(index: i32) -> Option<FeePreset> {
 pub fn sync(app: &App, vm: &mut SendVm) {
     let g = app.global::<SendForm>();
     if vm.uri_filled {
-        g.set_address_value(vm.address().into());
+        // P6-V01 (Fable 001): with the two-way kit binding these writes now
+        // reach the boxes — a pick or a pasted URI REPLACES the typed text
+        // (the old one-way binding kept showing it while the VM sent to the
+        // picked address).
+        let address = vm
+            .picked_text
+            .take()
+            .unwrap_or_else(|| vm.address().to_owned());
+        g.set_address_value(address.into());
         g.set_amount_value(vm.amount().into());
         g.set_label_value(vm.label().into());
         vm.uri_filled = false;
@@ -1900,6 +1921,13 @@ pub struct ReviewVm {
     ack_ten_years: bool,
     /// A future rebuild `draft_send` is in flight (Build stays busy).
     building: bool,
+    /// P6-V01 (Fable 001/006/008): the next [`sync_review`] writes the
+    /// expander texts into the fields and clears the password box. Set
+    /// only where the VM means to replace what the boxes show (a new draft
+    /// landed, the sheet was cancelled); every other sync leaves the boxes
+    /// to the user — they report each edit, so the VM already holds what
+    /// they show.
+    push_fields: bool,
     // ── Confirm (decision 3) ──
     /// A `Core::confirm` is in flight (decision 4: the button is busy —
     /// double-submit impossible).
@@ -1954,6 +1982,7 @@ impl ReviewVm {
             ack_one_year: false,
             ack_ten_years: false,
             building: false,
+            push_fields: false,
             confirming: false,
             confirm_error: String::new(),
             txid: None,
@@ -2236,6 +2265,10 @@ impl ReviewVm {
         self.confirming = false;
         self.confirm_error.clear();
         self.txid = None;
+        // P6-V01: a new draft is a new review — the fields show its
+        // expander state and the password box starts empty (a password
+        // typed for the last sheet and abandoned never waits in the box).
+        self.push_fields = true;
     }
 
     // ── "Make this a Future" (decision 2) ──
@@ -2433,10 +2466,9 @@ impl ReviewVm {
 
     // ── confirm (decisions 3 + 4) ──
 
-    /// Push the field texts from the `SendReview` global into the VM (the
-    /// screen's "Build future" does this before validating — KitField
-    /// reports on Enter and button presses, not per keystroke, the
-    /// P5-A3-1 custom-fee pattern) and revalidate.
+    /// Push the field texts from the `SendReview` global into the VM and
+    /// revalidate (the screen's "Build future" does this before validating
+    /// — a belt: the fields already report every edit, P6-V01 / Fable 006).
     pub fn sync_expander_texts(&mut self, blocks: &str, days: &str, hours: &str, minutes: &str) {
         self.blocks = blocks.to_owned();
         self.days = days.to_owned();
@@ -2505,6 +2537,9 @@ impl ReviewVm {
         self.txid = None;
         self.asset_request = None;
         self.asset_display = None;
+        // P6-V01 (Fable 008/009): Cancel empties the expander fields and the
+        // password box (a typed password does not outlive the sheet).
+        self.push_fields = true;
     }
 
     // ── internals ──
@@ -2792,12 +2827,20 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         .map(|w| SharedString::from(w.as_str()))
         .collect();
     g.set_warnings(ModelRc::new(VecModel::from(warns)));
-    // The expander.
+    // The expander. P6-V01 (Fable 001/006): the field texts are written
+    // only when the VM means to replace them (a new draft, a cancel) —
+    // with the two-way kit binding a write lands under the cursor, so the
+    // VM never echoes (or normalises) what the user is typing.
     g.set_future_open(vm.future_open());
-    g.set_blocks_text(SharedString::from(vm.blocks_text()));
-    g.set_days_text(SharedString::from(vm.days_text()));
-    g.set_hours_text(SharedString::from(vm.hours_text()));
-    g.set_minutes_text(SharedString::from(vm.minutes_text()));
+    if vm.push_fields {
+        g.set_blocks_text(SharedString::from(vm.blocks_text()));
+        g.set_days_text(SharedString::from(vm.days_text()));
+        g.set_hours_text(SharedString::from(vm.hours_text()));
+        g.set_minutes_text(SharedString::from(vm.minutes_text()));
+        // A new review starts with an empty password box (Fable 008).
+        g.set_password(SharedString::new());
+        vm.push_fields = false;
+    }
     g.set_future_error(SharedString::from(vm.future_error()));
     g.set_future_ready(vm.future_ready());
     g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
@@ -3019,9 +3062,9 @@ pub fn wire_review(
     app.global::<SendReview>().on_build_future_pressed(move || {
         let params = {
             let g = a.global::<SendReview>();
-            // KitField reports on Enter and button presses (not per
-            // keystroke) — pull the field texts from the global into the
-            // VM so the validation sees what the user actually typed.
+            // A belt (the fields report every edit — P6-V01 / Fable 006):
+            // pull the field texts from the global into the VM so the
+            // validation sees exactly what the boxes show.
             let (b, d_, h, m) = (
                 g.get_blocks_text().to_string(),
                 g.get_days_text().to_string(),
