@@ -152,14 +152,27 @@ export component SendReviewSheet inherits Rectangle {
         }
     }
 
-    // The panel: pinned to the bottom edge of the area it occupies,
-    // capped at 85 % of that area (and 820 px) — full-screen on the
-    // minimum window, a rising sheet on taller windows.
+    // P6-V07 (Fable 034): when "Make this a Future" opens, scroll the body to
+    // its end so the expander's Build button (the body's last control) is in
+    // view — at small heights it opened under the fixed footer.
+    property<bool> future-open-seen: SendReview.future-open;
+    changed future-open-seen => {
+        if self.future-open-seen {
+            flick.content-y = Math.min(0px, flick.height - flick.content-height);
+        }
+    }
+
+    // The panel: pinned to the bottom edge of the area it occupies, capped
+    // at 85 % of that area (and 820 px) — a rising sheet on taller windows.
+    // P6-V07 (Fable 034): below a 500 px area it takes the WHOLE area — the
+    // 15 % strip above showed only blank page, and the minimum window (360,
+    // or 320 under P6-V10's 40 px top strip) needs every pixel for the
+    // recipient above the footer.
     panel := Rectangle {
         x: 0;
         y: parent.height - self.height;
         width: parent.width;
-        height: Math.min(parent.height * 0.85, 820px);
+        height: parent.height < 500px ? parent.height : Math.min(parent.height * 0.85, 820px);
         // Absolute-positioned (x/y), so `visible: false` hides it without
         // layout side effects (the P5-A3-1 collapse trick is for layout
         // children only).
@@ -225,74 +238,94 @@ export component SendReviewSheet inherits Rectangle {
                     accessible-label: row.kind == "recipient"
                         ? row.address + " " + row.amount + " " + row.unit
                         : row.kind-label + ", " + row.address + " " + row.amount + " " + row.unit;
-                    height: Theme.s7;
+                    // P6-V07 (Fable 061): a recipient row is two lines and
+                    // grows to its content; the change / own rows keep 40 px.
+                    height: row-lay.preferred-height;
                     border-radius: Theme.r-md;
                     background: Theme.bg;
 
-                    HorizontalLayout {
+                    row-lay := VerticalLayout {
                         width: parent.width;
                         height: parent.height;
-                        cross-axis-alignment: center;
                         padding-left: Theme.s3;
                         padding-right: Theme.s3;
-                        spacing: Theme.s3;
+                        padding-top: row.kind == "recipient" ? Theme.s2 : 0px;
+                        padding-bottom: row.kind == "recipient" ? Theme.s2 : 0px;
+                        spacing: Theme.s1;
 
-                        // Slint 1.18.1 has no `else:` for conditional
-                        // elements (tx-detail.slint's swap pattern): the
-                        // two blocks are mutually exclusive on the kind.
+                        line-1 := HorizontalLayout {
+                            min-height: row.kind == "recipient" ? 0px : Theme.s7;
+                            cross-axis-alignment: center;
+                            spacing: Theme.s3;
+
+                            // Slint 1.18.1 has no `else:` for conditional
+                            // elements (tx-detail.slint's swap pattern): the
+                            // two blocks are mutually exclusive on the kind.
+                            // P6-V07 (Fable 061): the recipient's first line is
+                            // the word and the amount; the FULL address goes on
+                            // its own line below (never elided — a cut end hides
+                            // exactly what an address-swap attack changes).
+                            if row.kind == "recipient": recipient-word := Text {
+                                accessible-role: none;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                text: "Recipient";
+                                color: Theme.muted;
+                                font-size: Theme.t-caption;
+                            }
+
+                            if row.kind != "recipient": own-col := VerticalLayout {
+                                // P5-FX-008: the change / own-wallet rows are
+                                // LABELLED — "Change — back to your wallet" /
+                                // "To your own wallet" (muted) with the address
+                                // smaller below, still checkable. The money
+                                // stays in the wallet, so it reads muted too —
+                                // the largest number on the sheet is not
+                                // leaving.
+                                horizontal-stretch: 1;
+                                spacing: Theme.s1;
+
+                                kind-label-t := Text {
+                                    accessible-role: none;
+                                    overflow: elide;
+                                    text: row.kind-label;
+                                    color: Theme.muted;
+                                    font-size: Theme.t-body;
+                                }
+
+                                own-addr-t := Text {
+                                    accessible-role: none;
+                                    overflow: elide;
+                                    text: row.address;
+                                    color: Theme.muted;
+                                    font-size: Theme.t-caption;
+                                }
+                            }
+
+                            amount-t := Text {
+                                accessible-role: none;
+                                // The unit is "" when the amount already carries
+                                // it (the named unique run "PFP #5–#9 (5 NFTs)"
+                                // — P5-FX-008); "RTM" otherwise (or the asset
+                                // name for a fungible amount — P5-A4-1b).
+                                text: row.amount + (row.unit != "" ? " " + row.unit : "");
+                                // P6-UI1: money is not an action or an error: text, not accent.
+                                color: row.kind == "recipient" ? Theme.text : Theme.muted;
+                                font-size: Theme.t-body;
+                                font-weight: row.kind == "recipient" ? 600 : 500;
+                            }
+                        }
+
+                        // The full address in the whole row width; a char
+                        // wrap breaks it onto a second line rather than cut
+                        // it (cookbook pattern 26), and the row grows.
                         if row.kind == "recipient": addr-t := Text {
                             accessible-role: none;
-                            horizontal-stretch: 1;
-                            // A long address elides instead of pushing the
-                            // amount out of the row (P5-A3-2-F2): elide
-                            // drops the Text's min-width to zero, so the
-                            // layout always fits the viewport width.
-                            overflow: elide;
+                            wrap: char-wrap;
                             text: row.address;
                             color: Theme.text;
                             font-size: Theme.t-body;
                             font-weight: 500;
-                        }
-
-                        if row.kind != "recipient": own-col := VerticalLayout {
-                            // P5-FX-008: the change / own-wallet rows are
-                            // LABELLED — "Change — back to your wallet" /
-                            // "To your own wallet" (muted) with the address
-                            // smaller below, still checkable. The money
-                            // stays in the wallet, so it reads muted too —
-                            // the largest number on the sheet is not
-                            // leaving.
-                            horizontal-stretch: 1;
-                            spacing: Theme.s1;
-
-                            kind-label-t := Text {
-                                accessible-role: none;
-                                overflow: elide;
-                                text: row.kind-label;
-                                color: Theme.muted;
-                                font-size: Theme.t-body;
-                            }
-
-                            own-addr-t := Text {
-                                accessible-role: none;
-                                overflow: elide;
-                                text: row.address;
-                                color: Theme.muted;
-                                font-size: Theme.t-caption;
-                            }
-                        }
-
-                        amount-t := Text {
-                            accessible-role: none;
-                            // The unit is "" when the amount already carries
-                            // it (the named unique run "PFP #5–#9 (5 NFTs)"
-                            // — P5-FX-008); "RTM" otherwise (or the asset
-                            // name for a fungible amount — P5-A4-1b).
-                            text: row.amount + (row.unit != "" ? " " + row.unit : "");
-                            // P6-UI1: money is not an action or an error: text, not accent.
-                            color: row.kind == "recipient" ? Theme.text : Theme.muted;
-                            font-size: Theme.t-body;
-                            font-weight: row.kind == "recipient" ? 600 : 500;
                         }
                     }
                 }
@@ -387,44 +420,8 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
 
-                divider := Rectangle {
-                    height: Theme.s1;
-                    background: Theme.muted;
-                    opacity: 0.4;
-                }
-
-                fee-total := Rectangle {
-                    height: Theme.s6;
-                    accessible-role: AccessibleRole.content-info;
-                    // P5-FX-008: what LEAVES the wallet — change and
-                    // payments to our own addresses are already excluded
-                    // (the VM's math, not the screen's).
-                    accessible-label: (SendReview.fee-included ? "Total sent " : "Total leaving your wallet ") + SendReview.total;
-
-                    HorizontalLayout {
-                        width: parent.width;
-                        height: parent.height;
-                        cross-axis-alignment: center;
-                        spacing: Theme.s3;
-
-                        Text {
-                            accessible-role: none;
-                            horizontal-stretch: 1;
-                            text: SendReview.fee-included ? "Total sent" : "Total leaving your wallet";
-                            color: Theme.text;
-                            font-size: Theme.t-subtitle;
-                            font-weight: 600;
-                        }
-
-                        total-val := Text {
-                            accessible-role: none;
-                            text: SendReview.total + " RTM";
-                            color: Theme.text;
-                            font-size: Theme.t-amount-sm;
-                            font-weight: 600;
-                        }
-                    }
-                }
+                // P6-V07 (Fable 034): the total moved to the fixed footer,
+                // above the password box — on screen whenever Confirm is.
 
                 // ── every Core warning, verbatim ──
                 for w in SendReview.warnings: Rectangle {
@@ -627,11 +624,56 @@ export component SendReviewSheet inherits Rectangle {
             padding-top: Theme.s2;
             spacing: Theme.s2;
 
+            // P6-V07 (Fable 034): the total lives HERE, not at the end of the
+            // scrolling body — at the minimum window the body's lower rows sat
+            // under this footer while Confirm was already on screen. Its own
+            // line, so the number is seen whenever Confirm is.
+            fee-total := Rectangle {
+                height: Theme.s6;
+                accessible-role: AccessibleRole.content-info;
+                // P5-FX-008: what LEAVES the wallet — change and
+                // payments to our own addresses are already excluded
+                // (the VM's math, not the screen's).
+                accessible-label: (SendReview.fee-included ? "Total sent " : "Total leaving your wallet ") + SendReview.total;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    cross-axis-alignment: center;
+                    spacing: Theme.s3;
+
+                    Text {
+                        accessible-role: none;
+                        horizontal-stretch: 1;
+                        // The label may elide at the narrowest width; the
+                        // amount never does.
+                        overflow: elide;
+                        text: SendReview.fee-included ? "Total sent" : "Total leaving your wallet";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                    }
+
+                    total-val := Text {
+                        accessible-role: none;
+                        text: SendReview.total + " RTM";
+                        color: Theme.text;
+                        font-size: Theme.t-amount-sm;
+                        font-weight: 600;
+                    }
+                }
+            }
+
             password-field := KitField {
                 label: "Password";
                 password: true;
                 value <=> SendReview.password;
                 error: SendReview.confirm-error;
+                // P6-V07 (Fable 062 item 5): the wrong-password message shows
+                // ONCE — the line under the field below; the field's own
+                // error line is off (its border still turns red), which also
+                // keeps the footer 20 px shorter.
+                show-error-line: false;
             }
 
             if SendReview.confirm-error != "": Text {
