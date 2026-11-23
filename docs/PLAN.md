@@ -824,6 +824,10 @@ mode back automatically.
   30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
   confirm it" (the warning rides the existing Warning event, so no contract change) (P6-F002).
+  A send only one of the two senders took still counts as sent, with the warning "Sent to one peer
+  only", and after a reject (a Rejected send, or a sender's reject shown in the Unconfirmed warning)
+  the user is told "This payment may still go through; check Activity before sending again"
+  (P6-V40b).
   Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
   unmined set is reloaded from the ledger at startup — a fresh process starts with an empty
   registry); drop after 48 h if never seen (user is told).

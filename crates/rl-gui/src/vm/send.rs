@@ -1823,7 +1823,12 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             rtm_display(*required_sats),
             rtm_display(*available_sats)
         ),
-        CoreError::BroadcastRejected(d) => format!("The network rejected the send: {d}"),
+        // P6-V40b (finding 040): a reject does not prove the tx is dead —
+        // another peer may have relayed it — so say so before a retry.
+        CoreError::BroadcastRejected(d) => format!(
+            "The network rejected the send: {d}. {}",
+            rl_core::broadcast::MAY_STILL_GO_THROUGH
+        ),
         CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
         CoreError::NotStarted => "The wallet runtime is not available".to_owned(),

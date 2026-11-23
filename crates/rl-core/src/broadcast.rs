@@ -24,7 +24,56 @@ use std::pin::Pin;
 use rl_primitives::network::Params;
 use rl_primitives::tx::{RawTx, Txid};
 
-use crate::api::CoreError;
+use crate::api::{CoreError, CoreWarning};
+
+pub use rl_spv::broadcast::SendNotes;
+
+/// The Unconfirmed warning (P6-F002): the tx went out, nothing echoed it
+/// within the budget.
+pub const UNCONFIRMED_WARNING: &str = "Sent — waiting for the network to confirm it";
+
+/// What the user is told after a peer rejected the send (P6-V40b, finding
+/// 040): a reject does not prove the tx is dead — another peer may have
+/// relayed it — so a retry could pay twice.
+pub const MAY_STILL_GO_THROUGH: &str =
+    "This payment may still go through; check Activity before sending again";
+
+/// The tx went out to one of the two senders only (P6-V40b).
+pub const ONE_PEER_WARNING: &str = "Sent to one peer only — the second peer did not take it";
+
+/// The warnings a sent tx's [`SendNotes`] raise (P6-V40b): each one rides
+/// `Event::Warning`, never a failure — the send went out.
+#[must_use]
+pub fn send_warnings(notes: &SendNotes) -> Vec<CoreWarning> {
+    let mut out = Vec::new();
+    if notes.unconfirmed {
+        out.push(CoreWarning::Message(match &notes.reject_reason {
+            Some(r) => format!(
+                "{UNCONFIRMED_WARNING}. A peer rejected it ({}). {MAY_STILL_GO_THROUGH}",
+                shown_reason(r)
+            ),
+            None => UNCONFIRMED_WARNING.to_owned(),
+        }));
+    }
+    if notes.one_peer {
+        out.push(CoreWarning::Message(ONE_PEER_WARNING.to_owned()));
+    }
+    out
+}
+
+/// The longest reject reason shown: Core caps its reason at 111 bytes
+/// (`MAX_REJECT_MESSAGE_LENGTH`), plus the command prefix (`"tx: "`).
+const SHOWN_REASON_MAX: usize = 120;
+
+/// A peer's reject text as the user sees it: no control characters, at most
+/// [`SHOWN_REASON_MAX`] characters — the text is the peer's, so a hostile
+/// one must not fill the warning.
+fn shown_reason(r: &str) -> String {
+    r.chars()
+        .filter(|c| !c.is_control())
+        .take(SHOWN_REASON_MAX)
+        .collect()
+}
 
 /// Broadcasts signed transactions to the P2P network (PLAN §5.9).
 ///
@@ -140,6 +189,60 @@ mod tests {
         let tx = empty_tx();
         let id = b.broadcast(&tx).await.expect("fake broadcast");
         assert_eq!(id, tx.txid());
+    }
+
+    /// P6-V40b (finding 040): a sent tx's notes reach the caller as
+    /// warnings — the one-peer note and an Unconfirmed send's reject reason
+    /// (with the "may still go through" text), never a failure. A plain
+    /// Accepted send raises none; the plain Unconfirmed text is unchanged.
+    #[test]
+    fn send_notes_reach_the_caller_as_warnings() {
+        let msg = |s: &str| CoreWarning::Message(s.to_owned());
+        assert_eq!(send_warnings(&SendNotes::default()), vec![]);
+        assert_eq!(
+            send_warnings(&SendNotes {
+                unconfirmed: true,
+                ..SendNotes::default()
+            }),
+            vec![msg("Sent — waiting for the network to confirm it")]
+        );
+        assert_eq!(
+            send_warnings(&SendNotes {
+                one_peer: true,
+                ..SendNotes::default()
+            }),
+            vec![msg(
+                "Sent to one peer only — the second peer did not take it"
+            )]
+        );
+        assert_eq!(
+            send_warnings(&SendNotes {
+                unconfirmed: true,
+                one_peer: true,
+                reject_reason: Some("tx: bad-txns".into()),
+            }),
+            vec![
+                msg(
+                    "Sent — waiting for the network to confirm it. A peer rejected it \
+                     (tx: bad-txns). This payment may still go through; check Activity \
+                     before sending again"
+                ),
+                msg("Sent to one peer only — the second peer did not take it"),
+            ]
+        );
+        // The reason is the peer's text: control characters dropped, and
+        // capped, so a hostile peer cannot fill the warning.
+        let long = format!("tx: a\nb{}", "x".repeat(500));
+        let w = send_warnings(&SendNotes {
+            unconfirmed: true,
+            reject_reason: Some(long),
+            ..SendNotes::default()
+        });
+        let [CoreWarning::Message(m)] = w.as_slice() else {
+            panic!("one warning: {w:?}");
+        };
+        assert!(m.contains("(tx: abxxx"), "control chars dropped: {m}");
+        assert!(m.len() < 300, "capped: {} bytes", m.len());
     }
 
     #[tokio::test]
