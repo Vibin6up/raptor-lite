@@ -1,0 +1,17 @@
+# P6-V35 (Fable 059 + 036 + 062 items 6-7) — rl-gui: Activity paging per question, one history row for Home and Activity, the empty-search line
+# The activity VM (paging state per question, generations, rows keyed by asset id)
+crates/rl-gui/src/vm/activity.rs
+# Tiny touch in V20's file: VmResult::ActivityPage carries the generation; apply_activity_page_at;
+# apply_tx_detail refreshes the re-read row (the by-id label re-read)
+crates/rl-gui/src/vm/mod.rs
+# The screens and the shared kit row
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/components/history-row.slint
+crates/rl-gui/ui/components/kit.slint
+# The amount-width probe test host
+crates/rl-gui/ui/components/hosts.slint
+# Tests
+crates/rl-gui/tests/it/ui_activity.rs
+.cards/P6-V35.*
+.cards/P6-V35.owns
