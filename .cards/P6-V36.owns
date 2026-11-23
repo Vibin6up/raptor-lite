@@ -1,0 +1,6 @@
+# P6-V36 (findings 027, 028 + Addendum C, D: asset selection holds to what the wallet has)
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/asset_build.rs
+.cards/P6-V36.*
+.cards/P6-V36.owns
