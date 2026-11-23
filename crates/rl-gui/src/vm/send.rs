@@ -285,6 +285,10 @@ impl SendVm {
     /// label; anything else is parsed as a plain address. Returns the error
     /// line ("" = accepted).
     ///
+    /// P6-G17 (finding 055(1)): the scheme is matched case-insensitively —
+    /// `uri::parse` accepts any case, and a QR's `RAPTOREUM:` link must not
+    /// be treated as a 10-character address.
+    ///
     /// P6-M10 (FINDINGS M10): an address that is in the book shows its
     /// name in the Label box (the known-address rule: an empty or
     /// book-filled box only, never a typed label), unless a pasted URI
@@ -292,7 +296,10 @@ impl SendVm {
     pub fn set_address(&mut self, text: &str) -> &str {
         let text = text.trim();
         let mut uri_label = false;
-        if let Some(_tail) = text.strip_prefix("raptoreum:") {
+        if text
+            .get(..10)
+            .is_some_and(|p| p.eq_ignore_ascii_case("raptoreum:"))
+        {
             uri_label = self.apply_uri(text);
         } else if text.is_empty() {
             self.address.clear();
@@ -3803,6 +3810,54 @@ mod tests {
         vm.apply_book(book());
         vm.set_address(&format!("raptoreum:{REGTEST_ADDR}?amount=1"));
         assert_eq!(vm.label(), "Stacy #1", "a URI without a label: the book's");
+    }
+
+    /// P6-G17 (finding 055(1)): `uri::parse` accepts any case for the
+    /// scheme, so `set_address` must route the same way — a QR's
+    /// `RAPTOREUM:` link is a payment link, not a 10-character address.
+    #[test]
+    fn upper_case_payment_link_is_a_link() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(
+            vm.set_address(&format!("RAPTOREUM:{REGTEST_ADDR}?amount=1"))
+                .is_empty(),
+            "an upper-case scheme parses as a link"
+        );
+        assert_eq!(vm.address(), REGTEST_ADDR, "the link's address is set");
+        assert_eq!(vm.amount(), "1", "the link's amount is set");
+        assert!(!vm.is_max(), "a link with an amount turns Send all off");
+    }
+
+    /// A mixed-case scheme takes the link branch too.
+    #[test]
+    fn mixed_case_payment_link_is_a_link() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(
+            vm.set_address(&format!("Raptoreum:{REGTEST_ADDR}"))
+                .is_empty()
+        );
+        assert_eq!(vm.address(), REGTEST_ADDR, "the link's address is set");
+    }
+
+    /// A bare `RAPTOREUM:` names no address: it errors through the link
+    /// branch, never panics.
+    #[test]
+    fn bare_upper_case_prefix_errors_not_panics() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(
+            !vm.set_address("RAPTOREUM:").is_empty(),
+            "no address in the link"
+        );
+        assert_eq!(vm.address(), "");
+    }
+
+    /// A non-ASCII lookalike is not a link at all: plain address
+    /// validation rejects it (no panic).
+    #[test]
+    fn non_ascii_lookalike_prefix_is_not_a_link() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        assert!(!vm.set_address("ráptoreum:x").is_empty(), "not an address");
+        assert_eq!(vm.address(), "");
     }
 
     #[test]
