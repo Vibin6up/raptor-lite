@@ -26,7 +26,7 @@ use rl_core::driver::LiveDriver;
 use slint::{CloseRequestResponse, ComponentHandle};
 
 use crate::App;
-use crate::config::{GuiConfig, Theme};
+use crate::config::{ConfigError, GuiConfig, Theme};
 use crate::core_handle::CoreHandle;
 use crate::events::{self, UiFlush};
 use crate::vm::{self, AppVm};
@@ -88,14 +88,33 @@ impl RunningApp {
     }
 }
 
-/// What the user chose in the start-failure window (Fable 005 item 4).
+/// What the user chose in the start-failure window (Fable 005 item 4;
+/// Fable 052 adds the settings kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartFailureAction {
     /// "Reset network settings": `gui.toml` was written WITHOUT socks5 /
     /// Electrum — start again.
     Reset,
+    /// "Start with default settings" (settings kind): the caller quarantines
+    /// the damaged `gui.toml` (renamed with a timestamp, never deleted or
+    /// overwritten) and loads the default.
+    StartDefaults,
     /// "Quit": the process exits.
     Quit,
+}
+
+/// The kind of failure the start-failure window shows (Fable 052): both
+/// kinds share the error + `gui.toml` path layout and differ in the title
+/// and the first button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFailureKind {
+    /// Core start failed (a bad proxy or Electrum endpoint): "Reset network
+    /// settings" + "Quit".
+    Network,
+    /// `gui.toml` failed to LOAD (a parse or type error): "Start with
+    /// default settings" + "Quit". `proxy` — the damaged file mentioned
+    /// `socks5`; the message then says the default connects without it.
+    Settings { proxy: bool },
 }
 
 /// Strip the network options from `cfg` (Fable 005 item 4 — the
@@ -109,13 +128,35 @@ pub fn reset_network_settings(cfg: &mut GuiConfig) {
     cfg.electrum_servers.clear();
 }
 
-/// Show the start-failure window (Fable 005 item 4) and run the event loop
-/// until the user picks a button. A start failure (a bad proxy or Electrum
-/// endpoint) must not exit the app with no window: the window shows the
-/// error and the `gui.toml` path, and offers "Reset network settings"
+/// The settings-kind window's message (Fable 052): the file exists but will
+/// not load, so the user sees WHY (the [`ConfigError`]) and — when the
+/// damaged file set a proxy — that the default settings connect without it.
+/// Pure (no I/O, no Slint): the `run()` caller builds it before showing the
+/// window.
+pub fn settings_failure_text(err: &ConfigError, proxy: bool) -> String {
+    let mut text = format!("Raptor Lite could not read its settings file (gui.toml): {err}.");
+    if proxy {
+        text.push_str(" This file set a proxy (socks5). Default settings connect without it.");
+    }
+    text
+}
+
+/// Show the start-failure window (Fable 005 item 4; Fable 052 adds the
+/// settings kind) and run the event loop until the user picks a button. A
+/// start failure (a bad proxy or Electrum endpoint, or a damaged gui.toml)
+/// must not exit the app with no window: the window shows the error and the
+/// `gui.toml` path, and offers — network kind — "Reset network settings"
 /// (the caller writes `gui.toml` without socks5/electrum and starts again)
-/// and "Quit".
-pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailureAction, String> {
+/// and "Quit"; settings kind — "Start with default settings" (the caller
+/// quarantines the damaged file and loads the default) and "Quit". Never
+/// connect direct silently: the reset is an explicit user action
+/// (fail-closed, P4F-12). "Quit" or a window close ends the loop with the
+/// default `Quit` choice.
+pub fn show_start_failure(
+    kind: StartFailureKind,
+    message: &str,
+    cfg: &GuiConfig,
+) -> Result<StartFailureAction, String> {
     let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
     win.set_message(message.into());
     win.set_config_path(
@@ -125,6 +166,7 @@ pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailure
             .into_owned()
             .into(),
     );
+    win.set_settings_error(matches!(kind, StartFailureKind::Settings { .. }));
     let choice = Arc::new(Mutex::new(StartFailureAction::Quit));
     {
         let c = Arc::clone(&choice);
@@ -133,10 +175,21 @@ pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailure
             let _ = slint::quit_event_loop();
         });
     }
+    {
+        let c = Arc::clone(&choice);
+        win.on_start_defaults(move || {
+            *c.lock().unwrap_or_else(|p| p.into_inner()) = StartFailureAction::StartDefaults;
+            let _ = slint::quit_event_loop();
+        });
+    }
     win.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
     win.show().map_err(|e| format!("slint: {e}"))?;
+    // The window's construction-time focus grant happened before the
+    // properties were set; point the initial focus at the default action
+    // (Quit when quit-is-default, else the primary button) now.
+    win.invoke_focus_default_button();
     slint::run_event_loop().map_err(|e| format!("event loop: {e}"))?;
     Ok(*choice.lock().unwrap_or_else(|p| p.into_inner()))
 }

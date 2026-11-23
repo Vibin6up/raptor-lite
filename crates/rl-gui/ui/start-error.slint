@@ -1,9 +1,13 @@
-// Start-failure window (P5-FX-005, Fable 005 item 4): a failed Core start
-// (a bad SOCKS5 proxy or Electrum endpoint) must NOT exit the app with no
-// window — this small window shows the error and the `gui.toml` path, plus
-// two buttons: "Reset network settings" (writes `gui.toml` WITHOUT
-// socks5/electrum, then starts again) and "Quit". Never connect direct
-// silently: the reset is an explicit user action (fail-closed, P4F-12).
+// Start-failure window (P5-FX-005, Fable 005 item 4; Fable 052 adds the
+// settings kind): a failed Core start (a bad SOCKS5 proxy or Electrum
+// endpoint) or a DAMAGED gui.toml must NOT exit the app with no window —
+// this small window shows the error and the `gui.toml` path, plus two
+// buttons: network kind — "Reset network settings" (writes `gui.toml`
+// WITHOUT socks5/electrum, then starts again) and "Quit"; settings kind —
+// "Start with default settings" (quarantines the damaged file under a
+// timestamped name, then starts on the default) and "Quit". Never connect
+// direct silently: the reset is an explicit user action (fail-closed,
+// P4F-12).
 import "fonts/Inter-Regular.ttf";  // weight 400 (caption)
 import "fonts/Inter-Medium.ttf";   // weight 500 (body)
 import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
@@ -11,18 +15,51 @@ import { Theme } from "theme.slint";
 import { KitButton } from "components/button.slint";
 
 export component StartError inherits Window {
-    /// The start failure's message (the Core error, user-safe).
+    /// The start failure's message (the Core error / the settings error,
+    /// user-safe).
     in property<string> message: "The wallet could not be started.";
     /// The `gui.toml` path (the file a reset rewrites without socks5 /
-    /// electrum).
+    /// electrum, the file a default-start quarantines).
     in property<string> config-path: "";
-    /// "Reset network settings": the caller writes `gui.toml` without
-    /// socks5/electrum and starts again.
+    /// "Reset network settings" (network kind only): the caller writes
+    /// `gui.toml` without socks5/electrum and starts again.
     callback reset;
+    /// "Start with default settings" (settings kind only, Fable 052): the
+    /// caller quarantines the damaged gui.toml (renamed with a timestamp,
+    /// never deleted or overwritten) and loads the default.
+    callback start-defaults;
     /// "Quit": the process exits.
     callback quit;
+    /// Settings kind (Fable 052): gui.toml failed to LOAD (a parse or type
+    /// error) — the title and the first button read "Settings error" /
+    /// "Start with default settings". The network kind is unchanged.
+    in property<bool> settings-error: false;
+    /// True while "Quit" is the default action: Quit becomes the primary
+    /// button and holds the initial focus; "Start with default settings"
+    /// goes secondary.
+    in property<bool> quit-is-default: false;
+    /// Test mirrors (the kit convention): which button holds the focus.
+    out property<bool> first-focused: first-btn.has-focus;
+    out property<bool> quit-focused: quit-btn.has-focus;
+    /// Points the initial focus at the default action: Quit when
+    /// quit-is-default, otherwise the first (primary) button. The caller
+    /// invokes this after show() — the window's forward-focus grant happens
+    /// at construction, before the properties are set, so a focus-gained
+    /// handler here could not see quit-is-default (1.18.1).
+    public function focus-default-button() {
+        if (quit-is-default) {
+            quit-btn.focus();
+        } else {
+            first-btn.focus();
+        }
+    }
 
-    title: "Network error";
+    title: root.settings-error ? "Settings error" : "Network error";
+    // 1.18.1's forward-focus takes a static element reference (a ternary
+    // panics the compiler), so the construction-time focus always lands on
+    // the first button; focus-default-button() (invoked after show) moves
+    // it to Quit when quit-is-default.
+    forward-focus: first-btn;
     width: Theme.min-width;
     height: self.preferred-height;
 
@@ -39,7 +76,7 @@ export component StartError inherits Window {
             x: Theme.s4;
             y: Theme.s4;
             width: parent.width - Theme.s8;
-            text: "The wallet could not be started";
+            text: root.settings-error ? "Settings error" : "The wallet could not be started";
             color: Theme.text;
             font-size: Theme.t-title;
             font-weight: 600;
@@ -62,19 +99,28 @@ export component StartError inherits Window {
             font-size: Theme.t-caption;
             wrap: word-wrap;
         }
-        reset-btn := KitButton {
+        first-btn := KitButton {
             x: Theme.s4;
             y: path-text.y + path-text.height + Theme.s5;
-            text: "Reset network settings";
+            text: root.settings-error ? "Start with default settings" : "Reset network settings";
+            // Secondary only in the settings kind with quit-is-default
+            // (Quit is then the primary). Network kind: always primary.
+            secondary: root.settings-error && root.quit-is-default;
             clicked => {
-                root.reset();
+                if (root.settings-error) {
+                    root.start-defaults();
+                } else {
+                    root.reset();
+                }
             }
         }
         quit-btn := KitButton {
-            x: reset-btn.x + reset-btn.width + Theme.s3;
-            y: reset-btn.y;
+            x: first-btn.x + first-btn.width + Theme.s3;
+            y: first-btn.y;
             text: "Quit";
-            secondary: true;
+            // Primary (accent) exactly when quit-is-default; otherwise
+            // secondary — as the network kind always had it.
+            secondary: !root.quit-is-default;
             clicked => {
                 root.quit();
             }

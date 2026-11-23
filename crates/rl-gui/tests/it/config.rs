@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::Chain;
-use rl_gui::config::{GuiConfig, Theme};
+use rl_gui::config::{
+    ConfigError, GuiConfig, Theme, bad_config_mentions_proxy, quarantine_bad_config,
+};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -411,5 +413,102 @@ fn save_with_a_blocked_tmp_errors_and_keeps_the_file() {
         before,
         "gui.toml must be byte-identical when the tmp write fails"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 052: a TRUNCATED gui.toml that mentions a proxy is a load error,
+/// and the raw bytes still say `socks5` — the start-failure window tells
+/// the user whose damaged file set a proxy (the check works on text that
+/// does not parse; a missing file is "no proxy").
+#[test]
+fn a_truncated_file_with_a_proxy_is_an_error_and_mentions_the_proxy() {
+    let dir = temp_dir("trunc-proxy");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "network = \"mainnet\"\nsocks5 = \"socks5://127.0.0.1:90",
+    )
+    .expect("write the truncated file");
+
+    assert!(
+        matches!(GuiConfig::load(&dir), Err(ConfigError::Parse(_))),
+        "an unterminated string must not load"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "the raw bytes mention socks5 even though the file does not parse"
+    );
+    // Case-insensitive: an upper-case key is still a proxy mention.
+    let upper = temp_dir("trunc-upper");
+    std::fs::write(
+        upper.join("gui.toml"),
+        "SOCKS5 = \"socks5://127.0.0.1:9050\"",
+    )
+    .expect("write the upper-case file");
+    assert!(bad_config_mentions_proxy(&upper));
+    let empty = temp_dir("trunc-none");
+    assert!(
+        !bad_config_mentions_proxy(&empty),
+        "no file → no proxy mention"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&upper);
+}
+
+/// Finding 052: "Start with default settings" QUARANTINES the damaged
+/// gui.toml — renamed to `gui.toml.bad-YYYYMMDD-HHMMSS` (UTC), never
+/// deleted, never overwritten — and the next load finds no file (the
+/// default, no proxy).
+#[test]
+fn quarantine_renames_byte_identical_and_the_next_load_is_the_default() {
+    let dir = temp_dir("quarantine");
+    let damaged = b"network = \"mainnet\"\nsocks5 = \"socks5://127.0.0.1:90";
+    std::fs::write(dir.join("gui.toml"), damaged).expect("write the damaged file");
+
+    // 1_700_000_000 = 2023-11-14 22:13:20 UTC (a fixed clock: the name is
+    // deterministic, so the format is pinned).
+    let moved = quarantine_bad_config(&dir, 1_700_000_000).expect("quarantine");
+    assert_eq!(
+        moved.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320"),
+        "the quarantined name is gui.toml.bad-YYYYMMDD-HHMMSS in UTC"
+    );
+    assert!(!dir.join("gui.toml").exists(), "gui.toml is gone");
+    assert_eq!(
+        std::fs::read(&moved).expect("read the quarantined file"),
+        damaged.as_slice(),
+        "the quarantined file is byte-identical (never rewritten)"
+    );
+    let cfg = GuiConfig::load(&dir).expect("no file → the default");
+    assert_eq!(cfg.network, Chain::Mainnet);
+    assert_eq!(cfg.socks5, None, "no file → no proxy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 052: two quarantines in the SAME second keep BOTH files — the
+/// second gets `-2`, it never overwrites the first.
+#[test]
+fn two_quarantines_in_one_second_keep_both_files() {
+    let dir = temp_dir("quarantine-two");
+    let t = 1_700_000_000i64;
+
+    let first = b"socks5 = \"socks5://127.0.0.1:90\"";
+    std::fs::write(dir.join("gui.toml"), first).expect("first damaged file");
+    let p1 = quarantine_bad_config(&dir, t).expect("first quarantine");
+
+    let second = b"network = \"regtest\"";
+    std::fs::write(dir.join("gui.toml"), second).expect("second damaged file");
+    let p2 = quarantine_bad_config(&dir, t).expect("second quarantine");
+
+    assert_eq!(
+        p1.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320")
+    );
+    assert_eq!(
+        p2.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320-2"),
+        "the taken name gets -2 (never overwritten)"
+    );
+    assert_eq!(std::fs::read(&p1).expect("first kept"), first);
+    assert_eq!(std::fs::read(&p2).expect("second kept"), second);
     let _ = std::fs::remove_dir_all(&dir);
 }
