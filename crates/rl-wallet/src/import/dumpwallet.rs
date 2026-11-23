@@ -810,8 +810,18 @@ fn counter_value(s: &str, line_no: usize) -> Result<u32, ImportError> {
     Ok(v)
 }
 
-/// Even-length hex → bytes (typed error on odd length / non-hex).
+/// Even-length hex → bytes (typed error on non-ASCII, odd length / non-hex).
 fn hex_decode(s: &str, line_no: usize, what: &str) -> Result<Vec<u8>, ImportError> {
+    // Non-ASCII first: a multi-byte character can hold an even byte count
+    // and would otherwise panic the byte-indexed slice below on a char
+    // boundary (P6-G08, Fable 042). The detail names the problem, never
+    // the content (rule 8).
+    if !s.is_ascii() {
+        return Err(ImportError::Seed {
+            line: line_no,
+            detail: format!("{what}: non-ASCII characters"),
+        });
+    }
     if s.is_empty() || !s.len().is_multiple_of(2) {
         return Err(ImportError::Seed {
             line: line_no,
@@ -1220,18 +1230,26 @@ pub fn import_dump(bytes: &[u8], params: &Params) -> Result<ImportResult, Import
         // only when the restored mnemonic provably covers it — the HD
         // block exists, the path has the default-account shape
         // `m/44'/<coin>'/0'/{0,1}/<index>`, and the leaf derived from the
-        // restored seed has the same public key (compressed; an
-        // uncompressed WIF key therefore never matches and is kept).
-        // Anything else — another account, a non-BIP44 path, no HD block,
-        // a key the seed cannot regenerate — is ingested: restore keeps
-        // every key.
-        let covered = seed_keychain.as_ref().and_then(|kc| {
-            key.hd_keypath
-                .as_deref()
-                .and_then(|path| default_account_leaf(path, params.bip44_coin_type))
-                .and_then(|(internal, index)| kc.pubkey_at(0, internal, index).ok())
-                .map(|derived| derived == pk)
-        });
+        // restored seed has the same public key (compressed — `pk` above
+        // is the compressed point of this WIF's scalar). P6-G08 (Fable
+        // 067): the coverage test therefore applies ONLY to compressed
+        // WIFs — an uncompressed WIF lives on a different address that
+        // the seed never regenerates, so it is never covered and is
+        // always ingested (the old point comparison matched across forms
+        // and wrongly skipped it). Anything else — another account, a
+        // non-BIP44 path, no HD block, a key the seed cannot regenerate
+        // — is ingested: restore keeps every key.
+        let covered = if compressed {
+            seed_keychain.as_ref().and_then(|kc| {
+                key.hd_keypath
+                    .as_deref()
+                    .and_then(|path| default_account_leaf(path, params.bip44_coin_type))
+                    .and_then(|(internal, index)| kc.pubkey_at(0, internal, index).ok())
+                    .map(|derived| derived == pk)
+            })
+        } else {
+            None
+        };
         if covered != Some(true) {
             imported
                 .ingest(&key32, compressed)
