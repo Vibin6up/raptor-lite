@@ -1853,7 +1853,7 @@ const V04_MSG: &str = "Raptor Lite is already running with this wallet folder.";
 fn v04_wallet(tag: &str) -> (TmpDir, PathBuf, String) {
     let dir = TmpDir::new(tag);
     let ds = dir.path().to_str().unwrap().to_string();
-    let pw = pw_file(dir.path(), tag, "pw\n");
+    let pw = pw_file(dir.path(), tag, "Rv8#nTq3!wLs\n"); // V09: 12+ chars (test data)
     let out = run(&[
         "create",
         "--data-dir",
