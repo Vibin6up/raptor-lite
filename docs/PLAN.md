@@ -626,7 +626,8 @@ day the network resumes signing.
 - SOCKS5: all P2P, Electrum and services traffic goes through the proxy when set; DNS is resolved through
   the proxy (no local DNS leaks). `socks5h://` is an alias of `socks5://` (P2P targets already go as
   names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
-  config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4).
+  config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4). The fail-closed rule covers
+  gui.toml: a wrong-typed proxy value is an error (P6-G05).
 
 ### 5.4 Header sync
 
@@ -761,6 +762,12 @@ recomputed from the new heights.
   server's `scripthash.subscribe` status hashes are compared with the first's; a mismatch raises
   `ElectrumDisagreement` and falls back to the P2P scan; if it is unreachable the restore stands, with a
   warning (P4F-7). TLS certificates are not verified yet (Fable 010, layer 2 deferred).
+- **Branches are length-capped** (P6-G04): a merkle branch over 32 siblings is refused before folding
+  (`UnprovenKind::BranchTooLong`), so a hostile server can't overflow the fold's shift.
+- **Exchanges are deadline-bounded** (P6-G04): a `request_many` burst with no caller deadline is given one
+  (120 s + 2 s per request), so blank-line keep-alives can't hold it open forever.
+- **Replies are per-method capped** (P6-G04): `get_merkle`/`block.header` at 64 KiB, `transaction.get` at
+  512 KiB, everything else at the 8 MiB blanket cap.
 - Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
   P2P scan; disagreement is a bug or an attack and is reported.
 

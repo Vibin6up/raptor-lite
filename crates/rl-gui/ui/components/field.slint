@@ -36,7 +36,10 @@ export component KitField inherits FocusScope {
     out property<color> input-border: input-box.border-color;
     out property<color> input-background: input-box.background;
     out property<color> input-text-color: input.color;
-    out property<string> input-text: input.text;
+    // P6-V01 (Fable 009): a password field exposes no readable copy of its
+    // text — the mirror reads "" and tests use `input-length` instead.
+    out property<string> input-text: root.password ? "" : input.text;
+    out property<int> input-length: input.text.character-count;
     out property<length> field-height: self.height;
 
     min-width: Theme.s8 * 3;
@@ -98,15 +101,21 @@ export component KitField inherits FocusScope {
         // to `input.y` — out of the box (1.18.1).
         height: Theme.s4;
         single-line: true;
-        text: root.value;
+        // P6-V01 (Fable 001): TWO-WAY. The runtime assigns `text` on every
+        // keystroke and paste; a one-way `text: root.value` lost its binding
+        // at the first edit, after which the box ignored every VM write (a
+        // cleared password kept its dots, a picked contact never showed).
+        text <=> root.value;
         input-type: root.password ? InputType.password : InputType.text;
         color: root.disabled ? Theme.muted : Theme.text;
         font-size: Theme.t-body;
         enabled: !root.disabled;
         accessible-role: AccessibleRole.text-input;
         accessible-label: root.label == "" ? "field" : root.label;
+        // P6-V01 (Fable 009): the platform accessibility tree reads the
+        // value; a password field never hands its text out.
+        accessible-value: root.password ? "" : self.text;
         edited => {
-            root.value = self.text;
             // P5-FX-009: every change (typing, paste) reports up — the VM
             // validates live, the two-way `value` binding alone was not a
             // report (the custom fee and the labels never reached the VM).
@@ -121,7 +130,8 @@ export component KitField inherits FocusScope {
         // simulation is behind the testing backend's `ffi` feature; the documented
         // path is this accessible action, driven via set_accessible_value(..) in
         // tests). P5-FX-009: reports like an edit — the headless stand-in is the
-        // same user change, not a VM write.
+        // same user change, not a VM write. P6-V01: with the two-way binding
+        // the assignment moves the box's text too, as a keystroke does.
         accessible-action-set-value(value) => {
             root.value = value;
             root.edited(value);

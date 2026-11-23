@@ -4,6 +4,7 @@
 //! scripted-server / offline — none needs the live harness, re-runs
 //! itself, or sets process-wide state, so all of them merged here.
 
+mod electrum_bounds;
 mod electrum_client;
 mod proof;
 mod proof_vectors;
