@@ -20,11 +20,54 @@
 //! Formatting and data live here (PLAN §7 rule 1: no business logic in
 //! `ui/screens/settings-security.slint`).
 
+use std::time::{Duration, Instant};
+
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::vm::onboarding_create::Strength;
 use crate::vm::router::Screen;
 use rl_core::api::CoreError;
+
+/// P6-V14 (finding 020): the shown words hide themselves this long after
+/// they appear. Fixed from the reveal — activity never extends it (reading
+/// the words IS the activity; a timer that a mouse move resets never fires).
+pub const WORDS_SHOW_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// The countdown takes the warning look in its last 30 seconds.
+pub const WORDS_WARN_WITHIN: Duration = Duration::from_secs(30);
+
+/// What the Hide row shows (P6-V14): the per-second text, the last-30-s
+/// warning look and the per-minute accessible label. All empty/false while
+/// no words are shown. No secret in here — it is safe to Debug.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WordsCountdown {
+    /// "Hides in 4:59".
+    pub text: String,
+    /// The last 30 seconds.
+    pub warning: bool,
+    /// "Words hide in 4 minutes" (changes once a minute).
+    pub label: String,
+}
+
+impl WordsCountdown {
+    /// The row for `remaining` time. Whole seconds round UP, so the row
+    /// reads 5:00 at the reveal and never 0:00 while the words are shown.
+    #[must_use]
+    pub fn for_remaining(remaining: Duration) -> Self {
+        let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+        let (m, s) = (secs / 60, secs % 60);
+        let label = match m {
+            0 => "Words hide in less than a minute".to_owned(),
+            1 => "Words hide in 1 minute".to_owned(),
+            n => format!("Words hide in {n} minutes"),
+        };
+        Self {
+            text: format!("Hides in {m}:{s:02}"),
+            warning: secs <= WORDS_WARN_WITHIN.as_secs(),
+            label,
+        }
+    }
+}
 
 /// The user-facing message for a failed `Core::export_words` (closed lane:
 /// the password is never echoed back — PLAN §8). An unexpected error's
@@ -43,12 +86,20 @@ pub fn show_words_error_message(e: &CoreError) -> String {
 /// The user-facing message for a failed `Core::change_password` (closed
 /// lane: neither password is echoed back — PLAN §8; an unexpected error's
 /// payload is not interpolated, same rule as [`show_words_error_message`]).
+///
+/// P6-G01 (finding 045): a busy WAL checkpoint can surface as an error
+/// AFTER the vault commit — the password HAS changed and only the new one
+/// works. The catch-all arm therefore never claims "failed": it tells the
+/// user to unlock with their new password, and that the old one still
+/// works if it is refused.
 #[must_use]
 pub fn change_password_error_message(e: &CoreError) -> String {
     match e {
         CoreError::WrongPassword => "Wrong password".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
-        _ => "Changing the password failed — try again".to_owned(),
+        _ => "The change could not be confirmed. Unlock with your new \
+              password; if it is refused, your old password still works."
+            .to_owned(),
     }
 }
 
@@ -96,6 +147,11 @@ pub struct SettingsSecurityVm {
     /// How many times the revealed-words model has been (re)built — a test
     /// hook so the dirty-flag can be asserted.
     words_model_writes: usize,
+    /// P6-V14 (finding 020): when the shown words hide themselves
+    /// ([`WORDS_SHOW_LIMIT`] after the reveal). `None` while none are shown.
+    words_deadline: Option<Instant>,
+    /// The Hide row last pushed to the UI (the sync writes only changes).
+    countdown_pushed: Option<WordsCountdown>,
 }
 
 impl SettingsSecurityVm {
@@ -222,6 +278,8 @@ impl SettingsSecurityVm {
                 self.words_model_stale = true;
                 self.words_error.clear();
                 self.clear_words_password = false;
+                // P6-V14: the 5:00 clock starts as the words appear.
+                self.words_deadline = Some(Instant::now() + WORDS_SHOW_LIMIT);
             }
             Err(e) => {
                 self.clear_words();
@@ -243,6 +301,36 @@ impl SettingsSecurityVm {
         if was_nonempty {
             self.words_model_stale = true;
         }
+        self.words_deadline = None;
+    }
+
+    /// When the shown words hide themselves (P6-V14); `None` while none
+    /// are shown.
+    #[must_use]
+    pub fn words_deadline(&self) -> Option<Instant> {
+        self.words_deadline.filter(|_| self.has_words())
+    }
+
+    /// The shown words are due to hide at `now` (the 5:00 limit reached).
+    #[must_use]
+    pub fn words_hide_due(&self, now: Instant) -> bool {
+        self.words_deadline().is_some_and(|d| now >= d)
+    }
+
+    /// The Hide row for `now`, when it differs from the one last pushed
+    /// (the sync writes the UI only then: once a second for the text, once
+    /// a minute for the label). An empty row once the words are gone.
+    #[must_use]
+    pub fn take_countdown_change(&mut self, now: Instant) -> Option<WordsCountdown> {
+        let row = self
+            .words_deadline()
+            .map(|d| WordsCountdown::for_remaining(d.saturating_duration_since(now)))
+            .unwrap_or_default();
+        if self.countdown_pushed.as_ref() == Some(&row) {
+            return None;
+        }
+        self.countdown_pushed = Some(row.clone());
+        Some(row)
     }
 
     /// The refused-attempt clear latch (the sync consumes it once).
@@ -411,6 +499,73 @@ mod tests {
         assert!(v.words().is_empty());
     }
 
+    // ── P6-V14 (finding 020): the 5:00 auto-hide and its countdown ───────
+
+    #[test]
+    fn words_countdown_text_warning_and_minute_label() {
+        let row = |s: u64, ms: u64| {
+            WordsCountdown::for_remaining(Duration::from_secs(s) + Duration::from_millis(ms))
+        };
+        // Whole seconds round up: 5:00 at the reveal, never 0:00.
+        assert_eq!(row(300, 0).text, "Hides in 5:00");
+        assert_eq!(row(299, 800).text, "Hides in 5:00");
+        assert_eq!(row(299, 0).text, "Hides in 4:59");
+        assert_eq!(row(65, 0).text, "Hides in 1:05");
+        assert_eq!(row(0, 1).text, "Hides in 0:01");
+        // The warning look: the last 30 seconds only.
+        assert!(!row(31, 0).warning);
+        assert!(row(30, 0).warning);
+        assert!(row(1, 0).warning);
+        // The accessible label moves once a minute.
+        assert_eq!(row(300, 0).label, "Words hide in 5 minutes");
+        assert_eq!(row(299, 0).label, "Words hide in 4 minutes");
+        assert_eq!(row(240, 0).label, "Words hide in 4 minutes");
+        assert_eq!(row(119, 0).label, "Words hide in 1 minute");
+        assert_eq!(row(59, 0).label, "Words hide in less than a minute");
+    }
+
+    #[test]
+    fn words_hide_due_at_five_minutes_and_the_row_pushes_only_changes() {
+        let mut v = SettingsSecurityVm::new();
+        assert_eq!(v.words_deadline(), None, "no words, no clock");
+        assert!(!v.words_hide_due(Instant::now()));
+
+        let before = Instant::now();
+        assert!(v.begin_show_words("right"));
+        v.apply_show_words(Ok(Zeroizing::new(vec![
+            "alpha".to_owned(),
+            "bravo".to_owned(),
+        ])));
+        let after = Instant::now();
+        let d = v.words_deadline().expect("the clock starts at the reveal");
+        assert!(d >= before + WORDS_SHOW_LIMIT && d <= after + WORDS_SHOW_LIMIT);
+
+        // 4:59 after the reveal: still shown; 5:00: due.
+        assert!(!v.words_hide_due(d - Duration::from_secs(1)));
+        assert!(v.words_hide_due(d));
+        assert!(v.words_hide_due(d + Duration::from_secs(1)));
+
+        // The row: pushed once per change, not per tick.
+        let t0 = d - WORDS_SHOW_LIMIT;
+        let first = v.take_countdown_change(t0).expect("the first row pushes");
+        assert_eq!(first.text, "Hides in 5:00");
+        assert_eq!(
+            v.take_countdown_change(t0 + Duration::from_millis(200)),
+            None
+        );
+        let next = v
+            .take_countdown_change(t0 + Duration::from_millis(1000))
+            .expect("a new second pushes");
+        assert_eq!(next.text, "Hides in 4:59");
+
+        // Hidden: the clock stops and the row empties (once).
+        v.clear_words();
+        assert_eq!(v.words_deadline(), None);
+        assert!(!v.words_hide_due(d));
+        assert_eq!(v.take_countdown_change(d), Some(WordsCountdown::default()));
+        assert_eq!(v.take_countdown_change(d), None);
+    }
+
     #[test]
     fn change_password_validates_old_then_new_twice() {
         let mut v = SettingsSecurityVm::new();
@@ -450,6 +605,31 @@ mod tests {
         assert_eq!(v.change_error(), "Wrong password");
         assert!(v.take_clear_change_fields(), "decision 2: the fields clear");
         assert_eq!(v.new_strength_hint(), "");
+    }
+
+    /// P6-G01 (finding 045): a busy WAL checkpoint surfaces as `Other`
+    /// AFTER the vault commit — the password HAS changed. The screen must
+    /// never say "failed"; it names the new password to try and that the
+    /// old one still works if it is refused.
+    #[test]
+    fn change_password_unexpected_error_never_claims_failure() {
+        let mut v = SettingsSecurityVm::new();
+        assert!(v.begin_change_password("old", "new", "new"));
+
+        assert!(!v.apply_change_password(Err(CoreError::Other(
+            "WAL checkpoint busy (another connection is writing)".to_owned(),
+        ))));
+        let msg = v.change_error().to_owned();
+        assert!(!msg.contains("failed"), "must not claim failure: {msg}");
+        assert!(
+            msg.contains("new password"),
+            "must name the new password: {msg}"
+        );
+        assert!(
+            msg.contains("old password"),
+            "must say the old password still works if refused: {msg}"
+        );
+        assert!(v.take_clear_change_fields(), "the fields still clear");
     }
 
     #[test]

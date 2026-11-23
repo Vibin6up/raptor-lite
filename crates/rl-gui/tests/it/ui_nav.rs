@@ -361,6 +361,159 @@ fn back_on_send_and_receive_lands_where_escape_does() {
     }
 }
 
+// ── P6-V10 (finding 016): the permanent top strip — Home and the lock ─────
+
+/// The strip's lock button: "Lock wallet" while the VM says unlocked,
+/// "Wallet locked" otherwise (a node-less VM never unlocked — the label
+/// follows the VM's lock state, the shape too).
+fn lock_button(app: &rl_gui::App) -> Option<ElementHandle> {
+    ["Lock wallet", "Wallet locked"].iter().find_map(|l| {
+        ElementHandle::find_by_accessible_label(app, l)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+    })
+}
+
+/// The strip's Home button (the rail's "Home" row is a list item, Home's
+/// page title a text: the role picks the button).
+fn home_button(app: &rl_gui::App) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, "Home")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+}
+
+/// Finding 016's rule, from every one of the 21 routes, at the design size
+/// and at the 480x360 minimum: the strip (Home + lock) is hidden on the lock
+/// screen and during onboarding (no wallet / locked), Home is hidden on Home
+/// itself (never clickable-and-inert), and every other route shows both.
+#[test]
+fn top_strip_presence_follows_the_route_rule() {
+    for (w, h) in [(1024, 700), (480, 360)] {
+        for d in 0..=20 {
+            let s = Screen::from_discriminant(d).expect("a route");
+            let strip = !matches!(
+                s,
+                Screen::Lock
+                    | Screen::OnboardingCreate
+                    | Screen::OnboardingRestore
+                    | Screen::OnboardingImport
+                    | Screen::OnboardingServices
+                    | Screen::OnboardingWelcome
+            );
+            // One thread per app: the testing platform is thread-local and
+            // `init_no_event_loop` runs once per thread.
+            std::thread::spawn(move || {
+                let (app, _vm) = setup_at(s, w, h);
+                pump();
+                assert_eq!(
+                    lock_button(app.as_ref()).is_some(),
+                    strip,
+                    "{s:?} at {w}x{h}: the lock button shows iff the strip does"
+                );
+                assert_eq!(
+                    home_button(app.as_ref()).is_some(),
+                    strip && s != Screen::Home,
+                    "{s:?} at {w}x{h}: Home shows on the strip, never on Home itself"
+                );
+            })
+            .join()
+            .expect("the route check");
+        }
+    }
+}
+
+/// A Home press lands on Home with no back step (the rail's stack reset —
+/// Back never returns into a half-filled form), from a task screen (Send,
+/// the form keeps its text), a detail screen two steps deep and a settings
+/// page.
+#[test]
+fn home_button_lands_on_home_with_no_back_step() {
+    let (app, vm) = setup_at(Screen::Home, 1024, 700);
+    // Send (a task screen: no rail, no menu — the strip still has Home).
+    by_label(app.as_ref(), "Send", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Send.discriminant());
+    home_button(app.as_ref())
+        .expect("Home on Send")
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(!app.get_can_go_back_mirror(), "Home is the root again");
+    assert!(home_button(app.as_ref()).is_none(), "no Home on Home");
+
+    // Settings → Security (two steps deep) → Home.
+    by_label(app.as_ref(), "Settings", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    by_label(app.as_ref(), "Security", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant()
+    );
+    home_button(app.as_ref())
+        .expect("Home on Security")
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(!app.get_can_go_back_mirror());
+    assert_eq!(vm.lock().expect("vm lock").route_depth(), 1, "[Home]");
+}
+
+/// The keyboard path: Tab reaches the strip's Home button (a tab stop with
+/// the visible focus ring) and Return activates it.
+#[test]
+fn home_button_is_a_tab_stop_and_return_activates_it() {
+    let (app, _vm) = setup_at(Screen::Home, 1024, 700);
+    by_label(app.as_ref(), "Send", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Send.discriminant());
+    let mut reached = false;
+    for _ in 0..60 {
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Tab.into(),
+        });
+        pump();
+        if app.get_strip_home_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the Home button");
+    assert!(
+        app.get_strip_home_ring_shown(),
+        "keyboard focus draws the ring"
+    );
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(!app.get_can_go_back_mirror());
+}
+
+/// The lock button while the VM says LOCKED (a node-less VM never
+/// unlocked): a press brings the lock screen up (it never leaves a locked
+/// wallet's app showing) — the strip is gone there.
+#[test]
+fn lock_button_while_locked_shows_the_lock_screen() {
+    let (app, _vm) = setup_at(Screen::Activity, 1024, 700);
+    let b = lock_button(app.as_ref()).expect("the lock button");
+    assert_eq!(
+        b.accessible_label().as_deref(),
+        Some("Wallet locked"),
+        "a node-less VM is locked"
+    );
+    b.mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    assert!(
+        lock_button(app.as_ref()).is_none(),
+        "no strip on the lock screen"
+    );
+}
+
 // ── P6-UI2b: Back on the detail screens (KitPageHeader on both) ────────────
 
 /// The KitPageHeader's Back on Transaction detail (row-tapped from Activity

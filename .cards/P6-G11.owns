@@ -1,0 +1,18 @@
+# P6-G11 (version 1.0.0-rc.1, dist version gate, commit on About; finding 037)
+Cargo.toml
+Cargo.lock
+xtask/src/dist.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-services/src/lib.rs
+crates/rl-services/tests/services.rs
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-cli/Cargo.toml
+crates/rl-core/Cargo.toml
+crates/rl-electrum/Cargo.toml
+crates/rl-gui/Cargo.toml
+crates/rl-p2p/Cargo.toml
+crates/rl-spv/Cargo.toml
+crates/rl-wallet/Cargo.toml
+docs/THREAT-MODEL.md
+.cards/P6-G11.*
+.cards/P6-G11.owns

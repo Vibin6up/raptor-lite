@@ -87,6 +87,40 @@ fn find(app: &App, label: &str) -> ElementHandle {
         .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
 }
 
+/// P6-V10: at the minimum window (480x360) the permanent top strip (finding
+/// 016) leaves the form taller than its viewport, so a lower control sits
+/// below the fold. The page SCROLLS there — nothing is hidden or clipped:
+/// the kit bar shows, and a pointer scroll on the form's Flickable (small
+/// steps; a negative delta scrolls down in 1.18) brings `label` fully inside
+/// the viewport and the window. Returns the element, in view.
+fn scroll_form_to(app: &App, label: &str, window_h: f32) -> ElementHandle {
+    let flick = ElementHandle::find_by_element_id(app, "SendScreen::flick")
+        .next()
+        .expect("the send form's Flickable");
+    assert!(
+        ElementHandle::find_by_element_id(app, "SendScreen::scroll-bar")
+            .next()
+            .is_some(),
+        "the bar shows (the form scrolls at this size)"
+    );
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        if let Some(e) = ElementHandle::find_by_accessible_label(app, label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0
+                && p.y >= fp.y - 0.5
+                && p.y + s.height <= fp.y + fs.height + 0.5
+                && p.y + s.height <= window_h + 0.5
+            {
+                return e;
+            }
+        }
+        flick.scroll(0.0, -24.0);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the form's viewport");
+}
+
 /// Absent: an element no longer findable (the testing backend only yields
 /// visible elements — the custom fee field's `visible` binding).
 fn absent(app: &App, label: &str) {
@@ -317,7 +351,10 @@ fn funds_error_wraps_in_the_window_and_offers_send_all() {
         app.global::<SendForm>().get_offer_send_all(),
         "the offer is on"
     );
-    let offer = find(&app, "Send all instead");
+    // P6-V10: under the permanent top strip the offer sits below the fold
+    // at 480x360 — the form scrolls to it (asserted), then the click lands
+    // on the control in view.
+    let offer = scroll_form_to(&app, "Send all instead", 360.0);
     assert!(offer.is_valid());
 
     // A click on the offer turns Send all on: the error clears, the box
@@ -1310,12 +1347,15 @@ fn fee_included_row_fits_the_minimum_window() {
     for _ in 0..3 {
         flush();
     }
+    // P6-V10: under the permanent top strip the hint line sits below the
+    // fold at 480x360 — the form scrolls to each row (asserted: in the
+    // viewport and the window), then its width is checked.
     for label in [
         "Send all",
         "Fee included",
         "The fee comes out of this amount: it is the total that leaves your wallet",
     ] {
-        let e = find(&app, label);
+        let e = scroll_form_to(&app, label, 360.0);
         let (p, sz) = (e.absolute_position(), e.size());
         assert!(
             p.x >= 0.0 && p.x + sz.width <= 480.0 - 16.0,
@@ -1559,4 +1599,187 @@ fn escape_closes_the_book_picker() {
 
     press(&app, Key::Escape);
     assert_eq!(backs.get(), 1, "closed, Escape goes back again");
+}
+
+// ── P6-V01 (Fable 001 / 002 / 005): the boxes show what the VM writes, after a REAL edit ──
+//
+// Typed through the window (`support::type_into` — key events into the
+// focused box), clicked through `support::click` (visible + enabled first).
+// Before P6-V01 the first keystroke removed the kit boxes' one-way
+// `text: root.value` binding: every later VM write (the after-fee amount, a
+// picked contact, a pasted URI's fields) changed the global but not the box.
+
+use crate::support::input::{click, type_into};
+
+/// The box's visible text (the TextInput's accessible value IS its text for
+/// a non-password box).
+fn shown(app: &App, label: &str) -> String {
+    find(app, label)
+        .accessible_value()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// MF-3 (Fable 002 item 1): type an amount, turn Send all on, land the
+/// preview — the read-only box shows the after-fee amount, not the typed `1`.
+/// MF-6 (Fable 005): Send all off again — the box shows the amount the next
+/// request sends (the VM's), never an older typed number.
+#[test]
+fn send_all_after_a_typed_amount_shows_the_after_fee_amount() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
+    assert_eq!(
+        vm.lock().unwrap().amount(),
+        "1",
+        "the keystrokes reached the VM"
+    );
+    assert_eq!(shown(&app, "Amount (RTM)"), "1");
+
+    click(app.as_ref(), &find(&app, "Send all"));
+    vm.lock().unwrap().begin_sweep_preview();
+    vm.lock().unwrap().apply_sweep_preview(3_840, 499_996_160);
+    push(&app, &vm);
+    flush();
+    assert_eq!(
+        shown(&app, "Amount (RTM)"),
+        "4.9999616",
+        "MF-3: the box shows the after-fee amount, not the typed 1"
+    );
+
+    // MF-6: off again — the box and the request agree.
+    click(app.as_ref(), &find(&app, "Send all"));
+    flush();
+    let in_box = shown(&app, "Amount (RTM)");
+    assert_eq!(
+        in_box,
+        vm.lock().unwrap().amount(),
+        "box == the VM's amount"
+    );
+    assert_eq!(app.global::<SendForm>().get_amount_value().as_str(), in_box);
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Sats(499_996_160),
+        "the request sends what the box shows ({in_box})"
+    );
+}
+
+/// Send all on, then off BEFORE the preview landed: the box goes back to
+/// the typed amount (the VM's), not the empty "…" it showed while pending.
+#[test]
+fn send_all_off_before_the_preview_shows_the_typed_amount() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
+    click(app.as_ref(), &find(&app, "Send all"));
+    flush();
+    assert_eq!(shown(&app, "Amount (RTM)"), "", "pending: the box is idle");
+    click(app.as_ref(), &find(&app, "Send all"));
+    flush();
+    assert_eq!(shown(&app, "Amount (RTM)"), "1");
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Sats(100_000_000)
+    );
+}
+
+/// Fable 001's funds-safety case: a typed address, then a contact picked
+/// from the book — the box shows the PICKED address (the one the request
+/// pays), and the Label box shows the contact's name after the user had
+/// typed (and cleared) a label once.
+#[test]
+fn picked_contact_replaces_a_typed_address_in_the_box() {
+    let (app, vm) = setup(Chain::Regtest);
+    land_book(&app, &vm, book_rows());
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR); // Alice, typed
+    type_into(app.as_ref(), &find(&app, "Label"), "tmp");
+    type_into(app.as_ref(), &find(&app, "Label"), ""); // cleared again: the rule may fill it
+    flush();
+
+    click(app.as_ref(), &book_button(&app));
+    for _ in 0..3 {
+        flush();
+    }
+    click(app.as_ref(), &find(&app, "Bob"));
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(
+        vm.lock().unwrap().address(),
+        OTHER_ADDR,
+        "the request pays Bob"
+    );
+    assert_eq!(
+        shown(&app, "Address"),
+        OTHER_ADDR,
+        "the box shows the address the request pays, not the typed one"
+    );
+    assert_eq!(
+        shown(&app, "Label"),
+        "Bob",
+        "the Label box shows the contact"
+    );
+
+    // An invalid typed address, then a pick: the same.
+    type_into(app.as_ref(), &find(&app, "Address"), "x");
+    assert!(!app.global::<SendForm>().get_address_error().is_empty());
+    click(app.as_ref(), &book_button(&app));
+    for _ in 0..3 {
+        flush();
+    }
+    click(app.as_ref(), &find(&app, "Alice"));
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(shown(&app, "Address"), REGTEST_ADDR);
+    assert_eq!(app.global::<SendForm>().get_address_error().as_str(), "");
+}
+
+/// A pasted `raptoreum:` URI (Ctrl+V into the address box, after the user
+/// had typed there): the address box shows the URI's address — not the URI
+/// — and the amount and label boxes show its fields.
+#[test]
+fn pasted_uri_replaces_the_typed_boxes() {
+    let (app, vm) = setup(Chain::Regtest);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "5");
+    type_into(app.as_ref(), &find(&app, "Address"), "y");
+    let uri = format!("raptoreum:{OTHER_ADDR}?amount=2&label=Shop");
+    // Copy the URI through a real box (the Label box: type, select all,
+    // Ctrl+C, clear it again), then paste it into the address box.
+    let label = find(&app, "Label");
+    type_into(app.as_ref(), &label, &uri);
+    copy_selection(&app);
+    type_into(app.as_ref(), &label, "");
+    let addr = find(&app, "Address");
+    click(app.as_ref(), &addr);
+    select_all_keys(&app);
+    crate::support::input::ctrl(app.as_ref(), "v");
+    for _ in 0..3 {
+        flush();
+    }
+    assert_eq!(vm.lock().unwrap().address(), OTHER_ADDR);
+    assert_eq!(
+        shown(&app, "Address"),
+        OTHER_ADDR,
+        "the URI's address, not the URI"
+    );
+    assert_eq!(
+        shown(&app, "Amount (RTM)"),
+        "2",
+        "the URI's amount, not the typed 5"
+    );
+    assert_eq!(shown(&app, "Label"), "Shop");
+}
+
+/// Select all in the focus item (Ctrl+A).
+fn select_all_keys(app: &App) {
+    crate::support::input::ctrl(app, "a");
+}
+
+/// Copy the focus item's whole text (Ctrl+A, Ctrl+C).
+fn copy_selection(app: &App) {
+    select_all_keys(app);
+    crate::support::input::ctrl(app, "c");
 }

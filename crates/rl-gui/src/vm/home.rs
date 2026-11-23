@@ -286,6 +286,9 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_locked_text(SharedString::from(format::amount_string(
         vm.balances().future_locked_sats,
     )));
+    // P6-V10 (finding 014): the Locked row shows only while a future holds
+    // RTM — decided from the sats, never from the formatted string.
+    g.set_has_locked(vm.balances().future_locked_sats > 0);
     match vm.fiat() {
         Some(p) => {
             g.set_fiat_text(SharedString::from(format::fiat_line(

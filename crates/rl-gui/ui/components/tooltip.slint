@@ -1,0 +1,68 @@
+// Kit Tooltip (P6-V10, finding 011 card 1 — MF-20's hover text): Slint 1.18.1 has no
+// tooltip element, so the kit draws one. A small surface-coloured box with a 1 px border
+// and one caption line, drawn by the control that owns it (KitIconButton) just below
+// itself — never a PopupWindow: the software-rendered shots capture one window, and a
+// popup would steal the focus from the control it explains.
+//
+// The owner says when the pointer or the keyboard is on it (`shown`); the box appears
+// after `delay` (300 ms — a pointer passing over the strip does not flash it) and goes
+// at once when `shown` drops. An empty `text` shows nothing. Hovering is never user
+// activity (the auto-lock idle clock only counts presses and keys), so a user watching a
+// tooltip does not keep the wallet unlocked.
+//
+// Screen readers do not read this box (its text is role:none); the owner carries the
+// same words as its accessible description.
+//
+// Base elements and theme tokens only.
+
+import { Theme } from "../theme.slint";
+
+export component KitTooltip inherits Rectangle {
+    // The one line of text ("Back", "Home", "Wallet unlocked — click to lock").
+    in property<string> text: "";
+    // The owner is hovered or holds keyboard focus.
+    in property<bool> shown: false;
+    // The wait before the box appears (Theme.m-normal + Theme.m-fast = 350 ms would be
+    // two motion tokens; the finding asks for 300 ms, so it is this one literal).
+    in property<duration> delay: 300ms;
+
+    // Test mirror: the box is on screen now.
+    out property<bool> showing: root.visible;
+
+    // The delay has passed while `shown` stayed true.
+    property<bool> armed: false;
+    changed shown => {
+        if (!root.shown) {
+            root.armed = false;
+        }
+    }
+
+    visible: root.shown && root.text != "" && (root.armed || root.delay <= 0ms);
+    width: label.preferred-width + 2 * Theme.s2;
+    height: label.preferred-height + 2 * Theme.s1;
+    border-radius: Theme.r-sm;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    accessible-role: none;
+
+    arm := Timer {
+        interval: root.delay;
+        running: root.shown && !root.armed && root.delay > 0ms;
+        triggered => {
+            root.armed = true;
+        }
+    }
+
+    label := Text {
+        x: Theme.s2;
+        y: Theme.s1;
+        accessible-role: none;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.t-caption;
+        font-weight: 400;
+        wrap: no-wrap;
+    }
+}
+

@@ -795,7 +795,7 @@ async fn cache_survives_restart_and_short_circuits() {
         let db = WalletDb::create(&path).expect("wallet db");
         assert_eq!(
             db.current_version().unwrap(),
-            8,
+            9,
             "migrations applied (asset meta is #4)"
         );
         let res = resolve(
@@ -815,7 +815,7 @@ async fn cache_survives_restart_and_short_circuits() {
 
     // Second "process": the row is back.
     let db = WalletDb::open(&path).expect("reopens");
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let row = cache_get(db.conn(), &f.id_hex)
         .expect("cache read")
         .expect("row survives the restart");
@@ -1011,7 +1011,7 @@ async fn asset_meta_source_reads_the_cache() {
     let core = Core::start(core_config(dir.clone())).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -1835,7 +1835,7 @@ async fn resolve_asset_cached_verified_never_opens_a_socket() {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await

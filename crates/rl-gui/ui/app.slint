@@ -14,7 +14,8 @@ export { Theme } from "theme.slint"; // …and business logic gets it: app.globa
 import { SendForm } from "screens/send.slint"; // P5-FX-007: the mirrors bind it
 export { SendForm } from "screens/send.slint"; // the VM reaches it: app.global::<SendForm>()
 export { SendReview } from "screens/send-review.slint"; // the VM reaches it: app.global::<SendReview>()
-import { KitToast, NavRail, KitMenuButton, KitTitleBar, KitWindowEdges } from "components/kit.slint";
+import { KitToast, NavRail, KitTitleBar, KitWindowEdges, KitTopStrip } from "components/kit.slint";
+export { TopStrip } from "components/top-strip.slint"; // P6-V10: the VM reaches it
 import { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the rail/menu state
 export { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the VM reaches it
 import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P5-FX-002a
@@ -137,9 +138,14 @@ export component App inherits Window {
     in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
     // The screen area's left offset (the in-flow rail) …
     in property<length> rail-w: root.rail-shown ? Theme.s8 * 3 : 0px;
-    // … and its top offset (the narrow-window top bar with the menu button:
-    // 32 + 2×8 = 48 px = Theme.s8).
-    in property<length> topbar-h: (root.rail-screen && !root.rail-shown) ? Theme.s8 : 0px;
+    // P6-V10 (finding 016, option A): the top strip is PERMANENT on every
+    // route but the lock screen (0) and onboarding (1–4, the welcome 20) —
+    // there is no wallet to go Home to or to lock. Its Menu shows only on a
+    // rail screen below the breakpoint (the old narrow-window top bar), Home
+    // and the lock icon everywhere it shows (Home not on Home itself).
+    in property<bool> strip-shown: Router.route >= 5 && Router.route <= 19;
+    // … and the screens' top offset: the strip, 32 + 2×4 = 40 px = Theme.s7.
+    in property<length> topbar-h: root.strip-shown ? Theme.s7 : 0px;
 
     // P6-M16: the title bar's requests; src/window.rs wires each (Slint's own
     // minimize/maximize, the system close request, the OS move/resize seam).
@@ -156,6 +162,9 @@ export component App inherits Window {
     out property<bool> no-frame-mirror: root.no-frame;
     out property<int> icon-width-mirror: root.icon.width;
     out property<bool> can-go-back-mirror: Router.can-go-back;
+    // P6-V10: the strip's Home button holds focus / draws its focus ring.
+    out property<bool> strip-home-focused: topbar.home-focused;
+    out property<bool> strip-home-ring-shown: topbar.home-ring-shown;
     out property<bool> toast-visible: toast.shown;
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;
@@ -267,30 +276,22 @@ export component App inherits Window {
         about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
-        // The narrow-window top bar (below the rail breakpoint): the menu
-        // button opens the rail's six-row list as an overlay panel (item 2).
-        topbar := Rectangle {
-            visible: root.rail-screen && !root.rail-shown;
+        // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
+        // screen below the breakpoint: it opens the rail's list as an overlay,
+        // item 2), the reserved peers slot, Home and the lock icon
+        // (components/top-strip.slint). Declared after the screens, so its
+        // tooltips draw over them; before the scrim and the rail, so the open
+        // menu panel covers it.
+        topbar := KitTopStrip {
+            visible: root.strip-shown;
             x: root.rail-w;
             y: 0;
             width: parent.width - root.rail-w;
             height: root.topbar-h;
-            background: Theme.bg;
-
-            bottom-line := Rectangle {
-                x: 0;
-                y: parent.height - 1px;
-                width: 100%;
-                height: 1px;
-                background: Theme.border;
-            }
-
-            menu-btn := KitMenuButton {
-                x: Theme.s2;
-                y: (parent.height - self.height) / 2;
-                clicked => {
-                    Nav.open = !Nav.open;
-                }
+            show-menu: root.rail-screen && !root.rail-shown;
+            show-home: Router.route != 5; // not on Home itself
+            menu-clicked => {
+                Nav.open = !Nav.open;
             }
         }
 

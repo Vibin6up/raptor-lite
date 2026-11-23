@@ -170,7 +170,7 @@ impl slint::platform::Platform for SmokePlatform {
 const SMOKE_WALLET: &str = "smoke-live";
 /// The vault password the smoke create flow types (a test fixture, never
 /// printed — closed lane).
-const SMOKE_PASSWORD: &str = "smoke-vault-1";
+const SMOKE_PASSWORD: &str = "Sk9!vQ2#hTm4";
 /// The quit-signal file the live test writes into the data dir (stable Rust
 /// has no signal API and the allowlist is closed — no `signal` crate,
 /// P4-A4-1 precedent).

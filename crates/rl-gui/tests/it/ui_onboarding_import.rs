@@ -46,7 +46,7 @@ use slint::platform::PointerEventButton;
 /// The vault password for this test's wallet (a test constant, never
 /// printed — closed lane: the assertion messages below never repeat it
 /// either).
-const PASSWORD: &str = "import-test-9";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 
 /// Not base58check-valid → Core rejects it on the WIF path.
 const BAD_WIF: &str = "definitely-not-a-wif";

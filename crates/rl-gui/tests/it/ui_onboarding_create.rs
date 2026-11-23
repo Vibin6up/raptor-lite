@@ -31,7 +31,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed
 /// — closed lane: the assertion messages below never repeat it either).
-const PASSWORD: &str = "onboard-test-9";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()

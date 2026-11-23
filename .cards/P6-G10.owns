@@ -1,0 +1,6 @@
+# P6-G10 (finding 024 a: network groups count the handshaken peers; Claude Opus build 11-22)
+crates/rl-core/src/live.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/api.rs
+.cards/P6-G10.*
+.cards/P6-G10.owns

@@ -94,7 +94,7 @@ use assert_cmd::Command;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const PASSWORD: &str = "futures-vault";
+const PASSWORD: &str = "Rv8#nTq3!wLs";
 /// `sync --timeout` cap for a live harness convergence.
 const SYNC_TIMEOUT: &str = "180s";
 /// One whole RTM in satoshis.

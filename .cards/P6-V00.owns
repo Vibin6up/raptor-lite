@@ -1,0 +1,4 @@
+# P6-V00 — API prep: every new v1 CoreError variant, added once (contract change; Opus 11-22)
+crates/rl-core/src/api.rs
+docs/PLAN.md
+.cards/P6-V00.*

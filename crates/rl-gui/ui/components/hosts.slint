@@ -77,6 +77,9 @@ export { KitAmountText, KitAmountInput, KitAddressInput, KitSheet, KitToast,
 export { KitGallery2, AmountTextHost, AmountInputHost, AddressInputHost, SheetHost,
         ToastHost, QrViewHost, SkeletonHost, CountdownHost } from "kit.slint";
 export { PageHeaderHost } from "page-header.slint"; // P6-UI2a
+export { LockButtonHost } from "lock-button.slint"; // P6-V10
+export { TooltipHost } from "lock-button.slint"; // P6-V10
+export { TopStrip } from "../app.slint"; // P6-V10: app.slint re-exports it from components/top-strip.slint
 
 // ── Button ────────────────────────────────────────────────────────────────────────
 export component ButtonHost inherits Window {
@@ -295,6 +298,7 @@ export component FieldHost inherits Window {
     out property<color> input-background: field.input-background;
     out property<color> input-text-color: field.input-text-color;
     out property<string> input-text: field.input-text;
+    out property<int> input-length: field.input-length; // P6-V01 (Fable 009)
     out property<length> field-height: field.field-height;
     field := KitField {
         x: Theme.s4;

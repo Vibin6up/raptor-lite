@@ -72,7 +72,7 @@ use crate::{
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
-    TxDetail as TxDetailGlobal,
+    TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -654,6 +654,12 @@ pub struct AppVm {
     assets_stale: bool,
     /// Assets refreshes asked for this run (see [`AppVm::assets_refreshes`]).
     assets_refreshes: u64,
+    /// P6-V10: `send_sheet_cancelled` runs this run (see
+    /// [`AppVm::sheet_cancel_count`]).
+    sheet_cancels: u64,
+    /// P6-V10: `Core::lock` requests this run, timer and manual (see
+    /// [`AppVm::core_lock_requests`]).
+    core_lock_requests: u64,
     /// The idle limit from gui.toml's `auto_lock_minutes` (default 10).
     auto_lock: Duration,
     /// When the last user activity happened (button presses, typing, Escape).
@@ -667,6 +673,18 @@ pub struct AppVm {
     last_activity_wall: SystemTime,
     results_tx: mpsc::Sender<VmResult>,
     results_rx: mpsc::Receiver<VmResult>,
+    /// P6-V01 (Fable 009): the route the last [`Self::sync_all`] wrote —
+    /// a route change wipes the password boxes of the screen left behind.
+    synced_route: Screen,
+    /// P6-V01 (Fable 001): the auto-lock text last written into its box.
+    /// The box reports through a deferred `changed value` handler, so a
+    /// sync between a keystroke and that handler would write the VM's
+    /// older text under the cursor; the field is written only when the VM
+    /// text moved (a gui.toml seed, a revert) — never as an echo.
+    auto_lock_pushed: Option<String>,
+    /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
+    /// (the same rule as `auto_lock_pushed`).
+    net_pushed: (Option<String>, Option<String>),
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -827,11 +845,16 @@ impl AppVm {
             assets_in_flight: false,
             assets_stale: false,
             assets_refreshes: 0,
+            sheet_cancels: 0,
+            core_lock_requests: 0,
             auto_lock,
             last_activity: Instant::now(),
             last_activity_wall: SystemTime::now(),
             results_tx,
             results_rx,
+            synced_route: initial,
+            auto_lock_pushed: None,
+            net_pushed: (None, None),
         }
     }
 
@@ -1036,6 +1059,13 @@ impl AppVm {
             return;
         }
         if self.router.current() == Screen::Lock {
+            return;
+        }
+        // P6-V14 (finding 020): with the words shown, the first Escape (or
+        // Back — the same handler) only hides them; the next one goes back.
+        if self.router.current() == Screen::SettingsSecurity && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
             return;
         }
         // Leaving the security screen by back: the revealed words wipe
@@ -1258,14 +1288,19 @@ impl AppVm {
     ///    these down" step);
     /// 2. the RESTORE words + passphrase fields;
     /// 3. the IMPORT WIF field — and its reveal toggle, back to masked;
-    /// 4. the `SendReview` password.
+    /// 4. the `SendReview` password;
+    /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
+    ///    password must not wait in the box the lock screen shows).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
-    /// the lock screen can ride on hidden word material. NOT wiped:
-    /// Slint's own copies — each `TextInput`'s text and its undo history
-    /// are unreachable from the app, and setting the bound property to
-    /// `""` does not clear the undo stack — and the typed onboarding
-    /// password fields (form input the retry keeps).
+    /// the lock screen can ride on hidden word material. P6-V01 (Fable
+    /// 001/009): the kit boxes bind their `TextInput` two-way, so clearing
+    /// a global empties the box itself, and Slint 1.18.1 drops a
+    /// `TextInput`'s undo/redo history when its text is assigned from
+    /// outside (no Ctrl+Z brings a cleared password back). Slint's strings
+    /// are freed, not zeroized (docs/THREAT-MODEL.md). NOT wiped here: the
+    /// typed onboarding password fields (form input the retry keeps — they
+    /// clear when their screen is left, [`Self::wipe_left_route_secrets`]).
     fn clear_secret_globals(&mut self) {
         self.sections.onboarding_create.dirty = true;
         self.sections.onboarding_restore.dirty = true;
@@ -1289,6 +1324,52 @@ impl AppVm {
         self.app
             .global::<SendReview>()
             .set_password(SharedString::new());
+        // 5 — the lock screen's box (P6-V01).
+        self.app
+            .global::<LockGlobal>()
+            .set_password(SharedString::new());
+    }
+
+    /// P6-V01 (Fable 009): a password box never outlives its screen. Every
+    /// route change (a Back, a rail pick, a Cancel, the lock covering the
+    /// app) clears the password globals of the screen that was left — with
+    /// the two-way kit binding that empties the boxes too. The calls read
+    /// their passwords at the press, so nothing still needs them.
+    fn wipe_left_route_secrets(&mut self, left: Screen, now: Screen) {
+        let clear = SharedString::new;
+        match left {
+            Screen::Lock => self.app.global::<LockGlobal>().set_password(clear()),
+            // The plain and future sheets share one password box state;
+            // moving between them is still the same review.
+            Screen::SendReview | Screen::SendReviewFuture
+                if !matches!(now, Screen::SendReview | Screen::SendReviewFuture) =>
+            {
+                self.app.global::<SendReview>().set_password(clear());
+            }
+            Screen::SettingsSecurity => {
+                let g = self.app.global::<SecurityGlobal>();
+                g.set_old_password(clear());
+                g.set_new_password(clear());
+                g.set_confirm_password(clear());
+                g.set_words_password(clear());
+            }
+            Screen::OnboardingCreate => {
+                let g = self.app.global::<OnboardingGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            Screen::OnboardingRestore => {
+                let g = self.app.global::<OnboardingRestoreGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            Screen::OnboardingImport => {
+                let g = self.app.global::<OnboardingImportGlobal>();
+                g.set_password(clear());
+                g.set_confirm_password(clear());
+            }
+            _ => {}
+        }
     }
 
     /// The Unlock button fired (pointer click, Space or Return): run
@@ -2430,6 +2511,14 @@ impl AppVm {
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
         }
+        // P6-V14 (finding 020): the shown words — hidden when the window
+        // is no longer in front, else the 5:00 clock runs. Before the
+        // auto-lock guard on purpose: both run with auto-lock off too.
+        if self.security.has_words() {
+            let in_front = self.window_in_front();
+            self.on_window_front_changed(in_front);
+            self.on_words_tick(Instant::now());
+        }
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -2445,27 +2534,83 @@ impl AppVm {
             .duration_since(self.last_activity_wall)
             .unwrap_or(Duration::ZERO);
         if Self::auto_lock_due(mono, wall, self.auto_lock) {
-            self.note_activity(); // the lock screen counts as activity
-            let tx = self.results_tx.clone();
-            match &self.handle {
-                Some(h) => {
-                    let h = h.clone();
-                    h.call(
-                        move |core, rt| rt.block_on(core.lock()),
-                        move |res| {
-                            // Lock the UI only if the Core locked; a failed
-                            // lock must not show the lock screen.
-                            if res.is_ok() {
-                                let _ = tx.send(VmResult::Lock);
-                            }
-                        },
-                    );
-                }
-                None => {
-                    let _ = tx.send(VmResult::Lock);
-                }
+            self.request_core_lock();
+        }
+    }
+
+    /// Fire `Core::lock`; the `VmResult::Lock` it posts shows the lock screen
+    /// (`apply_lock` + `show_lock`). ONE path for the idle timer and the top
+    /// strip's lock button (P6-V10, finding 011 card 1): `Core::lock` drops
+    /// and zeroizes the secrets and the keychain either way.
+    fn request_core_lock(&mut self) {
+        self.core_lock_requests += 1;
+        self.note_activity(); // the lock screen counts as activity
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.lock()),
+                    move |res| {
+                        // Lock the UI only if the Core locked; a failed
+                        // lock must not show the lock screen.
+                        if res.is_ok() {
+                            let _ = tx.send(VmResult::Lock);
+                        }
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::Lock);
             }
         }
+    }
+
+    /// The top strip shows on this route (P6-V10, finding 016): every route
+    /// but the lock screen and onboarding (app.slint's `strip-shown`).
+    fn strip_route(s: Screen) -> bool {
+        !matches!(
+            s,
+            Screen::Lock
+                | Screen::OnboardingCreate
+                | Screen::OnboardingRestore
+                | Screen::OnboardingImport
+                | Screen::OnboardingServices
+                | Screen::OnboardingWelcome
+        )
+    }
+
+    /// The top strip's Home button (P6-V10, finding 016): the rail's Home
+    /// pick — the stack resets to `[Home]`, so Back never returns into a
+    /// half-filled form (the Send form keeps its text behind it, as with
+    /// Back). On a review sheet the draft is cancelled FIRST, through the
+    /// same path as Cancel/Escape, so no draft stays open behind Home. A
+    /// no-op where the strip is hidden (the lock screen, onboarding).
+    pub fn home_pressed(&mut self) {
+        let cur = self.router.current();
+        if !Self::strip_route(cur) {
+            return;
+        }
+        if matches!(cur, Screen::SendReview | Screen::SendReviewFuture) {
+            self.send_sheet_cancelled();
+        }
+        self.nav_to(Screen::Home);
+    }
+
+    /// The top strip's lock button (P6-V10, finding 011 card 1). Unlocked:
+    /// lock at once (no confirm: locking is always safe) through the idle
+    /// timer's path (`request_core_lock`). Locked (the strip is hidden
+    /// on the lock screen, so only if the VM is locked elsewhere, as in a
+    /// node-less test): bring the lock screen up, focus in its password box.
+    pub fn lock_pressed(&mut self) {
+        if !self.lock.is_unlocked() {
+            self.show_lock();
+            return;
+        }
+        if self.router.current() == Screen::Lock {
+            return;
+        }
+        self.request_core_lock();
     }
 
     /// The current route (for tests and shots).
@@ -2497,6 +2642,12 @@ impl AppVm {
     #[must_use]
     pub fn onboarding_create_mut(&mut self) -> &mut onboarding_create::OnboardingCreateVm {
         &mut self.onboarding_create
+    }
+
+    /// The activity VM (P6-V01: the search test reads the committed filter).
+    #[must_use]
+    pub fn activity(&self) -> &activity::ActivityVm {
+        &self.activity
     }
 
     /// The security screen VM (P5-B3-2; the UI test asserts its state — the
@@ -2620,8 +2771,8 @@ impl AppVm {
     /// to the chip filter). Debounced (Fable 020 item 2): a keystroke inside
     /// the 200 ms window parks in the VM and skips its query (the view keeps
     /// the last committed text until the trailing edge commits the FINAL
-    /// text — [`Self::pump_results`]); the sync still runs so the search
-    /// box's own state stays consistent.
+    /// text — [`Self::pump_results`]); the sync still runs for the chips'
+    /// "search active" state (P6-V01: it never writes the text back).
     pub fn on_activity_label(&mut self, q: String) {
         self.note_activity();
         if self.activity.set_label(q) {
@@ -2977,6 +3128,58 @@ impl AppVm {
         self.sync_security();
     }
 
+    /// "Hide words" fired (P6-V14, finding 020): the same wipe as leaving
+    /// the screen — the zeroized storage and the UI model clear, and the
+    /// password box and "Show words" come back (the box was cleared at the
+    /// reveal).
+    pub fn hide_words(&mut self) {
+        self.note_activity();
+        self.security.clear_words();
+        self.sync_security();
+    }
+
+    /// The shown words' clock at `now` (P6-V14): at the 5:00 limit they
+    /// hide; before it the Hide row's countdown moves (pushed only when its
+    /// text changes). The 200 ms tick calls it with `Instant::now()`; the
+    /// limit runs from the reveal, so activity never extends it.
+    pub fn on_words_tick(&mut self, now: Instant) {
+        if self.security.words_hide_due(now) {
+            self.security.clear_words();
+            self.sync_security();
+            return;
+        }
+        self.sync_words_countdown(now);
+    }
+
+    /// The window came to the front or left it (P6-V14): when it leaves —
+    /// another window in front, minimized, where a screen-share or a
+    /// screenshot tool may be starting — the shown words hide at once.
+    pub fn on_window_front_changed(&mut self, in_front: bool) {
+        if !in_front && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
+        }
+    }
+
+    /// Whether the window is in front: not minimized and, on the winit
+    /// backend, holding the focus. Other backends (the headless tests, the
+    /// software `--smoke` run) have no winit window and count as in front.
+    fn window_in_front(&self) -> bool {
+        use slint::winit_030::WinitWindowAccessor;
+        let w = self.app.window();
+        !w.is_minimized() && w.with_winit_window(|ww| ww.has_focus()).unwrap_or(true)
+    }
+
+    /// Push the Hide row when it changed (P6-V14).
+    fn sync_words_countdown(&mut self, now: Instant) {
+        if let Some(row) = self.security.take_countdown_change(now) {
+            let s = self.app.global::<SecurityGlobal>();
+            s.set_hide_countdown(row.text.into());
+            s.set_hide_warning(row.warning);
+            s.set_hide_countdown_label(row.label.into());
+        }
+    }
+
     /// The "Show words" button fired (P5-B3-2 decision 1): the password is
     /// read ONCE from the global (user input), validated, and
     /// `Core::export_words` is fired with a `SecretString` (closed lane —
@@ -3144,7 +3347,13 @@ impl AppVm {
         let s = self.app.global::<SecurityGlobal>();
         let sec = &mut self.security;
         // Auto-lock: the settings VM is the source (it owns `gui.toml`).
-        s.set_auto_lock(self.settings.auto_lock_text().into());
+        // P6-V01: written only when the VM's text moved since the last
+        // write (a seed or a revert) — see `auto_lock_pushed`.
+        let auto_lock = self.settings.auto_lock_text();
+        if self.auto_lock_pushed.as_deref() != Some(auto_lock) {
+            s.set_auto_lock(auto_lock.into());
+            self.auto_lock_pushed = Some(auto_lock.to_owned());
+        }
         s.set_auto_lock_error(self.settings.auto_lock_error().into());
         // Show words (the backup).
         if sec.take_clear_words_password() {
@@ -3175,6 +3384,8 @@ impl AppVm {
         s.set_change_error(sec.change_error().into());
         s.set_strength_hint(sec.new_strength_hint().into());
         s.set_change_in_flight(sec.change_in_flight());
+        // P6-V14: the Hide row (a reveal starts it, a hide empties it).
+        self.sync_words_countdown(Instant::now());
     }
 
     /// Write the `About` global from the VM (P5-B3-2 decision 4): the
@@ -3412,8 +3623,22 @@ impl AppVm {
     /// Write the `SettingsNetwork` global from the settings VM (P5-B3-1):
     /// the read-only peers line, the SOCKS5 field (+ error), Electrum
     /// (+ error) and the "Reconnecting…" state (decision 1).
-    fn sync_network(&self) {
+    fn sync_network(&mut self) {
         settings::sync_network_to_global(&self.app, &self.settings);
+        // P6-V01 (Fable 001): the two field texts, only when the VM's text
+        // moved since the last write (a gui.toml seed) — never an echo of a
+        // box whose `changed` report has not run yet (see `net_pushed`).
+        let g = self.app.global::<SettingsNetworkGlobal>();
+        let socks5 = self.settings.socks5();
+        if self.net_pushed.0.as_deref() != Some(socks5) {
+            g.set_socks5_value(socks5.into());
+            self.net_pushed.0 = Some(socks5.to_owned());
+        }
+        let electrum = self.settings.electrum_servers_text();
+        if self.net_pushed.1.as_deref() != Some(electrum) {
+            g.set_electrum_value(electrum.into());
+            self.net_pushed.1 = Some(electrum.to_owned());
+        }
     }
     /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
     /// CURRENT unused address (P5-FX-019a: the passive read — it allocates
@@ -4145,6 +4370,7 @@ impl AppVm {
     /// state — the form KEEPS its values behind the sheet, and the form's
     /// in-flight guard clears so Next works again.
     pub fn send_sheet_cancelled(&mut self) {
+        self.sheet_cancels += 1;
         let sheet = matches!(
             self.router.current(),
             Screen::SendReview | Screen::SendReviewFuture
@@ -4311,6 +4537,10 @@ impl AppVm {
     /// histories).
     fn sync_all(&mut self) {
         let cur = self.router.current();
+        if cur != self.synced_route {
+            let left = std::mem::replace(&mut self.synced_route, cur);
+            self.wipe_left_route_secrets(left, cur);
+        }
         self.app.global::<RouterGlobal>().set_route(cur as i32);
         // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
         // Activity screen, and every screen stays alive (app.slint shows and
@@ -4330,6 +4560,10 @@ impl AppVm {
         self.app
             .global::<NavGlobal>()
             .set_can_go_back(self.router.can_go_back());
+        // P6-V10: the top strip's lock icon follows the VM's lock state.
+        self.app
+            .global::<TopStripGlobal>()
+            .set_wallet_locked(!self.lock.is_unlocked());
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
         //
@@ -4551,6 +4785,20 @@ impl AppVm {
         self.assets_refreshes
     }
 
+    /// How many times `send_sheet_cancelled` ran this run (P6-V10) — a test
+    /// hook: the top strip's Home on a review sheet cancels the draft once.
+    #[must_use]
+    pub fn sheet_cancel_count(&self) -> u64 {
+        self.sheet_cancels
+    }
+
+    /// How many `Core::lock` requests went out this run, from the idle timer
+    /// and the strip's lock button alike (P6-V10) — a test hook.
+    #[must_use]
+    pub fn core_lock_requests(&self) -> u64 {
+        self.core_lock_requests
+    }
+
     /// Snapshot of the per-section global-write counters (see
     /// [`SectionWrites`]) — a test hook for the dirty-flag tests.
     #[must_use]
@@ -4642,6 +4890,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<NavGlobal>().on_back(move || {
         with_vm(&v, |vm| vm.escape());
+    });
+    // P6-V10 (findings 016 / 011): the top strip's Home and lock buttons.
+    let v = vm.clone();
+    app.global::<TopStripGlobal>().on_home_pressed(move || {
+        with_vm(&v, |vm| vm.home_pressed());
+    });
+    let v = vm.clone();
+    app.global::<TopStripGlobal>().on_lock_pressed(move || {
+        with_vm(&v, |vm| vm.lock_pressed());
     });
     let v = vm.clone();
     app.global::<Toasts>().on_dismissed(move || {
@@ -5032,6 +5289,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SecurityGlobal>()
         .on_show_words_requested(move || {
             with_vm(&v, |vm| vm.request_export_words());
+        });
+    // P6-V14 (finding 020): "Hide words".
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_hide_words_requested(move || {
+            with_vm(&v, |vm| vm.hide_words());
         });
     let v = vm.clone();
     app.global::<SecurityGlobal>().on_change_requested(move || {

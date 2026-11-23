@@ -35,9 +35,10 @@
 //! error. The SPV scan lane (P3-B4) refines this with ledger derivation
 //! rows.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use rl_primitives::encoding::{Encodable, Encoder};
 use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{AssetMeta, AssetTransfer, OutPoint, RawTx, TxOut};
@@ -45,7 +46,7 @@ use rl_store::WalletDb;
 use rl_wallet::builder::{self, BuildError, KeySource, PrevOut, SpendInput};
 use rl_wallet::coinselect::{self, AssetCoin, Coin, FeeRate};
 use rl_wallet::keys::Keychain;
-use rl_wallet::ledger::{Ledger, LedgerError};
+use rl_wallet::ledger::{FLAG_ASSET, Ledger, LedgerError, UtxoView};
 use rusqlite::{Connection, params};
 
 use crate::Address;
@@ -59,9 +60,6 @@ use crate::wallet_runtime::CoreRuntime;
 const ACCOUNT: u32 = 0;
 /// Scan window beyond the highest stored address index (spec 13 gap).
 const SCAN_GAP: u32 = 20;
-/// A P2PKH input spent by an UNCOMPRESSED imported key (P4F-4): the
-/// compressed 148 B estimate plus the 32 extra pubkey bytes (65 vs 33).
-const UNCOMPRESSED_INPUT_SIZE_P2PKH: usize = coinselect::INPUT_SIZE_P2PKH + 32;
 /// One RTM in satoshi (spec 01: 100,000,000 sat).
 pub(crate) const COIN: u64 = 100_000_000;
 /// The serialized size of the STANDARD type-7 `CFutureTx` payload
@@ -342,7 +340,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // unsigned spend, so every send built on one is rejected by the network
     // and burns a change index; `Unverified` is one peer's word. Own change
     // (`Pending`) and `Instant` (quorum-verified lock) stay selectable.
-    let coins: Vec<Coin> = views.iter().map(Coin::from).collect();
+    // P6-V03 (finding 025): each coin carries its REAL input size — 180 B
+    // on an uncompressed imported key's address, 148 B otherwise — so the
+    // selectors size the fee on the real transaction.
+    let coins = sized_coins(&views, rt)?;
 
     // 2. Fee rate (sat/vB): request > settings > NORMAL preset. The
     //    floor/ceiling both live in `fee_rate_from_sats_per_vb` (P6-F005).
@@ -658,7 +659,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         .selectable_utxos()
         .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
-    let all: Vec<Coin> = views.iter().map(Coin::from).collect();
+    let all: Vec<Coin> = sized_coins(&views, rt)?;
     let mut skipped: Vec<String> = Vec::new();
     let coins: Vec<Coin> = all
         .iter()
@@ -693,26 +694,24 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     };
     let rate = fee_rate_from_sats_per_vb(sat_vb)?;
 
-    // 3. Inputs: every (spendable) coin, matched to its derived or imported
+    // 3. Size: every (spendable) coin into one output, each input at its
+    //    real size (P4F-4 / finding 025: an uncompressed imported key
+    //    pushes 65 bytes, a 180 B input) — the one sizing function.
+    //    Finding 026 (DECIDED by Michael 11-22): when the coins do not fit
+    //    one standard transaction, Send all REFUSES — it never sends less
+    //    than all.
+    let size = coinselect::coins_tx_size(&coins, 1);
+    if !coinselect::fits_standard(size) {
+        return Err(CoreError::TxTooLarge { coins: coins.len() });
+    }
+
+    // 4. Inputs: every (spendable) coin, matched to its derived or imported
     //    key — the same keymap `draft_send` uses (scan window + imported
     //    keys).
-    //    Input sizes are per key form (P4F-4, as in `sweep_imported`):
-    //    derived keys are compressed (the 148 B estimate); an uncompressed
-    //    imported key pushes 65 bytes (+32 B → 180).
     let keymap = keymap(keychain, rt)?;
-    let imported_compressed: HashMap<Hash160, bool> = rt
-        .imported
-        .as_ref()
-        .map(|acc| {
-            acc.keys()
-                .map(|k| (Hash160::of(&k.public_key_bytes()), k.is_compressed()))
-                .collect()
-        })
-        .unwrap_or_default();
     let mut inputs = Vec::with_capacity(coins.len());
     let mut input_views = Vec::with_capacity(coins.len());
     let mut total: u64 = 0;
-    let mut size = coinselect::OUTPUT_SIZE_P2PKH + coinselect::TX_OVERHEAD;
     for c in &coins {
         let view = views
             .iter()
@@ -727,16 +726,6 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
                 c.outpoint.txid, c.outpoint.vout
             ))
         })?;
-        let compressed = match key_source {
-            // BIP32-derived keys are always compressed.
-            KeySource::KeyPath(_) => true,
-            KeySource::Imported(pkh) => imported_compressed.get(&pkh).copied().unwrap_or(true),
-        };
-        size += if compressed {
-            coinselect::INPUT_SIZE_P2PKH
-        } else {
-            UNCOMPRESSED_INPUT_SIZE_P2PKH
-        };
         total += c.amount_sat;
         inputs.push(SpendInput {
             outpoint: c.outpoint,
@@ -751,9 +740,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         });
     }
 
-    // 4. Fee: sized like `sweep_imported`'s one-output path — the exact
-    //    one-payment size accumulated above (inputs + one output +
-    //    overhead).
+    // 5. Fee: on the one-output size of step 3.
     let fee = coinselect::fee_for_size(rate, size);
     if total < fee {
         return Err(CoreError::InsufficientFunds {
@@ -771,7 +758,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         )));
     }
 
-    // 5. Output: the single payment to the destination — no change output,
+    // 6. Output: the single payment to the destination — no change output,
     //    so there is no destination to reserve (`dest` stays `None`).
     let to_script = p2pkh_script(&req.to)?;
     let to_ours = keymap.contains_key(&req.to.display(&rt.params));
@@ -788,7 +775,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         to_ours,
     )];
 
-    // 6. Store the draft and shape the frozen `Draft`.
+    // 7. Store the draft and shape the frozen `Draft`.
     let id = DraftId(rt.next_draft_id);
     rt.next_draft_id += 1;
     rt.drafts.insert(
@@ -887,6 +874,15 @@ pub(crate) fn draft_asset_send(
             req.asset_id
         ))
     })?;
+    // P6-V03 (finding 030 item 2): consensus caps decimals at 8, so a row
+    // above that is corrupt — a typed error, never a panic on data from
+    // disk (AGENTS rule 5; `10^(8 − decimals)` used to underflow).
+    if decimals > 8 {
+        return Err(CoreError::Other(format!(
+            "asset {}: corrupt asset metadata (decimals {decimals}; the network allows 0-8); run `sync` to resolve it again",
+            req.asset_id
+        )));
+    }
 
     // Core's `validateAmount` (spec 06 §3.6): positive and a multiple of
     // 10^(8−decimals) base units. A too-many-decimals amount is refused
@@ -897,7 +893,12 @@ pub(crate) fn draft_asset_send(
             req.asset_id, req.amount
         )));
     }
-    let step: i64 = 10i64.pow(8 - decimals as u32);
+    let step: i64 = 10i64.checked_pow(8 - u32::from(decimals)).ok_or_else(|| {
+        CoreError::Other(format!(
+            "asset {}: corrupt asset metadata (decimals {decimals})",
+            req.asset_id
+        ))
+    })?;
     if req.amount % step != 0 {
         return Err(CoreError::Other(format!(
             "asset {} amount {} base units fails validateAmount ({} decimals): too many decimal places",
@@ -939,7 +940,18 @@ pub(crate) fn draft_asset_send(
     //    coins — `Coin::is_spendable` already excludes the asset rows, so
     //    the network fee can never be funded by asset value. The wallet
     //    must be UNLOCKED: the key paths come from the keychain.
-    let keychain = rt.keychain.as_ref().ok_or(CoreError::WalletLocked)?;
+    // P6-V03 (finding 030 item 3): a WIF-only wallet is unlocked with no
+    // keychain — say what is true instead of "wallet is locked" (the asset
+    // change needs a derived internal address).
+    let keychain = match (rt.keychain.as_ref(), rt.imported.as_ref()) {
+        (Some(kc), _) => kc,
+        (None, None) => return Err(CoreError::WalletLocked),
+        (None, Some(_)) => {
+            return Err(CoreError::Other(
+                "asset sends need a wallet created from words: this wallet was restored from WIF keys, so it has no address for the asset change".into(),
+            ));
+        }
+    };
     let db_path = db.path();
     let ledger = Ledger::open(db_path, rt.params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
@@ -951,9 +963,12 @@ pub(crate) fn draft_asset_send(
         .iter()
         .filter_map(|v| AssetCoin::from_view(v, &rt.params))
         .collect();
+    // P6-V03 (finding 025): every input at its real size — 180 B on an
+    // uncompressed imported key's address.
+    let uncompressed = uncompressed_addresses(rt)?;
     let rtm_coins: Vec<Coin> = views
         .iter()
-        .map(Coin::from)
+        .map(|v| sized_coin(v, &uncompressed))
         .filter(|c| c.is_spendable())
         .collect();
 
@@ -1099,20 +1114,43 @@ pub(crate) fn draft_asset_send(
     } else {
         0
     };
-    let fee_size = |n_rtm: usize, rtm_change: bool| {
-        asset_tx_size(
-            sel.coins.len(),
-            n_rtm,
-            payment_out_bytes + asset_change_bytes,
-            rtm_change,
+    // P6-V03: the one sizing function (`coinselect::tx_size`) over the
+    // REAL input sizes — the asset coins' (per key form) plus the RTM fee
+    // coins' `rtm_bytes` — and the real output count and bytes (9 + 25 for
+    // an RTM change output).
+    let asset_in_bytes: usize = sel
+        .coins
+        .iter()
+        .map(|c| {
+            views
+                .iter()
+                .find(|v| v.txid == c.outpoint.txid && v.vout == c.outpoint.vout)
+                .map_or(coinselect::INPUT_SIZE_P2PKH, |v| {
+                    sized_coin(v, &uncompressed).input_size
+                })
+        })
+        .sum();
+    let n_asset_out = outputs.len() + usize::from(sel.change_amount > 0);
+    let fee_size = |n_rtm: usize, rtm_bytes: usize, rtm_change: bool| {
+        coinselect::tx_size(
+            sel.coins.len() + n_rtm,
+            asset_in_bytes + rtm_bytes,
+            n_asset_out + usize::from(rtm_change),
+            payment_out_bytes
+                + asset_change_bytes
+                + if rtm_change {
+                    coinselect::OUTPUT_SIZE_P2PKH
+                } else {
+                    0
+                },
         )
     };
-    let fee_of = |n_rtm: usize, rtm_change: bool| {
-        coinselect::fee_for_size(rate, fee_size(n_rtm, rtm_change))
+    let fee_of = |n_rtm: usize, rtm_bytes: usize, rtm_change: bool| {
+        coinselect::fee_for_size(rate, fee_size(n_rtm, rtm_bytes, rtm_change))
     };
     if rtm_coins.is_empty() {
         return Err(CoreError::InsufficientFunds {
-            required_sats: fee_of(1, false),
+            required_sats: fee_of(1, coinselect::INPUT_SIZE_P2PKH, false),
             available_sats: 0,
         });
     }
@@ -1136,10 +1174,13 @@ pub(crate) fn draft_asset_send(
             .then_with(|| a.outpoint.txid.cmp(&b.outpoint.txid))
             .then_with(|| a.outpoint.vout.cmp(&b.outpoint.vout))
     });
-    if let Some(c) = asc.iter().find(|c| c.amount_sat >= fee_of(1, false)) {
+    if let Some(c) = asc
+        .iter()
+        .find(|c| c.amount_sat >= fee_of(1, c.input_size, false))
+    {
         let c = c.clone();
-        let f_no = fee_of(1, false);
-        let f_chg = fee_of(1, true);
+        let f_no = fee_of(1, c.input_size, false);
+        let f_chg = fee_of(1, c.input_size, true);
         if c.amount_sat >= f_chg.saturating_add(coinselect::DUST_P2PKH) {
             rtm_change = c.amount_sat.saturating_sub(f_chg);
         } else if c.amount_sat > f_no {
@@ -1158,10 +1199,12 @@ pub(crate) fn draft_asset_send(
                 .then_with(|| a.outpoint.vout.cmp(&b.outpoint.vout))
         });
         let mut sum: u64 = 0;
+        let mut rtm_bytes: usize = 0;
         for c in desc {
             rtm_inputs.push(c.clone());
             sum += c.amount_sat;
-            let fee_chg = fee_of(rtm_inputs.len(), true);
+            rtm_bytes += c.input_size;
+            let fee_chg = fee_of(rtm_inputs.len(), rtm_bytes, true);
             if sum >= fee_chg {
                 let surplus = sum - fee_chg;
                 if surplus >= coinselect::DUST_P2PKH {
@@ -1174,16 +1217,24 @@ pub(crate) fn draft_asset_send(
                 }
                 break;
             }
-            if sum >= fee_of(rtm_inputs.len(), false) {
+            if sum >= fee_of(rtm_inputs.len(), rtm_bytes, false) {
                 break;
             }
         }
-        if rtm_change == 0 && sum < fee_of(rtm_inputs.len(), false) {
+        if rtm_change == 0 && sum < fee_of(rtm_inputs.len(), rtm_bytes, false) {
             return Err(CoreError::InsufficientFunds {
-                required_sats: fee_of(rtm_inputs.len(), false),
+                required_sats: fee_of(rtm_inputs.len(), rtm_bytes, false),
                 available_sats: sum,
             });
         }
+    }
+    // P6-V03 (finding 026): the standard size limit, on the final shape.
+    let rtm_bytes_total: usize = rtm_inputs.iter().map(|c| c.input_size).sum();
+    let size = fee_size(rtm_inputs.len(), rtm_bytes_total, rtm_change > 0);
+    if !coinselect::fits_standard(size) {
+        return Err(CoreError::TxTooLarge {
+            coins: sel.coins.len() + rtm_inputs.len(),
+        });
     }
 
     // 9. Change: the asset surplus (fungible only — unique sends are
@@ -1359,31 +1410,11 @@ pub(crate) fn draft_asset_send(
             .collect(),
         miner_fee_sats: miner_fee,
         special_fee_sats: None,
-        size_bytes: fee_size(rtm_inputs.len(), rtm_change > 0) as u32,
+        size_bytes: size as u32,
         warnings,
         change_index: rtm_change_index,
         asset_change_index,
     })
-}
-
-/// The exact serialized size of an asset-spend tx (P4-B3-2): 4 version,
-/// 1 in-count, 148 B per input (dummy sig; a P2PKH spend including the
-/// asset prefix — the builder's P4-B3-1 input size), 1 out-count, the
-/// outputs' `9 + script` bytes (asset scripts are LONGER than P2PKH —
-/// this is where `p2pkh_tx_size` underprices), the RTM change output
-/// when present (9 + 25), and 4 locktime.
-fn asset_tx_size(
-    n_asset_in: usize,
-    n_rtm_in: usize,
-    asset_out_bytes: usize,
-    rtm_change: bool,
-) -> usize {
-    4 + 1
-        + (n_asset_in + n_rtm_in) * coinselect::INPUT_SIZE_P2PKH
-        + 1
-        + asset_out_bytes
-        + if rtm_change { 9 + 25 } else { 0 }
-        + 4
 }
 
 /// `select_asset`'s error → frozen `CoreError` (asset-specific variants
@@ -1550,6 +1581,8 @@ fn map_select(e: coinselect::SelectError) -> CoreError {
             required_sats: required,
             available_sats: available,
         },
+        // P6-V03 (finding 026): more inputs than fit one standard tx.
+        coinselect::SelectError::TxTooLarge { coins } => CoreError::TxTooLarge { coins },
         other => CoreError::Other(other.to_string()),
     }
 }
@@ -1650,6 +1683,93 @@ fn keymap(
     Ok(map)
 }
 
+/// P6-V03 (finding 025): the addresses of the UNCOMPRESSED imported keys
+/// (in their imported form). A coin there is spent with a 65-byte key
+/// push — a 180-byte input. Derived keys are always compressed, and a
+/// derived address can never equal an uncompressed key's address.
+fn uncompressed_addresses(rt: &CoreRuntime) -> Result<HashSet<String>, CoreError> {
+    let mut set = HashSet::new();
+    if let Some(acc) = rt.imported.as_ref() {
+        for k in acc.keys().filter(|k| !k.is_compressed()) {
+            set.insert(
+                k.address(&rt.params)
+                    .map_err(|e| CoreError::Other(e.to_string()))?,
+            );
+        }
+    }
+    Ok(set)
+}
+
+/// One ledger row as a selection [`Coin`] with its REAL input size
+/// (`coinselect::input_size`): 180 B on an uncompressed imported key's
+/// address, 148 B otherwise.
+fn sized_coin(v: &UtxoView, uncompressed: &HashSet<String>) -> Coin {
+    Coin::from(v).with_input_size(coinselect::input_size(!uncompressed.contains(&v.address)))
+}
+
+/// Every ledger row as a sized [`Coin`] (see [`sized_coin`]).
+fn sized_coins(views: &[UtxoView], rt: &CoreRuntime) -> Result<Vec<Coin>, CoreError> {
+    let uncompressed = uncompressed_addresses(rt)?;
+    Ok(views.iter().map(|v| sized_coin(v, &uncompressed)).collect())
+}
+
+/// P6-V03 (finding 025; reusable by input consolidation, finding 039):
+/// the last check on a SIGNED transaction before anything is persisted or
+/// broadcast — a cheap guard against every present and future sizing
+/// mistake. Refuses:
+/// - a real serialized size of 100,000 bytes or more (Core's
+///   `MAX_STANDARD_TX_SIZE`) → [`CoreError::TxTooLarge`];
+/// - a miner fee (`inputs − outputs − special_fee`) below the 1 sat/byte
+///   relay floor on the REAL size (Core: `fee < minRelayTxFee.GetFee(size)`),
+///   or outputs that exceed the inputs;
+/// - a miner fee far above the 1,000 sat/vB ceiling: more than the
+///   ceiling rate on the real size plus one change output and one byte per
+///   input (the estimate's 72-byte signatures may be 71), plus dust — the
+///   most a dropped sub-dust change can add at that rate.
+pub(crate) fn check_signed_tx(
+    tx: &RawTx,
+    prevouts: &[PrevOut],
+    special_fee: u64,
+) -> Result<(), CoreError> {
+    let mut e = Encoder::new();
+    tx.encode(&mut e)
+        .map_err(|err| CoreError::Other(format!("fee check failed: {err}; nothing was sent")))?;
+    let size = e.finish().len();
+    if !coinselect::fits_standard(size) {
+        return Err(CoreError::TxTooLarge {
+            coins: tx.inputs.len(),
+        });
+    }
+    let inputs = prevouts.iter().fold(0u64, |a, p| a.saturating_add(p.value));
+    let outputs = tx
+        .outputs
+        .iter()
+        .fold(0u64, |a, o| a.saturating_add(o.value));
+    let fee = inputs
+        .checked_sub(outputs)
+        .and_then(|f| f.checked_sub(special_fee))
+        .ok_or_else(|| {
+            CoreError::Other(
+                "fee check failed: the outputs spend more than the inputs; nothing was sent".into(),
+            )
+        })?;
+    let floor = (size as u64) * FeeRate::MIN_RELAY / 1_000;
+    if fee < floor.max(1) {
+        return Err(CoreError::Other(format!(
+            "fee check failed: the signed transaction pays {fee} sats for {size} bytes, below the network minimum of 1 sat per byte; nothing was sent"
+        )));
+    }
+    let ceiling = ((size + tx.inputs.len() + coinselect::OUTPUT_SIZE_P2PKH) as u64)
+        .saturating_mul(u64::from(MAX_FEE_RATE_SAT_PER_VB))
+        .saturating_add(coinselect::DUST_P2PKH);
+    if fee > ceiling {
+        return Err(CoreError::Other(format!(
+            "fee check failed: the signed transaction pays {fee} sats for {size} bytes, above the 1,000 sat per byte ceiling; nothing was sent"
+        )));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 567 — confirm (the sign half; the broadcast half lives in api.rs)
 
@@ -1678,9 +1798,21 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         .map_err(|e: LedgerError| CoreError::Other(format!("selectable_utxos: {e}")))?;
     drop(ledger);
     for input in &stored.inputs {
+        // P6-V03 (finding 030 item 1): the same coin rules the draft used.
+        // `selectable_utxos` keeps immature, frozen and asset rows, so each
+        // matched row must still pass `Coin::is_spendable` — an asset input
+        // `AssetCoin::is_selectable`, and only in an asset draft.
         let live = selectable
             .iter()
-            .any(|v| v.txid == input.outpoint.txid && v.vout == input.outpoint.vout);
+            .find(|v| v.txid == input.outpoint.txid && v.vout == input.outpoint.vout)
+            .is_some_and(|v| {
+                if v.flags & FLAG_ASSET != 0 {
+                    stored.asset.is_some()
+                        && AssetCoin::from_view(v, &rt.params).is_some_and(|c| c.is_selectable())
+                } else {
+                    Coin::from(v).is_spendable()
+                }
+            });
         if !live {
             // The draft is already removed: it can never confirm, and its
             // reserved change index is released with it.
@@ -1733,6 +1865,13 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // Re-parse + re-verify guard (B3-1): a tx that does not round-trip or
     // whose signatures do not check fails here, before broadcast.
     builder::verify_signed(&signed.tx, &prevouts).map_err(map_build)?;
+    // P6-V03 (finding 025): the last check — the signed transaction's real
+    // size and miner fee — before anything is persisted or broadcast.
+    let special_fee = stored
+        .future
+        .as_ref()
+        .map_or(0, |fp| u64::from(fp.fee) * COIN);
+    check_signed_tx(&signed.tx, &prevouts, special_fee)?;
     // P3-B4-11 item 3: persist a derived destination BEFORE the broadcast.
     // A crash after broadcast must not lose the destination, and neither
     // a rescan nor a restored wallet can record funds for an address with
@@ -1905,18 +2044,16 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
     //    per key form (P4F-4): a compressed key pushes a 33-byte pubkey
     //    (the 148 B estimate); an uncompressed one pushes 65 (+32 B → 180).
     let total: u64 = coins.iter().map(|(_, amount, _, _)| amount).sum();
-    let size: usize = coins
+    let input_bytes: usize = coins
         .iter()
-        .map(|(_, _, _, compressed)| {
-            if *compressed {
-                coinselect::INPUT_SIZE_P2PKH
-            } else {
-                UNCOMPRESSED_INPUT_SIZE_P2PKH
-            }
-        })
-        .sum::<usize>()
-        + coinselect::OUTPUT_SIZE_P2PKH
-        + coinselect::TX_OVERHEAD;
+        .map(|(_, _, _, compressed)| coinselect::input_size(*compressed))
+        .sum();
+    let size = coinselect::tx_size(coins.len(), input_bytes, 1, coinselect::OUTPUT_SIZE_P2PKH);
+    // P6-V03 (finding 026): refused over the standard size limit — never a
+    // partial sweep.
+    if !coinselect::fits_standard(size) {
+        return Err(CoreError::TxTooLarge { coins: coins.len() });
+    }
     let fee = coinselect::fee_for_size(rate, size);
     if total < fee {
         return Err(CoreError::InsufficientFunds {
@@ -2177,12 +2314,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
             .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap();
             let dest = core.receive_address(None).await;
@@ -2335,7 +2472,7 @@ mod tests {
             let info = core
                 .create_wallet(CreateWallet {
                     name: "w".into(),
-                    password: SecretString::new("pw".to_string()),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                     passphrase: None,
                 })
                 .await
@@ -2348,13 +2485,13 @@ mod tests {
                 let db =
                     WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
                 db.store_vault_with_params(
-                    b"pw",
+                    b"Kp4!zW9#mQ2x",
                     &VaultSecrets::new(words.join(" "), "", Vec::new()),
                     &TEST_KDF,
                 )
                 .unwrap_or_else(|e| panic!("re-store vault: {e}"));
             }
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_or_else(|e| panic!("unlock: {e}"));
             (core, dir)
@@ -2402,7 +2539,7 @@ mod tests {
             // Confirm on the expired draft is `UnknownDraft` (the purge
             // runs before the lookup, after the password check).
             let e = core
-                .confirm(d1.id, SecretString::new("pw".to_string()))
+                .confirm(d1.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -2467,6 +2604,130 @@ mod tests {
             assert_eq!(dm.change_index, None, "{dm:?}");
             assert_eq!(dm.asset_change_index, None, "{dm:?}");
             core.shutdown().await;
+        }
+
+        /// P6-V03: a broadcaster that only counts — "nothing was sent"
+        /// is `0` after a refused confirm.
+        #[derive(Default)]
+        struct CountingBroadcaster(std::sync::Mutex<usize>);
+
+        impl crate::broadcast::Broadcaster for CountingBroadcaster {
+            fn broadcast<'a>(
+                &'a self,
+                tx: &'a RawTx,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<rl_primitives::tx::Txid, CoreError>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                *self.0.lock().unwrap() += 1;
+                let id = tx.txid();
+                Box::pin(async move { Ok(id) })
+            }
+        }
+
+        /// What `prepare_confirm` may persist before a broadcast: the
+        /// internal-chain address rows and the internal counter.
+        fn persisted_internal(dir: &std::path::Path) -> (i64, Option<String>) {
+            let db = WalletDb::open(ledger_path(dir)).unwrap();
+            let rows: i64 = db
+                .conn()
+                .query_row("SELECT COUNT(*) FROM addresses WHERE chain = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            (rows, db.settings_get("counter/0/internal").unwrap())
+        }
+
+        /// P6-V03 (finding 025): the last check in `prepare_confirm` — a
+        /// draft doctored to underpay (fee 0) or to overpay far past the
+        /// 1,000 sat/vB ceiling is refused after signing, nothing is
+        /// broadcast and nothing is persisted.
+        #[tokio::test]
+        async fn doctored_draft_fails_the_signed_fee_check() {
+            let (core, dir) = start_unlocked("feecheck").await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 2 * RTM);
+            let cap = std::sync::Arc::new(CountingBroadcaster::default());
+            crate::core::set_broadcaster(cap.clone()).unwrap();
+            let before = persisted_internal(&dir);
+            for doctor in ["underpay", "overpay"] {
+                let mut req = send_req(foreign_addr(), RTM);
+                req.fee_rate_sats_per_vb = Some(1);
+                let d = core.draft_send(req).await.unwrap();
+                assert_eq!(d.outputs.len(), 2, "{d:?}");
+                let fee = d.miner_fee_sats;
+                crate::core::with_runtime(|rt| {
+                    let s = rt.drafts.get_mut(&d.id).unwrap();
+                    match doctor {
+                        // The whole fee moved into the change output.
+                        "underpay" => s.outputs[1].value += fee,
+                        // Nearly the whole change burned as fee.
+                        _ => s.outputs[1].value = 1_000,
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                let e = core
+                    .confirm(d.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("fee check")),
+                    "{doctor}: {e:?}"
+                );
+                assert_eq!(*cap.0.lock().unwrap(), 0, "{doctor}: nothing broadcast");
+                assert_eq!(
+                    persisted_internal(&dir),
+                    before,
+                    "{doctor}: nothing persisted"
+                );
+            }
+            core.shutdown().await;
+        }
+
+        /// P6-V03 (finding 030 item 1): a coin that turns immature or
+        /// frozen during the draft's life makes the draft stale at
+        /// confirm — nothing signed, nothing broadcast, nothing persisted.
+        #[tokio::test]
+        async fn coin_flagged_after_the_draft_makes_it_stale() {
+            for (tag, flag) in [
+                ("immature", rl_wallet::ledger::FLAG_IMMATURE),
+                ("frozen", rl_wallet::ledger::FLAG_FROZEN),
+            ] {
+                let (core, dir) = start_unlocked(tag).await;
+                let addr = core.receive_address(None).await;
+                feed_mined_funding(&dir, &addr, 2 * RTM);
+                let d = core
+                    .draft_send(send_req(foreign_addr(), RTM))
+                    .await
+                    .unwrap();
+                let before = persisted_internal(&dir);
+                {
+                    let db = WalletDb::open(ledger_path(&dir)).unwrap();
+                    db.conn()
+                        .execute(
+                            "UPDATE utxos SET flags = flags | ?1",
+                            rusqlite::params![flag as i64],
+                        )
+                        .unwrap();
+                }
+                let cap = std::sync::Arc::new(CountingBroadcaster::default());
+                crate::core::set_broadcaster(cap.clone()).unwrap();
+                let e = core
+                    .confirm(d.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("draft is stale")),
+                    "{tag}: {e:?}"
+                );
+                assert_eq!(*cap.0.lock().unwrap(), 0, "{tag}: nothing broadcast");
+                assert_eq!(persisted_internal(&dir), before, "{tag}: nothing persisted");
+                core.shutdown().await;
+            }
         }
     }
 
@@ -2533,7 +2794,7 @@ mod tests {
             let info = core
                 .create_wallet(CreateWallet {
                     name: "w".into(),
-                    password: SecretString::new("pw".to_string()),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                     passphrase: None,
                 })
                 .await
@@ -2546,13 +2807,13 @@ mod tests {
                 let db =
                     WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
                 db.store_vault_with_params(
-                    b"pw",
+                    b"Kp4!zW9#mQ2x",
                     &VaultSecrets::new(words.join(" "), "", Vec::new()),
                     &TEST_KDF,
                 )
                 .unwrap_or_else(|e| panic!("re-store vault: {e}"));
             }
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_or_else(|e| panic!("unlock: {e}"));
             (core, dir)
@@ -2746,6 +3007,47 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.to_string().contains("too many decimal places"), "{e}");
+            core.shutdown().await;
+        }
+
+        /// P6-V03 (finding 030 item 2): a verified cache row with decimals
+        /// above 8 (a corrupt row; consensus caps them at 8) is a typed
+        /// error — the old `10i64.pow(8 - decimals)` panicked (AGENTS
+        /// rule 5: no panic on data from disk).
+        #[tokio::test]
+        async fn corrupt_decimals_is_a_typed_error() {
+            let (core, dir) = start_unlocked("baddecimals").await;
+            for decimals in [9u8, 255] {
+                {
+                    let db = WalletDb::open(ledger_path(&dir))
+                        .unwrap_or_else(|e| panic!("open db: {e}"));
+                    // The table's CHECK (0..=8) stops a normal write; a
+                    // corrupt file is simulated by switching it off.
+                    db.conn()
+                        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+                        .unwrap_or_else(|e| panic!("pragma: {e}"));
+                    cache_upsert(
+                        db.conn(),
+                        &CachedMeta {
+                            asset_id: FUNGIBLE_ID.into(),
+                            name: "test".into(),
+                            decimals: Some(decimals),
+                            unique: false,
+                            reference_hash: None,
+                            source: MetaSource::Verified,
+                        },
+                    )
+                    .unwrap_or_else(|e| panic!("cache_upsert: {e}"));
+                }
+                let e = core
+                    .draft_asset_send(req(foreign_addr(), FUNGIBLE_ID, 100_000_000, vec![]))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("corrupt asset metadata")),
+                    "decimals {decimals}: {e:?}"
+                );
+            }
             core.shutdown().await;
         }
 

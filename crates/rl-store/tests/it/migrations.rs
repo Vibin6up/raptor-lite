@@ -16,6 +16,7 @@ const TABLES: &[&str] = &[
     "settings",
     "vault",
     "asset_meta",
+    "second_factor",
 ];
 
 fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, rusqlite::Error> {
@@ -104,6 +105,20 @@ fn assert_schema_matches(conn: &Connection) -> Result<(), rusqlite::Error> {
             "asset_meta.{expected} missing"
         );
     }
+    let second_factor = table_columns(conn, "second_factor")?;
+    for expected in [
+        "id",
+        "enabled",
+        "reset_kind",
+        "failed",
+        "wait_until",
+        "last_step",
+    ] {
+        assert!(
+            second_factor.contains(&expected.to_string()),
+            "second_factor.{expected} missing"
+        );
+    }
     let book = table_columns(conn, "address_book")?;
     for expected in ["address", "label", "kind"] {
         assert!(
@@ -132,13 +147,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 8, "v0 → v8");
+        assert_eq!(version, 9, "v0 → v9");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v8.
+    // WalletDb::open on the same file migrates idempotently and sees v9.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -147,17 +162,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v8 = db.current_version().unwrap();
-    assert_eq!(v8, 8);
+    let v9 = db.current_version().unwrap();
+    assert_eq!(v9, 9);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 8, "double migration must stay at v8");
+    assert_eq!(again, 9, "double migration must stay at v9");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 8, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 9, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -175,7 +190,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -191,7 +206,7 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v8 on open, keeping every existing row and
+/// migrates forward to v9 on open, keeping every existing row and
 /// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1,
 /// P4-A3, P6-A2f, P6-BOOK-1).
 #[test]
@@ -238,9 +253,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 8 and keeps both rows intact.
+    // Opening migrates 1 → 9 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -359,9 +374,9 @@ fn v4_database_opens_and_gains_the_confirmed_index() {
         drop(conn);
     }
 
-    // Opening migrates 4 → 5 → 6 → 7 → 8, keeps every row, and creates the index.
+    // Opening migrates 4 → … → 9, keeps every row, and creates the index.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
@@ -474,7 +489,7 @@ fn v5_database_backfills_the_book_kind_by_ownership() {
     // Opening migrates 5 → 6 → 7 → 8 and splits the book by ownership, leaving
     // every label untouched.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let read = |a: &str| {
         db.conn()
             .query_row(
@@ -583,7 +598,7 @@ fn v6_database_backfills_is_own_by_the_legacy_heuristic() {
 
     // Opening migrates 6 → 7 → 8 and marks only the own-shaped row.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let is_own = |txid: &[u8; 32]| {
         db.conn()
             .query_row(
@@ -674,7 +689,7 @@ fn v7_database_backfills_instant_locked() {
 
     // Opening migrates 7 → 8 and marks only the still-Instant row.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 8);
+    assert_eq!(db.current_version().unwrap(), 9);
     let instant_locked = |txid: &[u8; 32]| {
         db.conn()
             .query_row(
@@ -700,14 +715,109 @@ fn v7_database_backfills_instant_locked() {
     // Re-running the step is a no-op: the version holds, the ledger grows
     // nothing, and the backfill re-sets only what it already set.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 8, "re-run stays at v8");
+    assert_eq!(again, 9, "re-run stays at v9");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 8, "no new ledger row on a re-run");
+    assert_eq!(ledger_rows, 9, "no new ledger row on a re-run");
     assert_eq!(instant_locked(&instant), 1);
     assert_eq!(instant_locked(&pending), 0);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V16b: a database that last ran schema v8 (every wallet before
+/// two-step unlock) opens at v9. It gains the `second_factor` table with
+/// its one default row (two-step unlock off, no strikes), and the vault
+/// row is byte-identical: the migration touches no secret.
+#[test]
+fn v8_database_gains_the_second_factor_row_and_keeps_the_vault() {
+    let dir = testing::temp_dir("migv9");
+    let path = dir.join("wallet.sqlite");
+    let nonce = [3u8; 24];
+    let blob = vec![9u8; 80];
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version     INTEGER NOT NULL PRIMARY KEY,
+                description TEXT    NOT NULL,
+                applied_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            )",
+            [],
+        )
+        .unwrap();
+        for m in [
+            rl_store::migrations::v1_initial::MIGRATION,
+            rl_store::migrations::v2_ledger::MIGRATION,
+            rl_store::migrations::v3_assets::MIGRATION,
+            rl_store::migrations::v4_asset_meta::MIGRATION,
+            rl_store::migrations::v5_tx_status::MIGRATION,
+            rl_store::migrations::v6_address_book_kind::MIGRATION,
+            rl_store::migrations::v7_tx_is_own::MIGRATION,
+            rl_store::migrations::v8_tx_instant_locked::MIGRATION,
+        ] {
+            (m.up)(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+                rusqlite::params![m.version, m.description],
+            )
+            .unwrap();
+        }
+        assert_eq!(rl_store::migrations::current_version(&conn).unwrap(), 8);
+        assert!(
+            table_columns(&conn, "second_factor").unwrap().is_empty(),
+            "a v8 file has no second_factor table"
+        );
+        conn.execute(
+            "INSERT INTO vault (id, nonce, blob) VALUES (1, ?1, ?2)",
+            rusqlite::params![nonce, blob],
+        )
+        .unwrap();
+    }
+
+    let db = WalletDb::open(&path).unwrap();
+    assert_eq!(db.current_version().unwrap(), 9);
+    assert_schema_matches(db.conn()).unwrap();
+
+    let (rows, enabled, failed, wait_until): (i64, i64, i64, i64) = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), SUM(enabled), SUM(failed), SUM(wait_until) FROM second_factor",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, enabled, failed, wait_until), (1, 0, 0, 0));
+    let (kind, step): (Option<String>, Option<i64>) = db
+        .conn()
+        .query_row(
+            "SELECT reset_kind, last_step FROM second_factor WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((kind, step), (None, None));
+    // Exactly one row: a second is refused, and so is an unknown hint.
+    assert!(
+        db.conn()
+            .execute("INSERT INTO second_factor (id) VALUES (2)", [])
+            .is_err()
+    );
+    assert!(
+        db.conn()
+            .execute("UPDATE second_factor SET reset_kind = 'bogus'", [])
+            .is_err()
+    );
+
+    let (n2, b2): (Vec<u8>, Vec<u8>) = db
+        .conn()
+        .query_row("SELECT nonce, blob FROM vault WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(n2, nonce.to_vec());
+    assert_eq!(b2, blob, "the migration must not touch the vault row");
     let _ = std::fs::remove_dir_all(&dir);
 }

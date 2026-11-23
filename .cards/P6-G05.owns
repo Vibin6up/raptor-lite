@@ -1,0 +1,5 @@
+# P6-G05 — the proxy setting in gui.toml fails closed (findings 046)
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/it/config.rs
+docs/PLAN.md
+.cards/P6-G05.*

@@ -13,6 +13,14 @@
 //! next Core-starting test in this binary panics with "core is already
 //! started".
 
+// P6-V01 (Fable 010): the shared real-input helpers (`type_into`, `click`,
+// …) live in `tests/support`; the live-harness helpers there stay unused
+// in this binary, hence the module-scoped allow (and the test-code
+// expect/unwrap allow every `it` module carries at its own root).
+#[path = "../support/mod.rs"]
+#[allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
+mod support;
+
 mod amount_format_props;
 mod config;
 mod core_handle;

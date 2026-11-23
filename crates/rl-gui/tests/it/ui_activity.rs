@@ -940,3 +940,83 @@ fn activity_long_label_elides_before_the_amount_column() {
         ts.width
     );
 }
+
+// ── P6-V01 (Fable 007 / MF-8): the search box, typed for real ──────────────
+
+/// MF-8: type a search that matches nothing, let it commit, then delete it
+/// with three quick Backspaces (inside one 200 ms debounce window) — after
+/// the window the list is the unfiltered list again, the box is empty and
+/// the search is off. Typed through the window (key events into the
+/// focused box). Before P6-V01 the sync wrote the COMMITTED text back into
+/// the box's property after every keystroke; the box's report then echoed
+/// that old text, which replaced the newer keystroke parked in the debounce,
+/// and the filter stayed on "zz" behind an empty box ("No activity yet").
+#[test]
+fn quick_backspaces_in_the_search_leave_no_stale_filter() {
+    use crate::support::input::{backspace_in, type_into};
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx_label(1, 300, TxStatus::Final, 1, "alice"),
+            tx_label(2, 200, TxStatus::Final, 1, "bob"),
+            tx_label(3, 100, TxStatus::Final, 1, "carol"),
+        ],
+    );
+    assert_eq!(activity(&app).get_rows().row_count(), 3);
+    let wait_window = || {
+        std::thread::sleep(rl_gui::vm::activity::LABEL_DEBOUNCE + Duration::from_millis(20));
+        let _ = vm.lock().expect("vm lock").pump_results();
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "zzz");
+    wait_window();
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        0,
+        "\"zzz\" matches nothing"
+    );
+    assert!(activity(&app).get_label_active());
+
+    // Three quick Backspaces — one debounce window.
+    backspace_in(app.as_ref(), &search, 3);
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+    // Read now, asserted at the end (the stale filter is the main check).
+    let active_at_once = activity(&app).get_label_active();
+    wait_window();
+    assert_eq!(
+        search.accessible_value().as_deref(),
+        Some(""),
+        "the box is empty"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().label(),
+        "",
+        "no stale filter is left"
+    );
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        3,
+        "the whole list is back"
+    );
+    assert!(!activity(&app).get_label_active());
+    assert!(
+        !active_at_once,
+        "the chips' search state followed the box at once"
+    );
+
+    // Fast typing commits the FINAL text, never an intermediate one.
+    type_into(app.as_ref(), &search, "bo");
+    wait_window();
+    assert_eq!(vm.lock().expect("vm lock").activity().label(), "bo");
+    assert_eq!(activity(&app).get_rows().row_count(), 1, "bob");
+    assert_eq!(search.accessible_value().as_deref(), Some("bo"));
+}

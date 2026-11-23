@@ -1,0 +1,5 @@
+# P6-V07 (Fable 034 + 061 + 062 item 5 + 070 item 3c: the review sheet at 480x360 — total in the footer, full recipient address, Build in view, one password error) — Opus build, 11-22
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_assets.rs
+.cards/P6-V07.owns

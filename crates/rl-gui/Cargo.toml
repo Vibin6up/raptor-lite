@@ -9,7 +9,7 @@ description = "raptor-lite GUI: Slint views + Rust view-models (PLAN §4.2, §7)
 slint = { workspace = true }
 # P5-A1-1: the app threading layer — `LiveDriver` + `Core` behind the
 # §4.3 boundary (rl-gui depends only on rl-core among workspace crates).
-rl-core = { path = "../rl-core", version = "0.0.0" }
+rl-core = { path = "../rl-core", version = "1.0.0-rc.1" }
 # A small multi-threaded tokio runtime drives `Core`'s async methods (PLAN §4.5);
 # the event pump polls the broadcast receiver on its own current-thread runtime.
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }

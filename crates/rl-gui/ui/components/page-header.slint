@@ -2,7 +2,7 @@
 // rail-less task screens (Send and Receive; the detail screens follow in
 // P6-UI2b) — a Back control on the left and the page title.
 //
-// The Back control is a KitIconButton ("←") plus the word "Back": it shows
+// The Back control is a KitIconButton ("←", P6-V10: the arrow alone): it shows
 // only while Nav.can-go-back (the VM mirrors Router.can-go-back onto the
 // Nav global in sync_all — src/vm/mod.rs) and a click fires Nav.back, which
 // the VM routes through the SAME handler as the window Escape key (one path,
@@ -33,22 +33,17 @@ export component KitPageHeader inherits Rectangle {
         alignment: start;
         spacing: Theme.s3;
 
-        if Nav.can-go-back: HorizontalLayout {
-            spacing: Theme.s1;
-            back-btn := KitIconButton {
-                icon: "←";
-                accessible-text: "Back";
-                clicked => {
-                    Nav.back();
-                }
-            }
-            back-word := Text {
-                accessible-role: none;
-                text: "Back";
-                color: Theme.text;
-                font-size: Theme.t-body;
-                font-weight: 500;
-                vertical-alignment: center;
+        // P6-V10 (finding 013, MF-1): the arrow alone. The word "Back" beside
+        // it was a plain Text with no touch area (a click on it did nothing);
+        // the button keeps the accessible name "Back" (the only name a screen
+        // reader gets), the tab stop with Space/Return, and gains the focus
+        // ring and the "Back" tooltip (KitIconButton).
+        if Nav.can-go-back: back-btn := KitIconButton {
+            icon: "←";
+            accessible-text: "Back";
+            tooltip: "Back";
+            clicked => {
+                Nav.back();
             }
         }
 

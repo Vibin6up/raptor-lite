@@ -499,7 +499,7 @@ fn services_toggles_round_trip_and_match_onboarding() {
         move |core, rt| {
             rt.block_on(core.create_wallet(CreateWallet {
                 name: "services-test".into(),
-                password: SecretString::new("services-test-1".to_owned()),
+                password: SecretString::new("Sv2!nHq7#kXw".to_owned()),
                 passphrase: None,
             }))
         },
