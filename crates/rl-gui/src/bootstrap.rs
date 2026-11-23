@@ -109,22 +109,68 @@ pub fn reset_network_settings(cfg: &mut GuiConfig) {
     cfg.electrum_servers.clear();
 }
 
-/// Show the start-failure window (Fable 005 item 4) and run the event loop
-/// until the user picks a button. A start failure (a bad proxy or Electrum
-/// endpoint) must not exit the app with no window: the window shows the
-/// error and the `gui.toml` path, and offers "Reset network settings"
-/// (the caller writes `gui.toml` without socks5/electrum and starts again)
-/// and "Quit".
-pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailureAction, String> {
+/// Why [`bootstrap`] could not start the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartFailure {
+    /// Another Raptor Lite process holds this data folder's lock (finding
+    /// 012): the start-failure window says so, with no "Reset network
+    /// settings" (a reset cannot help), and the process exits.
+    AlreadyRunning,
+    /// Any other start failure (a bad proxy or Electrum endpoint, a window
+    /// that would not build): the message the start-failure window shows.
+    Failed(String),
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // The Core's own user-safe text (one wording for GUI and CLI).
+            StartFailure::AlreadyRunning => {
+                write!(f, "{}", rl_core::api::CoreError::AlreadyRunning)
+            }
+            StartFailure::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for StartFailure {}
+
+impl From<String> for StartFailure {
+    fn from(msg: String) -> Self {
+        StartFailure::Failed(msg)
+    }
+}
+
+/// Build the start-failure window for `failure` (Fable 005 item 4; finding
+/// 012), not yet shown: the message, the `gui.toml` path and the buttons a
+/// failure of that kind offers, with the callbacks wired — "Reset network
+/// settings" records [`StartFailureAction::Reset`] and "Quit" leaves the
+/// choice at [`StartFailureAction::Quit`]; both end the event loop. For
+/// [`StartFailure::AlreadyRunning`] the window has no Reset button and no
+/// path: only the plain message and "Quit". [`show_start_failure`] shows it;
+/// the tests drive it headless.
+pub fn start_failure_window(
+    failure: &StartFailure,
+    cfg: &GuiConfig,
+) -> Result<(crate::StartError, Arc<Mutex<StartFailureAction>>), String> {
     let win = crate::StartError::new().map_err(|e| format!("slint: {e}"))?;
-    win.set_message(message.into());
-    win.set_config_path(
-        cfg.data_dir
-            .join("gui.toml")
-            .to_string_lossy()
-            .into_owned()
-            .into(),
-    );
+    win.set_message(failure.to_string().into());
+    match failure {
+        StartFailure::AlreadyRunning => {
+            win.set_can_reset(false);
+            win.set_config_path("".into());
+        }
+        StartFailure::Failed(_) => {
+            win.set_can_reset(true);
+            win.set_config_path(
+                cfg.data_dir
+                    .join("gui.toml")
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+            );
+        }
+    }
     let choice = Arc::new(Mutex::new(StartFailureAction::Quit));
     {
         let c = Arc::clone(&choice);
@@ -136,6 +182,21 @@ pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailure
     win.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
+    Ok((win, choice))
+}
+
+/// Show the start-failure window (Fable 005 item 4) and run the event loop
+/// until the user picks a button. A start failure must not exit the app with
+/// no window: for a bad proxy or Electrum endpoint the window shows the
+/// error and the `gui.toml` path, and offers "Reset network settings" (the
+/// caller writes `gui.toml` without socks5/electrum and starts again) and
+/// "Quit"; for another copy already running on this folder (finding 012) it
+/// says so and offers only "Quit".
+pub fn show_start_failure(
+    failure: &StartFailure,
+    cfg: &GuiConfig,
+) -> Result<StartFailureAction, String> {
+    let (win, choice) = start_failure_window(failure, cfg)?;
     win.show().map_err(|e| format!("slint: {e}"))?;
     slint::run_event_loop().map_err(|e| format!("event loop: {e}"))?;
     Ok(*choice.lock().unwrap_or_else(|p| p.into_inner()))
@@ -149,7 +210,7 @@ pub fn show_start_failure(message: &str, cfg: &GuiConfig) -> Result<StartFailure
 /// value; the tests build it from a temp dir with a dead `connect` entry.
 /// The Slint backend must already be initialised (real platform in `main`;
 /// `i_slint_backend_testing` in the tests).
-pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
+pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, StartFailure> {
     bootstrap_with_send_door(cfg, None)
 }
 
@@ -162,7 +223,7 @@ pub fn bootstrap(cfg: &GuiConfig) -> Result<RunningApp, String> {
 pub fn bootstrap_with_send_door(
     cfg: &GuiConfig,
     send_door: Option<Arc<dyn vm::send::ReviewDoor>>,
-) -> Result<RunningApp, String> {
+) -> Result<RunningApp, StartFailure> {
     // Start the live side (frozen `LiveDriver::start`) OUTSIDE any tokio
     // runtime, exactly as the CLI always did (PLAN §4.5).
     // The startup config doubles as the base for the restore screen's
@@ -173,8 +234,13 @@ pub fn bootstrap_with_send_door(
     // address book (mainnet default); set it to reach a specific node (the
     // regtest harness ports, which regtest has no built-in seeds for).
     let connect = cfg.connect_list();
-    let (core, driver) = LiveDriver::start(base_core_cfg.clone(), connect)
-        .map_err(|e| format!("start failed: {e}"))?;
+    // Finding 012: `Core::start` takes the data folder's lock; another
+    // copy holding it is its own failure kind (the window offers no reset).
+    let (core, driver) =
+        LiveDriver::start(base_core_cfg.clone(), connect).map_err(|e| match e {
+            rl_core::api::CoreError::AlreadyRunning => StartFailure::AlreadyRunning,
+            e => StartFailure::Failed(format!("start failed: {e}")),
+        })?;
     // P5-FX-001 (Fable 001): pick the first route BEFORE the `Core` moves
     // into the handle — a read of the runtime slot with no disk or network
     // I/O beyond what `LiveDriver::start` already did. A data dir holding a
@@ -389,7 +455,7 @@ pub fn bootstrap_with_send_door(
     });
 
     if let Err(e) = app.show() {
-        return Err(format!("failed to show the window: {e}"));
+        return Err(format!("failed to show the window: {e}").into());
     }
 
     Ok(RunningApp {
