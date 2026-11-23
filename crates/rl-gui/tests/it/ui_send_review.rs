@@ -1694,3 +1694,269 @@ fn fee_included_draft_shows_recipient_fee_and_total_sent() {
     absent(&app, format!("Warning: {core_line}").as_str());
     absent(&app, "Make this a Future");
 }
+
+// ── P6-V01 (Fable 006 / 008 / 009): the sheet through its real controls ──
+//
+// Typed through the window (`support::type_into` / `type_append` — key events
+// into the focused box), clicked through `support::click` (which fails on a
+// hidden or disabled element). No `invoke_*` on the global, no VM setter: the
+// old tests reported the typing themselves (`invoke_days_edited`) and pressed
+// the disabled Build through the global, which is how MF-7 got through.
+
+use crate::support::input::{click, type_append, type_into, type_keys_focused};
+
+/// Open the expander with a real click.
+fn open_expander(app: &Rc<App>) {
+    click(app.as_ref(), &find(app, "Make this a Future"));
+    flush();
+    assert!(
+        find(app, "Make this a Future")
+            .accessible_checked()
+            .unwrap_or(false)
+    );
+}
+
+/// The future params of the last rebuild the door received.
+fn last_future(door: &FakeDoor) -> rl_core::api::FutureParams {
+    door.drafts()
+        .pop()
+        .expect("the door got the rebuild")
+        .future
+        .expect("FutureParams")
+}
+
+/// MF-7 (Fable 006): type 5 into "Unlock after (blocks)" — Build enables
+/// with no Enter, and a click on the ELEMENT sends maturity 5.
+#[test]
+fn typed_blocks_enable_build_and_the_click_sends_the_future() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "5");
+    flush();
+    assert!(
+        find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "typing alone enables Build (MF-7)"
+    );
+    assert_eq!(
+        review.lock().unwrap().blocks_text(),
+        "5",
+        "the VM saw the keystroke"
+    );
+    assert!(
+        app.global::<SendReview>()
+            .get_lock_line()
+            .starts_with("Locked until 5 blocks after the transaction confirms"),
+        "the lock sentence shows while typing"
+    );
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.maturity, Some(5));
+    assert_eq!(p.lock_time, None);
+}
+
+/// The days / hours / minutes fields report each keystroke too: 1 d 2 h 3 min
+/// typed, Build clicked → lock_time 93,780 s.
+#[test]
+fn typed_days_hours_minutes_enable_build() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    type_into(app.as_ref(), &find(&app, "Days"), "1");
+    type_into(app.as_ref(), &find(&app, "Hours"), "2");
+    type_into(app.as_ref(), &find(&app, "Minutes"), "3");
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.lock_time, Some(86_400 + 2 * 3_600 + 3 * 60));
+    assert_eq!(p.maturity, None);
+}
+
+/// Over ten years: the ack switches are clicked (elements), Build stays
+/// disabled until every needed ack is on, then the click sends the tier.
+#[test]
+fn typed_long_locks_need_the_acks_clicked() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+
+    // One block over ten years: both acks.
+    type_into(
+        app.as_ref(),
+        &find(&app, "Unlock after (blocks)"),
+        "2628001",
+    );
+    flush();
+    assert!(
+        !find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "no ack yet: Build off"
+    );
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over one year"),
+    );
+    flush();
+    assert!(
+        !find(&app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "one ack of two: Build off"
+    );
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over ten years"),
+    );
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.maturity, Some(2_628_001));
+    assert_eq!(p.long_lock, LongLockOverride::OverTenYears);
+}
+
+/// Over one year only: one ack clicked, Build clicked → the tier.
+#[test]
+fn typed_one_year_lock_needs_its_ack_clicked() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "262801");
+    flush();
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over one year"),
+    );
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    let p = last_future(&door);
+    assert_eq!(p.long_lock, LongLockOverride::OverOneYear);
+}
+
+/// Enter in an expander field presses Build once it is ready (and does
+/// nothing before).
+#[test]
+fn enter_in_an_expander_field_builds_when_ready() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    open_expander(&app);
+    let blocks = find(&app, "Unlock after (blocks)");
+    click(app.as_ref(), &blocks);
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    assert_eq!(
+        door.drafts().len(),
+        0,
+        "nothing typed: Enter builds nothing"
+    );
+    type_into(app.as_ref(), &blocks, "7");
+    crate::support::input::press_key(app.as_ref(), slint::platform::Key::Return);
+    assert_eq!(last_future(&door).maturity, Some(7), "Enter built it");
+}
+
+/// MF-9 (Fable 008): after a confirmed send, the next sheet's password box
+/// is EMPTY (not the old dots) and Confirm is disabled until a password is
+/// typed again. Proven through the box itself: a key appended to it yields
+/// exactly that key (a box still holding the old password would yield
+/// old + key).
+#[test]
+fn second_send_starts_with_an_empty_password_box() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(door.confirms().1, [true]);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Ok(Txid::of(&[7])), false);
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 5, "home after the send");
+
+    // The second send's sheet.
+    open_with_plain(&app, &send, &review);
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10);
+    assert!(
+        !find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "no password yet: Confirm off"
+    );
+    type_append(app.as_ref(), &find(&app, "Password"), "x");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "x",
+        "the box was empty: nothing of the first password is left in it"
+    );
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "typed again: Confirm on"
+    );
+}
+
+/// A wrong password (Fable 008): the error shows, the box is empty and holds
+/// the focus — the next keys land in it with no click.
+#[test]
+fn wrong_password_empties_the_box_and_keeps_the_focus() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+
+    type_into(app.as_ref(), &find(&app, "Password"), "definitely-wrong");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(door.confirms().0.len(), 1);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(find(&app, "Wrong password").is_valid(), "the error line");
+    type_keys_focused(app.as_ref(), "y");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "y",
+        "the focus is back in the (empty) password box"
+    );
+}
+
+/// Cancel with a typed password (Fable 008/009): the reopened sheet's box
+/// is empty.
+#[test]
+fn cancel_empties_the_password_box() {
+    let (app, send, review, _door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_into(
+        app.as_ref(),
+        &find(&app, "Password"),
+        "typed-then-cancelled",
+    );
+    click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back to the form");
+    assert_eq!(app.global::<SendReview>().get_password().as_str(), "");
+
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_append(app.as_ref(), &find(&app, "Password"), "x");
+    assert_eq!(
+        app.global::<SendReview>().get_password().as_str(),
+        "x",
+        "the reopened box was empty"
+    );
+}

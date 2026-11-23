@@ -807,6 +807,144 @@ fn kit_address_input_paste_error_disabled() {
     host.invoke_set_dark(true);
 }
 
+// ── P6-V01 (Fable 001 / 009 / 010): the kit boxes follow the VM after a REAL edit ──
+//
+// Each test types through the window (key events into the focused TextInput —
+// `support::type_into`), THEN writes the bound property from Rust, and asserts
+// the box shows the write. Before P6-V01 the inputs bound `text: root.value`
+// one way; the runtime's own assignment on the first keystroke removed that
+// binding, and from then on the box showed only what was typed (the headless
+// `set_accessible_value` hook never assigned the box's text, so the old tests
+// could not see it).
+
+/// KitField: a real edit, then VM writes — the box shows every write; a real
+/// key event and the headless hook leave the field in the same state.
+#[test]
+fn kit_field_follows_vm_writes_after_a_real_edit() {
+    init_no_event_loop();
+    let host = FieldHost::new().expect("new");
+    host.show().expect("show");
+    let input = ElementHandle::find_by_accessible_label(&host, "Address")
+        .next()
+        .expect("Address field");
+
+    crate::support::input::type_into(&host, &input, "abc");
+    assert_eq!(host.get_value(), "abc", "the keystrokes reached `value`");
+    assert_eq!(host.get_input_text(), "abc");
+
+    host.set_value(SharedString::from("RTM-from-the-vm"));
+    assert_eq!(
+        host.get_input_text(),
+        "RTM-from-the-vm",
+        "after a real edit the box still shows what the VM writes"
+    );
+    assert_eq!(input.accessible_value().as_deref(), Some("RTM-from-the-vm"));
+    host.set_value(SharedString::new());
+    assert_eq!(host.get_input_text(), "", "a VM clear empties the box");
+    // The next keystroke starts from the VM's text, not from a stale copy.
+    crate::support::input::type_append(&host, &input, "x");
+    assert_eq!(host.get_value(), "x");
+
+    // Fable 010 item 1: the headless hook and a real key event leave the field
+    // in the same state (a VM write shows in both).
+    let hooked = FieldHost::new().expect("new");
+    hooked.show().expect("show");
+    let hooked_input = ElementHandle::find_by_accessible_label(&hooked, "Address")
+        .next()
+        .expect("Address field");
+    hooked_input.set_accessible_value("abc");
+    crate::support::input::type_into(&host, &input, "abc");
+    assert_eq!(hooked.get_value(), host.get_value());
+    assert_eq!(hooked.get_input_text(), host.get_input_text());
+    hooked.set_value(SharedString::from("z"));
+    host.set_value(SharedString::from("z"));
+    assert_eq!(hooked.get_input_text(), "z");
+    assert_eq!(host.get_input_text(), "z");
+}
+
+/// KitField (password, Fable 009): no readable copy of the typed text — the
+/// `input-text` mirror and the accessible value read "" — and a VM clear
+/// empties the box (`input-length` is the tests' view of it).
+#[test]
+fn kit_password_field_exposes_no_copy_and_clears() {
+    init_no_event_loop();
+    let host = FieldHost::new().expect("new");
+    host.set_password(true);
+    host.show().expect("show");
+    let input = ElementHandle::find_by_accessible_label(&host, "Address")
+        .next()
+        .expect("the field");
+
+    crate::support::input::type_into(&host, &input, "s3cret-test");
+    assert_eq!(
+        host.get_value(),
+        "s3cret-test",
+        "the keystrokes reached `value`"
+    );
+    assert_eq!(host.get_input_length(), 11, "the box holds the typed text");
+    assert_eq!(host.get_input_text(), "", "no readable copy of a password");
+    assert_eq!(
+        input.accessible_value().as_deref(),
+        Some(""),
+        "the accessibility tree gets no copy either"
+    );
+
+    host.set_value(SharedString::new());
+    assert_eq!(host.get_input_length(), 0, "the VM's clear empties the box");
+    crate::support::input::type_append(&host, &input, "x");
+    assert_eq!(host.get_value(), "x", "nothing of the old password is left");
+}
+
+/// KitAmountInput: a real edit, then a VM write (Send all's after-fee amount,
+/// MF-3) — the box shows the write.
+#[test]
+fn kit_amount_input_follows_vm_writes_after_a_real_edit() {
+    init_no_event_loop();
+    let host = AmountInputHost::new().expect("new");
+    host.show().expect("show");
+    let input = ElementHandle::find_by_accessible_label(&host, "Amount")
+        .next()
+        .expect("amount input");
+
+    crate::support::input::type_into(&host, &input, "1");
+    assert_eq!(host.get_last_edited(), "1", "the edit is reported");
+    assert_eq!(host.get_value(), "1");
+
+    host.set_value(SharedString::from("4.9999616"));
+    assert_eq!(
+        host.get_input_text(),
+        "4.9999616",
+        "the box shows the VM write"
+    );
+    assert_eq!(input.accessible_value().as_deref(), Some("4.9999616"));
+    assert_eq!(host.get_last_edited(), "1", "a VM write is not an edit");
+    crate::support::input::type_append(&host, &input, "2");
+    assert_eq!(host.get_last_edited(), "4.99996162");
+}
+
+/// KitAddressInput: a real edit, then a VM write (a picked contact, a pasted
+/// URI's address) — the box shows the write, not the typed text.
+#[test]
+fn kit_address_input_follows_vm_writes_after_a_real_edit() {
+    init_no_event_loop();
+    let host = AddressInputHost::new().expect("new");
+    host.show().expect("show");
+    let input = ElementHandle::find_by_accessible_label(&host, "Address")
+        .next()
+        .expect("address input");
+
+    crate::support::input::type_into(&host, &input, "x");
+    assert_eq!(host.get_last_edited(), "x");
+
+    host.set_value(SharedString::from("yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe"));
+    assert_eq!(
+        host.get_input_text(),
+        "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe",
+        "the picked address replaces the typed text"
+    );
+    assert_eq!(host.get_last_edited(), "x", "a VM write is not an edit");
+}
+
 /// Sheet (pattern 13): the trigger opens it; the Dismiss chip inside the popup closes it
 /// and fires `dismissed`; the app-controlled `close` (close-policy: no-auto-close) closes
 /// WITHOUT firing `dismissed` — dismissal is the user's path only.

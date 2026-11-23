@@ -39,6 +39,7 @@ fn coin(i: u8, amount: u64, status: TxStatus, flags: u32) -> Coin {
         amount_sat: amount,
         status,
         flags,
+        input_size: rl_wallet::coinselect::INPUT_SIZE_P2PKH,
     }
 }
 
