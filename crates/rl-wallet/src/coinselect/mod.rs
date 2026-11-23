@@ -37,6 +37,8 @@
 //! never dust — Core's dust policy exempts asset outputs — so any positive
 //! surplus is emitted.
 
+pub mod consolidate;
+
 use std::cmp::Reverse;
 
 use rl_primitives::address::Address;
