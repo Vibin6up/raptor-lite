@@ -27,6 +27,13 @@ export global Security {
     // clears them when the screen is left).
     in property<[string]> words: [];
     in property<bool> has-words: false;
+    // P6-V14 (finding 020): the shown words hide themselves 5:00 after they
+    // appear (not reset by activity). The VM pushes the countdown text once
+    // a second ("Hides in 4:59"), the last-30-s warning look, and the
+    // accessible label once a minute ("Words hide in 4 minutes").
+    in property<string> hide-countdown: "";
+    in property<bool> hide-warning: false;
+    in property<string> hide-countdown-label: "";
 
     // Change password — old, then new TWICE (decision 2).
     in-out property<string> old-password: "";
@@ -54,6 +61,8 @@ export global Security {
     callback new-password-edited(t: string);
     callback confirm-password-edited();
     callback show-words-requested;
+    // P6-V14: "Hide words" — the same wipe as leaving the screen.
+    callback hide-words-requested;
     callback change-requested;
     callback auto-lock-edited(t: string);
 }
@@ -106,11 +115,15 @@ export component SettingsSecurityScreen inherits Rectangle {
                 // item in 1.18.1 — layout elements only). P6-V10: the gap is
                 // s5 (was s6) — the permanent top strip (finding 016) takes
                 // 40 px of the 1024x700 window, and the three section gaps
-                // give back 24 of them so the page still fits unscrolled.
+                // give back 24 of them so the page still fits unscrolled. P6-V14:
+                // s4 — the stacked change-password fields (finding 021) add
+                // one field row; the three gaps give back 24 more (the page
+                // still fits 1024x700 unscrolled, asserted in
+                // ui_scrollbars_settings).
                 head-auto-lock := VerticalLayout {
                     horizontal-stretch: 1;
                     height: self.preferred-height;
-                    padding-top: Theme.s5;
+                    padding-top: Theme.s4;
 
                     auto-lock-section := Text {
                         text: "Auto-lock";
@@ -177,112 +190,135 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
 
                 // ── Change password (decision 2) ──────────────────────────
-                // The section gap above the subtitle (P6-UI2e; s5 since
-                // P6-V10 — see the Auto-lock head).
-                head-change := VerticalLayout {
+                // P6-V14: while the words are on screen this section folds
+                // away (removed, not hidden — no tab stop either): no
+                // password typing beside the shown backup, and the 24 words
+                // plus the Hide row keep fitting 1024x700 under the top
+                // strip with the three fields stacked. The fields are bound
+                // to the global, so a typed value survives the fold; Hide
+                // brings the section back.
+                if !Security.has-words: change-box := VerticalLayout {
                     horizontal-stretch: 1;
-                    height: self.preferred-height;
-                    padding-top: Theme.s5;
+                    spacing: Theme.s2;
 
-                    change-section := Text {
-                        text: "Change password";
-                        color: Theme.text;
-                        font-size: Theme.t-subtitle;
-                        font-weight: 600;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: "Change password";
-                    }
-                }
-
-                // P6-UI2e (ui-design-pass Part 2): the current and new
-                // passwords share one row — the section's footprint shrinks
-                // enough for the words grid to fit 1024x700 without
-                // scrolling. Focus order is unchanged (current → new →
-                // repeat). Each field stretches to half the column.
-                pw-row := HorizontalLayout {
-                    horizontal-stretch: 1;
-                    spacing: Theme.s3;
-
-                    old-pw-field := KitField {
-                        label: "Current password";
-                        password: true;
-                        value <=> Security.old-password;
-                        // P5-V F4: the error shows as the screen's own row —
-                        // no kit error line (supersedes P5-B3-F1's hand fit).
-                        show-error-line: false;
+                    // The section gap above the subtitle (P6-UI2e; s4 since P6-V14 —
+                    // see the Auto-lock head).
+                    head-change := VerticalLayout {
                         horizontal-stretch: 1;
-                        changed value => {
-                            Security.old-password-edited();
+                        height: self.preferred-height;
+                        padding-top: Theme.s4;
+
+                        change-section := Text {
+                            text: "Change password";
+                            color: Theme.text;
+                            font-size: Theme.t-subtitle;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Change password";
                         }
                     }
 
-                    new-pw-field := KitField {
-                        label: "New password";
-                        password: true;
-                        value <=> Security.new-password;
-                        placeholder: "Choose a strong password";
-                        // P5-V F4: the strength hint is the screen's own
-                        // row — no kit error line (supersedes P5-B3-F1's
-                        // hand fit).
-                        show-error-line: false;
-                        // Live strength hint (the VM computes it on every
-                        // edit, P5-A2-1's rule).
+                    // P6-V14 (finding 021): current, new and repeat stacked
+                    // in ONE column (the eye goes straight down), capped at
+                    // `content-max-form` so the boxes are not 848 px wide on a
+                    // large window. Focus order = declaration order: current
+                    // → new → repeat → the button. The strength hint sits
+                    // directly under "New password".
+                    pw-col := VerticalLayout {
                         horizontal-stretch: 1;
-                        changed value => {
-                            Security.new-password-edited(self.value);
+                        max-width: Theme.content-max-form;
+                        spacing: Theme.s2;
+
+                        old-pw-field := KitField {
+                            label: "Current password";
+                            password: true;
+                            value <=> Security.old-password;
+                            // P6-V14 (021): all three fields carry a
+                            // placeholder (this one had none).
+                            placeholder: "The password you use now";
+                            // P5-V F4: the error shows as the screen's own
+                            // row — no kit error line (supersedes P5-B3-F1's
+                            // hand fit).
+                            show-error-line: false;
+                            changed value => {
+                                Security.old-password-edited();
+                            }
+                        }
+
+                        new-pw-field := KitField {
+                            label: "New password";
+                            password: true;
+                            value <=> Security.new-password;
+                            placeholder: "Choose a strong password";
+                            // P5-V F4: the strength hint is the screen's own
+                            // row — no kit error line (supersedes P5-B3-F1's
+                            // hand fit). Live strength hint: the VM computes
+                            // it on every edit (P5-A2-1's rule).
+                            show-error-line: false;
+                            changed value => {
+                                Security.new-password-edited(self.value);
+                            }
+                        }
+
+                        if Security.strength-hint != "": strength-t := Text {
+                            text: Security.strength-hint;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "strength hint";
+                        }
+
+                        confirm-pw-field := KitField {
+                            label: "Repeat the new password";
+                            password: true;
+                            value <=> Security.confirm-password;
+                            placeholder: "Type it again";
+                            // P5-V F4: the mismatch line is the screen's own
+                            // row — no kit error line (supersedes
+                            // P5-B3-F1's hand fit).
+                            show-error-line: false;
+                            // Clears a stale mismatch line as the user types.
+                            changed value => {
+                                Security.confirm-password-edited();
+                            }
+                        }
+
+                        if Security.change-error != "": change-err := Text {
+                            text: Security.change-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "change error";
                         }
                     }
-                }
 
-                if Security.strength-hint != "": strength-t := Text {
-                    text: Security.strength-hint;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "strength hint";
-                }
+                    // The button keeps its own width (left-aligned under the
+                    // column).
+                    change-btn-row := HorizontalLayout {
+                        alignment: start;
 
-                confirm-pw-field := KitField {
-                    label: "Repeat the new password";
-                    password: true;
-                    value <=> Security.confirm-password;
-                    placeholder: "Type it again";
-                    // P5-V F4: the mismatch line is the screen's own row —
-                    // no kit error line (supersedes P5-B3-F1's hand fit).
-                    show-error-line: false;
-                    // Clears a stale mismatch line as the user types.
-                    changed value => {
-                        Security.confirm-password-edited();
-                    }
-                }
-
-                if Security.change-error != "": change-err := Text {
-                    text: Security.change-error;
-                    color: Theme.danger;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "change error";
-                }
-
-                change-btn := KitButton {
-                    text: "Change password";
-                    disabled: Security.change-in-flight;
-                    // P6-UI2e (ui-design-pass Part 2): secondary until the
-                    // three fields are filled, then primary — one primary per
-                    // section.
-                    secondary: !Security.change-fields-filled;
-                    clicked => {
-                        Security.change-requested();
+                        change-btn := KitButton {
+                            text: "Change password";
+                            disabled: Security.change-in-flight;
+                            // P6-UI2e (ui-design-pass Part 2): secondary until
+                            // the three fields are filled, then primary — one
+                            // primary per section.
+                            secondary: !Security.change-fields-filled;
+                            clicked => {
+                                Security.change-requested();
+                            }
+                        }
                     }
                 }
 
                 // ── Show words — the backup (decision 1) ──────────────────
-                // The section gap above the subtitle (P6-UI2e; s5 since
-                // P6-V10 — see the Auto-lock head).
+                // The section gap above the subtitle (P6-UI2e; s4 since P6-V14 —
+                // see the Auto-lock head).
                 head-words := VerticalLayout {
                     horizontal-stretch: 1;
                     height: self.preferred-height;
-                    padding-top: Theme.s5;
+                    padding-top: Theme.s4;
 
                     words-section := Text {
                         text: "Show words (the backup)";
@@ -295,7 +331,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                 }
 
                 words-warn := Text {
-                    text: "Your password proves it's you. The words appear on this screen only — keep it private. The words ARE the backup: there is no file export.";
+                    // P6-V14: one line at 1024 wide (the stacked password
+                    // fields took the room of the second), and it names the
+                    // 5:00 auto-hide.
+                    text: "The words show on this screen only and hide after 5 minutes — keep them private. They ARE the backup: no file export.";
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;
@@ -319,16 +358,45 @@ export component SettingsSecurityScreen inherits Rectangle {
                         height: self.preferred-height;
                         spacing: Theme.s2;
 
-                        words-pw-field := KitField {
-                            label: "Your password";
-                            password: true;
-                            value <=> Security.words-password;
-                            // P5-V F4: the error shows as the words-err row
-                            // — no kit error line (supersedes P5-B3-F1's
-                            // hand fit).
-                            show-error-line: false;
-                            changed value => {
-                                Security.words-password-edited(self.value);
+                        // P6-V14 (finding 021): the password box takes the
+                        // form column's width (`content-max-form`, like the
+                        // change-password fields — it was the kit's minimum)
+                        // and "Show words" sits beside it, level with the
+                        // box. Secondary always: showing the seed is the
+                        // riskier action, never the most inviting control.
+                        words-pw-row := HorizontalLayout {
+                            spacing: Theme.s3;
+
+                            words-pw-field := KitField {
+                                label: "Your password";
+                                password: true;
+                                value <=> Security.words-password;
+                                horizontal-stretch: 1;
+                                max-width: Theme.content-max-form;
+                                // P5-V F4: the error shows as the words-err
+                                // row — no kit error line (supersedes
+                                // P5-B3-F1's hand fit).
+                                show-error-line: false;
+                                changed value => {
+                                    Security.words-password-edited(self.value);
+                                }
+                            }
+
+                            show-btn-col := VerticalLayout {
+                                alignment: end;
+                                horizontal-stretch: 0;
+                                // Centred on the 40 px input box (the kit
+                                // box is s6 + s2 high, the button control-h).
+                                padding-bottom: (Theme.s6 + Theme.s2 - Theme.control-h) / 2;
+
+                                show-btn := KitButton {
+                                    text: "Show words";
+                                    disabled: Security.show-in-flight;
+                                    secondary: true;
+                                    clicked => {
+                                        Security.show-words-requested();
+                                    }
+                                }
                             }
                         }
 
@@ -339,14 +407,34 @@ export component SettingsSecurityScreen inherits Rectangle {
                             accessible-role: AccessibleRole.text;
                             accessible-label: "words error";
                         }
+                    }
+                }
 
-                        show-btn := KitButton {
-                            text: "Show words";
-                            disabled: Security.show-in-flight;
-                            clicked => {
-                                Security.show-words-requested();
-                            }
+                // P6-V14 (finding 020): while the words are shown, a row
+                // above the grid — "Hide words" (the same wipe as leaving
+                // the screen) and the countdown to the automatic hide,
+                // 5:00 from the reveal, never reset by activity. The text
+                // moves once a second; its accessible label once a minute;
+                // the last 30 s use `Theme.warning`. Removed with the words.
+                if Security.has-words: words-hide-row := HorizontalLayout {
+                    spacing: Theme.s3;
+                    alignment: start;
+
+                    hide-btn := KitButton {
+                        text: "Hide words";
+                        secondary: true;
+                        clicked => {
+                            Security.hide-words-requested();
                         }
+                    }
+
+                    hide-t := Text {
+                        text: Security.hide-countdown;
+                        color: Security.hide-warning ? Theme.warning : Theme.muted;
+                        font-size: Theme.t-body;
+                        vertical-alignment: center;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: Security.hide-countdown-label;
                     }
                 }
 
