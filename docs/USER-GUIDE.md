@@ -198,14 +198,17 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   name; a label you typed is never overwritten.
 - **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
   spendable amount: while it is on, the box is read-only and shows what the recipient gets
-  after the fee (the fee and the total — your spendable balance — appear under the box).
+  after the fee, and the **Fee** and the **Total** (your spendable balance) show directly
+  under the box, above the switches. Turning Send all off puts the amount you had typed
+  back in the box; that is the amount Next sends.
   If you type more than you can spend, the error names both amounts and offers
   **Send all instead**.
   The **Fee included** switch beside it makes the amount you type the **total** that leaves
   your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
   your history shows a round number. The review shows **Recipient gets**, **Fee** and
-  **Total sent**. It is off for every new send, and it turns Send all off (Send all already
-  includes the fee); a Future can't be made from a fee-included send. A **Fiat** toggle
+  **Total sent**. It is off for every new send, and it is on, and locked, while Send all is
+  on (Send all already takes the fee out of the amount); a Future can't be made from a
+  fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.
