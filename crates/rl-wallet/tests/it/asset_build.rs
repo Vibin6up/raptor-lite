@@ -1172,3 +1172,178 @@ fn key_must_spend_the_asset_prefix() {
         Err(BuildError::NotP2pkhOrAsset(0)),
     ));
 }
+
+// ── P6-V32 (finding 071): the asset rules hold both ways ────────────────────
+
+/// One asset input per transfer (all on key 0/0/0) plus one 1-RTM fee coin.
+fn v32_inputs(kc: &Keychain, transfers: &[AssetTransfer]) -> Vec<SpendInput> {
+    let pk = kc.pubkey_at(0, false, 0).expect("k0");
+    let key0 = KeySource::KeyPath(KeyPath {
+        account: 0,
+        internal: false,
+        index: 0,
+    });
+    let mut inputs: Vec<SpendInput> = transfers
+        .iter()
+        .enumerate()
+        .map(|(i, t)| SpendInput {
+            outpoint: OutPoint {
+                txid: Txid::from_stored([0x70 + i as u8; 32]),
+                vout: 0,
+            },
+            value: 0,
+            prev_script: asset_script(&pk, t),
+            key_source: key0,
+        })
+        .collect();
+    inputs.push(SpendInput {
+        outpoint: OutPoint {
+            txid: Txid::from_stored([0x6F; 32]),
+            vout: 0,
+        },
+        value: COIN as u64,
+        prev_script: p2pkh(&hash160(
+            &kc.pubkey_at(0, false, 2).expect("fee k").serialize(),
+        )),
+        key_source: KeySource::KeyPath(KeyPath {
+            account: 0,
+            internal: false,
+            index: 2,
+        }),
+    });
+    inputs
+}
+
+/// One asset output per transfer (to key 0/0/5) plus the RTM change.
+fn v32_outputs(kc: &Keychain, transfers: &[AssetTransfer]) -> Vec<TxOut> {
+    let dst = kc.pubkey_at(0, false, 5).expect("dst");
+    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(3, 4));
+    let mut outputs: Vec<TxOut> = transfers
+        .iter()
+        .map(|t| TxOut {
+            value: 0,
+            script: asset_script(&dst, t),
+        })
+        .collect();
+    outputs.push(TxOut {
+        value: COIN as u64 - fee,
+        script: p2pkh(&hash160(&kc.pubkey_at(0, true, 1).expect("c").serialize())),
+    });
+    outputs
+}
+
+fn uniq(asset_id: &str, id: u64, units: i64) -> AssetTransfer {
+    AssetTransfer {
+        asset_id: asset_id.into(),
+        is_unique: true,
+        unique_id: Some(id),
+        amount: units * COIN,
+    }
+}
+
+fn fungible(asset_id: &str, amount: i64) -> AssetTransfer {
+    AssetTransfer {
+        asset_id: asset_id.into(),
+        is_unique: false,
+        unique_id: None,
+        amount,
+    }
+}
+
+/// Gemini's vector (finding 071): one input `(A, unique, id 1, 1 unit)`
+/// against `(A, unique, id 1, 1)`, `(A, unique, id 99, 1)` and `(A, not
+/// unique, −1 unit)`. The sums balance (1 = 1 + 1 − 1) and the input range
+/// reappears, so the old builder signed it. Refused: the −1 is not a
+/// positive amount (and id 99 was never spent).
+#[test]
+fn gemini_unique_vector_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, 1, 1)]);
+    let outputs = v32_outputs(
+        &kc,
+        &[
+            uniq(UNIQ_ID, 1, 1),
+            uniq(UNIQ_ID, 99, 1),
+            fungible(UNIQ_ID, -COIN),
+        ],
+    );
+    let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    assert!(
+        matches!(r, Err(BuildError::AssetAmountNotPositive { ref asset_id, amount }) if asset_id == UNIQ_ID && amount == -COIN),
+        "{r:?}"
+    );
+}
+
+/// A zero-amount transfer balances any sum; refused.
+#[test]
+fn zero_amount_transfer_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[fungible(ASSET_ID, 25 * COIN)]);
+    let outputs = v32_outputs(&kc, &[fungible(ASSET_ID, 25 * COIN), fungible(ASSET_ID, 0)]);
+    let r = builder::build_asset(&inputs, &outputs, &meta(2), &kc);
+    assert!(
+        matches!(r, Err(BuildError::AssetAmountNotPositive { amount: 0, .. })),
+        "{r:?}"
+    );
+}
+
+/// Sums that overflow `i64` are a typed error, not a wrap (or a debug
+/// panic).
+#[test]
+fn overflowing_asset_sum_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[fungible(ASSET_ID, 25 * COIN)]);
+    let outputs = v32_outputs(
+        &kc,
+        &[fungible(ASSET_ID, i64::MAX), fungible(ASSET_ID, i64::MAX)],
+    );
+    let r = builder::build_asset(&inputs, &outputs, &meta(8), &kc);
+    assert!(
+        matches!(r, Err(BuildError::AssetSumOverflow { ref asset_id }) if asset_id == ASSET_ID),
+        "{r:?}"
+    );
+}
+
+/// The ranges are compared both ways: an output range no input spent is
+/// refused, even when the sums balance (here a fungible unit of the same
+/// asset id pays for the extra unique unit).
+#[test]
+fn output_range_not_spent_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, 42, 1), fungible(UNIQ_ID, COIN)]);
+    let outputs = v32_outputs(&kc, &[uniq(UNIQ_ID, 42, 1), uniq(UNIQ_ID, 99, 1)]);
+    let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    assert!(
+        matches!(r, Err(BuildError::UniqueRangeNotSpent { ref asset_id, start: 99, end: 100 }) if asset_id == UNIQ_ID),
+        "{r:?}"
+    );
+}
+
+/// A unique transfer of an asset whose metadata says "not unique".
+#[test]
+fn unique_transfer_of_a_non_unique_asset_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[uniq(ASSET_ID, 5, 1)]);
+    let outputs = v32_outputs(&kc, &[uniq(ASSET_ID, 5, 1)]);
+    let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    assert!(
+        matches!(r, Err(BuildError::NotUniqueAsset { ref asset_id }) if asset_id == ASSET_ID),
+        "{r:?}"
+    );
+}
+
+/// The same shapes, valid, still build (no false refusal): a unique id
+/// moved whole, and a fungible split.
+#[test]
+fn valid_asset_shapes_still_build() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, 42, 2)]);
+    let outputs = v32_outputs(&kc, &[uniq(UNIQ_ID, 42, 1), uniq(UNIQ_ID, 43, 1)]);
+    builder::build_asset(&inputs, &outputs, &meta(0), &kc).expect("unique split");
+    let inputs = v32_inputs(&kc, &[fungible(ASSET_ID, 25 * COIN)]);
+    let outputs = v32_outputs(
+        &kc,
+        &[fungible(ASSET_ID, 5 * COIN), fungible(ASSET_ID, 20 * COIN)],
+    );
+    builder::build_asset(&inputs, &outputs, &meta(2), &kc).expect("fungible split");
+}
