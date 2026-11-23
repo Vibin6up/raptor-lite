@@ -1,0 +1,31 @@
+== zero balance
+error: Other("no spendable coins to send: the wallet balance is zero")
+persisted: unchanged
+
+== only unspendable coins
+error: Other("no spendable coins to send: sweep left one frozen coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — unfreeze it to include it; sweep left one immature coin in place on yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt — it must mature before a sweep can take it")
+persisted: unchanged
+
+== the coin is smaller than the fee
+error: InsufficientFunds { required_sats: 192, available_sats: 100 }
+persisted: unchanged
+
+== the fee leaves a sub-dust output
+error: Other("Max would pay a sub-dust output: the 340 sat miner fee leaves 360 sats, below the 546 sat threshold")
+persisted: unchanged
+
+== rate 0
+error: Other("fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)")
+persisted: unchanged
+
+== rate 1001
+error: Other("fee rate 1001 sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); the presets are economy 1, normal 2, priority 5 sat/vB")
+persisted: unchanged
+
+== destination is not P2PKH
+error: Other("v0 builds P2PKH payments only (RTM is No-SegWit, ADR-0004)")
+persisted: unchanged
+
+== with a future wrapper
+error: Other("Max amount does not combine with a future wrapper yet: pass a fixed amount")
+persisted: unchanged

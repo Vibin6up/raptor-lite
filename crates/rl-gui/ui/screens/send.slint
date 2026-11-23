@@ -61,10 +61,13 @@ export global SendForm {
     // P6-M4a (FINDINGS M4): the over-balance error's offer is on — the
     // "Send all instead" text button under the amount box.
     in property<bool> offer-send-all: false;
-    // P6-M4a (FINDINGS M11): the fee + total line shown under the box
-    // while Send all is on ("" = off — the line stays collapsed).
-    in property<string> sweep-lines: "";
-    // P6-M4c: the line under the switches while Fee included is on.
+    // P6-V05 (Fable 002): the Fee and Total rows directly under the box
+    // while Send all is on — display amounts with the unit ("1,000 RTM";
+    // "… RTM" until the number lands). The rows collapse while it is off.
+    in property<string> sweep-fee: "";
+    in property<string> sweep-total: "";
+    // P6-M4c: the line under the switches while the Fee included switch
+    // shows on (P6-V05: Send all on, or the user's own Fee included).
     in property<string> fee-included-hint: "";
     // P6-M10 (FINDINGS M10): the address-book picker beside the address
     // box. The VM owns the rows (name + address, already filtered by the
@@ -556,11 +559,14 @@ export component SendScreen inherits Rectangle {
             //      edge in the field's single line — M4);
             //   2. the over-balance offer "Send all instead" (an accent text
             //      button — turns Send all on);
-            //   3. the "Send all" control — a real kit toggle (the grey
-            //      "Max" word read as disabled — M4);
-            //   4. the fee + total line, shown while Send all is on (the
-            //      total IS the spendable balance — M11; the after-fee
-            //      amount itself shows in the read-only box above).
+            //   3. P6-V05 (Fable 002): the Fee and Total rows, shown while
+            //      Send all is on, DIRECTLY under the box (the review
+            //      sheet's row style — the two numbers the user most needs;
+            //      the total IS the spendable balance — M11; the after-fee
+            //      amount itself shows in the read-only box above);
+            //   4. the "Send all" and "Fee included" switches — real kit
+            //      toggles (the grey "Max" word read as disabled — M4);
+            //   5. the Fee included hint.
             sendall-group := VerticalLayout {
                 spacing: 0;
 
@@ -610,9 +616,78 @@ export component SendScreen inherits Rectangle {
                     }
                 }
 
-                // P6-M4c (FINDINGS M4): "Fee included" beside "Send all" — the
-                // two exclude each other (the VM turns one off when the other
-                // goes on; Send all already includes the fee).
+                // P6-V05 (Fable 002): Fee and Total, label left (muted),
+                // value right (text, 500) — the review sheet's rows. Two
+                // rows of s5 each, collapsed while Send all is off.
+                fee-total-wrap := Rectangle {
+                    horizontal-stretch: 1;
+                    visible: SendForm.max;
+                    height: SendForm.max ? Theme.s5 * 2 : 0;
+
+                    sweep-fee-row := Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: Theme.s5;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: SendForm.max ? "Fee " + SendForm.sweep-fee : "";
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            cross-axis-alignment: center;
+                            spacing: Theme.s3;
+                            Text {
+                                accessible-role: none;
+                                horizontal-stretch: 1;
+                                text: "Fee";
+                                color: Theme.muted;
+                                font-size: Theme.t-body;
+                            }
+                            Text {
+                                accessible-role: none;
+                                text: SendForm.sweep-fee;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 500;
+                            }
+                        }
+                    }
+
+                    sweep-total-row := Rectangle {
+                        x: 0;
+                        y: Theme.s5;
+                        width: parent.width;
+                        height: Theme.s5;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: SendForm.max ? "Total " + SendForm.sweep-total : "";
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            cross-axis-alignment: center;
+                            spacing: Theme.s3;
+                            Text {
+                                accessible-role: none;
+                                horizontal-stretch: 1;
+                                text: "Total";
+                                color: Theme.muted;
+                                font-size: Theme.t-body;
+                            }
+                            Text {
+                                accessible-role: none;
+                                text: SendForm.sweep-total;
+                                color: Theme.text;
+                                font-size: Theme.t-body;
+                                font-weight: 500;
+                            }
+                        }
+                    }
+                }
+
+                // P6-M4c (FINDINGS M4): "Fee included" beside "Send all".
+                // P6-V05 (Fable 003, reverses M4c's exclusion): while Send
+                // all is on the Fee included switch shows ON and is locked
+                // (Send all already pays the fee out of the amount); the VM
+                // keeps the user's own choice for when Send all goes off.
                 toggle-wrap := Rectangle {
                     horizontal-stretch: 1;
                     height: Theme.s2 * 2 + sa-toggle.height;
@@ -633,6 +708,7 @@ export component SendScreen inherits Rectangle {
                         fi-toggle := KitToggle {
                             label: "Fee included";
                             checked <=> SendForm.fee-included;
+                            disabled: SendForm.max;
                             changed => {
                                 SendForm.fee-included-toggled(self.checked);
                             }
@@ -657,20 +733,6 @@ export component SendScreen inherits Rectangle {
                     }
                 }
 
-                fee-total-wrap := Rectangle {
-                    horizontal-stretch: 1;
-                    visible: SendForm.max;
-                    height: SendForm.max ? Theme.s2 + Theme.s4 : 0;
-                    fee-total-t := Text {
-                        x: 0;
-                        y: Theme.s2;
-                        text: SendForm.sweep-lines;
-                        color: Theme.muted;
-                        font-size: Theme.t-caption;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: SendForm.max ? SendForm.sweep-lines : "";
-                    }
-                }
             }
 
             // The RTM result of the fiat text, under the field (decision 2),

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
-use rl_gui::bootstrap::{StartFailureKind, open_start_failure};
+use rl_gui::bootstrap::{StartFailure, open_start_failure};
 use rl_gui::config::GuiConfig;
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -32,11 +32,28 @@ fn by_label(c: &impl ComponentHandle, label: &str, role: AccessibleRole) -> Elem
         .unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
 }
 
-/// The window the real path shows for `kind` (no file I/O: the config only
-/// supplies the data dir for the `gui.toml` path).
-fn open(kind: StartFailureKind, message: &str) -> rl_gui::StartError {
+/// The two window kinds these tests open: a Core start failure (network)
+/// and a damaged gui.toml (settings, with or without a proxy mention).
+enum Kind {
+    Network,
+    Settings { proxy: bool },
+}
+
+/// The window the real path shows for `kind` with `message`
+/// (`open_start_failure`: properties, callbacks, show, initial focus; no
+/// file I/O — the config only supplies the data dir for the `gui.toml`
+/// path). The tests below override the callbacks they watch.
+fn open(kind: Kind, message: &str) -> rl_gui::StartError {
+    let failure = match kind {
+        Kind::Network => StartFailure::Failed(message.to_string()),
+        Kind::Settings { proxy } => StartFailure::Settings {
+            message: message.to_string(),
+            proxy,
+        },
+    };
     let cfg = GuiConfig::defaults(PathBuf::from("/tmp/data"));
-    open_start_failure(kind, message, &cfg).expect("the window opens")
+    let (win, _choice) = open_start_failure(&failure, &cfg).expect("the window opens");
+    win
 }
 
 /// One Return keypress through the window (the testing backend has no real
@@ -57,7 +74,7 @@ fn flag() -> Arc<AtomicBool> {
 fn start_failure_window_buttons_fire_their_callbacks() {
     init_no_event_loop();
     let win = open(
-        StartFailureKind::Network,
+        Kind::Network,
         "start failed: socks5 proxy: `socks5://oops` is not host:port",
     );
 
@@ -95,7 +112,7 @@ fn start_failure_window_buttons_fire_their_callbacks() {
 fn settings_error_window_offers_start_with_defaults_not_reset() {
     init_no_event_loop();
     let win = open(
-        StartFailureKind::Settings { proxy: false },
+        Kind::Settings { proxy: false },
         "Raptor Lite could not read its settings file (gui.toml): gui.toml is not valid TOML: unterminated string.",
     );
 
@@ -161,7 +178,7 @@ fn settings_failure_text_names_the_proxy_only_when_the_file_set_one() {
 fn settings_kind_with_a_proxy_focuses_quit_and_enter_quits() {
     init_no_event_loop();
     let win = open(
-        StartFailureKind::Settings { proxy: true },
+        Kind::Settings { proxy: true },
         "Raptor Lite could not read its settings file (gui.toml): bad. This file set a proxy (socks5). Default settings connect without it.",
     );
     assert!(win.get_quit_focused(), "Quit holds the initial focus");
@@ -191,10 +208,13 @@ fn settings_kind_with_a_proxy_focuses_quit_and_enter_quits() {
 fn settings_kind_without_a_proxy_focuses_the_first_button() {
     init_no_event_loop();
     let win = open(
-        StartFailureKind::Settings { proxy: false },
+        Kind::Settings { proxy: false },
         "Raptor Lite could not read its settings file (gui.toml): bad.",
     );
-    assert!(win.get_first_focused(), "the primary button holds the focus");
+    assert!(
+        win.get_first_focused(),
+        "the primary button holds the focus"
+    );
     assert!(!win.get_quit_focused(), "Quit does not");
 }
 
@@ -205,7 +225,7 @@ fn settings_kind_without_a_proxy_focuses_the_first_button() {
 fn network_kind_has_no_default_focus() {
     init_no_event_loop();
     let win = open(
-        StartFailureKind::Network,
+        Kind::Network,
         "start failed: socks5 proxy: connection refused",
     );
     assert!(!win.get_first_focused(), "Reset does not hold the focus");
@@ -227,4 +247,42 @@ fn network_kind_has_no_default_focus() {
         "one Enter must not reset the network settings"
     );
     assert!(!quit_fired.load(Ordering::SeqCst), "nor quit");
+}
+
+/// P6-V04 kept through the G16 merge (finding 012): "already running" shows
+/// no first button — hidden, not found by label, never focused (not by the
+/// default focus, not by Tab) — and no default focus at all.
+#[test]
+fn already_running_has_no_first_button_and_no_default_focus() {
+    init_no_event_loop();
+    let cfg = GuiConfig::defaults(PathBuf::from("/tmp/data"));
+    let (win, _choice) =
+        open_start_failure(&StartFailure::AlreadyRunning, &cfg).expect("the window opens");
+    assert_eq!(win.get_config_path().as_str(), "", "no gui.toml path");
+    assert!(
+        ElementHandle::find_by_accessible_label(&win, "Reset network settings")
+            .next()
+            .is_none(),
+        "no Reset button"
+    );
+    assert!(!win.get_first_focused(), "the hidden button has no focus");
+    assert!(!win.get_quit_focused(), "nothing holds the focus");
+
+    let reset_fired = flag();
+    let r = Arc::clone(&reset_fired);
+    win.on_reset(move || {
+        r.store(true, Ordering::SeqCst);
+    });
+    for _ in 0..2 {
+        win.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Tab.into(),
+        });
+        assert!(
+            !win.get_first_focused(),
+            "Tab never lands on the hidden button"
+        );
+    }
+    win.on_quit(|| {});
+    press_return(&win);
+    assert!(!reset_fired.load(Ordering::SeqCst), "Enter never resets");
 }

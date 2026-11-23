@@ -1,0 +1,68 @@
+== first sweep, external
+draft id: 1
+input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=300000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+output 0: address=yaVLBoU4hYLHiGZAw7jwjrhbnxGJHiPBEe value=299999808 ours=true asset=- script=76a9149b705bff03b917193349cb8bd7a51b972ee9170688ac
+miner_fee_sats: 192
+special_fee_sats: -
+size_bytes: 192
+change_index: -
+asset_change_index: -
+warning: sweep: moving 1 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
+persisted: unchanged
+
+== second sweep, external: the next index
+draft id: 2
+input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=300000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+output 0: address=yca2zvwK2nfX4d8emy9dyvM8E1enYMdKUg value=299999808 ours=true asset=- script=76a914b24457e84f904226b3dd6f70ca2c238cf915df6c88ac
+miner_fee_sats: 192
+special_fee_sats: -
+size_bytes: 192
+change_index: -
+asset_change_index: -
+warning: sweep: moving 1 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
+persisted: unchanged
+
+== a send with change takes an internal index
+draft id: 3
+input 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=900000000 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=100000000 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yiP3TQ3vLMYrWBEr2h9vzDBRnbHZ5PN3nm value=799999774 ours=true asset=- script=76a914f200e747f1c5bc0890ab916f53d2a16b9365e62588ac
+miner_fee_sats: 226
+special_fee_sats: -
+size_bytes: 226
+change_index: 1
+asset_change_index: -
+persisted: unchanged
+
+== a sweep to the internal chain: the next index
+draft id: 4
+input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=300000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+output 0: address=yP2ybmDiSio32wcSs8mqvX3RRn6jqV1Zhg value=299999808 ours=true asset=- script=76a9141dcaf9c5c70fb161898fdc125798ba04b880213088ac
+miner_fee_sats: 192
+special_fee_sats: -
+size_bytes: 192
+change_index: -
+asset_change_index: -
+warning: sweep: moving 1 imported coin(s) into a fresh internal address (offer-only, PLAN §6.1)
+persisted: unchanged
+
+== confirm the internal sweep
+txid: e89d570c7d50b72e7db285dc11f1812179e3f8a778199d5a68c620a6503f3f65
+signed size: 191
+tx type: 0
+raw: 020000000144b5285d9440885c33de019a5b67b933353fcb3a79aae9602f7984d727af4d27000000006a47304402202993c723e40505e5cb1e793bc84212a03a718c017ba88a76321763fe037ba1ef02202afd5abfb68dfdea62bbf242a3ea6a75cc9f489aa84c679383265423eea3b6c2012102b21db47a75ceee5c010f69f66d48d5a017e4e2f46b47b496ddf03498c26e1cecffffffff0140a2e111000000001976a9141dcaf9c5c70fb161898fdc125798ba04b880213088ac00000000
+persisted:
+  counter/0/internal: 1004 -> 1006
+  + address chain=1 index=1005 yP2ybmDiSio32wcSs8mqvX3RRn6jqV1Zhg
+
+== the next change index follows it
+draft id: 5
+input 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=900000000 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=100000000 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yTnwJQ7vu3Ac9D1njveNpvus7TkzAdVMU1 value=799999774 ours=true asset=- script=76a91451fbdc98c0257ab105853b86b2ff7c5b0ad07fab88ac
+miner_fee_sats: 226
+special_fee_sats: -
+size_bytes: 226
+change_index: 1
+asset_change_index: -
+persisted: unchanged

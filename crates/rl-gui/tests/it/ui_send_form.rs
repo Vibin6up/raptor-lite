@@ -285,11 +285,10 @@ fn send_all_shows_the_after_fee_amount_and_lines() {
         "4.9999616",
         "the after-fee amount shows in the read-only box"
     );
-    // The fee + total line under the box (total = the spendable balance).
-    assert!(
-        find(&app, "Fee: 0.0000384 RTM · Total: 5 RTM").is_valid(),
-        "the fee + total line is visible"
-    );
+    // P6-V05 (Fable 002): the Fee and Total rows under the box (total =
+    // the spendable balance).
+    assert!(find(&app, "Fee 0.0000384 RTM").is_valid(), "the Fee row");
+    assert!(find(&app, "Total 5 RTM").is_valid(), "the Total row");
     // The request still sweeps — Core sizes it.
     assert_eq!(
         vm.lock().unwrap().build_request().expect("request").amount,
@@ -512,7 +511,7 @@ fn fiat_needs_a_price_and_shows_the_rtm_result() {
     let g = app.global::<SendForm>();
     assert_eq!(g.get_amount_error().as_str(), "");
     assert!(
-        find(&app, "400000000 sats · 4").is_valid(),
+        find(&app, "400,000,000 sats · 4 RTM").is_valid(),
         "fiat result line"
     );
     let req = vm.lock().unwrap().build_request().expect("request");
@@ -527,7 +526,7 @@ fn fiat_needs_a_price_and_shows_the_rtm_result() {
     push(&app, &vm);
     amt.set_accessible_value("1");
     assert!(
-        find(&app, "810000066 sats · 8.10000066").is_valid(),
+        find(&app, "810,000,066 sats · 8.10000066 RTM").is_valid(),
         "fiat result line at the many-decimal price"
     );
     let req = vm.lock().unwrap().build_request().expect("request");
@@ -1265,34 +1264,258 @@ fn fee_included_switch_sits_under_the_amount_and_starts_off() {
     );
 }
 
-/// The two switches exclude each other through the pointer: Send all turns
-/// Fee included off; Fee included turns Send all off and puts the whole
-/// balance in the box as the total.
+/// P6-V05 (Fable 003, reverses P6-M4c's exclusion), through the pointer:
+/// Send all on ⇒ the Fee included switch shows on and is locked (a click
+/// changes nothing and Send all stays on); Send all off ⇒ the switch shows
+/// the user's own choice again. The request is `Max` while Send all is on.
 #[test]
-fn fee_included_and_send_all_exclude_each_other() {
+fn fee_included_is_locked_on_while_send_all_is_on() {
     let (app, vm) = setup(Chain::Regtest);
     set_spendable(&app, &vm, 500_000_000); // 5 RTM
     fill_valid(&app);
     let g = app.global::<SendForm>();
+    let hint = "The fee comes out of this amount: it is the total that leaves your wallet";
 
-    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
-    assert!(g.get_fee_included());
-    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    // The user's own choice: off.
+    click(app.as_ref(), &find(&app, "Send all"));
     assert!(g.get_max());
-    assert!(!g.get_fee_included(), "Send all turned Fee included off");
-    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(false));
-
-    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
-    assert!(g.get_fee_included());
-    assert!(!g.get_max(), "Fee included turned Send all off");
+    let fi = find(&app, "Fee included");
     assert_eq!(
-        g.get_amount_value().as_str(),
-        "5",
-        "the whole balance is the total"
+        fi.accessible_checked(),
+        Some(true),
+        "shows on with Send all"
     );
+    assert_eq!(fi.accessible_enabled(), Some(false), "and is locked");
+    assert!(
+        find(&app, hint).is_valid(),
+        "the hint shows for Send all too"
+    );
+    fi.mock_single_click(PointerEventButton::Left);
+    flush();
+    assert!(
+        g.get_max(),
+        "a click on the locked switch never turns Send all off"
+    );
+    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(true));
     assert_eq!(
         vm.lock().unwrap().build_request().expect("request").amount,
-        SendAmount::FeeIncluded(500_000_000)
+        SendAmount::Max
+    );
+
+    click(app.as_ref(), &find(&app, "Send all"));
+    let fi = find(&app, "Fee included");
+    assert_eq!(
+        fi.accessible_checked(),
+        Some(false),
+        "back to the user's own"
+    );
+    assert_eq!(fi.accessible_enabled(), Some(true));
+    absent(&app, hint);
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::Sats(100_000_000)
+    );
+
+    // The user's own choice: on — kept across Send all on and off.
+    click(app.as_ref(), &find(&app, "Fee included"));
+    click(app.as_ref(), &find(&app, "Send all"));
+    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(true));
+    click(app.as_ref(), &find(&app, "Send all"));
+    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(true));
+    assert_eq!(
+        vm.lock().unwrap().build_request().expect("request").amount,
+        SendAmount::FeeIncluded(100_000_000)
+    );
+}
+
+/// P6-V05 (Fable 002): with Send all on and a landed preview, the Fee and
+/// Total rows sit directly under the amount box and above the switches —
+/// at 1024x700 and at the minimum window (480x360). The window size is the
+/// real one: the form scrolls, nothing is resized to fit.
+#[test]
+fn fee_and_total_rows_sit_between_the_box_and_the_switches() {
+    // One platform per test thread: one app, measured at both real sizes.
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 100_000_000_000); // 1,000 RTM
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    click(app.as_ref(), &find(&app, "Send all"));
+    vm.lock().unwrap().begin_sweep_preview();
+    vm.lock().unwrap().apply_sweep_preview(384, 99_999_999_616);
+    push(&app, &vm);
+    for (w, h) in [(1024.0, 700.0), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        for _ in 0..5 {
+            flush();
+        }
+        let amount = find(&app, "Amount (RTM)");
+        let box_bottom = amount.absolute_position().y + amount.size().height;
+        let fee = find(&app, "Fee 0.00000384 RTM");
+        let total = find(&app, "Total 1,000 RTM");
+        let switch_y = find(&app, "Send all").absolute_position().y;
+        let (fy, ty) = (fee.absolute_position().y, total.absolute_position().y);
+        assert!(
+            fy >= box_bottom && ty > fy && ty + total.size().height <= switch_y,
+            "{w}x{h}: box bottom {box_bottom} <= fee {fy} < total {ty} (+{}) <= switch {switch_y}",
+            total.size().height
+        );
+        for row in [&fee, &total] {
+            let (p, s) = (row.absolute_position(), row.size());
+            assert!(
+                p.x >= 0.0 && p.x + s.width <= w - 16.0,
+                "{w}x{h}: the row fits the width — {p:?} {s:?}"
+            );
+        }
+        // The box (grouping-free: it is an input) and Available (grouped).
+        assert_eq!(shown(&app, "Amount (RTM)"), "999.99999616");
+        assert!(find(&app, "available 1,000 RTM").is_valid());
+    }
+}
+
+/// P6-V05 (Fable 005): the box is the single source for a typed amount.
+/// Over random toggle/edit sequences through the real controls: whenever
+/// Next is enabled and Send all is off, the request amount equals the
+/// parsed visible text of the box.
+#[test]
+fn request_amount_always_matches_the_box() {
+    let (app, vm) = setup(Chain::Regtest);
+    set_spendable(&app, &vm, 500_000_000); // 5 RTM
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    let amounts = ["1", "2.5", "0.3", "", "4.99", "7"];
+    let mut seed: u64 = 0x5eed_0005;
+    for step in 0..120 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let pick = (seed >> 33) as usize;
+        let max_on = app.global::<SendForm>().get_max();
+        match pick % 5 {
+            0 | 1 if !max_on => {
+                let t = amounts[(pick / 5) % amounts.len()];
+                type_into(app.as_ref(), &find(&app, "Amount (RTM)"), t);
+            }
+            2 => click(app.as_ref(), &find(&app, "Send all")),
+            3 if !max_on => click(app.as_ref(), &find(&app, "Fee included")),
+            4 if max_on => {
+                vm.lock().unwrap().begin_sweep_preview();
+                vm.lock().unwrap().apply_sweep_preview(3_840, 499_996_160);
+                push(&app, &vm);
+            }
+            _ => {}
+        }
+        flush();
+        let g = app.global::<SendForm>();
+        if g.get_max() || !find(&app, "Next").accessible_enabled().unwrap_or(false) {
+            continue;
+        }
+        let in_box = shown(&app, "Amount (RTM)");
+        let sats = send::parse_rtm_to_sats(&in_box).expect("Next enabled: the box parses");
+        let req = vm.lock().unwrap().build_request().expect("request");
+        let sent = match req.amount {
+            SendAmount::Sats(s) | SendAmount::FeeIncluded(s) => s,
+            SendAmount::Max => panic!("step {step}: Max with Send all off"),
+        };
+        assert_eq!(
+            sent, sats,
+            "step {step}: the request sends the box's {in_box}"
+        );
+    }
+}
+
+/// P6-V05 (Fable 005's guard): Next reads the box back before it builds
+/// the request. The disagreement cannot be made through the controls (the
+/// point of the guard), so this test writes the box's value property
+/// without the edit callback — standing in for a missed edit — and then
+/// presses the real Next: the draft request carries the box's amount.
+#[test]
+fn next_reads_the_amount_back_from_the_box() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+    set_spendable(&app, &send_vm, 500_000_000);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
+    app.global::<SendForm>().set_amount_value("2".into());
+    flush();
+    assert_eq!(shown(&app, "Amount (RTM)"), "2");
+    click(app.as_ref(), &find(&app, "Next"));
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(reqs[0].amount, SendAmount::Sats(200_000_000));
+}
+
+/// P6-V05 (Fable 005, Michael's live repro) through the PRODUCTION wiring:
+/// type `1`, Send all on (the preview fires and lands), Send all off, Next —
+/// the box shows `1` and the drafted request sends 1 RTM, not the sweep.
+#[test]
+fn production_wiring_send_all_off_drafts_the_typed_amount() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+    set_spendable(&app, &send_vm, 100_000_000_000); // 1,000 RTM
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
+    click(app.as_ref(), &find(&app, "Send all"));
+    let fired = fake.requests();
+    assert_eq!(
+        fired.last().map(|r| r.amount),
+        Some(SendAmount::Max),
+        "the preview fired"
+    );
+    {
+        let mut s = send_vm.lock().unwrap();
+        s.apply_sweep_preview(384, 100_000_000_000 - 384);
+        send::sync(&app, &mut s);
+    }
+    flush();
+    assert_eq!(shown(&app, "Amount (RTM)"), "999.99999616");
+    assert!(find(&app, "Fee 0.00000384 RTM").is_valid());
+    assert!(find(&app, "Total 1,000 RTM").is_valid());
+
+    click(app.as_ref(), &find(&app, "Send all"));
+    flush();
+    assert_eq!(shown(&app, "Amount (RTM)"), "1");
+    assert_eq!(app.global::<SendForm>().get_amount_value().as_str(), "1");
+    click(app.as_ref(), &find(&app, "Next"));
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), fired.len() + 1, "Next drafted once");
+    assert_eq!(
+        reqs.last().map(|r| r.amount),
+        Some(SendAmount::Sats(100_000_000)),
+        "the draft sends the typed 1 RTM"
     );
 }
 
@@ -1622,8 +1845,9 @@ fn shown(app: &App, label: &str) -> String {
 
 /// MF-3 (Fable 002 item 1): type an amount, turn Send all on, land the
 /// preview — the read-only box shows the after-fee amount, not the typed `1`.
-/// MF-6 (Fable 005): Send all off again — the box shows the amount the next
-/// request sends (the VM's), never an older typed number.
+/// MF-6 (Fable 005, P6-V05 — Michael's rule): Send all off again — the box
+/// returns to the typed `1`, and the box, `SendForm.amount-value` and the
+/// drafted request all say 1 RTM.
 #[test]
 fn send_all_after_a_typed_amount_shows_the_after_fee_amount() {
     let (app, vm) = setup(Chain::Regtest);
@@ -1648,19 +1872,17 @@ fn send_all_after_a_typed_amount_shows_the_after_fee_amount() {
         "MF-3: the box shows the after-fee amount, not the typed 1"
     );
 
-    // MF-6: off again — the box and the request agree.
+    // MF-6: off again — the box returns to the typed amount, and the box
+    // and the request agree.
     click(app.as_ref(), &find(&app, "Send all"));
     flush();
     let in_box = shown(&app, "Amount (RTM)");
-    assert_eq!(
-        in_box,
-        vm.lock().unwrap().amount(),
-        "box == the VM's amount"
-    );
-    assert_eq!(app.global::<SendForm>().get_amount_value().as_str(), in_box);
+    assert_eq!(in_box, "1", "the typed amount is back in the box");
+    assert_eq!(vm.lock().unwrap().amount(), "1", "box == the VM's amount");
+    assert_eq!(app.global::<SendForm>().get_amount_value().as_str(), "1");
     assert_eq!(
         vm.lock().unwrap().build_request().expect("request").amount,
-        SendAmount::Sats(499_996_160),
+        SendAmount::Sats(100_000_000),
         "the request sends what the box shows ({in_box})"
     );
 }

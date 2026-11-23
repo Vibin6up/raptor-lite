@@ -1,0 +1,18 @@
+# P6-V08b (the shared send builder: one copy of the four draft-path blocks; stacked on P6-V08a, P6-V03 and P6-V00)
+crates/rl-core/src/send.rs
+.cards/P6-V08b.*
+# carried from P6-V08a
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/golden/send/*
+.cards/P6-V08a.*
+# carried from P6-V03 (and P6-V00 under it)
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/coinselect.rs
+crates/rl-wallet/tests/it/coinselect_locked_props.rs
+crates/rl-wallet/tests/it/future_build.rs
+crates/rl-core/tests/send.rs
+docs/PLAN.md
+.cards/P6-V03.*
+crates/rl-core/src/api.rs
+.cards/P6-V00.*

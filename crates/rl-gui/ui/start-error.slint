@@ -8,6 +8,9 @@
 // timestamped name, then starts on the default) and "Quit". Never connect
 // direct silently: the reset is an explicit user action (fail-closed,
 // P4F-12).
+// P6-V04 (finding 012): the same window says "already running" when another
+// copy holds the data folder's lock — `can-reset: false` drops the Reset
+// button and the path (a reset cannot help), leaving the message and Quit.
 import "fonts/Inter-Regular.ttf";  // weight 400 (caption)
 import "fonts/Inter-Medium.ttf";   // weight 500 (body)
 import "fonts/Inter-SemiBold.ttf"; // weight 600 (title)
@@ -21,6 +24,10 @@ export component StartError inherits Window {
     /// The `gui.toml` path (the file a reset rewrites without socks5 /
     /// electrum, the file a default-start quarantines).
     in property<string> config-path: "";
+    /// Whether the first button ("Reset network settings" / "Start with
+    /// default settings") is offered: false for "already running" (finding
+    /// 012), which keeps only the message and Quit.
+    in property<bool> can-reset: true;
     /// "Reset network settings" (network kind only): the caller writes
     /// `gui.toml` without socks5/electrum and starts again.
     callback reset;
@@ -43,8 +50,8 @@ export component StartError inherits Window {
     out property<bool> quit-focused: quit-btn.has-focus;
     /// Points the initial focus at the default action (settings kind only):
     /// Quit when quit-is-default, otherwise the first (primary) button. The
-    /// network kind gets NO default focus, as on main: one Enter there must
-    /// not strip the proxy (P4F-12). The caller
+    /// network and "already running" kinds get NO default focus, as on
+    /// main: one Enter there must not strip the proxy (P4F-12). The caller
     /// (bootstrap::open_start_failure) invokes this after show(), once the
     /// properties are set. No window forward-focus (P6-G16-F1): 1.18.1's
     /// forward-focus takes a static element reference and grants it at
@@ -60,7 +67,7 @@ export component StartError inherits Window {
         }
     }
 
-    title: root.settings-error ? "Settings error" : "Network error";
+    title: root.settings-error ? "Settings error" : (root.can-reset ? "Network error" : "Raptor Lite");
     width: Theme.min-width;
     height: self.preferred-height;
 
@@ -99,10 +106,18 @@ export component StartError inherits Window {
             color: Theme.muted;
             font-size: Theme.t-caption;
             wrap: word-wrap;
+            height: root.config-path == "" ? 0 : self.preferred-height;
         }
+        // One named first button (focus-default-button needs a static
+        // reference; an `if` element has none). Without can-reset ("already
+        // running", finding 012) it is hidden AND disabled: an invisible
+        // item takes no focus, no Tab stop, no click and is not found by
+        // label, and Quit moves into its place.
         first-btn := KitButton {
             x: Theme.s4;
             y: path-text.y + path-text.height + Theme.s5;
+            visible: root.can-reset;
+            disabled: !root.can-reset;
             text: root.settings-error ? "Start with default settings" : "Reset network settings";
             // Secondary only in the settings kind with quit-is-default
             // (Quit is then the primary). Network kind: always primary.
@@ -116,7 +131,7 @@ export component StartError inherits Window {
             }
         }
         quit-btn := KitButton {
-            x: first-btn.x + first-btn.width + Theme.s3;
+            x: root.can-reset ? first-btn.x + first-btn.width + Theme.s3 : Theme.s4;
             y: first-btn.y;
             text: "Quit";
             // Primary (accent) exactly when quit-is-default; otherwise

@@ -68,8 +68,11 @@ export component KitToggle inherits FocusScope {
         width: Theme.s7;
         height: Theme.s4;
         border-radius: Theme.s4;
+        // P6-V05 (Fable 003): a LOCKED-ON switch (disabled and checked —
+        // Fee included while Send all is on) still reads as on: the accent
+        // track at half opacity, not the grey disabled track.
         background: root.disabled
-            ? Theme.surface
+            ? (root.checked ? Theme.accent.with-alpha(0.5) : Theme.surface)
             : (root.checked ? Theme.accent : Theme.border);
         border-color: Theme.border;
         border-width: Theme.s1 / 2;

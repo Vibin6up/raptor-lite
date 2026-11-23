@@ -31,7 +31,7 @@ use rl_p2p::discovery::{FilterAdd, GetHeaders, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
-use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect, take_frame};
+use rl_p2p::peer::transport::{Endpoint, FrameReader, Proxy, Transport, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::Hash256;
@@ -707,18 +707,20 @@ fn run_worker(
         // `read_frame` (two `read_exact` calls), so a read cancelled by
         // a winning outbound/ping branch lost its half-frame and the
         // next decode failed mid-burst. `read_buf` only fills up to the
-        // buffer's spare capacity (it does not extend an empty Vec), so
-        // start with room for a whole merkleblock frame; take_frame
-        // drains completed frames and frees the room.
-        let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+        // buffer's spare capacity (it does not extend an empty Vec);
+        // `FrameReader::read_target` guarantees that room, and frames
+        // leave through a cursor (P6-G18, finding 043a: no quadratic
+        // copying behind a large frame).
+        let mut reader = FrameReader::new(magic);
 
         loop {
             // Drain every complete frame already buffered before
             // touching the network again, so a burst queued behind a
             // busy outbound branch is still processed this round. An
-            // oversize length declaration ends the session.
+            // oversize length declaration or a foreign magic ends the
+            // session.
             loop {
-                match take_frame(&mut buf) {
+                match reader.take_frame() {
                     Ok(Some(raw)) => {
                         let frame = match Frame::decode(&raw) {
                             Ok(frame) => frame,
@@ -792,15 +794,11 @@ fn run_worker(
                 }
             }
 
-            // True when a partial frame already waits in `buf`: if the
-            // peer closes before completing it, that frame is truncated.
-            let had_partial = !buf.is_empty();
-            // A full Vec exposes no spare capacity to read_buf (it would
-            // report 0 bytes on a live peer — a false EOF), so guarantee
-            // headroom before every read round.
-            if buf.len() >= buf.capacity() {
-                buf.reserve(8 * 1024);
-            }
+            // True when a partial frame already waits in the reader: if
+            // the peer closes before completing it, that frame is
+            // truncated. (`read_target` below guarantees read headroom: a
+            // full Vec would make read_buf report a false EOF.)
+            let had_partial = reader.pending() > 0;
 
             // Once the gap since the last inbound byte passed
             // `read_timeout`, end the session. The pre-check (not just
@@ -834,7 +832,7 @@ fn run_worker(
                         break
                     }
                 },
-                read = tokio::time::timeout(remaining, t.read_buf(&mut buf)) => {
+                read = tokio::time::timeout(remaining, t.read_buf(reader.read_target())) => {
                     match read {
                         Err(_) => {
                             return report(&in_tx, Inbound::Error("read timeout".to_string()))

@@ -35,6 +35,13 @@
 //! `<data dir>/logs/rl-gui.log` through a re-launched child (see the
 //! `log_file` module for why and how). Debug builds keep their console;
 //! Linux keeps stderr.
+//!
+//! One copy per data folder (finding 012): `Core::start` (inside
+//! `bootstrap`) takes the folder's lock, so on Windows only the re-launched
+//! child — the process that runs the app — ever holds it. The parent only
+//! resolves the data dir, opens the log and waits; it never starts a Core.
+//! A second copy's child shows the "already running" window and exits
+//! non-zero, and its parent exits with that code.
 // Must match `GUI_SUBSYSTEM` below.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
@@ -114,8 +121,7 @@ fn run() -> Result<(), String> {
             // only needs its data dir (for the gui.toml path).
             let fallback = rl_gui::config::GuiConfig::defaults(dir.clone());
             let action = rl_gui::bootstrap::show_start_failure(
-                rl_gui::bootstrap::StartFailureKind::Settings { proxy },
-                &message,
+                &rl_gui::bootstrap::StartFailure::Settings { message, proxy },
                 &fallback,
             )
             .map_err(|e| format!("start-failure window: {e}"))?;
@@ -159,12 +165,15 @@ fn run() -> Result<(), String> {
                 // (gui.toml written WITHOUT socks5/electrum, then start
                 // again) and "Quit". Never connect direct silently: the
                 // reset is an explicit user action (fail-closed, P4F-12).
-                let action = rl_gui::bootstrap::show_start_failure(
-                    rl_gui::bootstrap::StartFailureKind::Network,
-                    &e,
-                    &cfg,
-                )
-                .map_err(|e| format!("start-failure window: {e}"))?;
+                let action = rl_gui::bootstrap::show_start_failure(&e, &cfg)
+                    .map_err(|e| format!("start-failure window: {e}"))?;
+                // Finding 012: another copy runs on this data folder. The
+                // window said so (Quit only); exit non-zero with the line in
+                // the log — on Windows the waiting parent exits with this
+                // child's code.
+                if e == rl_gui::bootstrap::StartFailure::AlreadyRunning {
+                    return Err(e.to_string());
+                }
                 match action {
                     rl_gui::bootstrap::StartFailureAction::Quit => return Ok(()),
                     rl_gui::bootstrap::StartFailureAction::Reset => {
