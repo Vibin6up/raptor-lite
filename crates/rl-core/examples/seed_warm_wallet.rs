@@ -38,7 +38,7 @@ const DEFAULT_ROWS: u64 = 5_000;
 const WALLET_NAME: &str = "w";
 /// Fixed test password for the bench wallet (throwaway literal, like the
 /// `benchpw` of xtask bench; the dirs are scratch under `target/`).
-const TEST_PASSWORD: &str = "gui-bench-pw";
+const TEST_PASSWORD: &str = "Gb6!wK3#rNy8";
 /// Regtest genesis time (Core chainparams) — the header-times base.
 const GENESIS_TIME: i64 = 1_614_369_600;
 

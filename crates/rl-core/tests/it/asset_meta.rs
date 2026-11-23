@@ -1011,7 +1011,7 @@ async fn asset_meta_source_reads_the_cache() {
     let core = Core::start(core_config(dir.clone())).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -1835,7 +1835,7 @@ async fn resolve_asset_cached_verified_never_opens_a_socket() {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await

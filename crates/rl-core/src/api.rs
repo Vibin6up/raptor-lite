@@ -2007,7 +2007,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
@@ -2033,7 +2033,7 @@ mod tests {
 
             // No broadcaster wired: the typed error names --connect...
             let e = core
-                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -2069,7 +2069,7 @@ mod tests {
             // The draft survived: the retry fails on the broadcaster again,
             // not UnknownDraft.
             let e = core
-                .confirm(draft.id, SecretString::new("pw".to_string()))
+                .confirm(draft.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -2226,7 +2226,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await

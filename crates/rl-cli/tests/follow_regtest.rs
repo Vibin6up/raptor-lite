@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const PASSWORD: &str = "follow-vault";
+const PASSWORD: &str = "Rv8#nTq3!wLs";
 /// Faucet funding (RTM, decimal string for the `fund` verb).
 const FUND_RTM: &str = "10";
 /// The fund credit in sats (10 RTM).

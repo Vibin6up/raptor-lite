@@ -588,7 +588,7 @@ fn the_prune_stays_done_across_pump_rounds() {
     // store's base (2026-10-27).
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "p6f012-keep".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,
@@ -734,7 +734,7 @@ fn a_later_deeper_birthday_still_extends_down() {
 
     rt.block_on(core.restore_wallet(RestoreWallet {
         name: "p6f012-deep".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: MNEMONIC.into(),
             passphrase: None,

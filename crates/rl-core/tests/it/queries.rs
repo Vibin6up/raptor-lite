@@ -64,7 +64,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -912,7 +912,7 @@ async fn tx_detail_fee_math_from_known_inputs() {
 async fn futures_list_countdown_and_maturity_trigger() {
     let _lock = lock().await;
     let (core, dir) = start_wallet("futures").await;
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
     let a = core.receive_address(None).await;

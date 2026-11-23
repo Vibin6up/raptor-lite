@@ -53,7 +53,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-const PASSWORD: &str = "e2e-vault";
+const PASSWORD: &str = "Rv8#nTq3!wLs";
 /// Faucet funding per receive (RTM, decimal string for the `fund` verb).
 const FUND_RTM: &str = "10";
 /// `sync --timeout` cap for a live harness convergence.
