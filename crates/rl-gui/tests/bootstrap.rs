@@ -39,7 +39,7 @@ use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password for this test's wallet (a test constant, never printed).
-const WORD: &str = "bootstrap-lock-vault";
+const WORD: &str = "Bs8!kLq2#vXn";
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()

@@ -417,7 +417,7 @@ fn restore_before_scan(rt: &tokio::runtime::Runtime, core: &Core, birthday: i64,
     core_call(rt, || {
         core.restore_wallet(RestoreWallet {
             name: "w".into(),
-            password: SecretString::new("pw".to_string()),
+            password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
             source: RestoreSource::Mnemonic {
                 words: M12.to_string(),
                 passphrase: None,

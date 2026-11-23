@@ -11,7 +11,7 @@ clap = { workspace = true, features = ["derive"] }
 # PLAN §4.2: `--json` strict mode (one JSON object on stdout, nothing else).
 serde_json = { workspace = true }
 # The API boundary (PLAN §4.3: rl-cli depends only on rl-core).
-rl-core = { path = "../rl-core", version = "0.0.0" }
+rl-core = { path = "../rl-core", version = "1.0.0-rc.1" }
 # Drives the async `Core` surface (PLAN §4.5): one current-thread runtime
 # built in `cli.rs` and `block_on`'d — no macros, no multi-thread runtime.
 # Card P2-B4-2 contract decision 2026-10-29 (approved: tokio rt only).

@@ -465,7 +465,7 @@ async fn created_wallet_scans_from_its_birthday() {
     let t0 = now_secs();
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -538,7 +538,7 @@ async fn created_wallet_with_an_ahead_clock_still_scans_the_first_payment() {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await

@@ -76,7 +76,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: rl_core::api::SecretString::new("pw".to_string()),
+        password: rl_core::api::SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -603,7 +603,7 @@ async fn restore_with_birthday_writes_the_setting() {
     let b = 1_700_000_000i64;
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: rl_core::api::SecretString::new("pw".to_string()),
+        password: rl_core::api::SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: VECTOR_12.to_string(),
             passphrase: None,
@@ -637,7 +637,7 @@ async fn restore_without_birthday_keeps_full_history() {
 
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: rl_core::api::SecretString::new("pw".to_string()),
+        password: rl_core::api::SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: VECTOR_12.to_string(),
             passphrase: None,
@@ -670,7 +670,7 @@ async fn restore_negative_birthday_clamps_to_zero() {
 
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: rl_core::api::SecretString::new("pw".to_string()),
+        password: rl_core::api::SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: VECTOR_12.to_string(),
             passphrase: None,
@@ -732,7 +732,7 @@ fn start_core_in(dir: &Path) -> Core {
 async fn restore_vector_wallet(core: &Core) {
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Mnemonic {
             words: VECTOR_12.to_string(),
             passphrase: None,
@@ -761,7 +761,7 @@ async fn export_words_wrong_password_typed_right_password_vector() {
 
     // Right password: exactly the BIP39 vector words, in order.
     let words = core
-        .export_words(SecretString::new("pw".to_string()))
+        .export_words(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("export_words: {e}"));
     let expected: Vec<&str> = VECTOR_12.split_whitespace().collect();
@@ -787,7 +787,7 @@ async fn export_words_xpub_wallet_has_no_words() {
 
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         source: RestoreSource::Xpub(xpub),
         birthday: None,
     })
@@ -795,7 +795,10 @@ async fn export_words_xpub_wallet_has_no_words() {
     .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
 
     // A WIF/xpub wallet has no BIP39 words to export.
-    match core.export_words(SecretString::new("pw".to_string())).await {
+    match core
+        .export_words(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+    {
         Err(CoreError::NoWords) => {}
         other => panic!("expected NoWords, got {other:?}"),
     }
@@ -809,7 +812,7 @@ async fn change_password_old_unlock_fails_new_works() {
     let core = start_core_in(&dir);
     core.create_wallet(CreateWallet {
         name: "w".into(),
-        password: SecretString::new("pw".to_string()),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
         passphrase: None,
     })
     .await
@@ -819,7 +822,7 @@ async fn change_password_old_unlock_fails_new_works() {
     match core
         .change_password(
             SecretString::new("bad".to_string()),
-            SecretString::new("new".to_string()),
+            SecretString::new("Zx8$Lm3!qR7v".to_string()),
         )
         .await
     {
@@ -827,26 +830,29 @@ async fn change_password_old_unlock_fails_new_works() {
         other => panic!("expected WrongPassword, got {other:?}"),
     }
     // (The old password still works after the refused change.)
-    core.unlock(SecretString::new("pw".to_string()))
+    core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock(pw) after refused change: {e}"));
 
     // The real change: one DB transaction re-encrypts the vault blob
     // under the new password (fresh nonce, PLAN §6.2).
     core.change_password(
-        SecretString::new("pw".to_string()),
-        SecretString::new("new".to_string()),
+        SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        SecretString::new("Zx8$Lm3!qR7v".to_string()),
     )
     .await
     .unwrap_or_else(|e| panic!("change_password: {e}"));
 
     // unlock(old) now fails…
-    match core.unlock(SecretString::new("pw".to_string())).await {
+    match core
+        .unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
+        .await
+    {
         Err(CoreError::WrongPassword) => {}
         other => panic!("old password must no longer unlock, got {other:?}"),
     }
     // …and unlock(new) works.
-    core.unlock(SecretString::new("new".to_string()))
+    core.unlock(SecretString::new("Zx8$Lm3!qR7v".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock(new): {e}"));
     core.shutdown().await;

@@ -14,9 +14,17 @@ pub mod data_dir;
 pub mod driver;
 pub mod events;
 pub mod live;
+mod lock_state;
+#[cfg(test)]
+mod lock_tests;
+// The new-password rule (finding 064, P6-V09): `password_rule::check` is
+// the one judge the Core enforces and the GUI checklist shows. Additive.
+pub mod password_rule;
 mod queries;
+mod second_factor;
 mod send;
 pub mod spv;
+pub mod totp;
 mod wallet_runtime;
 
 /// Wire the broadcaster [`api::Core::confirm`] broadcasts through (PLAN

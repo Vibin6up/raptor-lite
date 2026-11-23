@@ -64,7 +64,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 
 /// The vault password shared by every wallet this test makes (a test constant,
 /// never printed — closed lane).
-const PASSWORD: &str = "onboard-live-9";
+const PASSWORD: &str = "Gu7$hYp2!kMz";
 /// Funding amount (RTM, decimal string for the `fund` verb) for the create and
 /// restore phases (same wallet → same balance).
 const FUND_CREATE_RTM: f64 = 10.0;

@@ -2314,12 +2314,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await
             .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap();
             let dest = core.receive_address(None).await;
@@ -2472,7 +2472,7 @@ mod tests {
             let info = core
                 .create_wallet(CreateWallet {
                     name: "w".into(),
-                    password: SecretString::new("pw".to_string()),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                     passphrase: None,
                 })
                 .await
@@ -2485,13 +2485,13 @@ mod tests {
                 let db =
                     WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
                 db.store_vault_with_params(
-                    b"pw",
+                    b"Kp4!zW9#mQ2x",
                     &VaultSecrets::new(words.join(" "), "", Vec::new()),
                     &TEST_KDF,
                 )
                 .unwrap_or_else(|e| panic!("re-store vault: {e}"));
             }
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_or_else(|e| panic!("unlock: {e}"));
             (core, dir)
@@ -2539,7 +2539,7 @@ mod tests {
             // Confirm on the expired draft is `UnknownDraft` (the purge
             // runs before the lookup, after the password check).
             let e = core
-                .confirm(d1.id, SecretString::new("pw".to_string()))
+                .confirm(d1.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_err();
             assert!(
@@ -2671,7 +2671,7 @@ mod tests {
                 })
                 .unwrap();
                 let e = core
-                    .confirm(d.id, SecretString::new("pw".to_string()))
+                    .confirm(d.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                     .await
                     .unwrap_err();
                 assert!(
@@ -2717,7 +2717,7 @@ mod tests {
                 let cap = std::sync::Arc::new(CountingBroadcaster::default());
                 crate::core::set_broadcaster(cap.clone()).unwrap();
                 let e = core
-                    .confirm(d.id, SecretString::new("pw".to_string()))
+                    .confirm(d.id, SecretString::new("Kp4!zW9#mQ2x".to_string()))
                     .await
                     .unwrap_err();
                 assert!(
@@ -2794,7 +2794,7 @@ mod tests {
             let info = core
                 .create_wallet(CreateWallet {
                     name: "w".into(),
-                    password: SecretString::new("pw".to_string()),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                     passphrase: None,
                 })
                 .await
@@ -2807,13 +2807,13 @@ mod tests {
                 let db =
                     WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
                 db.store_vault_with_params(
-                    b"pw",
+                    b"Kp4!zW9#mQ2x",
                     &VaultSecrets::new(words.join(" "), "", Vec::new()),
                     &TEST_KDF,
                 )
                 .unwrap_or_else(|e| panic!("re-store vault: {e}"));
             }
-            core.unlock(SecretString::new("pw".to_string()))
+            core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
                 .await
                 .unwrap_or_else(|e| panic!("unlock: {e}"));
             (core, dir)
