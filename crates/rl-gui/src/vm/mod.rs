@@ -34,6 +34,7 @@ pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
+pub mod password_checklist;
 pub mod receive;
 pub mod router;
 pub mod send;
@@ -282,6 +283,9 @@ pub enum VmResult {
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
+        /// The question generation the request was issued under (P6-V35,
+        /// Fable 059: an answer to an older question is dropped).
+        generation: u64,
         /// The asset context the page was loaded under (`None` = base view).
         asset_id: Option<String>,
         /// The page's rows (Core orders them; the VM sorts + dedupes).
@@ -502,7 +506,7 @@ impl fmt::Debug for VmResult {
             Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
-            Self::ActivityPage { asset_id, rows } => write!(
+            Self::ActivityPage { asset_id, rows, .. } => write!(
                 f,
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
@@ -715,6 +719,12 @@ pub struct AppVm {
     /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
     /// (the same rule as `auto_lock_pushed`).
     net_pushed: (Option<String>, Option<String>),
+    /// P6-V20 (finding 064 item 7): the password typed for the unlock in
+    /// flight fails today's rule (judged before the field clears). Memory
+    /// only — nothing about a password's strength is written anywhere.
+    unlock_weak: bool,
+    /// P6-V20: the weak-password notice has been shown (once per run).
+    weak_notice_shown: bool,
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -886,6 +896,8 @@ impl AppVm {
             synced_route: initial,
             auto_lock_pushed: None,
             net_pushed: (None, None),
+            unlock_weak: false,
+            weak_notice_shown: false,
         }
     }
 
@@ -1384,6 +1396,7 @@ impl AppVm {
                 self.app.global::<SendReview>().set_password(clear());
             }
             Screen::SettingsSecurity => {
+                self.security.new_password_edited("");
                 let g = self.app.global::<SecurityGlobal>();
                 g.set_old_password(clear());
                 g.set_new_password(clear());
@@ -1391,16 +1404,19 @@ impl AppVm {
                 g.set_words_password(clear());
             }
             Screen::OnboardingCreate => {
+                self.onboarding_create.password_edited("", "");
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingRestore => {
+                self.onboarding_restore.clear_checklist();
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingImport => {
+                self.onboarding_import.clear_checklist();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -1422,6 +1438,9 @@ impl AppVm {
         // thread) instead of a plain `String`.
         let password: SecretString =
             Zeroizing::new(self.app.global::<LockGlobal>().get_password().to_string());
+        // P6-V20: judge the typed password against today's rule now (the
+        // field clears when the result lands); only a bool is kept.
+        self.unlock_weak = password_checklist::fails_rule_at_unlock(&password);
         self.lock.begin_unlock();
         self.sync_all();
         let tx = self.results_tx.clone();
@@ -1441,6 +1460,22 @@ impl AppVm {
                 let _ = tx.send(VmResult::Unlock(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-V20 (finding 064 item 7): after a successful unlock, a password
+    /// that fails today's rule is warned about, never forced — a notice once
+    /// per run of the app, and a line on the Security page while unlocked.
+    fn note_unlock_password_strength(&mut self, weak: bool) {
+        self.security.set_weak_password(weak);
+        if weak && !self.weak_notice_shown {
+            self.weak_notice_shown = true;
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                sticky: true,
+            });
+        }
+        self.sync_security();
     }
 
     /// The "Create wallet" button fired: validate the name + password pair,
@@ -1963,7 +1998,9 @@ impl AppVm {
                     self.app
                         .global::<LockGlobal>()
                         .set_password(SharedString::new());
+                    let weak = self.unlock_weak;
                     if ok {
+                        self.note_unlock_password_strength(weak);
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the
@@ -2189,9 +2226,13 @@ impl AppVm {
                     self.about.apply_update(info);
                     self.sync_about();
                 }
-                VmResult::ActivityPage { asset_id, rows } => {
+                VmResult::ActivityPage {
+                    generation,
+                    asset_id,
+                    rows,
+                } => {
                     self.sections.activity.dirty = true;
-                    self.apply_activity_page(asset_id, &rows);
+                    self.apply_activity_page_at(generation, asset_id, &rows);
                 }
                 VmResult::ActivityLabelRefresh { asset_id, rows } => {
                     self.sections.activity.dirty = true;
@@ -2491,33 +2532,78 @@ impl AppVm {
     /// the node-less UI tests call this directly as their feed): apply it to
     /// the VM — `None` = unknown txid → "not found".
     pub fn apply_tx_detail(&mut self, detail: Option<TxDetail>) {
+        // P6-V35 (Fable 059 item 5): the by-id re-read (a label save's) also
+        // refreshes that transaction's loaded activity rows, wherever they
+        // sit — the page-one re-read missed rows past the newest 200.
+        if let Some(d) = &detail {
+            self.activity.refresh_tx(&d.summary);
+        }
         self.tx_detail.apply(detail);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
     }
 
-    /// The screen's "Open in explorer" button (P5-B1-3 decision 2): open the
-    /// URL in the system browser. A spawn failure toasts — the link never
-    /// dies silently.
-    pub fn on_explorer_clicked(&mut self) {
+    /// P6-V13 (finding 019): an explorer link on the tx detail was clicked —
+    /// the txid (`None`) or an address (its display string, resolved to the
+    /// typed address of the shown tx). The first click ever shows the
+    /// one-time notice; later clicks open the browser.
+    pub fn on_explorer_link(&mut self, address: Option<String>) {
         self.note_activity();
-        let url = self.tx_detail.view().explorer_url;
-        if url.is_empty() {
+        let target = match address {
+            None => self.tx_detail.explorer_tx(),
+            Some(a) => self
+                .tx_detail
+                .explorer_address(&a)
+                .map(tx_detail::ExplorerTarget::Address),
+        };
+        let outcome = self.tx_detail.request_explorer(target);
+        self.explorer_outcome(outcome);
+    }
+
+    /// The notice's Open (`true`: persist "seen", then open) or Cancel.
+    pub fn on_explorer_notice(&mut self, open: bool) {
+        self.note_activity();
+        if !open {
+            self.tx_detail.cancel_notice();
+            self.sync_tx_detail();
             return;
         }
-        if let Err(e) = tx_detail::open_in_browser(&url) {
+        let outcome = self.tx_detail.confirm_notice();
+        if self.tx_detail.explorer_notice_seen()
+            && let Err(e) = self.settings.set_explorer_notice_seen()
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.explorer_outcome(outcome);
+    }
+
+    /// Apply an explorer click's outcome: a launch failure toasts (the link
+    /// never dies silently); the notice state syncs.
+    fn explorer_outcome(&mut self, outcome: tx_detail::ExplorerOutcome) {
+        if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
                 message: format!("Could not open the explorer: {e}"),
                 sticky: false,
             });
         }
+        self.sync_tx_detail();
+    }
+
+    /// Test seam (finding 019): replace the browser launcher, so UI tests
+    /// record the command instead of starting a browser.
+    pub fn set_browser_opener(&mut self, opener: Box<tx_detail::BrowserOpener>) {
+        self.tx_detail.set_opener(opener);
     }
 
     /// The gui.toml settings the screens read (set by `main` from the loaded
     /// config): the wallet's chain (address display + explorer base) and
-    /// whether history rows open explorer links (default off).
+    /// whether the tx detail shows explorer links (default on, finding 019).
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
@@ -2873,12 +2959,26 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// Apply one history page (the `VmResult::ActivityPage` path; the
-    /// node-less UI tests call this directly as their page feed): the asset
+    /// Apply one history page of the CURRENT question (the node-less UI
+    /// tests' page feed) — [`Self::apply_activity_page_at`] at the current
+    /// generation.
+    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let generation = self.activity.generation();
+        self.apply_activity_page_at(generation, asset_id, rows);
+    }
+
+    /// Apply one history page (the `VmResult::ActivityPage` path): the asset
     /// context by id (the VM keeps the display names; a short id covers an
     /// asset that left the held list mid-flight), dedupe against the loaded
-    /// rows and sync while the screen is shown.
-    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+    /// rows and sync while the screen is shown. P6-V35 (Fable 059): `generation` is
+    /// the generation the request was issued under — an answer to an older
+    /// question (the chip or search changed meanwhile) is dropped.
+    pub fn apply_activity_page_at(
+        &mut self,
+        generation: u64,
+        asset_id: Option<String>,
+        rows: &[TxSummary],
+    ) {
         let ctx = match asset_id {
             Some(id) => Some(
                 self.activity
@@ -2890,8 +2990,7 @@ impl AppVm {
             ),
             None => None,
         };
-        self.activity.apply_page(ctx, rows);
-        if self.route() == Screen::Activity {
+        if self.activity.apply_page_at(generation, ctx, rows) && self.route() == Screen::Activity {
             self.sync_activity();
         }
     }
@@ -2928,13 +3027,18 @@ impl AppVm {
             return;
         };
         let query = self.activity.page_query(&ctx, before);
+        let generation = self.activity.generation();
         let asset_id = ctx.map(|a| a.asset_id);
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| rt.block_on(core.history(query)),
             move |res| match res {
                 Ok(rows) => {
-                    let _ = tx.send(VmResult::ActivityPage { asset_id, rows });
+                    let _ = tx.send(VmResult::ActivityPage {
+                        generation,
+                        asset_id,
+                        rows,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::ActivityError);
@@ -3095,6 +3199,9 @@ impl AppVm {
         // umask). Best-effort.
         #[cfg(unix)]
         Self::tighten_gui_toml(&cfg.data_dir);
+        // P6-V13 (finding 019): whether the explorer notice was accepted.
+        self.tx_detail
+            .set_explorer_notice_seen(cfg.explorer_notice_seen);
         self.settings.apply_gui_config(cfg);
         if self.route() == Screen::Settings {
             self.sync_settings();
@@ -3200,7 +3307,11 @@ impl AppVm {
     /// (decision 1); the auto-lock field seeds from the settings VM (the
     /// `gui.toml` owner, decision 3).
     pub fn enter_security(&mut self) {
+        // P6-V20: the weak-password line belongs to the unlocked session,
+        // not to one visit — carry it into the fresh VM.
+        let weak = !self.security.weak_password_line().is_empty();
         self.security = settings_security::SettingsSecurityVm::new();
+        self.security.set_weak_password(weak);
         self.sync_security();
     }
 
@@ -3458,7 +3569,8 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
-        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_checks(sec.new_checklist().to_ui());
+        s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
         // P6-V14: the Hide row (a reveal starts it, a hide empties it).
         self.sync_words_countdown(Instant::now());
@@ -3523,7 +3635,8 @@ impl AppVm {
 
     /// The explorer-links toggle changed (decision 2: persists to
     /// `gui.toml` at once; a write failure toasts and the toggle reverts —
-    /// the VM keeps its last saved value on an `Err`).
+    /// the VM keeps its last saved value on an `Err`). P6-V13 (finding 019,
+    /// bug 1): the saved value reaches the tx detail at once — no restart.
     pub fn on_explorer_links(&mut self) {
         self.note_activity();
         let on = self.app.global::<SettingsGlobal>().get_explorer_links();
@@ -3534,6 +3647,9 @@ impl AppVm {
                 sticky: false,
             });
         }
+        self.tx_detail
+            .set_explorer_links(self.settings.explorer_links());
+        self.sync_tx_detail();
         self.sync_settings();
     }
 
@@ -4824,7 +4940,7 @@ impl AppVm {
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
             o.set_step_subtitle(oc.step_subtitle().into());
-            o.set_strength_hint(oc.strength_hint().into());
+            o.set_checks(oc.checklist().to_ui());
             o.set_name_error(oc.name_error().into());
             o.set_password_error(oc.password_error().into());
             o.set_confirm_error(oc.confirm_error().into());
@@ -4872,6 +4988,7 @@ impl AppVm {
             });
             o.set_name_error(or_.name_error().into());
             o.set_password_error(or_.password_error().into());
+            o.set_checks(or_.checklist().to_ui());
             o.set_confirm_error(or_.confirm_error().into());
             o.set_word_error(or_.word_error().into());
             o.set_word_counter(or_.word_counter().into());
@@ -4916,6 +5033,7 @@ impl AppVm {
             o.set_step(oi.step().discriminant());
             o.set_name_error(oi.name_error().into());
             o.set_password_error(oi.password_error().into());
+            o.set_checks(oi.checklist().to_ui());
             o.set_confirm_error(oi.confirm_error().into());
             o.set_source_sel(oi.source_sel().discriminant());
             o.set_source_error(oi.source_error().into());
@@ -5159,13 +5277,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| vm.request_create());
         });
     let v = vm.clone();
-    app.global::<OnboardingGlobal>()
-        .on_password_edited(move |t: SharedString| {
+    app.global::<OnboardingGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
             with_vm(&v, |vm| {
-                vm.onboarding_create_mut().password_edited(t.as_str());
+                vm.onboarding_create_mut()
+                    .password_edited(t.as_str(), name.as_str());
                 vm.sync_all();
             });
-        });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_confirm_edited(move || {
         with_vm(&v, |vm| {
@@ -5214,6 +5334,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_words_edited(move |t: SharedString| {
             with_vm(&v, |vm| vm.words_edited(t.as_str()));
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -5249,6 +5380,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {
@@ -5393,15 +5535,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Tx detail (P5-B1-3): an activity row tap opens the tx (the VM issues
     // the `Core::tx_detail` fetch and pushes the route), and the screen's
-    // "Open in explorer" button hands its URL to the system browser.
+    // explorer links (P6-V13: the txid, each address, the one-time notice)
+    // reach the system browser through the VM.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_row_clicked(move |txid| {
         with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
     });
     let v = vm.clone();
-    app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
-        with_vm(&v, |vm| vm.on_explorer_clicked());
-    });
+    app.global::<TxDetailGlobal>()
+        .on_open_tx_in_explorer(move || {
+            with_vm(&v, |vm| vm.on_explorer_link(None));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_open_address_in_explorer(move |a| {
+            with_vm(&v, |vm| vm.on_explorer_link(Some(a.to_string())));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_confirmed(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(true));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_cancelled(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(false));
+        });
     let v = vm.clone();
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());

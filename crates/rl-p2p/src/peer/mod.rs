@@ -22,9 +22,15 @@
 //!   implementation is P2-A5-1 (it owns the restart-persistence test).
 //! * [`seeds`] — the committed curated seed list, embedded via
 //!   `include_str!`, and the spec-01 DNS seeds.
+//!
+//! P6-V40c (finding 043b):
+//!
+//! * [`rate`] — the unsolicited-traffic rule of a long-lived session: N
+//!   frames / M bytes per second of commands the wallet did not ask for.
 
 pub mod address;
 pub mod handshake;
 pub mod manager;
+pub mod rate;
 pub mod seeds;
 pub mod transport;

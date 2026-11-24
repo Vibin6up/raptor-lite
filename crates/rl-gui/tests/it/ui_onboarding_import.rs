@@ -240,7 +240,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(0);
         let req = ivm
-            .begin_import("n", "pw", "pw", "/tmp/dump.txt", "", "")
+            .begin_import("n", PASSWORD, PASSWORD, "/tmp/dump.txt", "", "")
             .expect("the dump form is ready");
         assert!(
             matches!(&req.source, RestoreSource::DumpFile(p) if p == Path::new("/tmp/dump.txt")),
@@ -249,7 +249,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(1);
         let req = ivm
-            .begin_import("n", "pw", "pw", "", "k-some-wif", "")
+            .begin_import("n", PASSWORD, PASSWORD, "", "k-some-wif", "")
             .expect("the WIF form is ready");
         assert!(
             matches!(&req.source, RestoreSource::Wif(w) if w == "k-some-wif"),
@@ -258,7 +258,7 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
         let mut ivm = OnboardingImportVm::new();
         ivm.source_selected(2);
         let req = ivm
-            .begin_import("n", "pw", "pw", "", "", "tpub-some-xpub")
+            .begin_import("n", PASSWORD, PASSWORD, "", "", "tpub-some-xpub")
             .expect("the xpub form is ready");
         assert!(
             matches!(&req.source, RestoreSource::Xpub(x) if x == "tpub-some-xpub"),
@@ -601,6 +601,23 @@ fn field_label(source: i32) -> &'static str {
 fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
     // The whole field, by element id (the accessible label matches only its
     // inner TextInput).
+    // P6-V20: the password checklist and the no-words sentence made the
+    // form taller; the form scrolls (as it always did at small sizes), so
+    // wheel down until the button is in view, then measure.
+    let steps =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingImportScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    for _ in 0..80 {
+        if ElementHandle::find_by_accessible_label(app.as_ref(), "Import wallet")
+            .next()
+            .is_some()
+        {
+            break;
+        }
+        steps.scroll(0.0, -24.0);
+        flush();
+    }
     let field = ElementHandle::find_by_element_id(app.as_ref(), field_id(source))
         .next()
         .unwrap_or_else(|| panic!("the {} field shows for the picked row", field_label(source)));
@@ -639,14 +656,14 @@ fn assert_compact(app: &Rc<rl_gui::App>, source: i32) {
             btn_top - field_bottom
         );
     }
-    if source == 0 {
-        let btn_bottom = btn_top + btn.size().height;
-        assert!(
-            btn_bottom <= 700.0,
-            "the Import button's bottom {btn_bottom:.1} px is below the 700 px fold \
-             at 1024×700"
-        );
-    }
+    // P6-V20: the button is inside the window once scrolled to (it was above
+    // the fold before the checklist; the gap checks above still catch the
+    // phantom rows P5-V-F5 fixed).
+    let btn_bottom = btn_top + btn.size().height;
+    assert!(
+        btn_bottom <= 700.0,
+        "the Import button's bottom {btn_bottom:.1} px is outside the window at 1024×700"
+    );
 }
 
 /// The picked source's field element id.

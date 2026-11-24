@@ -212,7 +212,8 @@ fn internal_counter(data_dir: &Path) -> Option<String> {
 }
 
 fn pw() -> SecretString {
-    SecretString::new("pw".to_string())
+    // P6-V17 password rule (12+ characters) on create (P6-V24a merge).
+    SecretString::new("Kp4!zW9#mQ2x".to_string())
 }
 
 fn send_req(to: Address, amount_sats: u64) -> SendRequest {

@@ -1045,6 +1045,20 @@ fn mode_cards_select_radio() {
         .next()
         .expect("the Fast card");
     assert_eq!(fast_card.accessible_checked(), Some(false));
+    // P6-V20: the checklist made the form taller — bring the Fast card's
+    // centre above the fixed footer before clicking it.
+    let steps =
+        ElementHandle::find_by_element_id(app.as_ref(), "OnboardingRestoreScreen::steps-scroll")
+            .next()
+            .expect("the steps Flickable");
+    for _ in 0..40 {
+        let c = fast_card.absolute_position().y + fast_card.size().height / 2.0;
+        if c < 700.0 - 120.0 {
+            break;
+        }
+        steps.scroll(0.0, -40.0);
+        flush();
+    }
     fast_card.mock_single_click(PointerEventButton::Left);
     flush();
     assert_eq!(g().get_mode_sel(), 1, "picking the Fast card");
@@ -1078,7 +1092,7 @@ fn seed_restoring_mid_sync(vm: &Rc<Mutex<AppVm>>) {
     let generation = r.begin_check().expect("a full phrase is checkable");
     r.apply_check_words(generation, Ok(()));
     assert!(r.words_ok(), "the vector phrase is valid");
-    r.begin_restore("seed", "pw-12345", "pw-12345", "")
+    r.begin_restore("seed", PASSWORD, PASSWORD, "")
         .expect("submit");
     let info = WalletInfo {
         name: "seed".to_string(),

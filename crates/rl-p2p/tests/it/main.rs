@@ -23,6 +23,7 @@ mod headers;
 mod merkleblock_vectors;
 mod passthrough;
 mod peers;
+mod rate;
 mod transport_cancel_safe;
 mod vectors;
 mod version;

@@ -81,6 +81,9 @@ pub(crate) struct CoreRuntime {
     pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
     /// Next draft id handed out (monotonic within the process).
     pub(crate) next_draft_id: u64,
+    /// P6-V24a (finding 039): the input consolidation slot — the one
+    /// pending plan, the signing hold and the run (memory only).
+    pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
     /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
     /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
     /// `CoreConfig` carries no p2p peer list).
@@ -201,6 +204,7 @@ impl CoreRuntime {
             gap: GapPolicy::new(),
             drafts: HashMap::new(),
             next_draft_id: 1,
+            consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,
             file_changed: false,
@@ -612,6 +616,10 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V24a: the pending consolidation plan goes with the drafts (it
+        // is reviewed again after the unlock); a confirmed run holds signed
+        // transactions only and keeps going.
+        self.consolidation.plan = None;
         // P6-V17b: a setup in progress dies with the lock (its secret is
         // wiped on drop); nothing of it was written.
         self.pending_setup = None;
