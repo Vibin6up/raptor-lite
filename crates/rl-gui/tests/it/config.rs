@@ -705,7 +705,10 @@ fn quarantine_renames_byte_identical_and_the_next_load_is_the_default() {
     );
     let cfg = GuiConfig::load(&dir).expect("no file → the default");
     assert_eq!(cfg.network, Chain::Mainnet);
-    assert_eq!(cfg.socks5, None, "no file → no proxy");
+    // P6-V15: the default prefills Tor's address but the switch is off, so
+    // no proxy reaches Core.
+    assert!(!cfg.socks5_enabled, "no file → the proxy switch is off");
+    assert_eq!(cfg.to_core_config().socks5, None, "no file → no proxy");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
