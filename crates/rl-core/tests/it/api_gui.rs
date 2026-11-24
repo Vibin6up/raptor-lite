@@ -35,6 +35,8 @@ use rl_wallet::coinselect::FeeRate;
 use rl_wallet::keys::{Keychain, Mnemonic};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
+use crate::core_guard::CoreOnly;
+
 /// The canonical BIP39 test vector (all-zero entropy): valid words, valid
 /// checksum.
 const VECTOR_12: &str =
@@ -62,7 +64,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 }
 
 /// Start a Core on a fresh temp data dir and create the wallet (locked).
-async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+async fn start_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let cfg = CoreConfig {
         data_dir: dir.clone(),
@@ -81,11 +83,11 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    (core, dir)
+    (CoreOnly::new(core), dir)
 }
 
 /// Start a Core WITHOUT a wallet (no `create_wallet`).
-async fn start_no_wallet(tag: &str) -> Core {
+async fn start_no_wallet(tag: &str) -> CoreOnly {
     let cfg = CoreConfig {
         data_dir: fresh_dir(tag),
         network: Chain::Regtest,
@@ -95,7 +97,7 @@ async fn start_no_wallet(tag: &str) -> Core {
         electrum_servers: vec![],
         paranoid: false,
     };
-    Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"))
+    CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")))
 }
 
 /// The wallet's ledger file (B1 layout: `<data>/<chain>/wallets/<name>.sqlite`).
@@ -240,7 +242,7 @@ async fn label_round_trip_shows_in_history_and_book() {
     let rows3 = core.history(HistoryQuery::default()).await;
     assert_eq!(rows3.len(), 1);
     assert_eq!(rows3[0].label, None);
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -318,7 +320,7 @@ async fn gui_label_choice_reads_back_on_the_labelled_tx_only() {
     assert_eq!(by_bob.len(), 1, "{by_bob:?}");
     assert_eq!(by_bob[0].txid, fb.txid());
 
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -335,7 +337,7 @@ async fn label_api_without_wallet_is_typed_or_empty() {
     // …both halves of the book read as empty (the history pattern).
     assert!(core.address_book().await.is_empty());
     assert!(core.own_labels().await.is_empty());
-    core.shutdown().await;
+    core.stop();
 }
 
 /// P5-FX-025: names are 1–64 visible characters with no control
@@ -394,7 +396,7 @@ async fn set_label_refuses_control_chars_and_long_names() {
     let own = core.own_labels().await;
     assert_eq!(own.len(), 1, "{own:?}");
     assert_eq!(own[0].1, "a".repeat(64));
-    core.shutdown().await;
+    core.stop();
 }
 
 /// P6-BOOK-1 (contract change): overwriting an existing CONTACT name
@@ -467,7 +469,7 @@ async fn set_label_contact_overwrite_needs_the_replace_flag() {
     assert_eq!(owns.len(), 1, "{owns:?}");
     assert_eq!(owns[0].0, own);
     assert_eq!(owns[0].1, "Home 2");
-    core.shutdown().await;
+    core.stop();
 }
 
 /// P6-BOOK-1: history label resolution reads BOTH halves of the book —
@@ -541,7 +543,7 @@ async fn history_resolves_labels_through_both_book_halves() {
         Some("Rent"),
         "contact label resolves"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -579,7 +581,7 @@ async fn check_words_vector_passes_and_errors_name_cases() {
         Err(rl_core::api::WordError::Checksum) => {}
         other => panic!("expected Checksum, got {other:?}"),
     }
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -598,7 +600,7 @@ async fn restore_with_birthday_writes_the_setting() {
         electrum_servers: vec![],
         paranoid: false,
     };
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
 
     let b = 1_700_000_000i64;
     core.restore_wallet(RestoreWallet {
@@ -617,7 +619,7 @@ async fn restore_with_birthday_writes_the_setting() {
     // the restore's `scan_from = 1` stands beside it.
     assert_eq!(wallet_setting(&dir, "birthday"), Some(b.to_string()));
     assert_eq!(wallet_setting(&dir, "scan_from"), Some("1".to_string()));
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -633,7 +635,7 @@ async fn restore_without_birthday_keeps_full_history() {
         electrum_servers: vec![],
         paranoid: false,
     };
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
 
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
@@ -650,7 +652,7 @@ async fn restore_without_birthday_keeps_full_history() {
     // `None` = full history: no `birthday` setting at all.
     assert_eq!(wallet_setting(&dir, "birthday"), None);
     assert_eq!(wallet_setting(&dir, "scan_from"), Some("1".to_string()));
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -666,7 +668,7 @@ async fn restore_negative_birthday_clamps_to_zero() {
         electrum_servers: vec![],
         paranoid: false,
     };
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
 
     core.restore_wallet(RestoreWallet {
         name: "w".into(),
@@ -682,7 +684,7 @@ async fn restore_negative_birthday_clamps_to_zero() {
 
     // Mirrors the importers' `unwrap_or(0)`: zero, never negative.
     assert_eq!(wallet_setting(&dir, "birthday"), Some("0".to_string()));
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +775,7 @@ async fn a_default_send_pays_size_times_one_sat() {
 // zeroized confirm
 
 /// Start a Core on a given data dir (no wallet).
-fn start_core_in(dir: &Path) -> Core {
+fn start_core_in(dir: &Path) -> CoreOnly {
     let cfg = CoreConfig {
         data_dir: dir.to_path_buf(),
         network: Chain::Regtest,
@@ -783,7 +785,7 @@ fn start_core_in(dir: &Path) -> Core {
         electrum_servers: vec![],
         paranoid: false,
     };
-    Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"))
+    CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")))
 }
 
 /// Restore a wallet from the BIP39 vector under the password "pw".
@@ -806,7 +808,7 @@ async fn export_words_wrong_password_typed_right_password_vector() {
     let _lock = lock().await;
     let dir = fresh_dir("exportw");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // Wrong password: the typed error, before any word is read.
     match core
@@ -824,7 +826,7 @@ async fn export_words_wrong_password_typed_right_password_vector() {
         .unwrap_or_else(|e| panic!("export_words: {e}"));
     let expected: Vec<&str> = VECTOR_12.split_whitespace().collect();
     assert_eq!(words.as_slice(), &expected);
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -860,7 +862,7 @@ async fn export_words_xpub_wallet_has_no_words() {
         Err(CoreError::NoWords) => {}
         other => panic!("expected NoWords, got {other:?}"),
     }
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -913,7 +915,7 @@ async fn change_password_old_unlock_fails_new_works() {
     core.unlock(SecretString::new("Zx8$Lm3!qR7v".to_string()))
         .await
         .unwrap_or_else(|e| panic!("unlock(new): {e}"));
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -921,7 +923,7 @@ async fn max_send_spendable_total_single_output() {
     let _lock = lock().await;
     let dir = fresh_dir("maxsend");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // Two spendable coins on fresh receive addresses.
     let a1 = core.receive_address(None).await;
@@ -960,7 +962,7 @@ async fn max_send_spendable_total_single_output() {
         .expect("the draft shows the Max amount");
     assert_eq!(amount + draft.miner_fee_sats, 150_000);
     assert!(draft.miner_fee_sats > 0);
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -968,7 +970,7 @@ async fn max_send_refuses_insufficient_funds() {
     let _lock = lock().await;
     let dir = fresh_dir("maxinsuf");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // One 100-sat coin: the one-output miner fee (192 B × 1 sat/vB = 192,
     // the Minimum default since P6-V06) outstrips it.
@@ -995,7 +997,7 @@ async fn max_send_refuses_insufficient_funds() {
         }
         other => panic!("expected InsufficientFunds, got {other:?}"),
     }
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -1003,7 +1005,7 @@ async fn max_send_refuses_sub_dust_result() {
     let _lock = lock().await;
     let dir = fresh_dir("maxdust");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // One 700-sat coin: the 192-sat fee (192 B × 1 sat/vB, the Minimum
     // default since P6-V06; was 800 sat at 2 sat/vB) leaves 508 sats —
@@ -1028,7 +1030,7 @@ async fn max_send_refuses_sub_dust_result() {
         }
         other => panic!("expected the sub-dust refusal, got {other:?}"),
     }
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1118,7 +1120,7 @@ async fn max_send_leaves_out_immature_coinbase() {
     let _lock = lock().await;
     let dir = fresh_dir("maximm");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // One spendable coin…
     let a1 = core.receive_address(None).await;
@@ -1150,7 +1152,7 @@ async fn max_send_leaves_out_immature_coinbase() {
         .await
         .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
     assert_max_leaves_one_out(&draft, &a1, "immature");
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -1158,7 +1160,7 @@ async fn max_send_leaves_out_frozen_coin() {
     let _lock = lock().await;
     let dir = fresh_dir("maxfrz");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // One spendable coin…
     let a1 = core.receive_address(None).await;
@@ -1189,7 +1191,7 @@ async fn max_send_leaves_out_frozen_coin() {
         .await
         .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
     assert_max_leaves_one_out(&draft, &a1, "frozen");
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -1197,7 +1199,7 @@ async fn max_send_leaves_out_asset_coin() {
     let _lock = lock().await;
     let dir = fresh_dir("maxast");
     let core = start_core_in(&dir);
-    restore_vector_wallet(&core).await;
+    restore_vector_wallet(core.core()).await;
 
     // One spendable RTM coin…
     let a1 = core.receive_address(None).await;
@@ -1229,7 +1231,7 @@ async fn max_send_leaves_out_asset_coin() {
         .await
         .unwrap_or_else(|e| panic!("draft_send Max: {e}"));
     assert_max_leaves_one_out(&draft, &a1, "asset");
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1268,7 +1270,7 @@ async fn current_receive_is_idempotent_until_paid() {
         "the counter must not advance on a read"
     );
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// After a payment to the current address, the next `current_receive_address`
@@ -1292,7 +1294,7 @@ async fn current_receive_advances_after_payment() {
     let a1 = core.current_receive_address().await.expect("current #2");
     assert_ne!(a0, a1, "after a payment the lowest unpaid must move on");
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// 20 `new_receive_address()` calls succeed (the cap allows exactly 20
@@ -1316,7 +1318,7 @@ async fn new_receive_brakes_at_20_unused() {
         other => panic!("expected TooManyUnused {{ count: 20 }}, got {other:?}"),
     }
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// With the 20 limit, the newest address handed out in-session (the 20th
@@ -1354,5 +1356,5 @@ async fn twentieth_unused_paid_in_session_is_booked() {
         "a payment to the 20th unused address must be booked in-session: {rows:?}"
     );
 
-    core.shutdown().await;
+    core.stop();
 }

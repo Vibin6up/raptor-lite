@@ -37,6 +37,17 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -185,14 +196,14 @@ fn skip_if_no_env() -> Option<(Vec<Node>, u64)> {
     let (nodes, mock_time) = match load_env() {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("E2E-SKIP: live_regtest: {e}");
+            early_return!("E2E-SKIP: live_regtest: {e}");
             return None;
         }
     };
     // The env file existing does not mean the cluster is up: a dead node
     // would fail the whole suite, so probe node 0 and skip when it is down.
     if let Err(e) = height_of(&nodes[0]) {
-        eprintln!("E2E-SKIP: live_regtest: node 0 not reachable: {e}");
+        early_return!("E2E-SKIP: live_regtest: node 0 not reachable: {e}");
         return None;
     }
     Some((nodes, mock_time))

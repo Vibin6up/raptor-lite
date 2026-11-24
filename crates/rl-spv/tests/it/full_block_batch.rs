@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rl_p2p::cmd::{Command, names};
@@ -177,13 +177,16 @@ async fn serve_all_getdata(t: &mut Transport, blocks: &HashMap<BlockHash, Vec<u8
     }
 }
 
-/// P6-F014b: a millisecond timestamp on the process clock — the peers'
-/// overlap assertions compare moments on this same clock (one process).
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
+/// P6-V42: count one arrived `getdata` in `arrived`, then wait (polling,
+/// up to a 20 s guard) until `want` have arrived; returns the count seen
+/// when the wait ended — the reply goes out right after.
+async fn wait_for_getdatas(arrived: &AtomicUsize, want: usize) -> usize {
+    arrived.fetch_add(1, Ordering::SeqCst);
+    let guard = Instant::now() + Duration::from_secs(20);
+    while arrived.load(Ordering::SeqCst) < want && Instant::now() < guard {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    arrived.load(Ordering::SeqCst)
 }
 
 /// One batch of 16 over ONE accepted connection: the peer sees a single
@@ -467,57 +470,56 @@ async fn twenty_four_hashes_stay_on_one_kept_open_connection() {
 }
 
 /// P6-F014b (card Check): two peers, 32 blocks — the two 16-block chunks
-/// go to the two lanes AT THE SAME TIME. Each scripted peer records when
-/// its `getdata` arrived, then sleeps 300 ms before replying (serving
-/// latency). Overlap proof: BOTH getdatas arrive before EITHER reply is
-/// sent, so the whole fetch lands in well under the ≥ 600 ms a serial
-/// fetcher would need (chunk 0 → 300 ms, then chunk 1 → 300 ms). The
-/// results are identical to a serial run: all 32, in order.
+/// go to the two lanes AT THE SAME TIME. The results are identical to a
+/// serial run: all 32, in order.
+///
+/// P6-V42 (finding 070 item 6): the overlap is counted, not timed. Each
+/// scripted peer, on its `getdata`, waits (up to a 20 s guard) until BOTH
+/// getdatas have arrived, then replies, recording how many had arrived at
+/// that moment. The concurrent fetcher has both chunks out at once, so
+/// both replies see 2; a serial fetcher opens peer B only after peer A's
+/// reply, so peer A's reply sees 1. The fetch time is printed.
 #[tokio::test]
 async fn the_chunks_overlap_in_time_across_two_peers() {
     let pairs = blocks(32);
     let all = Arc::new(map_of(&pairs));
     let conns_a = Arc::new(AtomicUsize::new(0));
     let conns_b = Arc::new(AtomicUsize::new(0));
-    let arrived_a = Arc::new(AtomicU64::new(u64::MAX));
-    let arrived_b = Arc::new(AtomicU64::new(u64::MAX));
-    let replied_a = Arc::new(AtomicU64::new(0));
-    let replied_b = Arc::new(AtomicU64::new(0));
+    // Getdatas arrived so far (both peers), and what each peer's reply saw.
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let seen_a = Arc::new(AtomicUsize::new(0));
+    let seen_b = Arc::new(AtomicUsize::new(0));
+    const BOTH: usize = 2;
 
-    // Both peers serve the same full map; each records its getdata
-    // arrival and its reply moment, sleeping 300 ms between them.
+    // Both peers serve the same full map.
     let (all_a, all_b) = (Arc::clone(&all), Arc::clone(&all));
-    let (arr_a, arr_b) = (Arc::clone(&arrived_a), Arc::clone(&arrived_b));
-    let (rep_a, rep_b) = (Arc::clone(&replied_a), Arc::clone(&replied_b));
+    let (arr_a, arr_b) = (Arc::clone(&arrived), Arc::clone(&arrived));
+    let (saw_a, saw_b) = (Arc::clone(&seen_a), Arc::clone(&seen_b));
     let addr_a = scripted_peer(&conns_a, move |t| {
-        let (b, a, r) = (all_a.clone(), arr_a.clone(), rep_a.clone());
+        let (b, a, s) = (all_a.clone(), arr_a.clone(), saw_a.clone());
         async move {
             let mut t = t;
             let invs = read_getdata(&mut t).await;
-            a.store(now_ms(), Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(300)).await; // serving latency
+            s.store(wait_for_getdatas(&a, BOTH).await, Ordering::SeqCst);
             for inv in invs {
                 let payload = b.get(&inv.hash).cloned().unwrap();
                 let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
                 t.write_frame(&frame).await.unwrap();
             }
-            r.store(now_ms(), Ordering::SeqCst); // the reply went out
         }
     })
     .await;
     let addr_b = scripted_peer(&conns_b, move |t| {
-        let (b, a, r) = (all_b.clone(), arr_b.clone(), rep_b.clone());
+        let (b, a, s) = (all_b.clone(), arr_b.clone(), saw_b.clone());
         async move {
             let mut t = t;
             let invs = read_getdata(&mut t).await;
-            a.store(now_ms(), Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(300)).await; // serving latency
+            s.store(wait_for_getdatas(&a, BOTH).await, Ordering::SeqCst);
             for inv in invs {
                 let payload = b.get(&inv.hash).cloned().unwrap();
                 let frame = Frame::new(MAGIC, Command::new("block").unwrap(), payload).unwrap();
                 t.write_frame(&frame).await.unwrap();
             }
-            r.store(now_ms(), Ordering::SeqCst); // the reply went out
         }
     })
     .await;
@@ -531,29 +533,19 @@ async fn the_chunks_overlap_in_time_across_two_peers() {
         .fetch_full_blocks(&eps, &hashes_of(&pairs), None)
         .await;
     let elapsed = started.elapsed();
+    eprintln!("concurrent fetch of 32 blocks from two peers took {elapsed:?}");
 
     // Both peers took part (each got one of the two chunks).
     assert_eq!(conns_a.load(Ordering::SeqCst), 1, "peer A connected");
     assert_eq!(conns_b.load(Ordering::SeqCst), 1, "peer B connected");
-    // OVERLAP: the second getdata arrived BEFORE the first reply went out
-    // — impossible under the serial fetcher (which would not even open
-    // peer B's connection until peer A's 300 ms reply had come back).
-    let first_arrival = arrived_a
-        .load(Ordering::SeqCst)
-        .min(arrived_b.load(Ordering::SeqCst));
-    let last_arrival = arrived_a
-        .load(Ordering::SeqCst)
-        .max(arrived_b.load(Ordering::SeqCst));
-    let first_reply = replied_a
-        .load(Ordering::SeqCst)
-        .min(replied_b.load(Ordering::SeqCst));
-    assert!(
-        last_arrival < first_reply,
-        "chunks must overlap in time: both getdatas (ms {first_arrival}, {last_arrival}) before the first reply (ms {first_reply})"
-    );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "concurrent fetch took {elapsed:?} — a serial fetcher needs ≥ 600 ms for two 300 ms replies"
+    // OVERLAP: each reply went out with BOTH getdatas in — impossible under
+    // the serial fetcher (which would not even open peer B's connection
+    // until peer A's reply had come back).
+    let (sa, sb) = (seen_a.load(Ordering::SeqCst), seen_b.load(Ordering::SeqCst));
+    assert_eq!(
+        (sa, sb),
+        (BOTH, BOTH),
+        "chunks must overlap: getdatas in when peer A / peer B replied"
     );
     // Identical results to a serial run: all 32, in order.
     assert_eq!(res.len(), 32);

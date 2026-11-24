@@ -899,7 +899,13 @@ recomputed from the new heights.
 - **Completeness is not proven:** a server can leave history out. After a fast restore, the other curated
   server's `scripthash.subscribe` status hashes are compared with the first's; a mismatch raises
   `ElectrumDisagreement` and falls back to the P2P scan; if it is unreachable the restore stands, with a
-  warning (P4F-7). TLS certificates are not verified yet (Fable 010, layer 2 deferred).
+  warning (P4F-7).
+- **TLS keys are pinned, trust on first use per server** (P6-V31, Michael 11-22): the leaf's public key
+  (SPKI SHA-256, so a renewal that keeps the key still matches) is recorded at the first TLS connection in
+  `<data_dir>/electrum-pins.txt`; the curated servers ship their fingerprints (`CURATED_ELECTRUM_PINS`).
+  A changed key is refused and the server is handled like an unreachable one (the next server, or the P2P
+  scan), with one plain sentence; Settings → Network can trust the new key after a confirm step. The
+  first use of a non-curated server is still trusted. Plain TCP (50001) carries no certificate.
 - **Branches are length-capped** (P6-G04): a merkle branch over 32 siblings is refused before folding
   (`UnprovenKind::BranchTooLong`), so a hostile server can't overflow the fold's shift.
 - **Exchanges are deadline-bounded** (P6-G04): a `request_many` burst with no caller deadline is given one
@@ -919,7 +925,7 @@ recomputed from the new heights.
 |---|---|---|
 | One malicious peer | Withhold txs; send junk; delay | Fake a confirmed tx (PMT + header proof); fake finality (BLS). Withholding is caught by the 2,000-block re-scan near the tip and by random re-check batches elsewhere (probabilistic outside the window, §5.8). A lone inflated tip announcement is ignored (§5.13). |
 | Eclipse (all peers hostile) | Feed a private chain with real-looking headers | Must mine every fed block at real GhostRider difficulty (we verify it), and at least 6 of them to make a tx Final. Peer diversity (≥ 2 /16s, smartnode peers), tip agreement (§5.13) and the Electrum tip cross-check (when enabled) make a full eclipse hard. Without ChainLocks this is the main residual risk: the same one Core's own wallet accepts. |
-| Electrum operator (or a network attacker on its path) | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); omitted history is caught by the second-server status check unless both servers collude (§5.11); P2P remains source of truth. |
+| Electrum operator (or a network attacker on its path) | Withhold history, lie about mempool | Can't fake confirmed txs (proofs); omitted history is caught by the second-server status check unless both servers collude (§5.11); P2P remains source of truth. A network attacker can't swap a server's TLS certificate after first use (keys pinned, P6-V31); the first use is still trusted (the curated servers ship their pins). |
 | Network observer | See you use Raptoreum; correlate addresses via bloom filters | SOCKS5/Tor, high fp rate, partitioned filters. Residual risk is documented. |
 | Colluding InstantSend quorum (2 of 3) | Sign a conflicting IS lock | "Instant" ≠ "Final"; Final needs 6 confirmations (or a live 12-of-20 ChainLock). Moot while mainnet produces no IS locks. |
 

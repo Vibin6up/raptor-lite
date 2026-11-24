@@ -17,6 +17,8 @@ use rl_core::Chain;
 use rl_core::api::{Core, CoreConfig, CoreError};
 use rl_core::data_dir::DataDirLock;
 
+use crate::core_guard::CoreOnly;
+
 /// The child probe's data dir (unset: the probe does nothing).
 const CHILD_DIR_VAR: &str = "RL_V04_CHILD_DATA_DIR";
 /// The prefix of the child's one result line.
@@ -45,13 +47,6 @@ fn regtest_cfg(data_dir: &Path) -> CoreConfig {
         electrum_servers: vec![],
         paranoid: false,
     }
-}
-
-fn shutdown(core: Core) {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(core.shutdown());
 }
 
 /// Run the child probe on `dir` in a fresh process; its result word.
@@ -93,8 +88,9 @@ fn single_instance_child_probe() {
     let dir = PathBuf::from(dir);
     match Core::start(regtest_cfg(&dir)) {
         Ok(core) => {
+            let g = CoreOnly::new(core);
             println!("{CHILD_LINE}started");
-            shutdown(core);
+            g.stop();
         }
         Err(CoreError::AlreadyRunning) => println!("{CHILD_LINE}already-running"),
         Err(e) => println!("{CHILD_LINE}error {e}"),
@@ -107,13 +103,13 @@ fn single_instance_child_probe() {
 #[test]
 fn second_core_on_the_same_dir_is_already_running() {
     let dir = fresh_dir("second");
-    let core = Core::start(regtest_cfg(&dir)).expect("the first Core starts");
+    let g = CoreOnly::new(Core::start(regtest_cfg(&dir)).expect("the first Core starts"));
     assert_eq!(
         probe_in_child(&dir),
         "already-running",
         "a second process on the same data dir must be refused"
     );
-    shutdown(core);
+    g.stop();
     let lock = DataDirLock::path(&dir, Chain::Regtest);
     assert!(lock.is_file(), "the lock file stays behind after shutdown");
     assert_eq!(
@@ -135,19 +131,22 @@ fn a_held_lock_refuses_core_start_until_dropped() {
     match Core::start(regtest_cfg(&dir)) {
         Err(CoreError::AlreadyRunning) => {}
         Ok(core) => {
-            shutdown(core);
+            let g = CoreOnly::new(core);
+            g.stop();
             panic!("Core::start went through a held lock");
         }
         Err(e) => panic!("want AlreadyRunning, got {e:?}"),
     }
     drop(held);
-    let core = Core::start(regtest_cfg(&dir)).expect("starts once the holder dropped the lock");
+    let g = CoreOnly::new(
+        Core::start(regtest_cfg(&dir)).expect("starts once the holder dropped the lock"),
+    );
     // While this Core runs, the lock is taken: a second holder is refused.
     assert!(matches!(
         DataDirLock::acquire(&dir, Chain::Regtest),
         Err(CoreError::AlreadyRunning)
     ));
-    shutdown(core);
+    g.stop();
     // Shutdown released it.
     drop(DataDirLock::acquire(&dir, Chain::Regtest).expect("free after shutdown"));
     // The lock file holds nothing (no secret, never read).
@@ -168,11 +167,11 @@ fn read_only_wallet_reads_beside_a_running_core() {
     use rl_core::read_only::ReadOnlyWallet;
 
     let dir = fresh_dir("ro");
-    let core = Core::start(regtest_cfg(&dir)).expect("the writer Core starts");
+    let g = CoreOnly::new(Core::start(regtest_cfg(&dir)).expect("the writer Core starts"));
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
-        .block_on(core.create_wallet(CreateWallet {
+        .block_on(g.core().create_wallet(CreateWallet {
             name: "w".into(),
             // A password the P6-V09 rule accepts (12+ characters).
             password: SecretString::new("Rv8#nTq3!wLs".to_string()),
@@ -181,7 +180,7 @@ fn read_only_wallet_reads_beside_a_running_core() {
         .expect("create_wallet");
     // The writer's own reads come first: its ledger handle may checkpoint
     // the WAL (P6-G01), which is the writer's write, not the reader's.
-    let core_balances = core.snapshot().balances;
+    let core_balances = g.core().snapshot().balances;
     let wallet = dir.join("regtest").join("wallets").join("w.sqlite");
     let before = std::fs::read(&wallet).expect("wallet bytes");
 
@@ -205,7 +204,7 @@ fn read_only_wallet_reads_beside_a_running_core() {
         DataDirLock::acquire(&dir, Chain::Regtest),
         Err(CoreError::AlreadyRunning)
     ));
-    shutdown(core);
+    g.stop();
 
     let empty = fresh_dir("ro-empty");
     let ro = ReadOnlyWallet::open(&empty, Chain::Regtest).expect("no wallet reads empty");

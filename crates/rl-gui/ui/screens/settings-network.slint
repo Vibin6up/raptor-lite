@@ -3,7 +3,8 @@
 // the SOCKS5 switch + its prefilled address (validated; covers every
 // connection), Electrum on/off + the prefilled server list — save writes
 // gui.toml and restarts the core ("Reconnecting…" until the next Sync
-// event, Fable 043).
+// event, Fable 043). P6-V31: a refused Electrum server (its TLS key changed)
+// shows one plain sentence and "Trust the new certificate", which asks first.
 //
 // Layout + bindings only (PLAN §7): state lives in the `SettingsNetwork`
 // global, written by `vm::settings::sync_network_to_global`; the callbacks
@@ -38,6 +39,23 @@ export global SettingsNetwork {
     in-out property<bool> show-peers-on-home: false;
     // "Reconnecting…" is up while a restart runs (decision 1).
     in-out property<bool> restarting: false;
+    // P6-V31 (Michael 11-22): a refused Electrum server — its TLS key no
+    // longer matches the pin. One plain sentence ("" = nothing refused);
+    // for a changed key, "Trust the new certificate", which opens the
+    // confirm step (the old and new short fingerprints) before the pin is
+    // replaced.
+    in-out property<string> cert-refused-text: "";
+    in-out property<bool> cert-can-trust: false;
+    in-out property<bool> cert-confirm-open: false;
+    in-out property<string> cert-confirm-question: "";
+    in-out property<string> cert-old-short: "";
+    in-out property<string> cert-new-short: "";
+    // "Trust the new certificate" clicked: the VM opens the confirm step.
+    callback trust-cert-clicked();
+    // The confirm step's Trust: the VM replaces the pin.
+    callback trust-cert-confirmed();
+    // The confirm step's Cancel: the old pin stays.
+    callback trust-cert-cancelled();
     // A field edited (live validation; the app VM mirrors the text and
     // publishes the error). 1.18.1 has no impure param callbacks, so the
     // callbacks carry no argument — the value already sits in the field's
@@ -215,6 +233,24 @@ export component SettingsNetworkScreen inherits Rectangle {
                     font-size: Theme.t-caption;
                 }
 
+                // P6-V31: the refused server's sentence (or the damaged pin
+                // file's), then the trust action for a changed key.
+                if SettingsNetwork.cert-refused-text != "": cert-refused-t := Text {
+                    text: SettingsNetwork.cert-refused-text;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Refused server certificate";
+                    accessible-description: SettingsNetwork.cert-refused-text;
+                }
+
+                if SettingsNetwork.cert-can-trust && !SettingsNetwork.cert-confirm-open: trust-cert-btn := KitButton {
+                    secondary: true;
+                    text: "Trust the new certificate";
+                    clicked => { SettingsNetwork.trust-cert-clicked(); }
+                }
+
                 save-btn := KitButton {
                     text: "Save";
                     clicked => { SettingsNetwork.save-network(); }
@@ -243,5 +279,95 @@ export component SettingsNetworkScreen inherits Rectangle {
         viewport-height: flick.height;
         content-height: flick.content-height;
         viewport-y <=> flick.content-y;
+    }
+
+    // P6-V31: the confirm step for "Trust the new certificate" (the
+    // address-book confirm card's pattern). It covers the screen while open
+    // and swallows clicks meant for the form beneath; the pin is replaced
+    // only by its Trust button.
+    if SettingsNetwork.cert-confirm-open: cert-confirm := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            alignment: center;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: parent.width - Theme.s8;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: Theme.s1 / 2;
+                border-radius: Theme.r-lg;
+
+                VerticalLayout {
+                    width: parent.width;
+                    padding: Theme.s5;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: center;
+
+                    cert-confirm-title-t := Text {
+                        text: "Trust the new certificate?";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Trust the new certificate?";
+                    }
+
+                    cert-confirm-question-t := Text {
+                        text: SettingsNetwork.cert-confirm-question;
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: TextWrap.word-wrap;
+                        horizontal-stretch: 1;
+                        accessible-role: AccessibleRole.content-info;
+                        accessible-label: "Certificate question";
+                    }
+
+                    cert-old-t := Text {
+                        text: "Old key: " + SettingsNetwork.cert-old-short;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Old key";
+                        accessible-value: SettingsNetwork.cert-old-short;
+                    }
+
+                    cert-new-t := Text {
+                        text: "New key: " + SettingsNetwork.cert-new-short;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "New key";
+                        accessible-value: SettingsNetwork.cert-new-short;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.s3;
+                        cross-axis-alignment: center;
+
+                        cert-trust-b := KitButton {
+                            text: "Trust";
+                            clicked => { SettingsNetwork.trust-cert-confirmed(); }
+                        }
+
+                        cert-cancel-b := KitButton {
+                            secondary: true;
+                            text: "Cancel";
+                            clicked => { SettingsNetwork.trust-cert-cancelled(); }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

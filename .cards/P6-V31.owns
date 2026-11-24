@@ -1,0 +1,30 @@
+# P6-V31 (Electrum TLS key pinning, trust on first use per server; Michael 11-22)
+# rl-electrum: the pin hook (SPKI hash, CertRefused in ElectrumError::Tls) + TLS mock tests
+crates/rl-electrum/src/pin.rs
+crates/rl-electrum/src/transport.rs
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/endpoint.rs
+crates/rl-electrum/tests/it/main.rs
+crates/rl-electrum/tests/it/tls_pinning.rs
+crates/rl-electrum/tests/fixtures/tls/*
+# rl-core: the pin store, curated pins, the runtime's pinned connects + the fallback tests
+crates/rl-core/src/electrum_pins.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/Cargo.toml
+crates/rl-core/tests/it/fast_restore.rs
+Cargo.lock
+# rl-cli: the refusal sentence on stderr
+crates/rl-cli/src/cli.rs
+# rl-gui: Settings > Network's refused line + "Trust the new certificate" confirm step
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/settings_network.rs
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/tests/ui_settings.rs
+# docs
+docs/PLAN.md
+docs/THREAT-MODEL.md
+.cards/P6-V31.*
+.cards/P6-V31.owns

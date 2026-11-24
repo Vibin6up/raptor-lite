@@ -47,6 +47,17 @@
 // allow restores that policy (same as e2e_regtest.rs).
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -566,19 +577,19 @@ fn parse_fund(out: &str) -> (String, bool) {
 #[test]
 fn e2e_assets_flow() {
     if !env_json_path().is_file() {
-        println!("E2E-SKIP: e2e_assets_flow: no harness");
+        early_return!("E2E-SKIP: e2e_assets_flow: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("E2E-SKIP: e2e_assets_flow: no harness ({e})");
+            early_return!("E2E-SKIP: e2e_assets_flow: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer. A stale env json is a skip, not a fail.
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("E2E-SKIP: e2e_assets_flow: node0 does not answer");
+        early_return!("E2E-SKIP: e2e_assets_flow: node0 does not answer");
         return;
     }
 

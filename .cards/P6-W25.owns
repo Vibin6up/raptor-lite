@@ -1,0 +1,3 @@
+# P6-W25 (Claude 11-24): the show-peers test checks Home after moving there
+.cards/P6-W25.*
+crates/rl-gui/tests/ui_settings.rs

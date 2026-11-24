@@ -29,8 +29,15 @@
 //!   the scripted chain, served as real bytes with a folding merkle
 //!   branch, and the restored wallet books exactly that output.
 //!
+//! - `refused_tls_key_restores_from_the_second_server` and
+//!   `a_refused_only_server_falls_back_like_an_unreachable_one` (P6-V31):
+//!   a server whose TLS key doesn't match its pin is handled exactly like
+//!   an unreachable one — the next server restores, or the P2P scan runs —
+//!   with one plain sentence, and the refusal noted in the pin file.
+//!
 //! No live network: the Electrum server is a plain-TCP JSON-line fake on
-//! a loopback port, driven from a `std::thread`.
+//! a loopback port, driven from a `std::thread` (P6-V31's TLS front is a
+//! loopback TLS terminator in front of one).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
@@ -43,6 +50,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{CoreWarning, Event};
+use rl_core::electrum_pins::{ElectrumPins, Refusal};
 use rl_core::spv::{
     ClPhase, ElectrumConfig, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvRuntime,
     SpvSide, WalletWatch,
@@ -909,6 +917,22 @@ fn run_runtime_keep(
     electrum: Option<ElectrumConfig>,
     addresses: &[Hash160],
 ) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf, SpvRuntime) {
+    run_runtime_with(tag, sc, side, wallet, settings, electrum, addresses, None)
+}
+
+/// [`run_runtime_keep`] with an Electrum TLS pin policy (P6-V31); `None`
+/// keeps the runtime's default (the in-memory rule).
+#[allow(clippy::too_many_arguments)] // the shared helper's shape plus the pins
+fn run_runtime_with(
+    tag: &str,
+    sc: &Scenario,
+    side: Arc<FakeSide>,
+    wallet: ScriptedWallet,
+    settings: &[(&str, &str)],
+    electrum: Option<ElectrumConfig>,
+    addresses: &[Hash160],
+    pins: Option<Arc<ElectrumPins>>,
+) -> (Vec<(usize, u64)>, Vec<Event>, PathBuf, PathBuf, SpvRuntime) {
     let (dir, db) = make_wallet_db(tag, settings);
     let chain_dir = make_chain_dir(sc);
     let ledger = Ledger::open(dir.join("wallet.sqlite"), Params::REGTEST).unwrap();
@@ -928,6 +952,9 @@ fn run_runtime_keep(
     rt = rt.with_chain_dir(chain_dir);
     if let Some(cfg) = electrum {
         rt = rt.with_electrum(Some(cfg));
+    }
+    if let Some(pins) = pins {
+        rt = rt.with_electrum_pins(pins);
     }
     rt.startup(&wallet).unwrap();
     let calls = side.scan_calls();
@@ -2300,4 +2327,261 @@ fn real_mainnet_payment_weaves_into_the_fast_path() {
         Some("11".to_string()),
         "the verified tip is persisted"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P6-V31: a server whose TLS key doesn't match its pin
+
+/// Cert B / key B of rl-electrum's pinning fixtures (P-256, self-signed,
+/// made with openssl; no secret — a throwaway test key).
+const PIN_CERT_B: &[u8] = include_bytes!("../../../rl-electrum/tests/fixtures/tls/cert-b.der");
+const PIN_KEY_B: &[u8] = include_bytes!("../../../rl-electrum/tests/fixtures/tls/key-b.pk8.der");
+/// The SPKI SHA-256 of fixture key A (the pin) and key B (what the front
+/// serves) — openssl's `x509 -pubkey | pkey -pubin -outform der | sha256sum`.
+const PIN_SPKI_A: &str = "f2dd0d6ebc5d8a0d23227e0acef5cf49a3d1668c7e126d63234874dc916bc659";
+const PIN_SPKI_B: &str = "9a66a77eb6d7338f5f81d8d140eb8b6c0fb6d4c5f044ec7766978b1f30a9184a";
+
+/// A loopback TLS terminator serving cert B in front of a [`FakeElectrum`]
+/// backend. It listens on `127.a.b.c:50002` — port 50002 is what makes the
+/// runtime dial TLS — on a fresh loopback address per front.
+struct TlsFront {
+    server: String,
+    _thread: JoinHandle<()>,
+}
+
+impl TlsFront {
+    fn start(backend: &str) -> Self {
+        use tokio_rustls::rustls::ServerConfig;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        let cfg = Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from(PIN_CERT_B.to_vec())],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(PIN_KEY_B.to_vec())),
+                )
+                .unwrap(),
+        );
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos()
+            ^ std::process::id().rotate_left(13);
+        let mut bound = None;
+        for i in 0..64u32 {
+            let x = seed.wrapping_add(i.wrapping_mul(2_654_435_761));
+            let ip = format!(
+                "127.{}.{}.{}",
+                100 + x % 100,
+                (x >> 8) % 250 + 1,
+                (x >> 16) % 250 + 1
+            );
+            if let Ok(l) = TcpListener::bind((ip.as_str(), 50002)) {
+                bound = Some((ip, l));
+                break;
+            }
+        }
+        let (ip, listener) = bound.expect("a free 127.x.y.z:50002");
+        listener.set_nonblocking(true).unwrap();
+        let backend = backend.to_string();
+        let thread = thread::Builder::new()
+            .name("tls-front".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    while let Ok((tcp, _)) = listener.accept().await {
+                        let acceptor = tokio_rustls::TlsAcceptor::from(cfg.clone());
+                        let backend = backend.clone();
+                        tokio::spawn(async move {
+                            let Ok(mut tls) = acceptor.accept(tcp).await else {
+                                return;
+                            };
+                            let Ok(mut up) = tokio::net::TcpStream::connect(backend).await else {
+                                return;
+                            };
+                            let _ = tokio::io::copy_bidirectional(&mut tls, &mut up).await;
+                        });
+                    }
+                });
+            })
+            .unwrap();
+        Self {
+            server: format!("{ip}:50002"),
+            _thread: thread,
+        }
+    }
+}
+
+/// A data dir whose pin file pins `server` to key A (the front serves B).
+fn pinned_to_key_a(tag: &str, server: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rl-core-v31-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        rl_core::electrum_pins::pin_path(&dir),
+        format!("pin {server} {PIN_SPKI_A} 2026-11-01\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// The refusal sentences among the bus's message warnings.
+fn refusal_messages(events: &[Event]) -> Vec<String> {
+    message_warnings(events)
+        .into_iter()
+        .filter(|m| rl_core::electrum_pins::is_refusal_message(m))
+        .collect()
+}
+
+fn pin_tables(sc: &Scenario, a: &Hash160, b: &Hash160) -> Tables {
+    let mut tables = Tables::default();
+    tables_for(sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    tables_for(sc, &sc.pay_b.0, sc.pay_b.1, &mut tables);
+    tables
+        .histories
+        .insert(sh_of(a), vec![(sc.pay_a.0.txid().to_display_hex(), 3)]);
+    tables
+        .histories
+        .insert(sh_of(b), vec![(sc.pay_b.0.txid().to_display_hex(), 5)]);
+    tables
+}
+
+/// P6-V31: server 1's TLS key differs from its pin, so it is refused
+/// before any request — and the restore comes from server 2, exactly as
+/// when server 1 is unreachable. Server 1 is also the completeness
+/// checker, so the restore stands with "completeness not cross-checked"
+/// (as `unreachable_second_server_keeps_restore_with_warning`). One plain
+/// sentence names the refusal, and the pin file notes it for Settings →
+/// Network's trust step (the pin itself is kept).
+#[test]
+fn refused_tls_key_restores_from_the_second_server() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let tables = pin_tables(&sc, &a, &b);
+    let fe1 = FakeElectrum::start(honest_state(&sc, tables.clone()));
+    let front = TlsFront::start(&fe1.server);
+    let fe2 = FakeElectrum::start(honest_state(&sc, tables));
+    let pin_dir = pinned_to_key_a("second", &front.server);
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+    let (calls, events, _dir, db, _rt) = run_runtime_with(
+        "v31-second",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a, b]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![front.server.clone(), fe2.server.clone()],
+            socks5: None,
+        }),
+        &[a, b],
+        Some(Arc::new(ElectrumPins::open(&pin_dir))),
+    );
+
+    assert!(
+        fe1.calls().is_empty(),
+        "no request reaches a refused server: {:?}",
+        fe1.calls()
+    );
+    assert!(
+        calls.is_empty(),
+        "the restore comes from server 2, not the P2P scan: {calls:?}"
+    );
+    assert!(
+        disagreements(&events).is_empty(),
+        "{:?}",
+        disagreements(&events)
+    );
+    assert_eq!(fe2.history_requests().len(), 2);
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+    let refusals = refusal_messages(&events);
+    assert_eq!(refusals.len(), 1, "one sentence per server: {refusals:?}");
+    assert!(
+        refusals[0].starts_with(&format!("The certificate of {} changed", front.server)),
+        "{}",
+        refusals[0]
+    );
+    assert!(
+        message_warnings(&events)
+            .iter()
+            .any(|m| m.contains("completeness not cross-checked")),
+        "{:?}",
+        message_warnings(&events)
+    );
+    let file = rl_core::electrum_pins::load(&pin_dir).unwrap();
+    assert_eq!(
+        file.refusals(),
+        vec![Refusal {
+            server: front.server.clone(),
+            old: PIN_SPKI_A.to_string(),
+            new: PIN_SPKI_B.to_string(),
+        }]
+    );
+    assert_eq!(file.pins.len(), 1, "the pin is kept");
+    assert_eq!(file.pins[0].spki_sha256, PIN_SPKI_A);
+    let _ = std::fs::remove_dir_all(&pin_dir);
+}
+
+/// P6-V31: the only server is refused — the run is the one an
+/// unreachable only server gives (the same P2P fallback scan, the same
+/// warning count, the same ledger rows): pinning never blocks a restore.
+#[test]
+fn a_refused_only_server_falls_back_like_an_unreachable_one() {
+    let sc = scenario();
+    let (a, b) = (addr(1), addr(2));
+    let fe1 = FakeElectrum::start(honest_state(&sc, pin_tables(&sc, &a, &b)));
+    let front = TlsFront::start(&fe1.server);
+    let pin_dir = pinned_to_key_a("only", &front.server);
+    let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = format!("127.0.0.1:{}", dead_listener.local_addr().unwrap().port());
+    drop(dead_listener);
+
+    let run = |tag: &str, server: String, pins: Option<Arc<ElectrumPins>>| {
+        let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+        side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+        side.queue_payment(sc.pay_b.0.clone(), sc.pay_b.1);
+        run_runtime_with(
+            tag,
+            &sc,
+            side,
+            ScriptedWallet::new(vec![a, b]),
+            &[],
+            Some(ElectrumConfig {
+                servers: vec![server],
+                socks5: None,
+            }),
+            &[a, b],
+            pins,
+        )
+    };
+    let (dead_calls, dead_events, _d1, dead_db, _r1) = run("v31-dead", dead, None);
+    let (calls, events, _d2, db, _r2) = run(
+        "v31-refused",
+        front.server.clone(),
+        Some(Arc::new(ElectrumPins::open(&pin_dir))),
+    );
+
+    assert!(!dead_calls.is_empty(), "unreachable: the P2P scan runs");
+    assert_eq!(calls, dead_calls, "refused: the same P2P scan");
+    assert_eq!(
+        disagreements(&events).len(),
+        disagreements(&dead_events).len(),
+        "{:?} vs {:?}",
+        disagreements(&events),
+        disagreements(&dead_events)
+    );
+    assert_eq!(utxo_rows(&db), utxo_rows(&dead_db));
+    assert_eq!(utxo_rows(&db).len(), 2);
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+    assert!(fe1.calls().is_empty(), "{:?}", fe1.calls());
+    assert_eq!(refusal_messages(&events).len(), 1);
+    assert!(refusal_messages(&dead_events).is_empty());
+    let _ = std::fs::remove_dir_all(&pin_dir);
 }

@@ -3,7 +3,10 @@
 //! `wire_vectors.rs` can validate them without a live node.
 //!
 //! Gating (G0 bans new ignore attributes — these are plain tests that skip with a
-//! printed reason when their precondition is unmet):
+//! printed reason when their precondition is unmet): both are manual-only.
+//! Without its opt-in variable each prints `NOT-RUN: <test>: …` past libtest's
+//! capture and returns, so a plain `cargo test` and the gates' per-binary
+//! summary show it as not run, never as passed (P6-V42, finding 070 item 5).
 //! - `regtest_wire_capture` runs only when `RL_WIRE_CAPTURE=1` AND
 //!   `tools/regtest/regtest-env.json` (or `$RAPTOR_LITE_ENV_JSON`) exists. It
 //!   re-captures (deletes and rewrites the regtest corpus), so it must stay out
@@ -18,6 +21,16 @@
 //! files are the node's bytes, not ours.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed).
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -330,14 +343,14 @@ fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
 #[test]
 fn regtest_wire_capture() {
     if std::env::var("RL_WIRE_CAPTURE").as_deref() != Ok("1") {
-        eprintln!(
-            "SKIP regtest_wire_capture: set RL_WIRE_CAPTURE=1 (re-captures the regtest corpus)"
+        early_return!(
+            "NOT-RUN: regtest_wire_capture: set RL_WIRE_CAPTURE=1 (re-captures the regtest corpus)"
         );
         return;
     }
     if !env_json_path().exists() {
-        eprintln!(
-            "SKIP regtest_wire_capture: no env at {:?} — run `cargo xtask regtest up`",
+        early_return!(
+            "E2E-SKIP: regtest_wire_capture: no env at {:?} — run `cargo xtask regtest up`",
             env_json_path()
         );
         return;
@@ -841,8 +854,8 @@ fn regtest_wire_capture() {
 #[test]
 fn mainnet_wire_capture() {
     if std::env::var("RL_WIRE_MAINNET").as_deref() != Ok("1") {
-        eprintln!(
-            "SKIP mainnet_wire_capture: set RL_WIRE_MAINNET=1 (10226-only, read-only capture)"
+        early_return!(
+            "NOT-RUN: mainnet_wire_capture: set RL_WIRE_MAINNET=1 (10226-only, read-only capture)"
         );
         return;
     }

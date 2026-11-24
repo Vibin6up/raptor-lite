@@ -24,6 +24,8 @@ use rl_core::api::{
 };
 use rusqlite::Connection;
 
+use crate::core_guard::CoreOnly;
+
 /// Serializes every test here: one `Core` runtime per process. A tokio
 /// mutex, not std: the guard is held across `.await` for the whole test.
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -49,7 +51,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 }
 
 /// Start a Core on a fresh temp data dir and create the wallet (locked).
-async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+async fn start_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let cfg = CoreConfig {
         data_dir: dir.clone(),
@@ -68,7 +70,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    (core, dir)
+    (CoreOnly::new(core), dir)
 }
 
 /// Seed spork 22 into the SPV chain store the way the sporks phase would
@@ -145,14 +147,14 @@ async fn negative_maturity_trigger_is_refused() {
     core.unlock(SecretString::new("Kp4!zW9#mQ2x".to_string()))
         .await
         .unwrap();
-    let e = try_future(&core, &dir, Some(-1), None, LongLockOverride::None)
+    let e = try_future(core.core(), &dir, Some(-1), None, LongLockOverride::None)
         .await
         .unwrap_err();
     assert!(
         matches!(e, CoreError::Other(ref m) if m.contains("maturity is -1")),
         "unexpected error: {e:?}"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -163,23 +165,29 @@ async fn negative_lock_time_trigger_is_refused() {
         .await
         .unwrap();
     // Wrapped-u32 shape: 2^31 → i32::MIN through the old `as i32` cast.
-    let e = try_future(&core, &dir, Some(3), Some(i32::MIN), LongLockOverride::None)
-        .await
-        .unwrap_err();
+    let e = try_future(
+        core.core(),
+        &dir,
+        Some(3),
+        Some(i32::MIN),
+        LongLockOverride::None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(e, CoreError::Other(ref m) if m.contains("lock_time is")),
         "unexpected error: {e:?}"
     );
     // A negative trigger is still an error when the OTHER trigger is
     // valid (at-least-one-≥0 holds, but the negative one is refused).
-    let e = try_future(&core, &dir, None, Some(-5), LongLockOverride::None)
+    let e = try_future(core.core(), &dir, None, Some(-5), LongLockOverride::None)
         .await
         .unwrap_err();
     assert!(
         matches!(e, CoreError::Other(ref m) if m.contains("lock_time is -5")),
         "unexpected error: {e:?}"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -193,19 +201,37 @@ async fn over_one_year_needs_over_one_year() {
     // needed — the tier check passes and the empty wallet stops it at
     // coin selection.
     assert_past_the_guards(
-        &try_future(&core, &dir, None, Some(31_536_000), LongLockOverride::None)
-            .await
-            .unwrap_err(),
+        &try_future(
+            core.core(),
+            &dir,
+            None,
+            Some(31_536_000),
+            LongLockOverride::None,
+        )
+        .await
+        .unwrap_err(),
     );
     assert_past_the_guards(
-        &try_future(&core, &dir, Some(262_800), None, LongLockOverride::None)
-            .await
-            .unwrap_err(),
+        &try_future(
+            core.core(),
+            &dir,
+            Some(262_800),
+            None,
+            LongLockOverride::None,
+        )
+        .await
+        .unwrap_err(),
     );
     // One second / one block OVER the year: refused, naming the tier.
-    let e = try_future(&core, &dir, None, Some(31_536_001), LongLockOverride::None)
-        .await
-        .unwrap_err();
+    let e = try_future(
+        core.core(),
+        &dir,
+        None,
+        Some(31_536_001),
+        LongLockOverride::None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             e,
@@ -215,9 +241,15 @@ async fn over_one_year_needs_over_one_year() {
         ),
         "unexpected error: {e:?}"
     );
-    let e = try_future(&core, &dir, Some(262_801), None, LongLockOverride::None)
-        .await
-        .unwrap_err();
+    let e = try_future(
+        core.core(),
+        &dir,
+        Some(262_801),
+        None,
+        LongLockOverride::None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             e,
@@ -231,7 +263,7 @@ async fn over_one_year_needs_over_one_year() {
     // the wallet is empty by design).
     assert_past_the_guards(
         &try_future(
-            &core,
+            core.core(),
             &dir,
             None,
             Some(31_536_001),
@@ -240,7 +272,7 @@ async fn over_one_year_needs_over_one_year() {
         .await
         .unwrap_err(),
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -254,7 +286,7 @@ async fn over_ten_years_needs_over_ten_years() {
     // tier suffices — the empty wallet stops it at coin selection.
     assert_past_the_guards(
         &try_future(
-            &core,
+            core.core(),
             &dir,
             None,
             Some(315_360_000),
@@ -267,7 +299,7 @@ async fn over_ten_years_needs_over_ten_years() {
     // enough — the typed error names the tier needed (finding 001's
     // "draft_send refuses >10 years with only OverOneYear").
     let e = try_future(
-        &core,
+        core.core(),
         &dir,
         None,
         Some(315_360_001),
@@ -285,7 +317,7 @@ async fn over_ten_years_needs_over_ten_years() {
         "unexpected error: {e:?}"
     );
     let e = try_future(
-        &core,
+        core.core(),
         &dir,
         Some(2_628_001),
         None,
@@ -303,9 +335,15 @@ async fn over_ten_years_needs_over_ten_years() {
         "unexpected error: {e:?}"
     );
     // The no-tier default refuses ten-year triggers too (named).
-    let e = try_future(&core, &dir, None, Some(315_360_001), LongLockOverride::None)
-        .await
-        .unwrap_err();
+    let e = try_future(
+        core.core(),
+        &dir,
+        None,
+        Some(315_360_001),
+        LongLockOverride::None,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             e,
@@ -319,7 +357,7 @@ async fn over_ten_years_needs_over_ten_years() {
     // `OverOneYear`).
     assert_past_the_guards(
         &try_future(
-            &core,
+            core.core(),
             &dir,
             None,
             Some(315_360_001),
@@ -328,5 +366,5 @@ async fn over_ten_years_needs_over_ten_years() {
         .await
         .unwrap_err(),
     );
-    core.shutdown().await;
+    core.stop();
 }

@@ -53,6 +53,17 @@
 // allow restores that policy (same as rl-spv/tests/dgw_vectors.rs).
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use assert_cmd::Command;
 use rl_core::Chain;
 use rl_core::api::{Core, CoreConfig, SecretString};
@@ -1652,20 +1663,20 @@ fn scenario_7_two_step_unlock_send(dir: &str, nodes: &[Node], endpoints: &str) {
 #[test]
 fn e2e_regtest_scenarios() {
     if !env_json_path().is_file() {
-        println!("E2E-SKIP: e2e_regtest_scenarios: no harness");
+        early_return!("E2E-SKIP: e2e_regtest_scenarios: no harness");
         return;
     }
     let (nodes, _mocktime) = match load_env() {
         Ok(v) => v,
         Err(e) => {
-            println!("E2E-SKIP: e2e_regtest_scenarios: no harness ({e})");
+            early_return!("E2E-SKIP: e2e_regtest_scenarios: no harness ({e})");
             return;
         }
     };
     // Liveness: node0 must answer. A stale env json is a skip, not a fail
     // (the G1 gate's harness smoke fails closed first anyway).
     if rpc(&nodes[0], "getblockcount", json!([])).is_err() {
-        println!("E2E-SKIP: e2e_regtest_scenarios: node0 does not answer");
+        early_return!("E2E-SKIP: e2e_regtest_scenarios: node0 does not answer");
         return;
     }
 

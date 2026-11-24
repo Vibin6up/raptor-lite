@@ -276,12 +276,16 @@ fn spv_startup_reaches_steady_without_deadlocking_or_stalling_snapshots() {
         "the headers phase ran exactly once"
     );
 
-    // The runtime is back in the slot: a second call is an immediate
-    // no-op (already started), and the snapshot reports steady state.
+    // The runtime is back in the slot: a second call is a no-op (already
+    // started), and the snapshot reports steady state. P6-V42 (finding 070
+    // item 6): counted, not timed: the sequence's headers phase still ran
+    // exactly once (a rerun calls it again); the call's time is printed.
     let fast = Instant::now();
     spv_startup().expect("second spv_startup is a no-op Ok");
-    assert!(
-        fast.elapsed() < Duration::from_millis(500),
+    eprintln!("second spv_startup took {:?}", fast.elapsed());
+    assert_eq!(
+        *side.headers_calls.lock().unwrap(),
+        1,
         "the second call must not rerun the sequence"
     );
 
