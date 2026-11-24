@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core_guard::CoreStop;
 use rl_core::driver::{
     LiveDriver, PEER_LIMIT, RestartError, broadcaster_endpoints, load_address_book,
 };
@@ -364,6 +365,9 @@ fn live_driver_scripted_lifecycle() {
     // LiveNet the start wired is released the moment the swap lands).
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the pair on the unwind path.
+    let mut guard = CoreStop::new(core, driver);
     let side = FakeSide::new(2, Duration::from_millis(300));
     set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
@@ -371,11 +375,11 @@ fn live_driver_scripted_lifecycle() {
 
     // ---- 1) scripted phases → steady state; a failed phase retries
     // after 5 s (two scripted failures, then success).
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     let t0 = Instant::now();
     let mut saw_headers = false;
     loop {
-        let snap = core.snapshot();
+        let snap = guard.core().snapshot();
         if snap.sync.phase == SyncPhase::Headers {
             saw_headers = true;
         }
@@ -390,7 +394,7 @@ fn live_driver_scripted_lifecycle() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(saw_headers, "the snapshot passed through the headers phase");
-    let snap = core.snapshot();
+    let snap = guard.core().snapshot();
     assert_eq!(
         snap.tip_height, 42,
         "the scripted tip is published: {snap:?}"
@@ -420,7 +424,7 @@ fn live_driver_scripted_lifecycle() {
     );
 
     // ---- 2) the pump: a round every 5 s over 20 s.
-    driver.spawn_pump(Duration::from_secs(5));
+    guard.drv().spawn_pump(Duration::from_secs(5));
     std::thread::sleep(Duration::from_millis(20_500));
     let pumps = side.pump_calls.lock().unwrap().clone();
     assert!(
@@ -435,9 +439,11 @@ fn live_driver_scripted_lifecycle() {
 
     // ---- 3) restart: stop (bounded joins + shutdown) + fresh start
     // with the ORIGINAL connect list.
+    let (core, driver) = guard.take_parts();
     let (core2, driver2) = driver
         .restart(core, cfg(&dir), None)
         .expect("restart re-opens the core");
+    guard.rearm(core2, driver2);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         0,
@@ -449,10 +455,10 @@ fn live_driver_scripted_lifecycle() {
     // 5 s bound.
     let side2 = FakeSide::new(u32::MAX, Duration::from_millis(1_500));
     set_spv_side(Arc::new(side2.clone())).expect("the second fake side wires");
-    driver2.spawn_startup();
+    guard.drv().spawn_startup();
     let t0 = Instant::now();
     loop {
-        if core2.snapshot().sync.phase == SyncPhase::Headers {
+        if guard.core().snapshot().sync.phase == SyncPhase::Headers {
             break; // the first attempt is in flight (its headers sleeps 1.5 s)
         }
         assert!(
@@ -467,7 +473,7 @@ fn live_driver_scripted_lifecycle() {
     );
 
     let t0 = Instant::now();
-    driver2.stop(core2);
+    guard.stop();
     assert!(
         t0.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the join bound is 5 s)",
@@ -478,7 +484,7 @@ fn live_driver_scripted_lifecycle() {
     // and stopping a driver whose threads were never spawned is inert.
     let (core3, driver3) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the slot is clear after stop");
-    driver3.stop(core3);
+    CoreStop::new(core3, driver3).stop();
     // (The last production LiveSide stays behind in the seam slots until
     // this process exits — nothing calls it, and a stopped core cannot
     // accept a side swap, so there is nothing further to release.)
@@ -580,12 +586,14 @@ fn failing_phase_backs_off_to_two_minutes() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core with the scripted clock");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(u32::MAX, Duration::ZERO); // headers always fails
     set_spv_side(Arc::new(side)).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     // Gaps 1–6 are recorded instantly; when the SEVENTH is recorded the
     // thread is parked in its held (600 ms) sleep — a stable window in
     // which both reads below see a frozen state.
@@ -608,7 +616,7 @@ fn failing_phase_backs_off_to_two_minutes() {
     }
     // SyncProgress reports the error (phase + user-safe message) and
     // the seconds to the next retry (the last requested gap).
-    let snap = core.snapshot();
+    let snap = guard.core().snapshot();
     assert!(
         snap.sync
             .last_error
@@ -627,7 +635,7 @@ fn failing_phase_backs_off_to_two_minutes() {
     // ≤100 ms slice, so it returns well within the 5 s bound (and the
     // slot clears for the later tests — one core per process).
     let t1 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t1.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the 5 s bound holds mid backoff wait)",
@@ -686,12 +694,14 @@ fn stop_returns_within_5s_during_a_120s_wait() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core with the scripted clock");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(u32::MAX, Duration::ZERO); // headers always fails
     set_spv_side(Arc::new(side)).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     // Five failures take the backoff to the 120 s ceiling; when the
     // SIXTH gap is recorded, the thread is inside its 120 s (nominal)
     // wait — 12 s real.
@@ -711,7 +721,7 @@ fn stop_returns_within_5s_during_a_120s_wait() {
     assert_within(&gap6, 120, "sixth gap (the 2 min ceiling)");
 
     let t1 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     let close = t1.elapsed();
     assert!(
         close < Duration::from_secs(5),
@@ -732,6 +742,8 @@ fn stop_cancels_a_slow_scan_within_5s() {
     let dir = data_dir();
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::slow_scan();
     set_spv_side(Arc::new(side.clone())).expect("the slow-scan side wires");
     let broadcaster = FakeBroadcaster::default();
@@ -746,25 +758,27 @@ fn stop_cancels_a_slow_scan_within_5s() {
             .build()
             .expect("a runtime for the wallet calls");
         rt.block_on(async {
-            core.create_wallet(CreateWallet {
-                name: "scanw".into(),
-                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
-                passphrase: None,
-            })
-            .await
-            .expect("a wallet is created");
-            core.receive_address(None).await; // one watched address
+            guard
+                .core()
+                .create_wallet(CreateWallet {
+                    name: "scanw".into(),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+                    passphrase: None,
+                })
+                .await
+                .expect("a wallet is created");
+            guard.core().receive_address(None).await; // one watched address
         });
     }
 
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     // Wait until the startup thread is actually inside the slow scan.
     let t0 = Instant::now();
     while side.scan_calls.load(Ordering::SeqCst) < 1 {
         assert!(
             t0.elapsed() < Duration::from_secs(10),
             "no scan attempt within 10 s (phase {:?})",
-            core.snapshot().sync.phase
+            guard.core().snapshot().sync.phase
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -772,7 +786,7 @@ fn stop_cancels_a_slow_scan_within_5s() {
     std::thread::sleep(Duration::from_millis(300));
 
     let t0 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     let elapsed = t0.elapsed();
     assert!(
         elapsed < Duration::from_secs(5),
@@ -804,6 +818,8 @@ fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
     let dir = data_dir();
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::slow_scan();
     set_spv_side(Arc::new(side.clone())).expect("the slow-scan side wires");
     let broadcaster = FakeBroadcaster::default();
@@ -818,27 +834,31 @@ fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
             .build()
             .expect("a runtime for the wallet calls");
         rt.block_on(async {
-            core.create_wallet(CreateWallet {
-                name: "cancelw".into(),
-                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
-                passphrase: None,
-            })
-            .await
-            .expect("a wallet is created");
-            core.receive_address(None).await; // one watched address
+            guard
+                .core()
+                .create_wallet(CreateWallet {
+                    name: "cancelw".into(),
+                    password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+                    passphrase: None,
+                })
+                .await
+                .expect("a wallet is created");
+            guard.core().receive_address(None).await; // one watched address
         });
     }
 
-    driver.spawn_startup();
-    driver.spawn_pump(Duration::from_secs(1));
+    guard.drv().spawn_startup();
+    guard.drv().spawn_pump(Duration::from_secs(1));
 
-    // Wait until the startup thread is actually inside the slow scan.
+    // Wait until the startup thread is actually inside the slow scan
+    // (P6-G30: 30 s — under load the first scan attempt can arrive much
+    // later than on an idle machine).
     let t0 = Instant::now();
     while side.scan_calls.load(Ordering::SeqCst) < 1 {
         assert!(
-            t0.elapsed() < Duration::from_secs(10),
-            "no scan attempt within 10 s (phase {:?})",
-            core.snapshot().sync.phase
+            t0.elapsed() < Duration::from_secs(30),
+            "no scan attempt within 30 s (phase {:?})",
+            guard.core().snapshot().sync.phase
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -846,24 +866,27 @@ fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
     std::thread::sleep(Duration::from_millis(300));
 
     // Cancel the SCAN — not the driver.
-    driver.cancel_scan();
+    guard.drv().cancel_scan();
     assert!(
-        driver.scan_paused(),
+        guard.drv().scan_paused(),
         "cancel_scan sets the scan_paused fact"
     );
 
     // 1) The startup sequence ends in steady state with the scan PAUSED
     // (it is a pause, not a shutdown: no retry, no error).
     let t0 = Instant::now();
-    while core.snapshot().sync.phase != SyncPhase::SteadyState {
+    while guard.core().snapshot().sync.phase != SyncPhase::SteadyState {
         assert!(
             t0.elapsed() < Duration::from_secs(15),
             "no steady state within 15 s of the cancel (phase {:?})",
-            core.snapshot().sync.phase
+            guard.core().snapshot().sync.phase
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(driver.scan_paused(), "the pause survives the phase ending");
+    assert!(
+        guard.drv().scan_paused(),
+        "the pause survives the phase ending"
+    );
 
     // 2) The driver KEPT RUNNING: the pump keeps doing rounds (each round
     // emits a Sync event) while the scan stays paused.
@@ -879,13 +902,13 @@ fn cancel_scan_pauses_the_scan_but_the_driver_keeps_running() {
 
     // 3) Resume clears the fact (the next scan would continue from the
     // last persisted batch boundary).
-    driver.resume_scan();
-    assert!(!driver.scan_paused(), "resume_scan clears the fact");
+    guard.drv().resume_scan();
+    assert!(!guard.drv().scan_paused(), "resume_scan clears the fact");
 
     // Stop still closes within its bound (teardown; the scan fact is
     // irrelevant here — a stop is a shutdown either way).
     let t0 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t0.elapsed() < Duration::from_secs(5),
         "stop took {:?}",
@@ -907,23 +930,25 @@ fn stop_uses_one_total_deadline_for_both_joins() {
     let dir = data_dir();
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO); // everything succeeds at first
     set_spv_side(Arc::new(side.clone())).expect("the side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
     // Phase 1: steady state, so the pump thread actually runs rounds.
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     let t0 = Instant::now();
-    while core.snapshot().sync.phase != SyncPhase::SteadyState {
+    while guard.core().snapshot().sync.phase != SyncPhase::SteadyState {
         assert!(
             t0.elapsed() < Duration::from_secs(15),
             "no steady state within 15 s (phase {:?})",
-            core.snapshot().sync.phase
+            guard.core().snapshot().sync.phase
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    driver.spawn_pump(Duration::from_secs(1));
+    guard.drv().spawn_pump(Duration::from_secs(1));
     std::thread::sleep(Duration::from_millis(2_000)); // at least one round
 
     // Phase 2: both side calls hang (ignoring the stop flag — the
@@ -931,11 +956,11 @@ fn stop_uses_one_total_deadline_for_both_joins() {
     // round (≤1 s); the re-spawned startup thread enters `headers` at
     // once (the first one already exited on steady state).
     side.hang.store(true, Ordering::SeqCst);
-    driver.spawn_startup();
+    guard.drv().spawn_startup();
     std::thread::sleep(Duration::from_millis(1_500)); // both are inside their hangs
 
     let t0 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     let elapsed = t0.elapsed();
     assert!(
         elapsed < Duration::from_secs(7),
@@ -1208,6 +1233,8 @@ fn steady_finality_retry_backs_off_and_reports() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     // headers succeed at once; sml fails 1000 calls (the startup call
     // plus every steady retry) — a finality outage until the test ends
     // it.
@@ -1216,11 +1243,11 @@ fn steady_finality_retry_backs_off_and_reports() {
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(60), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
-    driver.spawn_pump(CADENCE);
+    guard.drv().spawn_pump(CADENCE);
 
     // The outage: each failing steady retry reports its next gap in
     // SyncProgress — the gaps between finality retries grow 5, 10, 20,
@@ -1228,8 +1255,14 @@ fn steady_finality_retry_backs_off_and_reports() {
     // does not report); retries k = 1..=7 are calls 2..=8.
     let bases = [5u64, 10, 20, 40, 80, 120, 120];
     for (k, base) in (1u32..=7).zip(bases) {
-        wait_report(&side, &core, k + 1, base, &format!("the {}th retry gap", k));
-        let snap = core.snapshot();
+        wait_report(
+            &side,
+            guard.core(),
+            k + 1,
+            base,
+            &format!("the {}th retry gap", k),
+        );
+        let snap = guard.core().snapshot();
         assert!(
             snap.sync
                 .last_error
@@ -1260,14 +1293,14 @@ fn steady_finality_retry_backs_off_and_reports() {
     // pins).
     side.set_sml_fail(0);
     wait_snapshot(
-        &core,
+        guard.core(),
         "recovery clears the report",
         Duration::from_secs(60),
         |s| s.sync.last_error.is_none() && s.sync.next_retry_secs.is_none(),
     );
 
     let t0 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t0.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the 5 s bound holds mid backoff wait)",
@@ -1285,23 +1318,26 @@ fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO).with_sml_fail(u32::MAX);
     set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(60), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
-    driver.spawn_pump(CADENCE);
+    guard.drv().spawn_pump(CADENCE);
 
     // Three post-startup failures: gaps 5, 10, 20 (calls 2..=4).
-    wait_report(&side, &core, 2, 5, "the first retry gap");
-    wait_report(&side, &core, 3, 10, "the second retry gap");
-    wait_report(&side, &core, 4, 20, "the third retry gap");
+    wait_report(&side, guard.core(), 2, 5, "the first retry gap");
+    wait_report(&side, guard.core(), 3, 10, "the second retry gap");
+    wait_report(&side, guard.core(), 4, 20, "the third retry gap");
     // The machine slept through more than 3× the expected gap.
-    let last = core
+    let last = guard
+        .core()
         .snapshot()
         .sync
         .next_retry_secs
@@ -1309,8 +1345,9 @@ fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
     let before = side.sml_calls.load(Ordering::SeqCst);
     scripted.jump(Duration::from_secs(last * 3 + 30));
     // The next retry after the wake starts the backoff over (5 s base).
-    wait_report(&side, &core, before + 1, 5, "the post-jump gap");
-    let nr = core
+    wait_report(&side, guard.core(), before + 1, 5, "the post-jump gap");
+    let nr = guard
+        .core()
         .snapshot()
         .sync
         .next_retry_secs
@@ -1321,7 +1358,7 @@ fn a_wall_clock_jump_resets_the_steady_finality_backoff() {
     );
 
     let t0 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t0.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the 5 s bound holds mid backoff wait)",
@@ -1345,6 +1382,8 @@ fn a_mid_round_wall_jump_runs_one_catch_up_pass_at_once() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     // The machine slept 25 s mid-round on every round — beyond the 3×
     // bound of the 7 s cadence (21 s).
     let side =
@@ -1353,11 +1392,11 @@ fn a_mid_round_wall_jump_runs_one_catch_up_pass_at_once() {
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(60), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
-    driver.spawn_pump(CADENCE);
+    guard.drv().spawn_pump(CADENCE);
 
     // Park at the 10th wait: 9 iterations done (the 5th round is still
     // its own), so the counters freeze at (10 waits, 14 pump calls).
@@ -1382,7 +1421,7 @@ fn a_mid_round_wall_jump_runs_one_catch_up_pass_at_once() {
     }
 
     let t1 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t1.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the 5 s bound holds mid park)",
@@ -1401,16 +1440,18 @@ fn a_quiet_steady_cadence_runs_no_catch_up_passes() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone();
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO); // fast rounds, no jump
     set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
 
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(60), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(60), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
-    driver.spawn_pump(CADENCE);
+    guard.drv().spawn_pump(CADENCE);
 
     let t0 = Instant::now();
     let mut stable = 0;
@@ -1433,7 +1474,7 @@ fn a_quiet_steady_cadence_runs_no_catch_up_passes() {
     }
 
     let t1 = Instant::now();
-    driver.stop(core);
+    guard.stop();
     assert!(
         t1.elapsed() < Duration::from_secs(5),
         "stop took {:?} (the 5 s bound holds mid park)",
@@ -1453,37 +1494,48 @@ fn restart_with_unparseable_proxy_keeps_the_running_core() {
     // A running Core (fake side + fake broadcaster; nothing is dialed).
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let mut guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::from_millis(100));
     set_spv_side(Arc::new(side)).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
-    let snap0 = core.snapshot();
+    let snap0 = guard.core().snapshot();
 
     // The unparseable proxy: `socks5://not-a-proxy` has no `host:port`.
     let mut bad = cfg(&dir);
     bad.socks5 = Some("socks5://not-a-proxy".into());
+    let (core, driver) = guard.take_parts();
     match driver.restart(core, bad, None) {
         Err(RestartError::Kept { pair, error }) => {
+            let (core, driver) = pair; // the old pair — still running
+            // The old pair is guarded again BEFORE the next assertion.
+            guard.rearm(core, driver);
             assert!(
                 error.to_string().contains("not host:port"),
                 "the Kept error carries the parse refusal: {error}"
             );
-            let (core, driver) = pair; // the old pair — still running
             // The old Core still answers (same runtime, same slot).
-            let snap1 = core.snapshot();
+            let snap1 = guard.core().snapshot();
             assert_eq!(
                 snap1.sync.phase, snap0.sync.phase,
                 "the old Core is untouched: {snap0:?} vs {snap1:?}"
             );
             // And the session survives: the kept pair restarts with a
             // good config (a dead session would fail at the take).
+            let (core, driver) = guard.take_parts();
             let (core2, driver2) = driver
                 .restart(core, cfg(&dir), None)
                 .expect("the kept pair restarts with a good config");
-            driver2.stop(core2);
+            guard.rearm(core2, driver2);
+            guard.stop();
         }
         Err(other) => panic!("an unparseable proxy must Kept the pair, got: {other:?}"),
-        Ok(_) => panic!("an unparseable proxy must fail the restart"),
+        Ok(pair) => {
+            // Re-hold the running pair so the unwind stops it.
+            guard.rearm(pair.0, pair.1);
+            panic!("an unparseable proxy must fail the restart")
+        }
     }
 }
 
@@ -1545,22 +1597,24 @@ fn peer_facts_publish_and_low_peers_once_per_dip() {
     std::fs::create_dir_all(&dir).unwrap();
     let (core, driver) =
         LiveDriver::start(cfg(&dir), connect_list()).expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO);
     set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster)).expect("the fake broadcaster wires");
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(30), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
 
     // Three handshaken peers spanning one /16 (all loopback).
     side.set_facts(3, 1);
-    let mut rx = core.subscribe();
-    driver.steady_round(None);
+    let mut rx = guard.core().subscribe();
+    guard.drv().steady_round(None);
 
     // The UI's "3/8 peers": both the event and the cached snapshot.
-    let snap = core.snapshot();
+    let snap = guard.core().snapshot();
     assert_eq!(
         snap.peers,
         PeerSummary {
@@ -1594,8 +1648,8 @@ fn peer_facts_publish_and_low_peers_once_per_dip() {
     );
 
     // Quiet rounds: same facts → no `PeersChanged`, no second warning.
-    driver.steady_round(None);
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
+    guard.drv().steady_round(None);
     let evs = drain_events(&mut rx, 50);
     for ev in evs {
         match ev {
@@ -1609,7 +1663,7 @@ fn peer_facts_publish_and_low_peers_once_per_dip() {
 
     // Recovery: 9 ≥ 8 → the change is published, the dip clears.
     side.set_facts(9, 2);
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     let evs = drain_events(&mut rx, 50);
     assert!(
         evs.iter()
@@ -1624,7 +1678,7 @@ fn peer_facts_publish_and_low_peers_once_per_dip() {
 
     // The NEXT dip (1 < 8) warns again — the latch is per dip, not once ever.
     side.set_facts(1, 1);
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     let evs = drain_events(&mut rx, 50);
     assert!(
         evs.iter()
@@ -1632,7 +1686,7 @@ fn peer_facts_publish_and_low_peers_once_per_dip() {
         "the next dip warns again"
     );
 
-    driver.stop(core);
+    guard.stop();
 }
 
 /// The card's test 2 (an own unmined tx is sent again after 10 minutes):
@@ -1648,12 +1702,14 @@ fn rebroadcast_repeats_every_ten_minutes() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO);
     set_spv_side(Arc::new(side)).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(30), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
 
@@ -1664,7 +1720,7 @@ fn rebroadcast_repeats_every_ten_minutes() {
     spv_register_own(&tx);
 
     // The first steady round: the timer starts — the tx goes out.
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         1,
@@ -1677,7 +1733,7 @@ fn rebroadcast_repeats_every_ten_minutes() {
     );
 
     // Right after: the 10-minute period has not elapsed.
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         1,
@@ -1686,7 +1742,7 @@ fn rebroadcast_repeats_every_ten_minutes() {
 
     // 599 s: one short of the period.
     scripted.jump(Duration::from_secs(599));
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         1,
@@ -1695,7 +1751,7 @@ fn rebroadcast_repeats_every_ten_minutes() {
 
     // The 600 s mark: the same tx goes out again.
     scripted.jump(Duration::from_secs(1));
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         2,
@@ -1707,24 +1763,7 @@ fn rebroadcast_repeats_every_ten_minutes() {
         "the re-send is the SAME tx"
     );
 
-    driver.stop(core);
-}
-
-/// Fable 013 (P6-W4): guarantees `driver.stop(core)` runs even when an
-/// assertion panics mid-test. Without it, a panic skips the stop, the process
-/// slot leaks this test's runtime, and EVERY later test in the binary cascades
-/// red (one early panic took ~76 tests down at the first gate run).
-struct CheckoutGuard {
-    driver: Option<LiveDriver>,
-    core: Option<rl_core::api::Core>,
-}
-
-impl Drop for CheckoutGuard {
-    fn drop(&mut self) {
-        if let (Some(driver), Some(core)) = (self.driver.take(), self.core.take()) {
-            driver.stop(core);
-        }
-    }
+    guard.stop();
 }
 
 /// Fable 013 (P6-W4): a confirm made while the driver has the SPV runtime
@@ -1734,6 +1773,8 @@ impl Drop for CheckoutGuard {
 /// driver drains it on put-back (FIFO). Red on main: the unfixed path builds
 /// a second runtime (one extra `RecordingBroadcaster` layer per confirm) and
 /// registers the tx into it, so the stored runtime never tracks it.
+/// P6-G30: this test's stop-on-drop cleanup (previously the local
+/// `CheckoutGuard`) now comes from the shared `CoreStop` in core_guard.rs.
 #[test]
 fn confirm_during_checked_out_runtime_lands_in_stored_runtime() {
     let dir = data_dir().join("checkout-confirm");
@@ -1743,26 +1784,16 @@ fn confirm_during_checked_out_runtime_lands_in_stored_runtime() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the driver starts a core");
-    // Cleanup on every exit path (including assertion panics) — see CheckoutGuard.
-    let guard = CheckoutGuard {
-        driver: Some(driver),
-        core: Some(core),
-    };
+    // Cleanup on every exit path (including assertion panics) — see CoreStop.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO);
     set_spv_side(Arc::new(side.clone())).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
     set_broadcaster(Arc::new(broadcaster.clone())).expect("the fake broadcaster wires");
-    guard
-        .driver
-        .as_ref()
-        .expect("the guard holds the driver")
-        .spawn_startup();
-    wait_snapshot(
-        guard.core.as_ref().expect("the guard holds the core"),
-        "steady state",
-        Duration::from_secs(30),
-        |s| s.sync.phase == SyncPhase::SteadyState,
-    );
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(30), |s| {
+        s.sync.phase == SyncPhase::SteadyState
+    });
 
     // Baseline: the process-wide build counter. It accumulates across every
     // test in this binary (each one's startup `ensure_spv` builds a runtime),
@@ -1851,6 +1882,8 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
     let clock: Arc<dyn rl_core::driver::RetryClock> = scripted.clone(); // upcast
     let (core, driver) = LiveDriver::start_with_clock(cfg(&dir), connect_list(), clock)
         .expect("the fresh process starts");
+    // P6-G30: a panic must still free the process-wide Core slot.
+    let guard = CoreStop::new(core, driver);
     let side = FakeSide::new(0, Duration::ZERO);
     set_spv_side(Arc::new(side)).expect("the fake side wires");
     let broadcaster = FakeBroadcaster::default();
@@ -1858,18 +1891,18 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
     // `Core::start` opened the single existing wallet db itself (core.rs:
     // exactly the one wallet per data dir) — no create here; the row survives.
     assert!(
-        core.wallet_status().exists,
+        guard.core().wallet_status().exists,
         "the fresh process opened the existing wallet db"
     );
 
-    driver.spawn_startup();
-    wait_snapshot(&core, "steady state", Duration::from_secs(30), |s| {
+    guard.drv().spawn_startup();
+    wait_snapshot(guard.core(), "steady state", Duration::from_secs(30), |s| {
         s.sync.phase == SyncPhase::SteadyState
     });
 
     // The first steady round: the startup reload put the row in the
     // registry, so the timer's first run re-sends it.
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         1,
@@ -1882,12 +1915,12 @@ fn fresh_process_rebroadcasts_the_ledger_row_in_its_first_round() {
     );
 
     // And the timer holds: no second send before the period.
-    driver.steady_round(None);
+    guard.drv().steady_round(None);
     assert_eq!(
         broadcaster.broadcasts.load(Ordering::SeqCst),
         1,
         "no re-send before 10 minutes"
     );
 
-    driver.stop(core);
+    guard.stop();
 }
