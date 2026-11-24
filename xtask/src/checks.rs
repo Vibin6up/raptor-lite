@@ -1090,6 +1090,185 @@ pub(crate) fn click_rule_scan(
 
 /// G0 step (P6-W6c): scan the rl-gui test tree against the click-rule and
 /// fail on every violation the allowlist does not carry.
+/// P6-V34 (finding 063): the UI tree the auto-lock rule scans.
+const RL_GUI_UI_DIR: &str = "crates/rl-gui/ui";
+/// The idle-signal call the rule polices.
+const AUTOLOCK_CALL: &str = "AutoLock.activity(";
+/// The Slint handlers that only real user input fires: keys, pointer and
+/// wheel events, the user's edits (TextInput `edited` fires for typing and
+/// paste, never for a binding write; the accessible set-value action is the
+/// headless stand-in for the same edit), and a scroll area's `flicked` /
+/// `scrolled` (a wheel or drag by the user, never a programmatic viewport
+/// write).
+const AUTOLOCK_INPUT_HANDLERS: &[&str] = &[
+    "capture-key-pressed",
+    "key-pressed",
+    "pointer-event",
+    "scroll-event",
+    "clicked",
+    "edited",
+    "accessible-action-set-value",
+    "flicked",
+    "scrolled",
+];
+
+/// P6-V34 (finding 063): `AutoLock.activity()` appears only in input
+/// handlers — never in a `changed <property>` block (those also fire on app
+/// writes: Send all's amount after a balance flush kept the wallet unlocked)
+/// and never in any other callback (a Timer's `triggered`, a VM-driven
+/// callback).
+pub fn rl_gui_autolock_rule(root: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_slint(&root.join(RL_GUI_UI_DIR), &mut files)?;
+    files.sort();
+    let mut calls = 0;
+    let mut bad = Vec::new();
+    for f in &files {
+        let text = read(f)?;
+        let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        let (n, v) = autolock_violations(&text);
+        calls += n;
+        bad.extend(v.into_iter().map(|m| format!("{rel}: {m}")));
+    }
+    if bad.is_empty() {
+        println!(
+            "auto-lock rule: {calls} AutoLock.activity() calls in {} .slint files, all in input handlers",
+            files.len()
+        );
+        return Ok(());
+    }
+    Err(bad.join("\n"))
+}
+
+fn collect_slint(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let p = entry
+            .map_err(|e| format!("read_dir {}: {e}", dir.display()))?
+            .path();
+        if p.is_dir() {
+            collect_slint(&p, out)?;
+        } else if p.extension().is_some_and(|x| x == "slint") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// The .slint text with comments and string contents blanked to spaces
+/// (newlines kept), so byte offsets and line numbers stay and no brace or
+/// call inside a comment or string is seen.
+fn blank_slint_comments(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    let step = if b[i] == b'\\' { 2 } else { 1 };
+                    for k in i..(i + step).min(b.len()) {
+                        if b[k] != b'\n' {
+                            out[k] = b' ';
+                        }
+                    }
+                    i += step;
+                }
+                i += 1;
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    if b[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+                let end = (i + 2).min(b.len());
+                out[i.min(end)..end].fill(b' ');
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    // Only whole comment / string bytes were replaced (by ASCII spaces), so
+    // the result is valid UTF-8; fall back to the raw text otherwise.
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+/// The statement text just before byte `end`: after the last `;`, `{` or `}`.
+fn statement_before(code: &str, end: usize) -> &str {
+    let head = &code[..end];
+    let start = head.rfind([';', '{', '}']).map_or(0, |p| p + 1);
+    head[start..].trim()
+}
+
+/// The handler whose body holds byte `at`: walks out through `if` / `else`
+/// blocks to the first block opened by `<head> => {`, and returns the head
+/// with its argument list dropped and whitespace squashed (`pointer-event`,
+/// `changed send-amount-mirror`). `None` = not inside a handler.
+fn enclosing_handler(code: &str, at: usize) -> Option<String> {
+    let b = code.as_bytes();
+    let mut depth = 0usize;
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        match b[i] {
+            b'}' => depth += 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                let stmt = statement_before(code, i);
+                if let Some(h) = stmt.strip_suffix("=>") {
+                    let name = h.split('(').next().unwrap_or("");
+                    return Some(name.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+                if stmt.starts_with("if") || stmt.starts_with("else") {
+                    continue;
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// (calls, violations) for one .slint file's text.
+fn autolock_violations(text: &str) -> (usize, Vec<String>) {
+    let code = blank_slint_comments(text);
+    let mut calls = 0;
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = code[from..].find(AUTOLOCK_CALL) {
+        let at = from + off;
+        from = at + AUTOLOCK_CALL.len();
+        calls += 1;
+        let line = code[..at].matches('\n').count() + 1;
+        match enclosing_handler(&code, at) {
+            Some(h) if h == "changed" || h.starts_with("changed ") => out.push(format!(
+                "line {line}: AutoLock.activity() in a `{h}` block — a change handler also \
+                 fires on app writes; count real input in an input handler (finding 063)"
+            )),
+            Some(h) if AUTOLOCK_INPUT_HANDLERS.contains(&h.as_str()) => {}
+            Some(h) => out.push(format!(
+                "line {line}: AutoLock.activity() in `{h}`, which is not an input handler \
+                 (allowed: {})",
+                AUTOLOCK_INPUT_HANDLERS.join(", ")
+            )),
+            None => out.push(format!(
+                "line {line}: AutoLock.activity() outside a handler"
+            )),
+        }
+    }
+    (calls, out)
+}
+
 pub fn rl_gui_click_rule(root: &Path) -> Result<(), String> {
     let dir = root.join(RL_GUI_TESTS_DIR);
     let mut files: Vec<(String, String)> = Vec::new();
@@ -2017,6 +2196,64 @@ module crates/rl-gui/tests/support/mod.rs removed-by P6-W6d
             "stale click-rule allowlist entries (remove the entry with the violation):\n{}",
             stale.join("\n")
         );
+    }
+
+    /// P6-V34 (finding 063): a planted `changed` block fails the auto-lock
+    /// rule (the two Send-form mirrors were exactly this shape).
+    #[test]
+    fn autolock_rule_fails_a_changed_block() {
+        let text = "export component App inherits Window {\n\
+                    \x20   in property<string> send-amount-mirror: SendForm.amount-value;\n\
+                    \x20   changed send-amount-mirror => {\n\
+                    \x20       AutoLock.activity();\n\
+                    \x20   }\n\
+                    }\n";
+        let (calls, v) = super::autolock_violations(text);
+        assert_eq!(calls, 1);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("line 4:"), "{v:?}");
+        assert!(v[0].contains("`changed send-amount-mirror`"), "{v:?}");
+    }
+
+    /// The input handlers pass, through nested `if` / `else` blocks; a call
+    /// named only in a comment or a string is not a call; a Timer's
+    /// `triggered` is not input.
+    #[test]
+    fn autolock_rule_allows_input_handlers_only() {
+        let ok = "T := TouchArea {\n\
+                  \x20   pointer-event(p) => {\n\
+                  \x20       if (p.kind == PointerEventKind.down) {\n\
+                  \x20           AutoLock.activity();\n\
+                  \x20       } else if p.kind == PointerEventKind.up {\n\
+                  \x20           AutoLock.activity();\n\
+                  \x20       }\n\
+                  \x20   }\n\
+                  \x20   scroll-event(e) => { AutoLock.activity(); reject }\n\
+                  }\n\
+                  F := Flickable { flicked => { AutoLock.activity(); } }\n\
+                  L := ListView { scrolled() => { AutoLock.activity(); } }\n\
+                  I := TextInput {\n\
+                  \x20   edited => { AutoLock.activity(); }\n\
+                  \x20   accessible-action-set-value(v) => { AutoLock.activity(); }\n\
+                  }\n\
+                  // changed x => { AutoLock.activity(); }\n\
+                  Text { text: \"changed y => { AutoLock.activity(); }\"; }\n";
+        let (calls, v) = super::autolock_violations(ok);
+        assert_eq!(calls, 7);
+        assert!(v.is_empty(), "{v:?}");
+
+        let timer = "Timer { triggered => { AutoLock.activity(); } }\n";
+        let (_, v) = super::autolock_violations(timer);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("`triggered`"), "{v:?}");
+    }
+
+    /// The rule holds on the real UI tree (red before P6-V34: the two
+    /// Send-form mirrors in app.slint).
+    #[test]
+    fn autolock_rule_passes_on_the_ui_tree() {
+        let root = super::repo_root_alias().expect("repo root");
+        super::rl_gui_autolock_rule(&root).expect("AutoLock.activity() only in input handlers");
     }
 }
 

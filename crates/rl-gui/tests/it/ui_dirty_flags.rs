@@ -11,19 +11,30 @@
 //! one write in the second phase. Node-less: the VM is driven through its
 //! public pump paths exactly like the command thread does.
 
+//!
+//! P6-V41b (finding 069 items 1, 2, 7): an event batch syncs only the
+//! screen that is shown — the hidden sections stay dirty and sync when
+//! their screen is entered (through the real rail / button here); a
+//! settings load that keeps failing backs off in pump passes; the restore
+//! screen's month list is built once.
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use i_slint_backend_testing::init_no_event_loop;
-use rl_core::BlockHash;
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
 use rl_core::api::Balances;
+use rl_core::{BlockHash, Chain};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::router::Screen;
+use rl_gui::vm::send::{self, SendVm};
 use rl_gui::vm::{self, AppVm};
-use slint::ComponentHandle;
+use slint::platform::PointerEventButton;
+use slint::{ComponentHandle, Model};
 
 fn tip_flush(height: u32) -> UiFlush {
     UiFlush {
@@ -111,21 +122,14 @@ fn unrelated_result_writes_nothing_to_the_onboarding_globals() {
     assert_eq!(s2.onboarding_import, s1.onboarding_import + 1);
     assert_eq!(s2.onboarding_services, s1.onboarding_services);
 
-    // The sections the result DID feed each gained exactly one write
-    // (dirty flags are consumed by the pass).
-    assert_eq!(s2.home, s1.home + 1, "home was fed by the tip flush");
-    assert_eq!(s2.activity, s1.activity + 1, "activity was fed by the tip");
-    assert_eq!(
-        s2.tx_detail,
-        s1.tx_detail + 1,
-        "tx_detail was fed by the tip"
-    );
-    assert_eq!(s2.futures, s1.futures + 1, "futures was fed by the tip");
-    assert_eq!(
-        s2.settings,
-        s1.settings + 1,
-        "settings was fed by the flush"
-    );
+    // The sections the result DID feed stay marked but write nothing while
+    // Lock is shown (P6-V41b, finding 069 item 1: a hidden wallet screen is
+    // written by the pass that enters it, not by every pass).
+    assert_eq!(s2.home, s1.home, "hidden Home waits for its entry");
+    assert_eq!(s2.activity, s1.activity, "hidden Activity waits");
+    assert_eq!(s2.tx_detail, s1.tx_detail, "hidden TxDetail waits");
+    assert_eq!(s2.futures, s1.futures, "hidden Futures waits");
+    assert_eq!(s2.settings, s1.settings, "hidden Settings waits");
 
     // Everything else: untouched in both phases.
     assert_eq!(s2.lock, s1.lock + 1, "the entered screen still writes once");
@@ -194,5 +198,191 @@ fn a_wallet_flush_refetches_the_open_assets_screen() {
         asked(&vm),
         n0 + 2,
         "a wallet flush on AssetDetail: one refetch"
+    );
+}
+
+// ── P6-V41b (finding 069) ───────────────────────────────────────────────
+
+/// The app on `first` at 1024 x `height` logical px (the rail is in-flow
+/// above 720 px), the VM started and wired — the `ui_nav` boot.
+fn app_sized(first: Screen, height: f32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600), // auto-lock never trips here
+        first,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    (app, vm)
+}
+
+/// A real click on the rendered element labelled `label` with `role`, then
+/// one event-loop pass (the VM lock must not be held: the callback takes it).
+fn click(app: &rl_gui::App, label: &str, role: AccessibleRole) {
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} labelled {label:?} renders"))
+        .mock_single_click(PointerEventButton::Left);
+    mock_elapsed_time(Duration::from_millis(10));
+}
+
+/// Item 1: N tick bodies (a balance + tip batch, then the 200 ms tick's
+/// pump) while Settings is shown do NO Home or Send form work and write no
+/// other hidden screen; entering Home through the rail syncs it once with
+/// the latest balance, and the Home "Send" button shows the form synced
+/// once with the latest spendable amount.
+#[test]
+fn batches_on_another_screen_sync_home_and_send_only_on_entry() {
+    let (app, vm) = app_sized(Screen::Home, 700.0);
+    let send_vm = Arc::new(Mutex::new(SendVm::new(Chain::Regtest)));
+    vm.lock().expect("vm lock").set_send_vm(send_vm.clone());
+    send::wire(&app, &send_vm);
+
+    click(&app, "Settings", AccessibleRole::ListItem);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Settings);
+    let shown0 = app.global::<rl_gui::Home>().get_available_text();
+    let (h0, s0, w0) = {
+        let v = vm.lock().expect("vm lock");
+        (v.home_syncs(), v.send_syncs(), v.section_writes())
+    };
+
+    const N: u64 = 50;
+    for i in 1..=N {
+        let mut f = balance_flush(i * 100_000_000);
+        f.tip = tip_flush(2_000 + i as u32).tip;
+        let mut v = vm.lock().expect("vm lock");
+        v.handle_flush(&f);
+        v.on_auto_lock_tick();
+    }
+    let (h1, s1, w1) = {
+        let v = vm.lock().expect("vm lock");
+        (v.home_syncs(), v.send_syncs(), v.section_writes())
+    };
+    // The soft work counter (finding 069's measurement), before vs after.
+    eprintln!(
+        "P6-V41b work: {N} batches on Settings -> {} Home writes, {} Send syncs, \
+         {} Activity / {} TxDetail / {} Futures writes",
+        h1 - h0,
+        s1 - s0,
+        w1.activity - w0.activity,
+        w1.tx_detail - w0.tx_detail,
+        w1.futures - w0.futures,
+    );
+    assert_eq!(h1, h0, "no Home write while Settings is shown");
+    assert_eq!(s1, s0, "no Send form sync while Settings is shown");
+    assert_eq!(w1.activity, w0.activity, "hidden Activity: no write");
+    assert_eq!(w1.tx_detail, w0.tx_detail, "hidden TxDetail: no write");
+    assert_eq!(w1.futures, w0.futures, "hidden Futures: no write");
+    assert_eq!(
+        app.global::<rl_gui::Home>().get_available_text(),
+        shown0,
+        "the hidden Home global was not touched"
+    );
+
+    // Entering Home (the rail): one write, and it shows the LATEST balance.
+    click(&app, "Home", AccessibleRole::ListItem);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Home);
+    let h2 = vm.lock().expect("vm lock").home_syncs();
+    assert_eq!(h2, h1 + 1, "entering Home syncs it once");
+    assert!(
+        (crate::support::home_rtm(&app) - N as f64).abs() < 1e-9,
+        "Home shows the latest balance: {:?}",
+        app.global::<rl_gui::Home>().get_available_text()
+    );
+
+    // Showing the Send form (Home's Send button): one sync, latest amount.
+    let s2 = vm.lock().expect("vm lock").send_syncs();
+    click(&app, "Send", AccessibleRole::Button);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Send);
+    assert_eq!(
+        vm.lock().expect("vm lock").send_syncs(),
+        s2 + 1,
+        "showing the Send form syncs it once"
+    );
+    let want = send_vm.lock().expect("send vm").spendable_text();
+    assert!(want.starts_with("50"), "{want}");
+    assert_eq!(
+        app.global::<rl_gui::SendForm>()
+            .get_spendable_text()
+            .as_str(),
+        want,
+        "the form shows the latest spendable amount"
+    );
+}
+
+/// Pump `n` ticks (the 200 ms tick's results pass) and return how many
+/// `Core::settings` loads went out meanwhile.
+fn loads_over(vm: &Mutex<AppVm>, n: u32) -> u64 {
+    let n0 = vm.lock().expect("vm lock").settings_loads();
+    for _ in 0..n {
+        let _ = vm.lock().expect("vm lock").pump_results();
+    }
+    vm.lock().expect("vm lock").settings_loads() - n0
+}
+
+/// Item 2: with no Core every settings load fails (`NotStarted`, like a
+/// missing wallet). On the Settings screen (entered through the rail) the
+/// autoload backs off in pump passes: a handful of loads over 100 ticks —
+/// still retrying, never one per tick.
+#[test]
+fn a_failing_settings_load_backs_off_on_the_settings_screen() {
+    let (app, vm) = app_sized(Screen::Home, 700.0);
+    click(&app, "Settings", AccessibleRole::ListItem);
+    let n = loads_over(&vm, 100);
+    eprintln!("P6-V41b work: Settings, failing load -> {n} loads in 100 ticks");
+    assert!((2..=8).contains(&n), "{n} loads in 100 ticks");
+}
+
+/// Item 2, the onboarding services screen's autoload: the same back-off.
+#[test]
+fn a_failing_settings_load_backs_off_on_the_services_screen() {
+    let (_app, vm) = app_sized(Screen::OnboardingServices, 700.0);
+    let n = loads_over(&vm, 100);
+    eprintln!("P6-V41b work: services, failing load -> {n} loads in 100 ticks");
+    assert!((2..=8).contains(&n), "{n} loads in 100 ticks");
+}
+
+/// Item 7: the restore screen's month list is constant for the month — it
+/// is built once, not on every `sync_all` pass. Twelve typed password keys
+/// (each edit runs a pass) leave the SAME model on the global.
+#[test]
+fn the_restore_month_list_is_built_once() {
+    let (app, vm) = app_sized(Screen::OnboardingWelcome, 1000.0);
+    click(&app, "Restore from words", AccessibleRole::Button);
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::OnboardingRestore
+    );
+    let g = app.global::<rl_gui::OnboardingRestore>();
+    let months0 = g.get_months();
+    assert!(months0.row_count() > 1, "the month list is shown");
+    let b0 = vm.lock().expect("vm lock").restore_months_builds();
+
+    let pw = ElementHandle::find_by_accessible_label(app.as_ref(), "Vault password")
+        .next()
+        .expect("the password field");
+    crate::support::input::type_append(app.as_ref(), &pw, "Kp4!zW9#mQ2x");
+
+    assert!(g.get_months() == months0, "the same model, never rebuilt");
+    assert_eq!(
+        vm.lock().expect("vm lock").restore_months_builds(),
+        b0,
+        "no rebuild over twelve passes"
+    );
+    assert_eq!(
+        g.get_months().row_data(0).map(|s| s.to_string()),
+        Some("I don't know".to_string())
     );
 }

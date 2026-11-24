@@ -24,6 +24,7 @@ mod support;
 mod amount_format_props;
 mod config;
 mod core_handle;
+mod docs_labels;
 mod format;
 mod journeys;
 mod ui_activity;
