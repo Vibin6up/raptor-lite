@@ -3039,6 +3039,19 @@ mod tests {
             text.contains("MUI_PAGE_CUSTOMFUNCTION_LEAVE"),
             "no MUI_PAGE_CUSTOMFUNCTION_LEAVE:\n{text}"
         );
+        // P6-G14-R: the folder check. lstrlenW's length goes to $R0 (`.R0`;
+        // `.r0` is $0), equal -> tail check, shorter -> append, longer ->
+        // tail check, and the backslash check falls through to the ":" check.
+        for line in [
+            r#"System::Call 'kernel32::lstrlenW(w "$INSTDIR") i .R0'"#,
+            "IntCmpU $R0 11 RL_SUFFIX RL_APPEND RL_SUFFIX",
+            r#"StrCmp $R4 "\" RL_KEEP 0"#,
+        ] {
+            assert!(
+                text.lines().any(|l| l.trim() == line),
+                "the folder check lacks {line:?}:\n{text}"
+            );
+        }
         // The wallet-data notice on the uninstaller's finish page.
         assert!(
             text.contains("Your wallet data in %APPDATA%\\RaptorLite was not removed."),

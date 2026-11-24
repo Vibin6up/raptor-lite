@@ -123,11 +123,11 @@ FunctionEnd
 ; \Raptor Lite unless the chosen folder is already a "Raptor Lite" folder
 ; (its last path component), so an install never shares a foreign folder
 ; (finding 050). This NSIS build (Debian) ships no StringLen/StringLoad —
-; the length comes from kernel32 via System::Call, the tail from StrCpy's
+; the length comes from kernel32 via System::Call (into $R0: .R0, as .r0 is $0), the tail from StrCpy's
 ; len/start parameters.
 Function RL_DIR_LEAVE
-  System::Call 'kernel32::lstrlenW(w "$INSTDIR") i .r0'
-  IntCmpU $R0 11 RL_SUFFIX RL_SUFFIX RL_APPEND
+  System::Call 'kernel32::lstrlenW(w "$INSTDIR") i .R0'
+  IntCmpU $R0 11 RL_SUFFIX RL_APPEND RL_SUFFIX
 RL_SUFFIX:
   IntOp $R2 $R0 - 11
   StrCpy $R3 "$INSTDIR" 11 $R2
@@ -136,7 +136,7 @@ RL_TAIL_OK:
   IntCmp $R2 0 RL_KEEP +1 +1
   IntOp $R5 $R2 - 1
   StrCpy $R4 "$INSTDIR" 1 $R5
-  StrCmp $R4 "\" RL_KEEP RL_APPEND
+  StrCmp $R4 "\" RL_KEEP 0
   StrCmp $R4 ":" RL_KEEP RL_APPEND
 RL_KEEP:
   Return
