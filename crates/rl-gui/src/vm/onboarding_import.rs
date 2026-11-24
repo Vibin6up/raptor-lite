@@ -21,6 +21,7 @@
 //! (decision 2: services comes after create/restore/import —
 //! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
 
+use super::password_checklist::{self, PasswordChecklist};
 use rl_core::Chain;
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncProgress, WalletInfo,
@@ -150,6 +151,8 @@ pub struct OnboardingImportVm {
     name_error: String,
     password_error: String,
     confirm_error: String,
+    /// P6-V20: the live password checklist.
+    checklist: PasswordChecklist,
     /// The selected source row.
     source_sel: Source,
     /// Field error for the SELECTED source ("" = none).
@@ -184,6 +187,7 @@ impl OnboardingImportVm {
             password: SecretString::new(String::new()),
             name_error: String::new(),
             password_error: String::new(),
+            checklist: PasswordChecklist::default(),
             confirm_error: String::new(),
             source_sel: Source::DumpFile,
             source_error: String::new(),
@@ -310,6 +314,23 @@ impl OnboardingImportVm {
         self.chain = chain;
     }
 
+    /// The live password checklist (P6-V20: rl-core's rule on every edit).
+    #[must_use]
+    pub const fn checklist(&self) -> &PasswordChecklist {
+        &self.checklist
+    }
+
+    /// The password or the name field was edited: judge the password again
+    /// with rl-core's rule (P6-V20).
+    pub fn password_edited(&mut self, password: &str, name: &str) {
+        self.checklist.edited(password, name);
+    }
+
+    /// The password field was cleared (leaving the screen, a result).
+    pub fn clear_checklist(&mut self) {
+        self.checklist.clear();
+    }
+
     /// Validate the form and capture the submit (mirrors
     /// `onboarding_restore::begin_restore`): the name, the vault password
     /// (twice) and the selected source's field. Returns the request when
@@ -334,7 +355,9 @@ impl OnboardingImportVm {
         if password.is_empty() {
             self.password_error = "choose a password".to_string();
         } else {
-            self.password_error.clear();
+            // P6-V20: Core's rule (the button is disabled until it passes).
+            self.password_error =
+                password_checklist::problem_message(password, name).unwrap_or_default();
         }
         if password != confirm {
             self.confirm_error = "the passwords don't match".to_string();
@@ -538,10 +561,10 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let req = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "Kabc123", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
             .expect("ready");
         assert_eq!(req.name, "imp");
-        assert_eq!(req.password.as_str(), "pw-a");
+        assert_eq!(req.password.as_str(), "Gu7$hYp2!kMz");
         assert!(
             matches!(req.source, RestoreSource::Wif(w) if w == "Kabc123"),
             "the WIF field reaches Core as RestoreSource::Wif"
@@ -553,7 +576,7 @@ mod tests {
         let mut v2 = OnboardingImportVm::new();
         v2.source_selected(1);
         let req = v2
-            .begin_import("i", "p", "p", "", "  Kabc123  ", "")
+            .begin_import("i", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "  Kabc123  ", "")
             .expect("trimmed");
         assert!(matches!(req.source, RestoreSource::Wif(w) if w == "Kabc123"));
     }
@@ -562,7 +585,14 @@ mod tests {
     fn begin_import_dump_source_carries_the_path() {
         let mut vm = OnboardingImportVm::new(); // default row = dump file
         let req = vm
-            .begin_import("imp", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
+            .begin_import(
+                "imp",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "/tmp/dump.txt",
+                "",
+                "",
+            )
             .expect("ready");
         assert!(
             matches!(req.source, RestoreSource::DumpFile(p) if p.as_path() == "/tmp/dump.txt"),
@@ -575,7 +605,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(2);
         let req = vm
-            .begin_import("watch", "pw-a", "pw-a", "", "", "tpubABC")
+            .begin_import("watch", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "tpubABC")
             .expect("ready");
         assert!(
             matches!(req.source, RestoreSource::Xpub(x) if x == "tpubABC"),
@@ -588,7 +618,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let wallet = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "Kabc123", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc123", "")
             .expect("ready")
             .into_wallet();
         assert_eq!(wallet.name, "imp");
@@ -601,7 +631,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("", "pw-a", "pw-a", "", "Kabc", "")
+            vm.begin_import("", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
                 .is_none(),
             "empty name"
         );
@@ -618,7 +648,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         assert!(
-            vm.begin_import("imp", "pw-a", "pw-b", "", "Kabc", "")
+            vm.begin_import("imp", "Gu7$hYp2!kMz", "pw-b", "", "Kabc", "")
                 .is_none(),
             "mismatched confirm"
         );
@@ -637,7 +667,8 @@ mod tests {
             let mut vm = OnboardingImportVm::new();
             vm.source_selected(sel);
             assert!(
-                vm.begin_import("imp", "pw-a", "pw-a", dp, w, x).is_none(),
+                vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", dp, w, x)
+                    .is_none(),
                 "source {sel} with an empty field"
             );
             assert_eq!(vm.source_error(), msg);
@@ -649,7 +680,7 @@ mod tests {
     fn selecting_a_row_clears_the_previous_error() {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
-        let _ = vm.begin_import("imp", "pw-a", "pw-a", "", "", "");
+        let _ = vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "");
         assert_eq!(vm.source_error(), "enter your WIF private key");
         vm.source_selected(2);
         assert_eq!(
@@ -665,10 +696,10 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
             .expect("first submit");
         assert!(
-            vm.begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
+            vm.begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
                 .is_none(),
             "no second submit while in flight"
         );
@@ -688,7 +719,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(2);
         let _ = vm
-            .begin_import("watch", "pw-a", "pw-a", "", "", "tpubABC")
+            .begin_import("watch", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "", "tpubABC")
             .expect("submit");
         assert_eq!(
             vm.apply_import(Ok(info("watch"))),
@@ -706,7 +737,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "garbage", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "garbage", "")
             .expect("submit");
         assert_eq!(
             vm.apply_import(Err(CoreError::Other("bad WIF (base58check)".into()))),
@@ -722,7 +753,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
             .expect("submit");
         vm.sync_progress(&scan_mid());
         assert!(vm.progress().starts_with("Importing…"));
@@ -756,7 +787,7 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "pw-a", "pw-a", "", "Kabc", "")
+            .begin_import("imp", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "", "Kabc", "")
             .expect("submit");
         let mut p = scan_mid();
         assert!(!vm.sync_progress(&p), "mid-scan does not settle");
@@ -791,10 +822,17 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(1);
         let _ = vm
-            .begin_import("imp", "hunter2-secret", "hunter2-secret", "", "Kabc", "")
+            .begin_import(
+                "imp",
+                "Hunter2-Secret!q",
+                "Hunter2-Secret!q",
+                "",
+                "Kabc",
+                "",
+            )
             .expect("submit");
         let s = format!("{vm:?}");
-        assert!(!s.contains("hunter2-secret"), "redacted: {s}");
+        assert!(!s.contains("Hunter2-Secret!q"), "redacted: {s}");
         assert!(s.contains("<redacted>"));
     }
 
@@ -833,7 +871,14 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(0);
         let _ = vm
-            .begin_import("imp", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
+            .begin_import(
+                "imp",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "/tmp/dump.txt",
+                "",
+                "",
+            )
             .expect("submit");
         assert_eq!(
             vm.apply_import(Ok(info_with_warnings(
@@ -860,7 +905,14 @@ mod tests {
         let mut vm = OnboardingImportVm::new();
         vm.source_selected(0);
         let _ = vm
-            .begin_import("clean", "pw-a", "pw-a", "/tmp/dump.txt", "", "")
+            .begin_import(
+                "clean",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "/tmp/dump.txt",
+                "",
+                "",
+            )
             .expect("submit");
         assert_eq!(
             vm.apply_import(Ok(info("clean"))),

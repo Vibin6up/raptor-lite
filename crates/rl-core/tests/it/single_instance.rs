@@ -174,6 +174,7 @@ fn read_only_wallet_reads_beside_a_running_core() {
         .unwrap()
         .block_on(core.create_wallet(CreateWallet {
             name: "w".into(),
+            // A password the P6-V09 rule accepts (12+ characters).
             password: SecretString::new("Rv8#nTq3!wLs".to_string()),
             passphrase: None,
         }))

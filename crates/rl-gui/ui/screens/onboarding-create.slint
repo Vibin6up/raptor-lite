@@ -1,6 +1,6 @@
 // Onboarding — Create a wallet (P5-A2-1, closed lane):
 //
-//   step 0  name + vault password (twice, live strength hint)
+//   step 0  name + vault password (twice, live password checklist)
 //   step 1  the BIP39 words, shown ONCE, in a grid ("I wrote them down")
 //   step 2  verify 3 words at random positions (one retry, words re-shown once)
 //   done    Home
@@ -21,6 +21,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
+import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 // The words grid (Fable 031 B6): all 24 words visible at once — a numbered
 // 4×6 grid (3×8 at the minimum window), absolutely positioned cells in the
 // Slint tutorial's "one to multiple tiles" shape (y = floor(i / cols) *
@@ -40,9 +41,10 @@ export global Onboarding {
     in property<string> name-error: "";
     in property<string> password-error: "";
     in property<string> confirm-error: "";
-    // Live strength hint under the password field (the VM computes it from
-    // the field content on every edit).
-    in property<string> strength-hint: "";
+    // P6-V20: the live password checklist (the VM runs rl-core's rule on
+    // every edit of the password or the name). Create is enabled only when
+    // `checks.ok`.
+    in property<PasswordChecks> checks;
     in property<bool> create-in-flight: false;
     // Step 1: the BIP39 words, shown exactly once. Never selectable, no copy
     // button — paper backup only (decision 2).
@@ -71,7 +73,7 @@ export global Onboarding {
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives them).
     callback create-requested;
-    callback password-edited(t: string);
+    callback password-edited(t: string, name: string);
     callback confirm-edited;
     callback wrote-down;
     callback show-words-again;
@@ -225,6 +227,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 error: Onboarding.name-error;
                                 placeholder: "e.g. main";
                                 width: parent.width;
+                                // P6-V20: the name matters to the rule (a
+                                // password containing it is refused).
+                                changed value => {
+                                    Onboarding.password-edited(Onboarding.password, self.value);
+                                }
                             }
 
                             // Password + confirm as a side-by-side pair (the standard
@@ -245,9 +252,11 @@ export component OnboardingCreateScreen inherits FocusScope {
                                     error: Onboarding.password-error;
                                     placeholder: "Choose a strong password";
                                     width: (parent.width - Theme.s2) / 2;
-                                    // Live strength hint (the VM computes it on every edit).
+                                    reveal-toggle: true;
+                                    // P6-V20: the live checklist (the VM runs
+                                    // rl-core's rule on every edit).
                                     changed value => {
-                                        Onboarding.password-edited(self.value);
+                                        Onboarding.password-edited(self.value, Onboarding.name);
                                     }
                                 }
 
@@ -265,10 +274,8 @@ export component OnboardingCreateScreen inherits FocusScope {
                                 }
                             }
 
-                            hint-t := Text {
-                                text: Onboarding.strength-hint;
-                                color: Theme.muted;
-                                font-size: Theme.t-caption;
+                            checklist := KitPasswordChecklist {
+                                checks: Onboarding.checks;
                                 width: parent.width;
                             }
 
@@ -284,7 +291,8 @@ export component OnboardingCreateScreen inherits FocusScope {
 
                             create-btn := KitButton {
                                 text: "Create wallet";
-                                disabled: Onboarding.create-in-flight;
+                                // P6-V20: enabled only when Core's rule passes.
+                                disabled: Onboarding.create-in-flight || !Onboarding.checks.ok;
                                 clicked => {
                                     Onboarding.create-requested();
                                 }
