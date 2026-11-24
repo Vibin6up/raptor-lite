@@ -3978,6 +3978,7 @@ mod tests {
         /// builds one asset output for exactly id 42.
         #[tokio::test]
         async fn unique_named_ids_not_held_are_named() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("notheld").await;
             let addr = core.receive_address(None).await;
             let t = AssetTransfer {
@@ -4019,6 +4020,7 @@ mod tests {
         /// a debug assertion). Now a typed refusal.
         #[tokio::test]
         async fn asset_selection_out_of_step_with_the_request_is_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("outofstep").await;
             let addr = core.receive_address(None).await;
             let t = AssetTransfer {
