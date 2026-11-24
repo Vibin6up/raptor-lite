@@ -1,0 +1,5 @@
+# P6-G06 (finding 048: the header chain enforces checkpoints and the work floor itself; Claude Opus builder 11-22)
+crates/rl-spv/src/chain/header_chain.rs
+crates/rl-spv/tests/it/chain_forks.rs
+.cards/P6-G06.*
+.cards/P6-G06.owns

@@ -1,0 +1,14 @@
+# P6-V05 (Fable 002 + 003 + 005 + 033 part a: the Send form tells the truth — Fee/Total rows under the box, Fee included locked on with Send all, Send all off restores the typed amount, one display format on Send and review; stacked on P6-V07) — Opus build, 11-23
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/ui_send_live.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/send_all.rs
+docs/USER-GUIDE.md
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_assets.rs
+.cards/P6-V07.owns
+.cards/P6-V05.owns

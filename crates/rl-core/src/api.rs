@@ -575,6 +575,28 @@ pub struct WalletInfo {
 // ---------------------------------------------------------------------------
 // query values
 
+/// One receiving address (P6-V11, Fable 015): a row of
+/// [`Core::receive_addresses`] — the external chain only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiveAddress {
+    /// The address.
+    pub address: Address,
+    /// Its derivation index on the external chain.
+    pub index: u32,
+    /// Its own-address label (the book's `own` half), if any.
+    pub label: Option<String>,
+    /// Ever received (a `utxos` row exists, spent or not) — the same test
+    /// the 20-unused brake uses.
+    pub used: bool,
+    /// The number of transactions that paid it (conflicted / dropped ones
+    /// and asset coins left out).
+    pub payments: u32,
+    /// The RTM it has received in total, in sats (same exclusions).
+    pub received_sats: u64,
+    /// Unix time of the latest transaction that paid it.
+    pub last_used: Option<i64>,
+}
+
 /// The activity direction filter (Fable 020 item 1): the sign of
 /// [`TxSummary::net_sats`], the same rule the GUI's Received/Sent chips use
 /// today — but applied by Core so a tab reaches rows beyond the loaded pages
@@ -1460,6 +1482,21 @@ impl Core {
         }
     }
 
+    /// The wallet's receiving addresses (P6-V11, Fable 015 — an additive
+    /// call): the EXTERNAL chain only (change addresses are never listed),
+    /// newest index first, `limit` rows from `offset` (the screen pages 100
+    /// at a time). Each row carries its own-address label and what it has
+    /// received; `used` means "ever received" (a spent coin keeps its
+    /// `utxos` row, so this agrees with the 20-unused brake). Works on a
+    /// locked or watch-only wallet (it reads the wallet file only).
+    pub async fn receive_addresses(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ReceiveAddress>, CoreError> {
+        crate::core::with_runtime(|rt| rt.receive_addresses(offset, limit))
+    }
+
     // spending: build → review → confirm
 
     /// Build an RTM spend (optionally wrapped in a future).
@@ -1534,7 +1571,15 @@ impl Core {
             rt.authorize_legacy_confirm(&pw)?;
             rt.confirm_gate(draft)
         })?;
-        b.broadcast(&tx).await
+        let sent = b.broadcast(&tx).await;
+        // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
+        // change index across the broadcast; release them now it returned.
+        // A runtime that is gone has nothing left to release.
+        let _ = crate::core::with_runtime(|rt| {
+            crate::send::release_confirmed(rt, draft);
+            Ok(())
+        });
+        sent
     }
 
     /// Sign, finalize and broadcast the draft of an unlocked wallet, with
@@ -1988,6 +2033,100 @@ mod tests {
                     chainlocked_height: None,
                 })
                 .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+        }
+
+        /// P6-V11 (Fable 015): three receive addresses — one paid and
+        /// spent, one paid and unspent, one never paid. `used` is true,
+        /// true, false; the own label is joined; newest index first; a
+        /// change address never lists.
+        #[tokio::test]
+        async fn receive_addresses_lists_used_labels_newest_first() {
+            let dir = fresh_dir("recvlist");
+            let core = Core::start(CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: vec![],
+                paranoid: false,
+            })
+            .unwrap_or_else(|e| panic!("Core::start: {e}"));
+            core.create_wallet(CreateWallet {
+                name: "w".into(),
+                password: SecretString::new("pw".to_string()),
+                passphrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+            let spent = core.receive_address(None).await; // index 0
+            let unspent = core.receive_address(None).await; // index 1
+            let never = core.receive_address(None).await; // index 2
+
+            let fund_spent = synthetic_funding(&spent, 500_000_000);
+            feed_ledger(&dir, &fund_spent, 100, Hash256::of(b"recv-b1"));
+            let fund_unspent = synthetic_funding(&unspent, 250_000_000);
+            // A distinct funding tx (another fake prevout) for the second.
+            let mut fund_unspent = fund_unspent;
+            fund_unspent.inputs[0].prev_out.vout = 1;
+            feed_ledger(&dir, &fund_unspent, 101, Hash256::of(b"recv-b2"));
+            // Spend the first address's coin to a foreign script.
+            let spend = RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: fund_spent.txid(),
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![TxOut {
+                    value: 400_000_000,
+                    script: vec![0x6a],
+                }],
+                nlocktime: 0,
+                extra_payload: vec![],
+            };
+            feed_ledger(&dir, &spend, 102, Hash256::of(b"recv-b3"));
+            core.set_label(unspent.clone(), Some("Rent".into()), false)
+                .await
+                .unwrap_or_else(|e| panic!("set_label: {e}"));
+
+            let rows = core
+                .receive_addresses(0, 100)
+                .await
+                .unwrap_or_else(|e| panic!("receive_addresses: {e}"));
+            let addrs: Vec<&Address> = rows.iter().map(|r| &r.address).collect();
+            assert_eq!(addrs, vec![&never, &unspent, &spent], "newest index first");
+            assert_eq!(
+                rows.iter().map(|r| r.used).collect::<Vec<_>>(),
+                vec![false, true, true],
+                "used = ever received (a spent coin still counts)"
+            );
+            assert_eq!(rows[1].label.as_deref(), Some("Rent"), "label joined");
+            assert_eq!(rows[0].label, None);
+            assert_eq!(rows[1].received_sats, 250_000_000);
+            assert_eq!(rows[2].received_sats, 500_000_000);
+            assert_eq!(
+                (rows[0].payments, rows[1].payments, rows[2].payments),
+                (0, 1, 1)
+            );
+            assert_eq!(rows[0].last_used, None);
+            assert_eq!(
+                rows.iter().map(|r| r.index).collect::<Vec<_>>(),
+                vec![2, 1, 0]
+            );
+
+            // Paging: offset/limit slice the same order.
+            let page = core
+                .receive_addresses(1, 1)
+                .await
+                .unwrap_or_else(|e| panic!("receive_addresses page: {e}"));
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].address, unspent);
+            core.shutdown().await;
         }
 
         #[tokio::test]

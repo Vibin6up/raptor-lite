@@ -12,7 +12,7 @@ names the PLAN section or the code it rests on.
 | Seed (BIP39 words) and derived keys | Whoever has them controls every account derived from the seed | Encrypted vault blob in `wallet.sqlite` (PLAN §6.2; `crates/rl-store/src/vault/`); in process memory only while unlocked (§5.5 below) |
 | Vault password | Unlocks the vault — and thus the seed | Never stored; a key is derived from it with Argon2id and the per-store salt (m = 64 MiB, t = 3, p = 1; ADR-0005, `crates/rl-store/src/vault/kdf.rs`), after NFC normalisation for vaults written since P6-V09. A new password must meet the PLAN §6.2 rule (12+ characters, upper, lower, number, special; not common, not the wallet's name — `crates/rl-core/src/password_rule.rs`) |
 | Balance correctness | A hostile peer could turn a fabricated payment Confirmed/Final, or hide a real one | Ledger in `crates/rl-wallet/src/ledger/`; status rules in PLAN §5.13 |
-| Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8) |
+| Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8). Every peer also learns the app and its version from the P2P user agent (`raptor-lite/<version>`): normal for a wallet, and it names the software, not you |
 
 ## 2. Adversaries (PLAN §8.1)
 
@@ -22,6 +22,7 @@ names the PLAN section or the code it rests on.
 | Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
 | Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
+| The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
 | Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked |
 | Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |

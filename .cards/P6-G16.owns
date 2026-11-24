@@ -1,0 +1,15 @@
+# P6-G16 — a damaged gui.toml opens the start-failure window, never a silent exit (finding 052)
+crates/rl-gui/src/main.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/ui/start-error.slint
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/tests/it/ui_start_error.rs
+# P6-G16: one line in the frozen P6-W6c click-rule list (the new focus test's
+# direct invoke_focus_default_button() call site; removed-by P6-W6d like the
+# rest of the freeze). Scope extension beyond the card body's Owns — disclosed
+# in the card comment.
+xtask/rl-gui-click-rule.allowlist
+.cards/P6-G16.*
+crates/rl-gui/tests/it/ui_security.rs

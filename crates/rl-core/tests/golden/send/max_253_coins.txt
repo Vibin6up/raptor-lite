@@ -1,0 +1,27 @@
+== 252 coins
+draft id: 1
+inputs: 252 rows
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=10000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+input 251: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=10000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+inputs digest: c77818fd467a889b0181e897659ee18de25b6fadfac27162db6ebbd3d33c6ae2
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=2519962660 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+miner_fee_sats: 37340
+special_fee_sats: -
+size_bytes: 37340
+change_index: -
+asset_change_index: -
+persisted: unchanged
+
+== 253 coins
+draft id: 2
+inputs: 253 rows
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=10000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+input 252: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=10000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+inputs digest: 7f66a6ef1b3c94b0bf7e0e8fce3417ec42103ddbae7e213df519de15c660d2aa
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=2529962510 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+miner_fee_sats: 37490
+special_fee_sats: -
+size_bytes: 37490
+change_index: -
+asset_change_index: -
+persisted: unchanged

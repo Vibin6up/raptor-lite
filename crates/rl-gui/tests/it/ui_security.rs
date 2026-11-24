@@ -229,6 +229,57 @@ fn show_words_and_change_password_round_trip() {
         .expect("the last word cell renders");
     assert_eq!(last.accessible_role(), Some(AccessibleRole::ContentInfo));
 
+    // P6-V14 (finding 020): the Hide row shows the countdown, and the real
+    // "Hide words" button wipes the words: the grid goes, and the password
+    // box and "Show words" come back — the box empty (one appended key
+    // reads back alone).
+    {
+        use crate::support::input::{click, type_append};
+        assert!(
+            sec().get_hide_countdown().as_str().starts_with("Hides in "),
+            "the countdown shows beside Hide words"
+        );
+        click(
+            app.as_ref(),
+            &by_label(app.as_ref(), "Hide words", AccessibleRole::Button),
+        );
+        pump();
+        assert!(!sec().get_has_words(), "has-words is false after Hide");
+        assert_eq!(sec().get_words().row_count(), 0, "the model wiped");
+        assert!(
+            !vm.lock().expect("vm lock").security().has_words(),
+            "the VM copy wiped"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(app.as_ref(), &first_label)
+                .next()
+                .is_none(),
+            "the grid is gone"
+        );
+        assert_eq!(
+            sec().get_hide_countdown().as_str(),
+            "",
+            "the countdown is gone"
+        );
+        by_label(app.as_ref(), "Show words", AccessibleRole::Button);
+        type_append(
+            app.as_ref(),
+            &by_label(app.as_ref(), "Your password", AccessibleRole::TextInput),
+            "x",
+        );
+        pump();
+        assert_eq!(
+            sec().get_words_password().as_str(),
+            "x",
+            "the box was empty"
+        );
+    }
+    // Show them again for the leave-wipe below (the password every time).
+    sec().set_words_password("Bk3!tYw8#pQz".into());
+    sec().invoke_show_words_requested();
+    pump_until(&vm, |v| v.security().has_words());
+    assert!(sec().get_has_words());
+
     // Leaving the screen: the words wipe (closed lane — decision 1).
     {
         vm.lock().expect("vm lock").navigate(Screen::Settings);
@@ -288,12 +339,9 @@ fn show_words_and_change_password_round_trip() {
     sec().invoke_change_requested();
     assert_eq!(sec().get_change_error().as_str(), "Passwords do not match");
 
-    // Editing the new field recomputed the strength hint (live, P5-A2-1)
-    // with the drained callbacks.
-    assert!(
-        !sec().get_strength_hint().as_str().is_empty(),
-        "the hint shows"
-    );
+    // Editing the new field re-ran the checklist (live, P6-V20) with the
+    // drained callbacks.
+    assert!(sec().get_checks().ok, "the checklist passes");
 
     // The round trip: correct old, the new password twice.
     sec().set_confirm_password("Cp2!xNv7#qLm".into());
@@ -396,8 +444,15 @@ fn about_shows_the_version_and_hides_unverified_release_links() {
     let (app, vm) = app_on(Screen::About, None, GuiConfig::defaults(dir));
     let about = || app.global::<rl_gui::About>();
 
-    // The version line shows this build (the static fact).
-    assert_eq!(about().get_version().as_str(), env!("CARGO_PKG_VERSION"));
+    // The version line shows this build (the static fact), plus the commit
+    // when dist set RL_BUILD_COMMIT (finding 037).
+    assert_eq!(
+        about().get_version().as_str(),
+        rl_gui::vm::about::display_version(
+            env!("CARGO_PKG_VERSION"),
+            option_env!("RL_BUILD_COMMIT")
+        )
+    );
     assert_eq!(about().get_update_tag().as_str(), "");
     assert_eq!(about().get_release_notes_url().as_str(), "");
 
@@ -564,6 +619,16 @@ fn words_grid_fits_1024x700_without_scrolling() {
             i + 1
         );
     }
+
+    // P6-V14 (finding 020): the Hide row sits above the grid, inside the
+    // viewport too.
+    let hide = by_label(&app, "Hide words", AccessibleRole::Button);
+    let (hp, hs) = (hide.absolute_position(), hide.size());
+    assert!(
+        hp.y >= view_top - 0.5
+            && hp.y + hs.height <= word_cell(&app, 0).absolute_position().y + 0.5,
+        "Hide words is in the viewport, above the grid: {hp:?}"
+    );
 
     // Six columns (P6-V10 — 4 rows, so the worst case fits under the
     // permanent top strip): the seventh word starts row two, directly under
@@ -783,4 +848,248 @@ fn leaving_security_clears_a_typed_password() {
     );
     pump();
     assert_eq!(sec().get_old_password().as_str(), "x", "the box was empty");
+}
+
+// ── P6-V14 (finding 020): the 5:00 auto-hide, focus loss, Escape ────────
+
+/// Reveal the twelve vector words (public BIP39 data) through the VM's own
+/// result arm — the path a real `Core::export_words` answer takes — so the
+/// VM's zeroized copy, its clock and the UI model all hold them.
+fn reveal_through_the_vm(vm: &Rc<Mutex<AppVm>>) {
+    let mut v = vm.lock().expect("vm lock");
+    let words: Vec<String> = VECTOR_12.iter().map(|w| (*w).to_owned()).collect();
+    v.results_sender()
+        .send(vm::VmResult::WordsExport(Ok(zeroize::Zeroizing::new(
+            words,
+        ))))
+        .expect("the result queues");
+    let _ = v.pump_results();
+    assert!(v.security().has_words(), "the words are shown");
+}
+
+/// The words gone everywhere: the VM copy, the global, the grid and the
+/// Hide row; the password box and "Show words" back.
+fn assert_words_hidden(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>) {
+    let sec = app.global::<rl_gui::Security>();
+    assert!(
+        !vm.lock().expect("vm lock").security().has_words(),
+        "the VM copy wiped"
+    );
+    assert!(!sec.get_has_words(), "has-words is false");
+    assert_eq!(sec.get_words().row_count(), 0, "the model wiped");
+    assert_eq!(
+        sec.get_hide_countdown().as_str(),
+        "",
+        "the countdown is gone"
+    );
+    slint::platform::update_timers_and_animations();
+    assert!(
+        ElementHandle::find_by_accessible_label(app, "Hide words")
+            .next()
+            .is_none(),
+        "the Hide row is gone"
+    );
+    by_label(app, "Show words", AccessibleRole::Button);
+    by_label(app, "Your password", AccessibleRole::TextInput);
+}
+
+#[test]
+fn shown_words_hide_at_five_minutes_and_activity_does_not_extend_it() {
+    let dir = temp_dir("v14-timer");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    let sec = || app.global::<rl_gui::Security>();
+    reveal_through_the_vm(&vm);
+    slint::platform::update_timers_and_animations();
+    by_label(app.as_ref(), "Hide words", AccessibleRole::Button);
+    assert_eq!(sec().get_hide_countdown().as_str(), "Hides in 5:00");
+    assert_eq!(
+        sec().get_hide_countdown_label().as_str(),
+        "Words hide in 5 minutes"
+    );
+    assert!(!sec().get_hide_warning());
+    let deadline = vm
+        .lock()
+        .expect("vm lock")
+        .security()
+        .words_deadline()
+        .expect("the clock runs");
+    let t0 = deadline - Duration::from_secs(300);
+
+    // 1:30 in, then activity (a key, a pointer, a password edit): the
+    // deadline does not move.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_words_tick(t0 + Duration::from_secs(90));
+        v.note_activity();
+        v.security_mut().words_password_edited();
+        assert_eq!(
+            v.security().words_deadline(),
+            Some(deadline),
+            "activity never extends it"
+        );
+    }
+    assert_eq!(sec().get_hide_countdown().as_str(), "Hides in 3:30");
+    assert_eq!(
+        sec().get_hide_countdown_label().as_str(),
+        "Words hide in 3 minutes"
+    );
+
+    // 4:59: still shown, the last-30-s warning look on.
+    vm.lock()
+        .expect("vm lock")
+        .on_words_tick(t0 + Duration::from_secs(299));
+    assert!(sec().get_has_words(), "shown at 4:59");
+    assert_eq!(sec().get_hide_countdown().as_str(), "Hides in 0:01");
+    assert!(sec().get_hide_warning());
+
+    // 5:00: hidden.
+    vm.lock()
+        .expect("vm lock")
+        .on_words_tick(t0 + Duration::from_secs(300));
+    assert_words_hidden(app.as_ref(), &vm);
+}
+
+#[test]
+fn losing_the_window_front_hides_the_words() {
+    let dir = temp_dir("v14-focus");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    reveal_through_the_vm(&vm);
+    // In front: nothing changes.
+    vm.lock().expect("vm lock").on_window_front_changed(true);
+    assert!(app.global::<rl_gui::Security>().get_has_words());
+    // Another window in front (or minimized): hidden at once.
+    vm.lock().expect("vm lock").on_window_front_changed(false);
+    assert_words_hidden(app.as_ref(), &vm);
+}
+
+#[test]
+fn escape_hides_the_words_first_then_goes_back() {
+    use slint::platform::{Key, WindowEvent};
+    let dir = temp_dir("v14-escape");
+    let (app, vm) = app_on(Screen::Settings, None, GuiConfig::defaults(dir));
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::SettingsSecurity);
+    pump();
+    reveal_through_the_vm(&vm);
+    let esc = || {
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+        pump();
+    };
+    esc();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant(),
+        "the first Escape stays on Security"
+    );
+    assert_words_hidden(app.as_ref(), &vm);
+    esc();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "the second Escape goes back"
+    );
+}
+
+// ── P6-V14 (finding 021): current, new, repeat in one column ────────────
+
+fn assert_change_fields_stacked(w: f32, h: f32) {
+    let dir = temp_dir(&format!("v14-stack-{w}"));
+    let (app, _vm) = app_on_at(
+        Screen::SettingsSecurity,
+        None,
+        GuiConfig::defaults(dir),
+        w,
+        h,
+    );
+    // At 480x360 the page scrolls (the testing backend yields only elements
+    // in view): wheel down in small steps until all three boxes are in view.
+    let ids = ["old-pw-field", "new-pw-field", "confirm-pw-field"];
+    let found = |id: &str| {
+        ElementHandle::find_by_element_id(app.as_ref(), &format!("SettingsSecurityScreen::{id}"))
+            .next()
+            .is_some()
+    };
+    let flick =
+        ElementHandle::find_by_element_id(app.as_ref(), "SettingsSecurityScreen::form-flick")
+            .next()
+            .expect("the form-flick Flickable renders");
+    for _ in 0..80 {
+        if ids.iter().all(|id| found(id)) {
+            break;
+        }
+        flick.scroll(0.0, -12.0);
+        pump();
+    }
+    let field = |id: &str| {
+        let e = ElementHandle::find_by_element_id(
+            app.as_ref(),
+            &format!("SettingsSecurityScreen::{id}"),
+        )
+        .next()
+        .unwrap_or_else(|| panic!("{id} renders at {w}x{h}"));
+        (e.absolute_position(), e.size())
+    };
+    let cur = field("old-pw-field");
+    let new = field("new-pw-field");
+    let rep = field("confirm-pw-field");
+    for (name, f) in [("new", new), ("repeat", rep)] {
+        assert!(
+            (f.0.x - cur.0.x).abs() < 0.5,
+            "{w}x{h}: {name} shares the current field's x ({:.1} vs {:.1})",
+            f.0.x,
+            cur.0.x
+        );
+        assert!(
+            (f.1.width - cur.1.width).abs() < 0.5,
+            "{w}x{h}: {name} shares the current field's width ({:.1} vs {:.1})",
+            f.1.width,
+            cur.1.width
+        );
+    }
+    assert!(
+        cur.0.y < new.0.y && new.0.y < rep.0.y,
+        "{w}x{h}: top to bottom current, new, repeat (y {:.1}, {:.1}, {:.1})",
+        cur.0.y,
+        new.0.y,
+        rep.0.y
+    );
+    assert!(
+        cur.1.width <= 640.0 + 0.5,
+        "{w}x{h}: the column is capped at content-max-form ({:.1})",
+        cur.1.width
+    );
+    if w >= 1024.0 {
+        // P6-V20: the checklist under "New password" pushed the Show-words
+        // box down — wheel on until it is in view.
+        for _ in 0..80 {
+            if found("words-pw-field") {
+                break;
+            }
+            flick.scroll(0.0, -12.0);
+            pump();
+        }
+        let words_pw = field("words-pw-field");
+        assert!(
+            (words_pw.1.width - cur.1.width).abs() < 0.5,
+            "the Show-words password box takes the column width ({:.1} vs {:.1})",
+            words_pw.1.width,
+            cur.1.width
+        );
+    }
+}
+
+#[test]
+fn change_password_fields_stack_in_one_column_at_1024x700() {
+    assert_change_fields_stacked(1024.0, 700.0);
+}
+
+#[test]
+fn change_password_fields_stack_in_one_column_at_480x360() {
+    assert_change_fields_stacked(480.0, 360.0);
 }

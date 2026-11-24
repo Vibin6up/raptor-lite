@@ -102,13 +102,158 @@ fn pmt_maximal_flag_byte_count_is_truncated() {
     assert_truncated::<PartialMerkleTree>("pmt flag bytes", &b);
 }
 
-#[test]
-fn headers_maximal_count_is_truncated() {
-    let err = Payload::decode(&Command::new("headers").unwrap(), &cs(MAX_COUNT)).unwrap_err();
+// P6-G18 (finding 043a): Core sends at most 2,000 headers (MAX_HEADERS_RESULTS)
+// and 50,000 inv entries (MAX_INV_SZ); a count above that is refused before
+// any element is read.
+
+fn assert_invalid_count(cmd: &str, bytes: &[u8]) {
+    let err = Payload::decode(&Command::new(cmd).unwrap(), bytes).unwrap_err();
     assert!(
-        matches!(err, DecodeError::Truncated { .. }),
-        "headers: expected Truncated, got {err:?}"
+        matches!(&err, DecodeError::Invalid(m) if m.contains("too many")),
+        "{cmd}: expected the count error, got {err:?}"
     );
+}
+
+#[test]
+fn headers_maximal_count_is_invalid() {
+    // The old 1,000,000 cap let this prefix through to Truncated; the
+    // count is now refused outright.
+    assert_invalid_count("headers", &cs(MAX_COUNT));
+}
+
+#[test]
+fn headers_over_core_max_is_invalid() {
+    assert_invalid_count("headers", &cs(2_001));
+}
+
+#[test]
+fn honest_2000_header_burst_decodes() {
+    let mut b = cs(2_000);
+    for _ in 0..2_000 {
+        b.extend_from_slice(&[0u8; 80]); // header
+        b.push(0); // nTx = 0
+    }
+    match Payload::decode(&Command::new("headers").unwrap(), &b).unwrap() {
+        Payload::Headers(hs) => assert_eq!(hs.len(), 2_000),
+        other => panic!("expected headers, got {other:?}"),
+    }
+}
+
+#[test]
+fn inv_family_over_core_max_is_invalid() {
+    for cmd in ["inv", "getdata", "notfound"] {
+        assert_invalid_count(cmd, &cs(50_001));
+    }
+    // 50,000 entries still decode (36 bytes each: type + hash).
+    let mut b = cs(50_000);
+    for _ in 0..50_000 {
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 32]);
+    }
+    match Payload::decode(&Command::new("inv").unwrap(), &b).unwrap() {
+        Payload::Inv(v) => assert_eq!(v.len(), 50_000),
+        other => panic!("expected inv, got {other:?}"),
+    }
+}
+
+// P6-G18 (finding 043a): the scan worker's read buffer.
+
+const FR_MAGIC: [u8; 4] = [0xfa, 0xbf, 0xb5, 0xda];
+
+fn encoded(magic: [u8; 4], cmd: &str, payload: Vec<u8>) -> Vec<u8> {
+    rl_p2p::framing::Frame::new(magic, Command::new(cmd).unwrap(), payload)
+        .unwrap()
+        .encode()
+}
+
+/// One 4 MiB frame, then 100,000 empty frames with valid checksums.
+fn hostile_stream() -> (Vec<u8>, usize) {
+    let mut s = encoded(FR_MAGIC, "zzz", vec![7u8; 4 * 1024 * 1024]);
+    let empty = encoded(FR_MAGIC, "zzz", Vec::new());
+    for _ in 0..100_000 {
+        s.extend_from_slice(&empty);
+    }
+    (s, 100_001)
+}
+
+#[test]
+fn frame_reader_big_frame_then_tiny_frames_is_linear() {
+    use rl_p2p::peer::transport::FrameReader;
+    let (stream, want) = hostile_stream();
+    let mut r = FrameReader::new(FR_MAGIC);
+    r.read_target().extend_from_slice(&stream); // one buffer write
+    let mut got = 0usize;
+    while let Some(f) = r.take_frame().unwrap() {
+        if got == 0 {
+            assert_eq!(f.len(), 24 + 4 * 1024 * 1024);
+        } else {
+            assert_eq!(f.len(), 24);
+        }
+        got += 1;
+    }
+    assert_eq!(got, want);
+    assert_eq!(r.pending(), 0);
+    // The next read shrinks the buffer back after the large frame.
+    r.read_target();
+    // Deterministic work count instead of a wall-clock budget (P6-G18-R):
+    // a cursor moves O(stream) bytes in total; a per-frame `drain` moves
+    // the whole remaining buffer each frame (~120 GB for this stream).
+    let moved = r.bytes_moved();
+    assert!(
+        moved <= 2 * stream.len() as u64,
+        "{moved} bytes moved for a {}-byte stream (quadratic copying?)",
+        stream.len()
+    );
+    assert!(r.capacity() <= 5 * 1024 * 1024, "capacity {}", r.capacity());
+}
+
+#[test]
+fn frame_reader_socket_sized_reads_stay_bounded() {
+    use rl_p2p::peer::transport::FrameReader;
+    let (stream, want) = hostile_stream();
+    let mut r = FrameReader::new(FR_MAGIC);
+    let (mut off, mut got, mut max_cap) = (0usize, 0usize, 0usize);
+    while off < stream.len() {
+        // Emulate `read_buf`: fill at most the spare capacity.
+        let target = r.read_target();
+        let n = (target.capacity() - target.len()).min(stream.len() - off);
+        target.extend_from_slice(&stream[off..off + n]);
+        off += n;
+        max_cap = max_cap.max(r.capacity());
+        while r.take_frame().unwrap().is_some() {
+            got += 1;
+        }
+    }
+    assert_eq!(got, want);
+    assert_eq!(r.pending(), 0);
+    assert!(max_cap <= 5 * 1024 * 1024, "peak capacity {max_cap}");
+    r.read_target();
+    assert!(r.capacity() <= 5 * 1024 * 1024, "capacity {}", r.capacity());
+}
+
+#[test]
+fn frame_reader_rejects_foreign_magic() {
+    use rl_p2p::peer::transport::{FrameReader, TransportError};
+    let mut r = FrameReader::new(FR_MAGIC);
+    r.read_target()
+        .extend_from_slice(&encoded([1, 2, 3, 4], "ping", 0u64.to_le_bytes().to_vec()));
+    match r.take_frame() {
+        Err(TransportError::BadMagic { got }) => assert_eq!(got, [1, 2, 3, 4]),
+        other => panic!("expected BadMagic, got {other:?}"),
+    }
+}
+
+#[test]
+fn frame_reader_reassembles_a_split_frame_once() {
+    use rl_p2p::peer::transport::FrameReader;
+    let frame = encoded(FR_MAGIC, "ping", 9u64.to_le_bytes().to_vec());
+    let mut r = FrameReader::new(FR_MAGIC);
+    r.read_target().extend_from_slice(&frame[..10]);
+    assert!(r.take_frame().unwrap().is_none());
+    r.read_target().extend_from_slice(&frame[10..]);
+    assert_eq!(r.take_frame().unwrap().as_deref(), Some(&frame[..]));
+    assert!(r.take_frame().unwrap().is_none());
+    assert_eq!(r.pending(), 0);
 }
 
 /// An `mnlistdiff` prefix: base + block hash, minimal PMT, minimal CbTx
@@ -280,7 +425,8 @@ mod vmpeak {
     ///
     /// With the frame padded to 4 MiB the decoder either completes (the
     /// named elements fit, for 1- to 3-byte elements) or runs out of bytes
-    /// (`Truncated`, for the larger elements). Both are legitimate; anything
+    /// (`Truncated`, for the larger elements); `headers` refuses the count
+    /// outright (P6-G18). These are legitimate; anything
     /// else is a harness bug and fails the child — an early unexpected error
     /// would make the growth measurement meaningless.
     fn decode_outcome(which: &str, frame: &[u8]) -> &'static str {
@@ -302,6 +448,11 @@ mod vmpeak {
         match res {
             Ok(()) => "ok",
             Err(DecodeError::Truncated { .. }) => "truncated",
+            // P6-G18: `headers` now refuses a count above Core's 2,000
+            // before reading any entry.
+            Err(DecodeError::Invalid(m)) if which == "headers" && m.contains("too many") => {
+                "refused"
+            }
             Err(other) => panic!("{which}: unexpected decode error {other:?}"),
         }
     }

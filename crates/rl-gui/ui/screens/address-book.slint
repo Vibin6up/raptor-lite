@@ -11,7 +11,7 @@
 // tokens only (Claude 11-10).
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitAddressInput, KitIconButton, KitScrollbar } from "../components/kit.slint";
+import { KitButton, KitAddressInput, KitAddressRow, KitIconButton, KitScrollbar } from "../components/kit.slint";
 
 /// One book row (the VM builds the model — src/vm/address_book.rs): the
 /// contact name, the display address and the row's index (the row actions
@@ -229,44 +229,13 @@ export component AddressBookScreen inherits Rectangle {
                 alignment: start;
                 cross-axis-alignment: stretch;
 
-                for item in AddressBook.rows : row := Rectangle {
-                height: Theme.s8;
-                background: Theme.surface;
-                border-radius: Theme.r-md;
-
-                row-inner := HorizontalLayout {
-                    width: parent.width;
-                    height: parent.height;
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s3;
-                    spacing: Theme.s2;
-                    cross-axis-alignment: center;
-
-                    texts := VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: Theme.s1 / 2;
-
-                        name-t := Text {
-                            text: item.label;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: item.label;
-                        }
-
-                        addr-t := Text {
-                            text: item.address;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Contact address";
-                        }
-                    }
+                // P6-V11 (Fable 015): the row is the kit's KitAddressRow — the
+                // same row Receive's address list uses (title, address, then
+                // this screen's actions as its trailing children).
+                for item in AddressBook.rows : row := KitAddressRow {
+                    title: item.label;
+                    address: item.address;
+                    address-accessible: "Contact address";
 
                     send-b := KitButton {
                         secondary: true;
@@ -294,7 +263,6 @@ export component AddressBookScreen inherits Rectangle {
                             AddressBook.delete-clicked(item.index);
                         }
                     }
-                }
                 }
             }
         }

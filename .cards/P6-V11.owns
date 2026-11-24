@@ -1,0 +1,16 @@
+# P6-V11 — Receive: address list, labels that save, copy icon, payment link (Fable 015 + 038 + 062 item 9; Claude Opus 11-23)
+.cards/P6-V11.owns
+crates/rl-core/src/api.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/shots/receive.rs
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/ui/screens/address-book.slint
+crates/rl-gui/ui/components/address-row.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/tests/it/ui_receive.rs
+docs/PLAN.md
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs

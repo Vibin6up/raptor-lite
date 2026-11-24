@@ -5,7 +5,8 @@
 //! (`Core::receive_address` is LOCAL — it works offline): the product generates a real
 //! receive address for the scripted wallet (mainnet), so the shot shows a real address,
 //! its QR and the copy hint — the richest state the scripted world can show. The
-//! amount/label request fields stay empty (nothing was requested).
+//! amount/label request fields stay empty (nothing was requested). P6-V11: the address
+//! list below holds five addresses (New address pressed until five rows show).
 //!
 //! Visible difference vs main's PNG: main seeded a vector address with an amount
 //! request ("Requests 2.5 RTM for Coffee"); this shot carries a real mainnet address of
@@ -17,8 +18,8 @@
 //! fiat-price fetch (toggle persisted off by the services stage) can sit ahead of it on
 //! the single command thread.
 use rl_gui::vm::router::Screen;
-use slint::ComponentHandle;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
+use slint::{ComponentHandle, Model};
 use std::rc::Rc;
 
 /// Render the receive screen (real generated address + QR) at `(width, height)` in
@@ -48,6 +49,20 @@ pub fn render(
         .get_address_text()
         .to_string();
     println!("receive: mainnet address {addr}");
+    // P6-V11 (Fable 015): the address list shows five addresses — New address
+    // until the list holds five rows (the scene renders at several sizes on one
+    // wallet, so it tops up instead of always adding; five stays under the
+    // 20-unused limit).
+    let rows = || app.global::<rl_gui::Receive>().get_rows().row_count();
+    ctx.pump("receive list", 30, |_| rows() > 0)?;
+    while rows() < 5 {
+        let before = rows();
+        app.global::<rl_gui::Receive>()
+            .invoke_new_address_requested();
+        ctx.pump("new address row", 30, |v| {
+            rows() > before && !v.receive().in_flight()
+        })?;
+    }
     ctx.pump_ticks(10);
     ctx.draw(window, dark, width, height)
 }

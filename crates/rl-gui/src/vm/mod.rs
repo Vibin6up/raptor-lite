@@ -34,6 +34,7 @@ pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
+pub mod password_checklist;
 pub mod receive;
 pub mod router;
 pub mod send;
@@ -345,6 +346,23 @@ pub enum VmResult {
     /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
     /// clipboard write ran on the command thread.
     ReceiveCopy(Result<(), ClipboardError>),
+    /// The Receive payment-link copy finished (P6-V11, 062 item 9): "Payment
+    /// link copied" / "Copy failed".
+    LinkCopy(Result<(), ClipboardError>),
+    /// A `Core::receive_addresses` page landed (P6-V11, Fable 015): `append`
+    /// = a "Show more" page, else a reload from the top (`limit` rows asked).
+    ReceiveList {
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    },
+    /// A Receive label write finished (P6-V11, Fable 015: the label saves
+    /// through `Core::set_label`).
+    ReceiveLabel {
+        address: rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    },
     /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
     /// FULL txid write ran on the command thread.
     TxidCopy(Result<(), ClipboardError>),
@@ -510,6 +528,14 @@ impl fmt::Debug for VmResult {
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
             Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::LinkCopy(res) => write!(f, "LinkCopy({res:?})"),
+            Self::ReceiveList {
+                page: Ok(rows),
+                append,
+                ..
+            } => write!(f, "ReceiveList(Ok({} rows), append={append})", rows.len()),
+            Self::ReceiveList { page: Err(e), .. } => write!(f, "ReceiveList(Err({e:?}))"),
+            Self::ReceiveLabel { result, .. } => write!(f, "ReceiveLabel({result:?})"),
             Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
@@ -648,6 +674,11 @@ pub struct AppVm {
     preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
+    /// A test clipboard (P6-V11, pattern 25): when set, the Receive copies
+    /// write through it on the UI thread instead of `ArboardClipboard` on
+    /// the command thread — so a UI test can press the real copy controls
+    /// and read what was written. Production never sets it.
+    test_clipboard: Option<Box<dyn Clipboard>>,
     /// An assets fetch is on the command thread (P6-FSHOTS-F1a).
     assets_in_flight: bool,
     /// A refresh was asked for while that fetch was in flight.
@@ -685,6 +716,12 @@ pub struct AppVm {
     /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
     /// (the same rule as `auto_lock_pushed`).
     net_pushed: (Option<String>, Option<String>),
+    /// P6-V20 (finding 064 item 7): the password typed for the unlock in
+    /// flight fails today's rule (judged before the field clears). Memory
+    /// only — nothing about a password's strength is written anywhere.
+    unlock_weak: bool,
+    /// P6-V20: the weak-password notice has been shown (once per run).
+    weak_notice_shown: bool,
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -842,6 +879,7 @@ impl AppVm {
             send_vm: None,
             preview_door: None,
             handle,
+            test_clipboard: None,
             assets_in_flight: false,
             assets_stale: false,
             assets_refreshes: 0,
@@ -855,6 +893,8 @@ impl AppVm {
             synced_route: initial,
             auto_lock_pushed: None,
             net_pushed: (None, None),
+            unlock_weak: false,
+            weak_notice_shown: false,
         }
     }
 
@@ -940,6 +980,8 @@ impl AppVm {
     /// router directly.
     pub fn navigate(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen: the revealed words wipe (closed lane
         // — decision 1: "cleared when you leave"), in the VM AND in the
         // global's model (the one display surface).
@@ -962,6 +1004,8 @@ impl AppVm {
     /// idle clock (see [`Self::navigate`]).
     pub fn nav_to(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by rail pick: same wipe as back
         // (closed lane — decision 1), before the stack changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -1061,6 +1105,15 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             return;
         }
+        // P6-V14 (finding 020): with the words shown, the first Escape (or
+        // Back — the same handler) only hides them; the next one goes back.
+        if self.router.current() == Screen::SettingsSecurity && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
+            return;
+        }
+        // P6-V11 (Fable 015): leaving Receive by back saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by back: the revealed words wipe
         // (closed lane — decision 1), before the route changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -1340,6 +1393,7 @@ impl AppVm {
                 self.app.global::<SendReview>().set_password(clear());
             }
             Screen::SettingsSecurity => {
+                self.security.new_password_edited("");
                 let g = self.app.global::<SecurityGlobal>();
                 g.set_old_password(clear());
                 g.set_new_password(clear());
@@ -1347,16 +1401,19 @@ impl AppVm {
                 g.set_words_password(clear());
             }
             Screen::OnboardingCreate => {
+                self.onboarding_create.password_edited("", "");
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingRestore => {
+                self.onboarding_restore.clear_checklist();
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingImport => {
+                self.onboarding_import.clear_checklist();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -1378,6 +1435,9 @@ impl AppVm {
         // thread) instead of a plain `String`.
         let password: SecretString =
             Zeroizing::new(self.app.global::<LockGlobal>().get_password().to_string());
+        // P6-V20: judge the typed password against today's rule now (the
+        // field clears when the result lands); only a bool is kept.
+        self.unlock_weak = password_checklist::fails_rule_at_unlock(&password);
         self.lock.begin_unlock();
         self.sync_all();
         let tx = self.results_tx.clone();
@@ -1397,6 +1457,22 @@ impl AppVm {
                 let _ = tx.send(VmResult::Unlock(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-V20 (finding 064 item 7): after a successful unlock, a password
+    /// that fails today's rule is warned about, never forced — a notice once
+    /// per run of the app, and a line on the Security page while unlocked.
+    fn note_unlock_password_strength(&mut self, weak: bool) {
+        self.security.set_weak_password(weak);
+        if weak && !self.weak_notice_shown {
+            self.weak_notice_shown = true;
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                sticky: true,
+            });
+        }
+        self.sync_security();
     }
 
     /// The "Create wallet" button fired: validate the name + password pair,
@@ -1919,7 +1995,9 @@ impl AppVm {
                     self.app
                         .global::<LockGlobal>()
                         .set_password(SharedString::new());
+                    let weak = self.unlock_weak;
                     if ok {
+                        self.note_unlock_password_strength(weak);
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the
@@ -2224,6 +2302,39 @@ impl AppVm {
                         });
                     }
                 },
+                VmResult::LinkCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Payment link copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("payment link copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
+                VmResult::ReceiveList {
+                    page,
+                    limit,
+                    append,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_list(page, limit, append);
+                }
+                VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_label(&address, label, result);
+                }
                 VmResult::TxidCopy(res) => match res {
                     Ok(()) => {
                         self.push_toast(Toast {
@@ -2420,27 +2531,66 @@ impl AppVm {
         }
     }
 
-    /// The screen's "Open in explorer" button (P5-B1-3 decision 2): open the
-    /// URL in the system browser. A spawn failure toasts — the link never
-    /// dies silently.
-    pub fn on_explorer_clicked(&mut self) {
+    /// P6-V13 (finding 019): an explorer link on the tx detail was clicked —
+    /// the txid (`None`) or an address (its display string, resolved to the
+    /// typed address of the shown tx). The first click ever shows the
+    /// one-time notice; later clicks open the browser.
+    pub fn on_explorer_link(&mut self, address: Option<String>) {
         self.note_activity();
-        let url = self.tx_detail.view().explorer_url;
-        if url.is_empty() {
+        let target = match address {
+            None => self.tx_detail.explorer_tx(),
+            Some(a) => self
+                .tx_detail
+                .explorer_address(&a)
+                .map(tx_detail::ExplorerTarget::Address),
+        };
+        let outcome = self.tx_detail.request_explorer(target);
+        self.explorer_outcome(outcome);
+    }
+
+    /// The notice's Open (`true`: persist "seen", then open) or Cancel.
+    pub fn on_explorer_notice(&mut self, open: bool) {
+        self.note_activity();
+        if !open {
+            self.tx_detail.cancel_notice();
+            self.sync_tx_detail();
             return;
         }
-        if let Err(e) = tx_detail::open_in_browser(&url) {
+        let outcome = self.tx_detail.confirm_notice();
+        if self.tx_detail.explorer_notice_seen()
+            && let Err(e) = self.settings.set_explorer_notice_seen()
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.explorer_outcome(outcome);
+    }
+
+    /// Apply an explorer click's outcome: a launch failure toasts (the link
+    /// never dies silently); the notice state syncs.
+    fn explorer_outcome(&mut self, outcome: tx_detail::ExplorerOutcome) {
+        if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
                 message: format!("Could not open the explorer: {e}"),
                 sticky: false,
             });
         }
+        self.sync_tx_detail();
+    }
+
+    /// Test seam (finding 019): replace the browser launcher, so UI tests
+    /// record the command instead of starting a browser.
+    pub fn set_browser_opener(&mut self, opener: Box<tx_detail::BrowserOpener>) {
+        self.tx_detail.set_opener(opener);
     }
 
     /// The gui.toml settings the screens read (set by `main` from the loaded
     /// config): the wallet's chain (address display + explorer base) and
-    /// whether history rows open explorer links (default off).
+    /// whether the tx detail shows explorer links (default on, finding 019).
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
@@ -2503,6 +2653,14 @@ impl AppVm {
         // auto-lock disabled.
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
+        }
+        // P6-V14 (finding 020): the shown words — hidden when the window
+        // is no longer in front, else the 5:00 clock runs. Before the
+        // auto-lock guard on purpose: both run with auto-lock off too.
+        if self.security.has_words() {
+            let in_front = self.window_in_front();
+            self.on_window_front_changed(in_front);
+            self.on_words_tick(Instant::now());
         }
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
@@ -2633,6 +2791,12 @@ impl AppVm {
     #[must_use]
     pub fn activity(&self) -> &activity::ActivityVm {
         &self.activity
+    }
+
+    /// The receive VM (P6-V11: the real-Core list test waits on its state).
+    #[must_use]
+    pub fn receive(&self) -> &receive::ReceiveVm {
+        &self.receive
     }
 
     /// The security screen VM (P5-B3-2; the UI test asserts its state — the
@@ -3004,6 +3168,9 @@ impl AppVm {
         // umask). Best-effort.
         #[cfg(unix)]
         Self::tighten_gui_toml(&cfg.data_dir);
+        // P6-V13 (finding 019): whether the explorer notice was accepted.
+        self.tx_detail
+            .set_explorer_notice_seen(cfg.explorer_notice_seen);
         self.settings.apply_gui_config(cfg);
         if self.route() == Screen::Settings {
             self.sync_settings();
@@ -3109,8 +3276,64 @@ impl AppVm {
     /// (decision 1); the auto-lock field seeds from the settings VM (the
     /// `gui.toml` owner, decision 3).
     pub fn enter_security(&mut self) {
+        // P6-V20: the weak-password line belongs to the unlocked session,
+        // not to one visit — carry it into the fresh VM.
+        let weak = !self.security.weak_password_line().is_empty();
         self.security = settings_security::SettingsSecurityVm::new();
+        self.security.set_weak_password(weak);
         self.sync_security();
+    }
+
+    /// "Hide words" fired (P6-V14, finding 020): the same wipe as leaving
+    /// the screen — the zeroized storage and the UI model clear, and the
+    /// password box and "Show words" come back (the box was cleared at the
+    /// reveal).
+    pub fn hide_words(&mut self) {
+        self.note_activity();
+        self.security.clear_words();
+        self.sync_security();
+    }
+
+    /// The shown words' clock at `now` (P6-V14): at the 5:00 limit they
+    /// hide; before it the Hide row's countdown moves (pushed only when its
+    /// text changes). The 200 ms tick calls it with `Instant::now()`; the
+    /// limit runs from the reveal, so activity never extends it.
+    pub fn on_words_tick(&mut self, now: Instant) {
+        if self.security.words_hide_due(now) {
+            self.security.clear_words();
+            self.sync_security();
+            return;
+        }
+        self.sync_words_countdown(now);
+    }
+
+    /// The window came to the front or left it (P6-V14): when it leaves —
+    /// another window in front, minimized, where a screen-share or a
+    /// screenshot tool may be starting — the shown words hide at once.
+    pub fn on_window_front_changed(&mut self, in_front: bool) {
+        if !in_front && self.security.has_words() {
+            self.security.clear_words();
+            self.sync_security();
+        }
+    }
+
+    /// Whether the window is in front: not minimized and, on the winit
+    /// backend, holding the focus. Other backends (the headless tests, the
+    /// software `--smoke` run) have no winit window and count as in front.
+    fn window_in_front(&self) -> bool {
+        use slint::winit_030::WinitWindowAccessor;
+        let w = self.app.window();
+        !w.is_minimized() && w.with_winit_window(|ww| ww.has_focus()).unwrap_or(true)
+    }
+
+    /// Push the Hide row when it changed (P6-V14).
+    fn sync_words_countdown(&mut self, now: Instant) {
+        if let Some(row) = self.security.take_countdown_change(now) {
+            let s = self.app.global::<SecurityGlobal>();
+            s.set_hide_countdown(row.text.into());
+            s.set_hide_warning(row.warning);
+            s.set_hide_countdown_label(row.label.into());
+        }
     }
 
     /// The "Show words" button fired (P5-B3-2 decision 1): the password is
@@ -3315,8 +3538,11 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
-        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_checks(sec.new_checklist().to_ui());
+        s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
+        // P6-V14: the Hide row (a reveal starts it, a hide empties it).
+        self.sync_words_countdown(Instant::now());
     }
 
     /// Write the `About` global from the VM (P5-B3-2 decision 4): the
@@ -3378,7 +3604,8 @@ impl AppVm {
 
     /// The explorer-links toggle changed (decision 2: persists to
     /// `gui.toml` at once; a write failure toasts and the toggle reverts —
-    /// the VM keeps its last saved value on an `Err`).
+    /// the VM keeps its last saved value on an `Err`). P6-V13 (finding 019,
+    /// bug 1): the saved value reaches the tx detail at once — no restart.
     pub fn on_explorer_links(&mut self) {
         self.note_activity();
         let on = self.app.global::<SettingsGlobal>().get_explorer_links();
@@ -3389,6 +3616,9 @@ impl AppVm {
                 sticky: false,
             });
         }
+        self.tx_detail
+            .set_explorer_links(self.settings.explorer_links());
+        self.sync_tx_detail();
         self.sync_settings();
     }
 
@@ -3587,6 +3817,8 @@ impl AppVm {
     /// one is in flight — the button stays disabled in between (the screen
     /// binds `busy`), so this is only reachable with a fresh request.
     pub fn new_address(&mut self) {
+        // P6-V11: a typed label belongs to the address shown so far.
+        self.commit_receive_label();
         if self.route() == Screen::Receive {
             self.receive.begin_fetch();
             self.sync_receive();
@@ -3594,41 +3826,191 @@ impl AppVm {
         self.issue_receive(true);
     }
 
-    /// A "Copy" press (decision 2): the address goes to the clipboard
-    /// THROUGH the Clipboard trait (pattern 25 — production is
-    /// `ArboardClipboard`) on the command thread; the outcome lands as
-    /// [`VmResult::ReceiveCopy`] (a toast). With no handle (node-less UI
-    /// tests) the copy cannot run — a typed error toasts.
-    pub fn copy_address(&mut self) {
+    /// Install a test clipboard (P6-V11): the Receive copies then write
+    /// through it on the UI thread, so a UI test presses the real copy
+    /// controls and reads what was written. Production never calls this.
+    pub fn set_test_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.test_clipboard = Some(clipboard);
+    }
+
+    /// Write `text` to the clipboard (pattern 25) and post the outcome
+    /// through `wrap` (a toast): the test clipboard when one is installed,
+    /// else `ArboardClipboard` created on the command thread. With neither
+    /// (a node-less UI test) the copy cannot run — a typed error toasts.
+    /// Only ever called from an explicit press (PLAN §7 closed lane).
+    fn write_clipboard(
+        &mut self,
+        text: Option<String>,
+        wrap: fn(Result<(), ClipboardError>) -> VmResult,
+    ) {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            let _ = self
+                .results_tx
+                .send(wrap(Err(ClipboardError::new("nothing to copy"))));
+            return;
+        };
+        if let Some(cb) = self.test_clipboard.as_mut() {
+            let _ = self.results_tx.send(wrap(cb.copy_text(&text)));
+            return;
+        }
         let Some(h) = self.handle.clone() else {
             let _ = self
                 .results_tx
-                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
-                    "clipboard unavailable",
-                ))));
+                .send(wrap(Err(ClipboardError::new("clipboard unavailable"))));
             return;
         };
-        // The display string is computed HERE (UI thread, cheap — the
-        // clipboard write itself still runs on the command thread).
-        let text = self.receive.address_text();
         let tx = self.results_tx.clone();
         h.call(
             move |_core, _rt| {
-                // The clipboard object is created HERE, on the command
-                // thread (headless: a typed error → a toast, never a panic).
+                // Created on the command thread (headless: a typed error →
+                // a toast, never a panic).
                 let mut cb = ArboardClipboard::new()?;
                 cb.copy_text(&text)
             },
             move |res| {
-                // Flatten the transport error into the clipboard error: the
-                // screen only needs one typed outcome (a toast either way).
                 let res: Result<(), ClipboardError> = match res {
                     Ok(inner) => inner,
                     Err(e) => Err(ClipboardError::new(e.to_string())),
                 };
-                let _ = tx.send(VmResult::ReceiveCopy(res));
+                let _ = tx.send(wrap(res));
             },
         );
+    }
+
+    /// The copy icon beside the address (038): the PLAIN address (never
+    /// the URI) — "Address copied" / "Copy failed".
+    pub fn copy_address(&mut self) {
+        let text = Some(self.receive.address_text());
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// "Copy payment link" (062 item 9): exactly the URI the QR holds —
+    /// "Payment link copied" / "Copy failed".
+    pub fn copy_payment_link(&mut self) {
+        let text = self.receive.payment_link();
+        self.write_clipboard(text, VmResult::LinkCopy);
+    }
+
+    /// A row's copy icon (Fable 015): that row's full address.
+    pub fn copy_receive_row(&mut self, index: usize) {
+        let text = self.receive.row_address(index);
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// A row's body or edit icon (Fable 015): save a typed label for the
+    /// address shown so far, then show that row's address (its QR, its
+    /// label) in part 1.
+    pub fn on_receive_row_selected(&mut self, index: usize) {
+        self.note_activity();
+        self.commit_receive_label();
+        if self.receive.select_row(index) {
+            self.sync_receive();
+        }
+    }
+
+    /// Enter in the label field, or the field lost focus (Fable 015).
+    pub fn on_receive_label_commit(&mut self) {
+        self.note_activity();
+        self.commit_receive_label();
+    }
+
+    /// Leaving the Receive route (navigate / rail pick / back): save a
+    /// typed label (Fable 015 — the label must not vanish with the screen).
+    fn commit_receive_label_on_leave(&mut self) {
+        if self.router.current() == Screen::Receive {
+            self.commit_receive_label();
+        }
+    }
+
+    /// Issue `Core::set_label` for the shown address when the label field
+    /// differs from its saved label (an empty field deletes it). Own
+    /// addresses upsert without the contact-overwrite flag (P6-BOOK-1).
+    fn commit_receive_label(&mut self) {
+        let Some((address, label)) = self.receive.pending_label_write() else {
+            return;
+        };
+        let Some(h) = self.handle.clone() else {
+            return; // node-less: nothing to write to
+        };
+        let tx = self.results_tx.clone();
+        let (a, l) = (address.clone(), label.clone());
+        h.call(
+            move |core, rt| rt.block_on(core.set_label(a, l, false)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result: flatten_result(res),
+                });
+            },
+        );
+    }
+
+    /// Apply a label write's outcome (`VmResult::ReceiveLabel`).
+    pub fn apply_receive_label(
+        &mut self,
+        address: &rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    ) {
+        if let Some(e) = self.receive.apply_label_write(address, label, result) {
+            tracing::error!("receive label save failed: {e}");
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Failed to save the label".into(),
+                sticky: false,
+            });
+        }
+        self.sync_receive();
+    }
+
+    /// "Show more" (Fable 015): the next page of addresses.
+    pub fn on_receive_more(&mut self) {
+        let (offset, limit) = self.receive.next_page();
+        self.issue_receive_list(offset, limit, true);
+    }
+
+    /// Issue a `Core::receive_addresses` page on the command thread; the
+    /// result lands through [`VmResult::ReceiveList`]. Node-less tests
+    /// issue nothing (they seed through [`Self::apply_receive_list`]).
+    fn issue_receive_list(&mut self, offset: u32, limit: u32, append: bool) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.receive_addresses(offset, limit)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveList {
+                    page: flatten_result(res),
+                    limit,
+                    append,
+                });
+            },
+        );
+    }
+
+    /// Apply one address-list page (`VmResult::ReceiveList`; node-less UI
+    /// tests call this directly as their seed). A failure keeps the rows
+    /// and toasts.
+    pub fn apply_receive_list(
+        &mut self,
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    ) {
+        match page {
+            Ok(rows) => self.receive.apply_list(rows, limit, append),
+            Err(e) => {
+                tracing::error!("receive_addresses failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to load your addresses".into(),
+                    sticky: false,
+                });
+            }
+        }
+        self.sync_receive();
     }
 
     /// The tx-detail txid row's copy press (P6-UI2b, pattern 25): the FULL
@@ -3789,6 +4171,10 @@ impl AppVm {
         match res {
             Ok(data) => {
                 self.receive.apply_receive(Ok(data));
+                // P6-V11 (Fable 015): the list reloads from the top — a new
+                // address joins it there (and screen entry fills it).
+                let limit = self.receive.reload_limit();
+                self.issue_receive_list(0, limit, false);
             }
             Err(e) => {
                 if !self.receive.apply_receive(Err(e.clone())) {
@@ -4523,7 +4909,7 @@ impl AppVm {
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
             o.set_step_subtitle(oc.step_subtitle().into());
-            o.set_strength_hint(oc.strength_hint().into());
+            o.set_checks(oc.checklist().to_ui());
             o.set_name_error(oc.name_error().into());
             o.set_password_error(oc.password_error().into());
             o.set_confirm_error(oc.confirm_error().into());
@@ -4571,6 +4957,7 @@ impl AppVm {
             });
             o.set_name_error(or_.name_error().into());
             o.set_password_error(or_.password_error().into());
+            o.set_checks(or_.checklist().to_ui());
             o.set_confirm_error(or_.confirm_error().into());
             o.set_word_error(or_.word_error().into());
             o.set_word_counter(or_.word_counter().into());
@@ -4615,6 +5002,7 @@ impl AppVm {
             o.set_step(oi.step().discriminant());
             o.set_name_error(oi.name_error().into());
             o.set_password_error(oi.password_error().into());
+            o.set_checks(oi.checklist().to_ui());
             o.set_confirm_error(oi.confirm_error().into());
             o.set_source_sel(oi.source_sel().discriminant());
             o.set_source_error(oi.source_error().into());
@@ -4858,13 +5246,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| vm.request_create());
         });
     let v = vm.clone();
-    app.global::<OnboardingGlobal>()
-        .on_password_edited(move |t: SharedString| {
+    app.global::<OnboardingGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
             with_vm(&v, |vm| {
-                vm.onboarding_create_mut().password_edited(t.as_str());
+                vm.onboarding_create_mut()
+                    .password_edited(t.as_str(), name.as_str());
                 vm.sync_all();
             });
-        });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_confirm_edited(move || {
         with_vm(&v, |vm| {
@@ -4913,6 +5303,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_words_edited(move |t: SharedString| {
             with_vm(&v, |vm| vm.words_edited(t.as_str()));
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -4948,6 +5349,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {
@@ -5092,15 +5504,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Tx detail (P5-B1-3): an activity row tap opens the tx (the VM issues
     // the `Core::tx_detail` fetch and pushes the route), and the screen's
-    // "Open in explorer" button hands its URL to the system browser.
+    // explorer links (P6-V13: the txid, each address, the one-time notice)
+    // reach the system browser through the VM.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_row_clicked(move |txid| {
         with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
     });
     let v = vm.clone();
-    app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
-        with_vm(&v, |vm| vm.on_explorer_clicked());
-    });
+    app.global::<TxDetailGlobal>()
+        .on_open_tx_in_explorer(move || {
+            with_vm(&v, |vm| vm.on_explorer_link(None));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_open_address_in_explorer(move |a| {
+            with_vm(&v, |vm| vm.on_explorer_link(Some(a.to_string())));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_confirmed(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(true));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_cancelled(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(false));
+        });
     let v = vm.clone();
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
@@ -5221,6 +5650,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_show_words_requested(move || {
             with_vm(&v, |vm| vm.request_export_words());
         });
+    // P6-V14 (finding 020): "Hide words".
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_hide_words_requested(move || {
+            with_vm(&v, |vm| vm.hide_words());
+        });
     let v = vm.clone();
     app.global::<SecurityGlobal>().on_change_requested(move || {
         with_vm(&v, |vm| vm.request_change_password());
@@ -5258,6 +5693,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<ReceiveGlobal>().on_label_edited(move |t| {
         with_vm(&v, |vm| vm.on_receive_label_edited(t.to_string()));
+    });
+    // P6-V11 (Fable 015 / 062 item 9): the label save, the payment link,
+    // the address list's row presses and "Show more".
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_label_commit(move || {
+        with_vm(&v, AppVm::on_receive_label_commit);
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_link_copy_requested(move || {
+            with_vm(&v, AppVm::copy_payment_link);
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_row_selected(move |i| {
+        let i = usize::try_from(i).unwrap_or(usize::MAX);
+        with_vm(&v, |vm| vm.on_receive_row_selected(i));
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_row_copy_requested(move |i| {
+            let i = usize::try_from(i).unwrap_or(usize::MAX);
+            with_vm(&v, |vm| vm.copy_receive_row(i));
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_more_requested(move || {
+        with_vm(&v, AppVm::on_receive_more);
     });
     // Address book (P5-B2-2): the Add button, the form fields (typed text
     // is mirrored into the VM — it never reaches Core until Save), Save /

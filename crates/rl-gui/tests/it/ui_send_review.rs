@@ -147,15 +147,21 @@ type Setup = (
 );
 
 fn setup() -> Setup {
+    // The sheet is ~765 logical px tall at the cap — give the window room
+    // so every element stays above the fold (default test window: 480x693).
+    setup_sized(1024.0, 900.0)
+}
+
+/// `setup` at a given window size (P6-V07: the real sizes, 480x360 and
+/// 1024x700, for the "is it seen" geometry checks).
+fn setup_sized(width: f32, height: f32) -> Setup {
     init_no_event_loop();
     let app = Rc::new(App::new().expect("app builds"));
     app.show().expect("app shows");
-    // The sheet is ~765 logical px tall at the cap — give the window room
-    // so every element stays above the fold (default test window: 480x693).
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
-            width: 1024.0,
-            height: 900.0,
+            width,
+            height,
         }));
     for _ in 0..10 {
         flush();
@@ -180,6 +186,10 @@ fn setup() -> Setup {
     // wins over `wire`'s placeholder).
     send::wire_review(&app, &review, &send_vm, &door_dyn, None);
     send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
+    // P6-V05 (Fable 005): Next reads the amount back from the box, so the
+    // box holds what the user typed (the form is off-route here — route
+    // 10 — so the value is set, not typed).
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door)
 }
 
@@ -1032,6 +1042,8 @@ fn setup_app_vm() -> AppVmSetup {
         sv.set_address(REGTEST_ADDR);
         sv.set_amount("2");
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box.
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door, app_vm)
 }
 
@@ -1997,4 +2009,196 @@ fn cancel_empties_the_password_box() {
         "x",
         "the reopened box was empty"
     );
+}
+
+// ── P6-V07 (Fable 034 / 061 / 062 item 5 / 070 item 3c): the sheet is SEEN
+// at the real sizes ──
+//
+// The scrollbar tests prove the body's rows can be reached; these prove the
+// money is on screen whenever Confirm is: the total, the recipient row with
+// its full address, and the expander's Build button after the toggle. The
+// sheet opens through the product's `apply_plain_draft`, the toggle is
+// clicked for real, and the window sizes are the real ones (480x360 is the
+// minimum: under P6-V10's 40 px top strip the sheet gets 320 px of it).
+
+/// `(x, y, width, height)` of the first visible element with this id.
+fn rect_id(app: &App, id: &str) -> (f32, f32, f32, f32) {
+    let el = find_id(app, id);
+    let p = el.absolute_position();
+    let s = el.size();
+    (p.x, p.y, s.width, s.height)
+}
+
+/// The largest valid amount (the 21M supply less one sat) to the regtest
+/// address: the widest amount text a recipient row can carry.
+const LONG_AMOUNT_SATS: u64 = 2_099_999_999_999_999;
+
+fn assert_money_seen_with_confirm(w: f32, h: f32) {
+    let (app, send, review, _door) = setup_sized(w, h);
+    open_with(
+        &app,
+        &send,
+        &review,
+        fake_draft(REGTEST_ADDR, LONG_AMOUNT_SATS, None, Vec::new()),
+    );
+    for _ in 0..5 {
+        flush();
+    }
+    dump_geometry(&app, &format!("[money {w}x{h}]"));
+    let at = format!("at {w}x{h}");
+
+    // Confirm is on screen …
+    let (_, cy, _, ch) = rect_id(&app, "SendReviewSheet::confirm-btn");
+    assert!(cy + ch <= h + 0.5, "Confirm is inside the window {at}");
+    let (_, fly, _, _) = rect_id(&app, "SendReviewSheet::flick");
+    let (_, footer_top, _, _) = rect_id(&app, "SendReviewSheet::footer-rule");
+    let (_, pwy, _, _) = rect_id(&app, "SendReviewSheet::password-field");
+
+    // … so the total is too: inside the window, above the password box, and
+    // never half under the footer's edge.
+    let (_, ty, _, th) = rect_id(&app, "SendReviewSheet::fee-total");
+    assert!(
+        ty >= fly - 0.5,
+        "the total's top {ty:.1} is inside the sheet {at}"
+    );
+    assert!(
+        ty + th <= pwy + 0.5,
+        "the total's bottom {:.1} is above the password box {pwy:.1} {at}",
+        ty + th
+    );
+    assert!(
+        !(ty < footer_top - 0.5 && ty + th > footer_top + 0.5),
+        "the total straddles the footer edge {footer_top:.1} {at}"
+    );
+
+    // The recipient row: fully above the footer.
+    // P6-V05 (Fable 033a): the sheet's amounts group thousands.
+    let row_label = format!("{REGTEST_ADDR} 20,999,999.99999999 RTM");
+    let row = find(&app, &row_label);
+    let (rx, ry) = (row.absolute_position().x, row.absolute_position().y);
+    let (rw, rh) = (row.size().width, row.size().height);
+    assert!(
+        ry >= fly - 0.5,
+        "the recipient row's top {ry:.1} is in the body {at}"
+    );
+    assert!(
+        ry + rh <= footer_top + 0.5,
+        "the recipient row's bottom {:.1} is above the footer {footer_top:.1} {at}",
+        ry + rh
+    );
+
+    // Its full address: on its own line under the amount, the whole row
+    // width (minus the row's s3 paddings), inside the row — not sharing a
+    // line with the amount, which is what made it elide (Fable 061).
+    let (ax, ay, aw, ah) = rect_id(&app, "SendReviewSheet::addr-t");
+    let (mx, my, mw, mh) = rect_id(&app, "SendReviewSheet::amount-t");
+    assert!(
+        ay >= my + mh - 0.5,
+        "the address (y={ay:.1}) sits below the amount line (bottom {:.1}) {at}",
+        my + mh
+    );
+    assert!(
+        aw >= rw - 2.0 * 12.0 - 1.0,
+        "the address gets the whole row width ({aw:.1} of {rw:.1}) {at}"
+    );
+    assert!(
+        ax >= rx - 0.5 && ay + ah <= ry + rh + 0.5,
+        "the address stays inside its row {at}"
+    );
+    assert!(
+        mx + mw <= rx + rw + 0.5,
+        "the amount never leaves the row (right {:.1} vs {:.1}) {at}",
+        mx + mw,
+        rx + rw
+    );
+}
+
+#[test]
+fn total_and_recipient_are_seen_with_confirm_at_the_minimum_window() {
+    assert_money_seen_with_confirm(480.0, 360.0);
+}
+
+#[test]
+fn total_and_recipient_are_seen_with_confirm_at_the_default_window() {
+    assert_money_seen_with_confirm(1024.0, 700.0);
+}
+
+/// Opening "Make this a Future" with a real click (scrolled into view with
+/// real wheel events first) leaves the Build button inside the body's
+/// viewport — it used to open under the fixed footer.
+fn assert_build_seen_after_the_toggle(w: f32, h: f32) {
+    let (app, send, review, _door) = setup_sized(w, h);
+    open_with_plain(&app, &send, &review);
+    for _ in 0..5 {
+        flush();
+    }
+    let at = format!("at {w}x{h}");
+    let flick = find_id(&app, "SendReviewSheet::flick");
+    let (_, footer_top, _, _) = rect_id(&app, "SendReviewSheet::footer-rule");
+    let toggle_seen = |app: &App| {
+        ElementHandle::find_by_accessible_label(app, "Make this a Future")
+            .next()
+            .is_some_and(|t| t.absolute_position().y + t.size().height <= footer_top + 0.5)
+    };
+    for _ in 0..20 {
+        if toggle_seen(&app) {
+            break;
+        }
+        flick.scroll(0.0, -40.0);
+        flush();
+    }
+    assert!(toggle_seen(&app), "the toggle scrolls into view {at}");
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    for _ in 0..5 {
+        flush();
+    }
+    // The expander opened (at the minimum window the body then scrolls the
+    // toggle itself out of view to show Build, so read the state).
+    assert!(
+        app.global::<SendReview>().get_future_open(),
+        "the expander opened {at}"
+    );
+    let (_, fy, _, fh) = rect_id(&app, "SendReviewSheet::flick");
+    let (_, by, _, bh) = rect_id(&app, "SendReviewSheet::build-btn");
+    assert!(
+        by >= fy - 0.5 && by + bh <= fy + fh + 0.5,
+        "Build (y={by:.1}..{:.1}) is inside the body's viewport ({fy:.1}..{:.1}) {at}",
+        by + bh,
+        fy + fh
+    );
+}
+
+#[test]
+fn build_is_seen_after_the_toggle_at_the_minimum_window() {
+    assert_build_seen_after_the_toggle(480.0, 360.0);
+}
+
+#[test]
+fn build_is_seen_after_the_toggle_at_the_default_window() {
+    assert_build_seen_after_the_toggle(1024.0, 700.0);
+}
+
+/// Fable 062 item 5: a wrong password is printed ONCE (the line under the
+/// field), not also by the field's own error line.
+#[test]
+fn a_wrong_password_is_printed_once() {
+    let (app, send, review, _door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_into(app.as_ref(), &find(&app, "Password"), "definitely-wrong");
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(CoreError::WrongPassword), false);
+    }
+    for _ in 0..3 {
+        flush();
+    }
+    assert!(find(&app, "Wrong password").is_valid(), "the error line");
+    let field_copies = find_id(&app, "SendReviewSheet::password-field")
+        .query_descendants()
+        .match_id("KitField::error-t")
+        .find_all()
+        .len();
+    assert_eq!(field_copies, 0, "the field's own error line stays off");
 }

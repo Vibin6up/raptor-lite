@@ -171,6 +171,9 @@ fn create_wallet_flow_words_verify_redaction() {
         .next()
         .expect("the confirm field");
     cf.set_accessible_value("something-else-9");
+    // P6-V20: the checklist's `changed value` handlers run on the next pass
+    // (Create is enabled only once Core's rule passes).
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     let create = ElementHandle::find_by_accessible_label(app.as_ref(), "Create wallet")
         .next()
         .expect("the Create button");
@@ -206,13 +209,11 @@ fn create_wallet_flow_words_verify_redaction() {
             .as_str(),
         ""
     );
-    // The live strength hint tracks the password field content (9 chars →
-    // Medium).
-    assert_eq!(
-        app.global::<rl_gui::Onboarding>()
-            .get_strength_hint()
-            .as_str(),
-        "OK — 16 or more characters is stronger"
+    // P6-V20: the live checklist tracks the password field: Core's rule
+    // passes for this password, so Create is enabled.
+    assert!(
+        app.global::<rl_gui::Onboarding>().get_checks().ok,
+        "the checklist passes for the test password"
     );
 
     // 6. Create again: the call is in flight, the typed password/confirm
