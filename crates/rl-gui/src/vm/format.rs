@@ -404,10 +404,19 @@ pub fn fiat_line(amount_sats: u64, price: &FiatPrice) -> String {
 /// Relative time against a fixed `now` (Unix seconds — the caller pins it,
 /// tests do): `< 60 s` → `"just now"`, minutes/hours/days while the count is
 /// small, then `"Mon D"` (`"Dec 18, 2022"` when the year differs from
-/// `now`'s). Future timestamps clamp to `"just now"`; non-positive ones (no
-/// mined time, no first-seen time) show `"—"`.
+/// `now`'s) — the LOCAL day (P6-V30b, [`local_offset_at`]). Future
+/// timestamps clamp to `"just now"`; non-positive ones (no mined time, no
+/// first-seen time) show `"—"`.
 #[must_use]
 pub fn relative_time(timestamp: i64, now: i64) -> String {
+    relative_time_in(timestamp, now, local_offset_at)
+}
+
+/// [`relative_time`] with the zone as a parameter (the test seam, as
+/// [`absolute_time_in`]): the `"Mon D"` fallback names each instant's day
+/// on the wall clock `zone` gives at that instant.
+#[must_use]
+pub fn relative_time_in(timestamp: i64, now: i64, zone: impl Fn(i64) -> Option<i32>) -> String {
     if timestamp <= 0 {
         return "—".to_owned();
     }
@@ -427,8 +436,8 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
     if dt < 604_800 {
         return format!("{} d ago", dt / 86_400);
     }
-    let (y, m, d) = civil_from_days(timestamp.div_euclid(86_400));
-    let (ny, _, _) = civil_from_days(now.div_euclid(86_400));
+    let (y, m, d) = civil_from_days(local_days(timestamp, &zone));
+    let (ny, _, _) = civil_from_days(local_days(now, &zone));
     let mon = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ][(m - 1) as usize];
@@ -440,16 +449,79 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
 }
 
 /// Absolute time for the tx detail's timestamp (P5-B1-3): `Jan 12, 2026,
-/// 14:30` (UTC — the mined time / first-seen time, Unix seconds). The day
-/// part reuses `civil_from_days`; non-positive timestamps (no mined time)
-/// show `"—"`.
+/// 14:30` on the user's clock (the mined time / first-seen time, Unix
+/// seconds). The day part reuses `civil_from_days`; non-positive timestamps
+/// (no mined time) show `"—"`.
 ///
-/// P6-V30: still UTC. Local time needs a zone source, and no crate in the
-/// allowlist has one (chrono is only in the lock through Slint), so the card
-/// stopped there; [`absolute_time_at`] takes the offset once one is chosen.
+/// P6-V30b: local time, at the offset [`local_offset_at`] finds for THAT
+/// instant (a July tx read in November shows summer time). No zone label:
+/// chrono gives an offset, not a name. When the zone can't be read the time
+/// is UTC and says so (`"Jan 12, 2026, 14:30 UTC"`).
 #[must_use]
 pub fn absolute_time(timestamp: i64) -> String {
-    absolute_time_at(timestamp, 0)
+    absolute_time_in(timestamp, local_offset_at)
+}
+
+/// [`absolute_time`] with the zone as a parameter (the test seam): `zone`
+/// maps an instant to the UTC offset in force then (seconds east), `None`
+/// when unknown.
+#[must_use]
+pub fn absolute_time_in(timestamp: i64, zone: impl Fn(i64) -> Option<i32>) -> String {
+    if timestamp <= 0 {
+        return "—".to_owned();
+    }
+    match zone(timestamp) {
+        Some(offset) => absolute_time_at(timestamp, offset),
+        None => format!("{} UTC", absolute_time_at(timestamp, 0)),
+    }
+}
+
+/// The machine's UTC offset (seconds east) in force AT `timestamp` — the
+/// zone's rule for that instant, so past dates get their own DST — or
+/// `None` when the zone can't say (an out-of-range instant, a failed OS
+/// lookup). P6-V30b: the one zone source for every absolute time and date
+/// the GUI shows.
+///
+/// chrono's UTC→local call unwraps its OS lookup (a panic on Windows when
+/// that fails), so this asks the non-panicking local→offset direction: the
+/// offsets in force near `timestamp` are candidates, and the one whose
+/// local wall time maps back to `timestamp` wins.
+#[must_use]
+pub fn local_offset_at(timestamp: i64) -> Option<i32> {
+    use chrono::{DateTime, Local, TimeDelta, TimeZone as _};
+    let utc = DateTime::from_timestamp(timestamp, 0)?.naive_utc();
+    let day = TimeDelta::try_days(1)?;
+    // The UTC wall time read as local time, and a day either side: an
+    // offset change between them still leaves a probe on each side.
+    let probes = [
+        Some(utc),
+        utc.checked_sub_signed(day),
+        utc.checked_add_signed(day),
+    ];
+    for probe in probes.into_iter().flatten() {
+        let near = Local.offset_from_local_datetime(&probe);
+        for cand in [near.earliest(), near.latest()].into_iter().flatten() {
+            let secs = cand.local_minus_utc();
+            let Some(wall) =
+                TimeDelta::try_seconds(i64::from(secs)).and_then(|d| utc.checked_add_signed(d))
+            else {
+                continue;
+            };
+            let back = Local.offset_from_local_datetime(&wall);
+            if back.earliest() == Some(cand) || back.latest() == Some(cand) {
+                return Some(secs);
+            }
+        }
+    }
+    None
+}
+
+/// `timestamp`'s calendar day (days since 1970-01-01) on the wall clock
+/// `zone` gives AT that instant; UTC when it has none.
+pub(crate) fn local_days(timestamp: i64, zone: &impl Fn(i64) -> Option<i32>) -> i64 {
+    timestamp
+        .saturating_add(i64::from(zone(timestamp).unwrap_or(0)))
+        .div_euclid(86_400)
 }
 
 /// [`absolute_time`] at a fixed UTC offset (seconds east of UTC; `-18_000`
@@ -638,7 +710,8 @@ mod tests {
     use super::*;
 
     /// P6-V30: the wall time follows the injected zone, across a day line
-    /// both ways; offset 0 is the UTC text `absolute_time` still shows.
+    /// both ways; offset 0 is the UTC text (P6-V30b: `absolute_time` is
+    /// local now, so the UTC check goes through the seam).
     #[test]
     fn absolute_time_follows_the_injected_zone() {
         let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC
@@ -652,8 +725,69 @@ mod tests {
         for (offset, want) in cases {
             assert_eq!(absolute_time_at(ts, offset), want, "offset {offset}");
         }
-        assert_eq!(absolute_time(ts), "Nov 22, 2026, 15:20");
+        assert_eq!(absolute_time_in(ts, |_| Some(0)), "Nov 22, 2026, 15:20");
         assert_eq!(absolute_time_at(0, 3600), "—");
+    }
+
+    /// P6-V30b: the local path asks the zone about the tx's OWN instant, so
+    /// a July tx shows summer time whatever today's offset is; no zone →
+    /// UTC, labelled. The zone is New York's 2026 rule (EDT from Mar 8
+    /// 07:00 UTC to Nov 1 06:00 UTC, else EST), injected — no TZ variable.
+    #[test]
+    fn absolute_time_reads_the_zone_at_the_given_instant() {
+        use std::cell::Cell;
+        let asked = Cell::new(0i64);
+        let new_york = |t: i64| {
+            asked.set(t);
+            Some(if (1_772_953_200..1_793_512_800).contains(&t) {
+                -14_400
+            } else {
+                -18_000
+            })
+        };
+        let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
+        assert_eq!(absolute_time_in(july, new_york), "Jul 4, 2026, 12:00");
+        assert_eq!(asked.get(), july, "the zone is asked about the tx's instant");
+        let nov = 1_795_360_800; // Nov 22, 2026, 15:20 UTC (after the change back)
+        assert_eq!(absolute_time_in(nov, new_york), "Nov 22, 2026, 10:20");
+        assert_eq!(absolute_time_in(nov, |_| None), "Nov 22, 2026, 15:20 UTC");
+        assert_eq!(absolute_time_in(0, new_york), "—");
+    }
+
+    /// P6-V30b: the panic-free lookup (local→offset, checked back) agrees
+    /// with chrono's own UTC→local conversion every half hour through 2026
+    /// — both DST changes on a machine whose zone has them (this box:
+    /// America/New_York). Reads the machine zone; sets nothing.
+    #[test]
+    fn local_offset_matches_chronos_utc_conversion() {
+        use chrono::{Local, TimeZone as _};
+        let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
+        for t in (start..start + 366 * 86_400).step_by(1800) {
+            let want = Local
+                .timestamp_opt(t, 0)
+                .single()
+                .map(|d| d.offset().local_minus_utc());
+            assert_eq!(local_offset_at(t), want, "t = {t}");
+        }
+        assert_eq!(local_offset_at(i64::MAX), None, "out of range: no zone");
+    }
+
+    /// P6-V30b: the activity/home `"Mon D"` fallback names the local day,
+    /// and the year test compares local years.
+    #[test]
+    fn relative_time_names_the_local_day() {
+        let ts = 1_794_798_000; // Nov 16, 2026, 03:00 UTC
+        let now = ts + 30 * 86_400;
+        assert_eq!(relative_time_in(ts, now, |_| Some(0)), "Nov 16");
+        assert_eq!(relative_time_in(ts, now, |_| Some(-18_000)), "Nov 15");
+        assert_eq!(relative_time_in(ts, now, |_| None), "Nov 16");
+        let new_year = 1_798_772_400; // Jan 1, 2027, 03:00 UTC
+        let later = new_year + 30 * 86_400;
+        assert_eq!(relative_time_in(new_year, later, |_| Some(0)), "Jan 1");
+        assert_eq!(
+            relative_time_in(new_year, later, |_| Some(-18_000)),
+            "Dec 31, 2026"
+        );
     }
 
     /// P6-BADGE-2 item 1: the ONE status → user-word mapping, across every

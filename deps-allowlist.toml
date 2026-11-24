@@ -60,6 +60,9 @@ qrcode = { version = "0.14" }
 png = { version = "0.18" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
+# P6-V30b: local time for absolute times; Michael 11-24. `clock` (chrono::Local) only; in the
+# lock through Slint already (i-slint-core enables chrono/clock), so no new crate.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 toml = { version = "1.1" }
 directories = { version = "6" }
 cc = { version = "1.10" }

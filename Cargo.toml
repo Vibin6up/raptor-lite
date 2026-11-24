@@ -90,6 +90,9 @@ qrcode = "0.14"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
+# P6-V30b (Michael 11-24): local time for absolute times. `clock` only (chrono::Local);
+# already in Cargo.lock through Slint with the same features, so no new crate.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 toml = "1.1"
 directories = "6"
 cc = "1.10"
