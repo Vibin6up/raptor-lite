@@ -49,10 +49,12 @@
 //! [`UtxoView::asset_id`]), never in these RTM balances.
 
 mod error;
+#[cfg(test)]
+mod query_tests;
 
 pub use error::LedgerError;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_primitives::address::Address;
@@ -297,6 +299,13 @@ impl UtxoView {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// P6-V41c test probe: the coin rows and tx bodies the last
+    /// [`Ledger::balances`] call on this thread read.
+    static BALANCE_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// The wallet ledger: tx + coin state machine over `wallet.sqlite`.
 ///
 /// Not `Sync`; a single thread (the wallet) drives it. All events go through
@@ -397,20 +406,143 @@ fn encode_tx(tx: &RawTx) -> Result<Vec<u8>, LedgerError> {
     Ok(e.finish())
 }
 
-/// Raw `utxos` columns as read by [`Ledger::balances`] (before the
-/// `UtxoView` decode). Every row is fetched (Fable 033): the spent ones
-/// feed the own-change "held" set and are filtered in memory.
-type BalanceRow = (
-    Vec<u8>,
-    i64,
-    String,
-    i64,
-    String,
-    Option<i64>,
-    i64,
-    u32,
-    Option<Vec<u8>>,
-);
+/// P6-V41c (finding 069 item 5): every ledger statement runs through the
+/// connection's statement cache, so one a sync loop repeats — per event,
+/// per output, per input — is parsed by SQLite once, not on each call.
+/// Same shape as `Connection::execute` / `Connection::query_row`.
+trait CachedSql {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize>;
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>;
+}
+
+impl CachedSql for Connection {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, f)
+    }
+}
+
+/// Unspent `utxos` columns as read by [`Ledger::balances`] (before the
+/// `UtxoView` decode): txid, vout, address, amount, status, height,
+/// is_coinbase, flags.
+type BalanceRow = (Vec<u8>, i64, String, i64, String, Option<i64>, i64, u32);
+
+/// [`Ledger::balances`]' coin read: the unspent rows only, served by the
+/// partial index `idx_utxos_unspent` (P6-V41c; a spent coin counts nowhere).
+const BALANCE_UNSPENT_SQL: &str = "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags FROM utxos WHERE spent_by_txid IS NULL";
+/// Stored time + raw body for a [`blob_list_json`] list of txids (primary
+/// key search per listed id).
+const BALANCE_META_SQL: &str = "SELECT txid, time, raw FROM transactions WHERE txid IN (SELECT unhex(value) FROM json_each(?1))";
+/// Every tracked outpoint (spent ones included) of a [`blob_list_json`]
+/// list of txids.
+const BALANCE_HELD_SQL: &str =
+    "SELECT txid, vout FROM utxos WHERE txid IN (SELECT unhex(value) FROM json_each(?1))";
+
+fn balance_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BalanceRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+    ))
+}
+
+/// Does a §6.4 rule decode this coin's tx body? A mined future-locked coin
+/// (the type-7 payload) or an own-change candidate.
+fn needs_body(r: &BalanceRow, change_addrs: &HashSet<String>) -> bool {
+    (r.5.is_some() && r.7 & FLAG_FUTURE_LOCKED != 0) || own_change_candidate(r, change_addrs)
+}
+
+/// May the own-change check run on this coin? `Pending`/`Instant` on an
+/// internal-chain address (the check's first test; every other coin skips
+/// it before touching the body).
+fn own_change_candidate(r: &BalanceRow, change_addrs: &HashSet<String>) -> bool {
+    matches!(
+        TxStatus::parse(&r.4),
+        Some(TxStatus::Pending | TxStatus::Instant)
+    ) && change_addrs.contains(&r.2)
+}
+
+/// The internal-chain (change) addresses (PLAN §6.5: chain 1 = internal).
+fn load_change_addrs(conn: &Connection) -> Result<HashSet<String>, LedgerError> {
+    let mut stmt = conn.prepare_cached("SELECT address FROM addresses WHERE chain = 1")?;
+    let addrs = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<HashSet<String>, _>>()?;
+    Ok(addrs)
+}
+
+/// Stored time + raw body per txid (the own-change and future rules' input).
+type TxMeta = HashMap<Vec<u8>, (i64, Option<Vec<u8>>)>;
+
+/// Stored time + raw body of the listed txids, keyed by txid bytes.
+fn load_tx_meta(conn: &Connection, txids: &BTreeSet<&[u8]>) -> Result<TxMeta, LedgerError> {
+    if txids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut stmt = conn.prepare_cached(BALANCE_META_SQL)?;
+    let rows = stmt
+        .query_map(params![blob_list_json(txids.iter().copied())], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    Ok(rows)
+}
+
+/// Every tracked outpoint (spent ones included) of the listed txids.
+fn load_held(
+    conn: &Connection,
+    txids: &BTreeSet<Vec<u8>>,
+) -> Result<HashSet<(Vec<u8>, i64)>, LedgerError> {
+    if txids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut stmt = conn.prepare_cached(BALANCE_HELD_SQL)?;
+    let held = stmt
+        .query_map(
+            params![blob_list_json(txids.iter().map(Vec::as_slice))],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<Result<HashSet<_>, _>>()?;
+    Ok(held)
+}
+
+/// A JSON array of lowercase hex strings, one per blob: the `?1` of a
+/// `… IN (SELECT unhex(value) FROM json_each(?1))` id list (P6-V41c). One
+/// cached statement serves any list length — no per-length SQL text and no
+/// bound-parameter limit.
+pub fn blob_list_json<'a>(blobs: impl IntoIterator<Item = &'a [u8]>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::from("[");
+    for (i, blob) in blobs.into_iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('"');
+        for &b in blob {
+            s.push(char::from(HEX[usize::from(b >> 4)]));
+            s.push(char::from(HEX[usize::from(b & 0x0f)]));
+        }
+        s.push('"');
+    }
+    s.push(']');
+    s
+}
+
 /// Raw `utxos` columns as read by [`Ledger::utxos`] (before the `UtxoView`
 /// decode).
 type UtxoListRow = (
@@ -596,75 +728,115 @@ impl Ledger {
     /// (Immature coinbase + still-locked FutureLocked).
     /// Assets are 0 RTM by consensus — they never contribute here.
     ///
-    /// Fixed read plan (Fable 033): four SQL statements no matter how many
-    /// coins the wallet tracks — every `utxos` row (the balance rows plus
-    /// all coins for the own-change input check), the internal-chain
-    /// addresses, the recorded header times, and the `transactions` rows
-    /// (stored time + raw bytes for the decodes below). The old per-row
-    /// lookups survive as a test-only oracle for cross-validation.
+    /// Targeted read plan (P6-V41c, finding 069 item 3; Fable 033 read every
+    /// coin and every tx body): at most five cached statements, none per coin —
+    /// 1. the unspent coins only (`BALANCE_UNSPENT_SQL`, partial index
+    ///    `idx_utxos_unspent`): a spent coin counts in no balance;
+    /// 2. the internal-chain (change) addresses;
+    /// 3. the recorded header times;
+    /// 4. the stored time + raw body of only the txs a rule decodes: a mined
+    ///    future-locked coin's (its type-7 payload) and an unconfirmed-state
+    ///    coin's on a change address (the own-change input check);
+    /// 5. the tracked outpoints among only those own-change txs' input
+    ///    prevouts (the "held" set the own-change check looks up).
+    ///
+    /// No cache: every caller reads right after a ledger write (rl-core's
+    /// per-event apply and per-batch flush) or on a fresh `Ledger`
+    /// (`Core::snapshot`), so a write-invalidated cache would never hit, and
+    /// running totals would duplicate the tip, clock and own-change rules.
+    /// The classification (`tally`) is unchanged; the old whole-table
+    /// read survives test-only as `balances_full_scan`, beside the per-row
+    /// oracle.
     pub fn balances(&self) -> Result<Balances, LedgerError> {
+        let conn = self.db.conn();
+        let rows: Vec<BalanceRow> = conn
+            .prepare_cached(BALANCE_UNSPENT_SQL)?
+            .query_map([], balance_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let change_addrs = load_change_addrs(conn)?;
+        // Header times loaded ONCE per call; `effective_now` caps the wall
+        // clock at the newest entry.
+        let headers = load_header_times(conn)?;
+        let now = effective_now(&headers);
+        let bodies: BTreeSet<&[u8]> = rows
+            .iter()
+            .filter(|r| needs_body(r, &change_addrs))
+            .map(|r| r.0.as_slice())
+            .collect();
+        let tx_meta = load_tx_meta(conn, &bodies)?;
+        // The own-change check looks up each candidate's input prevouts in
+        // the tracked coins (spent ones included): fetch the coins of those
+        // prevout txids only. A body that does not decode is skipped here
+        // and reported by the check itself, exactly as before.
+        let mut prev_txids: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for row in rows
+            .iter()
+            .filter(|r| own_change_candidate(r, &change_addrs))
+        {
+            if let Some((_, Some(raw))) = tx_meta.get(&row.0)
+                && let Ok(tx) = decode_tx(raw)
+            {
+                prev_txids.extend(
+                    tx.inputs
+                        .iter()
+                        .map(|input| input.prev_out.txid.as_bytes().to_vec()),
+                );
+            }
+        }
+        let held = load_held(conn, &prev_txids)?;
+        #[cfg(test)]
+        BALANCE_READS.with(|c| c.set((rows.len(), tx_meta.len())));
+        self.tally(rows, &change_addrs, &headers, now, &tx_meta, &held)
+    }
+
+    /// Main's pre-P6-V41c read plan, test-only: every coin (the spent ones
+    /// feed `held`) and every tx body, then the same [`Self::tally`]. The
+    /// write-path tests assert [`Self::balances`] equals it and the oracle.
+    #[cfg(test)]
+    fn balances_full_scan(&self) -> Result<Balances, LedgerError> {
         let conn = self.db.conn();
         let mut stmt = conn.prepare(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, flags, spent_by_txid
              FROM utxos",
         )?;
-        let raw: Vec<BalanceRow> = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
-            })?
+        let all: Vec<(BalanceRow, Option<Vec<u8>>)> = stmt
+            .query_map([], |r| Ok((balance_row(r)?, r.get(8)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-
-        // Own-change inputs: every tracked coin (including spent ones) is a
-        // possible "held" prevout of an own-change output.
-        let held: HashSet<(Vec<u8>, i64)> = raw
-            .iter()
-            .map(|(txid, vout, ..)| (txid.clone(), *vout))
-            .collect();
-        // Internal-chain (change) addresses (PLAN §6.5: chain 1 = internal).
-        let mut change_addrs: HashSet<String> = HashSet::new();
-        {
-            let mut chg = conn.prepare("SELECT address FROM addresses WHERE chain = 1")?;
-            let addrs: Vec<String> = chg
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            change_addrs.extend(addrs);
-        }
-        // Header times loaded ONCE per call (the old code reloaded and
-        // re-parsed the whole settings string per locked coin);
-        // `effective_now` caps the wall clock at the newest entry.
+        let held: HashSet<(Vec<u8>, i64)> = all.iter().map(|(r, _)| (r.0.clone(), r.1)).collect();
+        let change_addrs = load_change_addrs(conn)?;
         let headers = load_header_times(conn)?;
         let now = effective_now(&headers);
-        // Stored time + raw bytes per tx: an own-change output decodes its
-        // tx's inputs, and a future coin's type-7 payload lives in raw.
         let mut tx_meta: HashMap<Vec<u8>, (i64, Option<Vec<u8>>)> = HashMap::new();
-        {
-            let mut txs = conn.prepare("SELECT txid, time, raw FROM transactions")?;
-            let rows: Vec<(Vec<u8>, i64, Option<Vec<u8>>)> = txs
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            tx_meta.extend(rows.into_iter().map(|(t, tm, r)| (t, (tm, r))));
-        }
+        let mut txs = conn.prepare("SELECT txid, time, raw FROM transactions")?;
+        let rows: Vec<(Vec<u8>, i64, Option<Vec<u8>>)> = txs
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        tx_meta.extend(rows.into_iter().map(|(t, tm, r)| (t, (tm, r))));
+        let unspent: Vec<BalanceRow> = all
+            .into_iter()
+            .filter(|(_, spent_by)| spent_by.is_none())
+            .map(|(r, _)| r)
+            .collect();
+        self.tally(unspent, &change_addrs, &headers, now, &tx_meta, &held)
+    }
 
+    /// The §6.4 classification of the unspent `rows` (Fable 033's loop,
+    /// unchanged by P6-V41c): `tx_meta` must hold every body a rule decodes
+    /// and `held` every tracked outpoint an own-change input can name.
+    fn tally(
+        &self,
+        rows: Vec<BalanceRow>,
+        change_addrs: &HashSet<String>,
+        headers: &BTreeMap<u64, i64>,
+        now: i64,
+        tx_meta: &HashMap<Vec<u8>, (i64, Option<Vec<u8>>)>,
+        held: &HashSet<(Vec<u8>, i64)>,
+    ) -> Result<Balances, LedgerError> {
         let mut available = 0u64;
         let mut pending = 0u64;
         let mut instant = 0u64;
         let mut locked = 0u64;
-        for (txid_bytes, vout, address, amount, status, height, coinbase, flags, spent_by) in raw {
-            if spent_by.is_some() {
-                // Consumed coin — out of every balance (the old query's
-                // `WHERE spent_by_txid IS NULL`, applied in memory).
-                continue;
-            }
+        for (txid_bytes, vout, address, amount, status, height, coinbase, flags) in rows {
             let row = UtxoView {
                 txid: hash_from_bytes(txid_bytes, "utxos.txid")?,
                 vout: vout as u32,
@@ -691,12 +863,12 @@ impl Ledger {
                     // only).
                     TxStatus::Instant => {
                         available = available.saturating_add(row.amount_sat);
-                        if !self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                        if !self.is_own_change_inmem(&row, change_addrs, tx_meta, held)? {
                             instant = instant.saturating_add(row.amount_sat);
                         }
                     }
                     TxStatus::Pending => {
-                        if self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                        if self.is_own_change_inmem(&row, change_addrs, tx_meta, held)? {
                             available = available.saturating_add(row.amount_sat);
                         } else {
                             pending = pending.saturating_add(row.amount_sat);
@@ -715,9 +887,7 @@ impl Ledger {
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
             }
-            if row.is_future_locked()
-                && !self.future_unlocked_inmem(&row, &headers, &tx_meta, now)?
-            {
+            if row.is_future_locked() && !self.future_unlocked_inmem(&row, headers, tx_meta, now)? {
                 // A type-7 lock output whose triggers have not fired (§3.5).
                 locked = locked.saturating_add(row.amount_sat);
                 continue;
@@ -733,7 +903,7 @@ impl Ledger {
                     instant = instant.saturating_add(row.amount_sat);
                 }
                 TxStatus::Pending => {
-                    if self.is_own_change_inmem(&row, &change_addrs, &tx_meta, &held)? {
+                    if self.is_own_change_inmem(&row, change_addrs, tx_meta, held)? {
                         available = available.saturating_add(row.amount_sat);
                     } else {
                         pending = pending.saturating_add(row.amount_sat);
@@ -866,7 +1036,7 @@ impl Ledger {
         let conn = self.db.conn();
         let headers = load_header_times(conn)?;
         let stored: Option<i64> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT time FROM transactions WHERE txid = ?1",
                 params![row.txid.as_bytes().to_vec()],
                 |r| r.get(0),
@@ -896,7 +1066,7 @@ impl Ledger {
                 let raw: Option<Vec<u8>> = self
                     .db
                     .conn()
-                    .query_row(
+                    .query_row_cached(
                         "SELECT raw FROM transactions WHERE txid = ?1",
                         params![row.txid.as_bytes().to_vec()],
                         |r| r.get(0),
@@ -959,7 +1129,7 @@ impl Ledger {
         let status: Option<String> = self
             .db
             .conn()
-            .query_row(
+            .query_row_cached(
                 "SELECT status FROM transactions WHERE txid = ?1",
                 params![txid.as_bytes().to_vec()],
                 |r| r.get(0),
@@ -980,7 +1150,7 @@ impl Ledger {
         let height: Option<i64> = self
             .db
             .conn()
-            .query_row(
+            .query_row_cached(
                 "SELECT height FROM transactions WHERE txid = ?1",
                 params![txid.as_bytes().to_vec()],
                 |r| r.get(0),
@@ -1003,7 +1173,7 @@ impl Ledger {
     /// 022 item 1).
     pub fn confirmed_txids(&self) -> Result<Vec<Txid>, LedgerError> {
         let conn = self.db.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT txid FROM transactions \
              WHERE status = 'Confirmed' ORDER BY txid",
         )?;
@@ -1032,7 +1202,7 @@ impl Ledger {
     /// it without opening a second `Ledger` (a fresh connection, the
     /// migrations check and a WAL checkpoint) per build.
     pub fn unfinal_txids_on(conn: &Connection) -> Result<HashSet<Txid>, LedgerError> {
-        let mut stmt = conn.prepare("SELECT txid FROM transactions WHERE status != 'Final'")?;
+        let mut stmt = conn.prepare_cached(UNFINAL_SQL)?;
         let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
         let mut out = HashSet::new();
         for row in rows {
@@ -1140,7 +1310,7 @@ impl Ledger {
     /// All rows of the `utxos` table in `(txid, vout)` order — shared by
     /// [`Ledger::utxos`] and [`Ledger::selectable_utxos`].
     fn utxo_rows(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT txid, vout, address, amount_sat, status, height, is_coinbase, spent_by_txid, spent_by_vin, flags, asset_id, asset_amount, asset_unique_id
              FROM utxos ORDER BY txid, vout",
         )?;
@@ -1219,7 +1389,7 @@ impl Ledger {
 
     fn set_frozen(&self, txid: &Txid, vout: u32, on: bool) -> Result<(), LedgerError> {
         let conn = self.db.conn();
-        conn.execute("BEGIN", [])?;
+        conn.execute_cached("BEGIN", [])?;
         let sql = if on {
             "UPDATE utxos SET flags = flags | ?2 WHERE txid = ?1 AND vout = ?3"
         } else {
@@ -1231,14 +1401,14 @@ impl Ledger {
             (!FLAG_FROZEN) as i64
         };
         let n = conn
-            .execute(sql, params![txid.as_bytes().to_vec(), mask, vout as i64])
+            .execute_cached(sql, params![txid.as_bytes().to_vec(), mask, vout as i64])
             .map_err(LedgerError::Sql)?;
         if n == 1 {
             bump_change_counter(conn)?;
-            conn.execute("COMMIT", [])?;
+            conn.execute_cached("COMMIT", [])?;
             Ok(())
         } else {
-            let _ = conn.execute("ROLLBACK", []);
+            let _ = conn.execute_cached("ROLLBACK", []);
             Err(LedgerError::UnknownCoin(format!(
                 "{}:{}",
                 txid.to_display_hex(),
@@ -1392,7 +1562,7 @@ impl Ledger {
         // targeted update covers both arms above (a fresh row and an
         // existing one, e.g. the Unverified → Pending promotion); it is
         // idempotent for a re-broadcast.
-        conn.execute(
+        conn.execute_cached(
             "UPDATE transactions SET is_own = 1 WHERE txid = ?1",
             params![txid.as_bytes().to_vec()],
         )?;
@@ -1419,7 +1589,7 @@ impl Ledger {
             let spent = txid.as_bytes().to_vec();
             for (vin, input) in tx.inputs.iter().enumerate() {
                 let po = input.prev_out;
-                conn.execute(
+                conn.execute_cached(
                     "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2
                      WHERE txid = ?3 AND vout = ?4 AND spent_by_txid IS NULL",
                     params![
@@ -1540,7 +1710,7 @@ impl Ledger {
         let spent = txid.as_bytes().to_vec();
         for (vin, input) in tx.inputs.iter().enumerate() {
             let po = input.prev_out;
-            conn.execute(
+            conn.execute_cached(
                 "UPDATE utxos SET spent_by_txid = ?1, spent_by_vin = ?2
                  WHERE txid = ?3 AND vout = ?4
                    AND (spent_by_txid IS NULL
@@ -1581,24 +1751,27 @@ impl Ledger {
 
         // Final rule (PLAN §5.13): depth ≥ 6 with the PoW frontier covering
         // the 6th confirmation, or a ChainLock at/above the tx's height.
-        let mut stmt = conn.prepare(
-            "SELECT txid, height FROM transactions WHERE status = 'Confirmed' AND height IS NOT NULL",
-        )?;
-        let rows: Vec<(Vec<u8>, i64)> = stmt
+        // P6-V41c (finding 069 item 6): `status = 'Confirmed'` alone reads
+        // through the v5 partial index `idx_transactions_confirmed` (the
+        // `height IS NOT NULL` term made SQLite walk every mined row of
+        // `idx_transactions_height` instead); an unmined row is skipped here.
+        let mut stmt = conn.prepare_cached(TIP_CONFIRMED_SQL)?;
+        let rows: Vec<(Vec<u8>, Option<i64>)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         for (txid_bytes, h) in rows {
+            let Some(h) = h else { continue };
             let h = h as u64;
             let confs = height.saturating_sub(h) + 1;
             let pow_ok = confs >= FINALITY_DEPTH
                 && pow_verified_through >= h.saturating_add(FINALITY_DEPTH - 1);
             let cl_ok = chainlocked_height.is_some_and(|cl| cl >= h);
             if pow_ok || cl_ok {
-                conn.execute(
+                conn.execute_cached(
                     "UPDATE transactions SET status = 'Final' WHERE txid = ?1",
                     params![txid_bytes],
                 )?;
-                conn.execute(
+                conn.execute_cached(
                     "UPDATE utxos SET status = 'Final' WHERE txid = ?1 AND status = 'Confirmed'",
                     params![txid_bytes],
                 )?;
@@ -1637,8 +1810,9 @@ impl Ledger {
         // 1. Every mined tx above the fork point, whatever its state
         //    (Confirmed, Final, Instant — a reorg never goes past a
         //    ChainLock, so a ChainLock'd Final tx is never above the fork).
-        let mut stmt =
-            conn.prepare("SELECT txid FROM transactions WHERE height IS NOT NULL AND height > ?1")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT txid FROM transactions WHERE height IS NOT NULL AND height > ?1",
+        )?;
         let rolled: Vec<Vec<u8>> = stmt
             .query_map([fork_height as i64], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1654,14 +1828,14 @@ impl Ledger {
         //    them.
 
         // 3. Roll the txs back to Pending (height/block_hash cleared).
-        conn.execute(
+        conn.execute_cached(
             "UPDATE transactions SET status = 'Pending', height = NULL, block_hash = NULL
              WHERE height IS NOT NULL AND height > ?1",
             [fork_height as i64],
         )?;
         // 4. Roll back the coins those txs created.
         for txid_bytes in &rolled {
-            conn.execute(
+            conn.execute_cached(
                 "UPDATE utxos SET status = 'Pending', height = NULL
                  WHERE txid = ?1 AND status IN ('Confirmed', 'Final', 'Instant')",
                 params![txid_bytes],
@@ -1710,7 +1884,7 @@ impl Ledger {
             });
         }
         set_tx_status(conn, txid, TxStatus::Conflicted)?;
-        conn.execute(
+        conn.execute_cached(
             "UPDATE transactions SET memo = ?2 WHERE txid = ?1",
             params![
                 txid.as_bytes().to_vec(),
@@ -1722,7 +1896,7 @@ impl Ledger {
         // winning — or a later — tx. If a mined competitor already took
         // the mark over (P3-H5-F1), the row no longer matches this txid
         // and the winner's mark survives untouched.
-        conn.execute(
+        conn.execute_cached(
             "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
              WHERE spent_by_txid = ?1",
             params![txid.as_bytes().to_vec()],
@@ -1746,14 +1920,14 @@ impl Ledger {
             });
         }
         set_tx_status(conn, txid, TxStatus::Dropped)?;
-        conn.execute(
+        conn.execute_cached(
             "UPDATE transactions SET memo = ?2 WHERE txid = ?1",
             params![txid.as_bytes().to_vec(), "dropped: 48 h unseen"],
         )?;
         // Release the inputs this tx held (Fable F7): it aged out of the
         // mempool, so its spends no longer stand and the coins become
         // usable again.
-        conn.execute(
+        conn.execute_cached(
             "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
              WHERE spent_by_txid = ?1",
             params![txid.as_bytes().to_vec()],
@@ -1769,7 +1943,7 @@ impl Ledger {
     /// (change) address (PLAN §6.5: chain 1 = internal).
     fn is_own_change(&self, row: &UtxoView, conn: &Connection) -> Result<bool, LedgerError> {
         let chain: Option<i64> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT chain FROM addresses WHERE address = ?1",
                 params![row.address],
                 |r| r.get(0),
@@ -1779,7 +1953,7 @@ impl Ledger {
             return Ok(false);
         }
         let raw: Vec<u8> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT raw FROM transactions WHERE txid = ?1",
                 params![row.txid.as_bytes().to_vec()],
                 |r| r.get(0),
@@ -1788,7 +1962,7 @@ impl Ledger {
             .ok_or_else(|| LedgerError::Corrupt("own-change tx row missing raw".into()))?;
         let tx = decode_tx(&raw)?;
         for input in &tx.inputs {
-            let held: bool = conn.query_row(
+            let held: bool = conn.query_row_cached(
                 "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
                 params![
                     input.prev_out.txid.as_bytes().to_vec(),
@@ -1929,7 +2103,7 @@ pub const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
 /// recorded.
 fn load_header_times(conn: &Connection) -> Result<BTreeMap<u64, i64>, LedgerError> {
     let value: Option<String> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT value FROM settings WHERE key = ?1",
             params![HEADER_TIMES_KEY],
             |r| r.get(0),
@@ -1968,8 +2142,8 @@ fn save_header_times(
     keep: impl Iterator<Item = u64>,
 ) -> Result<(), LedgerError> {
     let mined: std::collections::HashSet<u64> = {
-        let mut stmt =
-            conn.prepare("SELECT DISTINCT height FROM transactions WHERE height IS NOT NULL")?;
+        let mut stmt = conn
+            .prepare_cached("SELECT DISTINCT height FROM transactions WHERE height IS NOT NULL")?;
         stmt.query_map([], |r| r.get::<_, i64>(0))?
             .collect::<Result<std::collections::HashSet<_>, _>>()?
             .into_iter()
@@ -1987,7 +2161,7 @@ fn save_header_times(
         .map(|(h, t)| format!("{h}:{t}"))
         .collect::<Vec<_>>()
         .join(",");
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![HEADER_TIMES_KEY, value],
@@ -2002,7 +2176,7 @@ fn save_header_times(
 fn relevant_on(conn: &Connection, params: &Params, tx: &RawTx) -> Result<bool, LedgerError> {
     for out in &tx.outputs {
         if let Some(addr) = output_address(&out.script, params) {
-            let known: bool = conn.query_row(
+            let known: bool = conn.query_row_cached(
                 "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
                 params![addr],
                 |r| r.get(0),
@@ -2013,7 +2187,7 @@ fn relevant_on(conn: &Connection, params: &Params, tx: &RawTx) -> Result<bool, L
         }
     }
     for input in &tx.inputs {
-        let held: bool = conn.query_row(
+        let held: bool = conn.query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
             params![
                 input.prev_out.txid.as_bytes().to_vec(),
@@ -2042,7 +2216,7 @@ fn hash_from_bytes(b: Vec<u8>, what: &str) -> Result<Txid, LedgerError> {
 /// row yet and reads as `0`.
 pub fn change_counter(conn: &Connection) -> Result<u64, LedgerError> {
     let value: Option<String> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT value FROM settings WHERE key = ?1",
             params![CHANGE_COUNTER_KEY],
             |r| r.get(0),
@@ -2080,7 +2254,7 @@ fn bump_change_counter(conn: &Connection) -> Result<(), LedgerError> {
 /// there is nothing to fill (the fresh-wallet case).
 fn backfill_asset_rows(conn: &Connection) -> Result<(), LedgerError> {
     let pending: Vec<(Vec<u8>, i64)> = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT txid, vout FROM utxos
              WHERE asset_id IS NOT NULL AND asset_amount IS NULL",
         )?;
@@ -2090,7 +2264,7 @@ fn backfill_asset_rows(conn: &Connection) -> Result<(), LedgerError> {
     for (txid_bytes, vout) in pending {
         let txid = hash_from_bytes(txid_bytes, "utxos.txid")?;
         let raw: Vec<u8> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT raw FROM transactions WHERE txid = ?1",
                 params![txid.as_bytes().to_vec()],
                 |r| r.get(0),
@@ -2108,7 +2282,7 @@ fn backfill_asset_rows(conn: &Connection) -> Result<(), LedgerError> {
             .map_err(|e| {
                 LedgerError::Corrupt(format!("tx {txid}:{vout} is not an asset output: {e}"))
             })?;
-        conn.execute(
+        conn.execute_cached(
             "UPDATE utxos SET asset_amount = ?3, asset_unique_id = ?4
              WHERE txid = ?1 AND vout = ?2",
             params![
@@ -2124,7 +2298,7 @@ fn backfill_asset_rows(conn: &Connection) -> Result<(), LedgerError> {
 
 fn load_tx_row(conn: &Connection, txid: &Txid) -> Result<Option<TxRow>, LedgerError> {
     let row: Option<(String, i64)> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT status, relay_peer_count FROM transactions WHERE txid = ?1",
             params![txid.as_bytes().to_vec()],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -2142,7 +2316,7 @@ fn load_tx_row(conn: &Connection, txid: &Txid) -> Result<Option<TxRow>, LedgerEr
 }
 
 fn insert_tx_row(conn: &Connection, txid: &Txid, v: &TxInsert) -> Result<(), LedgerError> {
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO transactions (txid, raw, status, height, block_hash, time, amount_in_sat, amount_out_sat, fee_sat, relay_peer_count, first_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
@@ -2163,7 +2337,7 @@ fn insert_tx_row(conn: &Connection, txid: &Txid, v: &TxInsert) -> Result<(), Led
 }
 
 fn update_tx_row(conn: &Connection, txid: &Txid, v: &TxUpdate) -> Result<(), LedgerError> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE transactions SET status = ?2, height = ?3, block_hash = ?4,
            amount_in_sat = ?5, amount_out_sat = ?6, fee_sat = ?7, relay_peer_count = ?8,
            time = COALESCE(?9, time)
@@ -2188,7 +2362,7 @@ fn amounts_for(conn: &Connection, tx: &RawTx) -> Result<(u64, u64, u64), LedgerE
     let mut amount_in = 0u64;
     for input in &tx.inputs {
         let amt: Option<i64> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
                 params![
                     input.prev_out.txid.as_bytes().to_vec(),
@@ -2219,13 +2393,13 @@ fn upsert_incoming_utxos(
             continue;
         };
         let (flags, transfer) = output_flags(tx, vout, out);
-        let known: bool = conn.query_row(
+        let known: bool = conn.query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
             |r| r.get(0),
         )?;
         if known {
-            conn.execute(
+            conn.execute_cached(
                 "INSERT OR IGNORE INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -2261,13 +2435,13 @@ fn upsert_mined_utxos(
             continue;
         };
         let (flags, transfer) = output_flags(tx, vout, out);
-        let known: bool = conn.query_row(
+        let known: bool = conn.query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
             params![addr],
             |r| r.get(0),
         )?;
         if known {
-            conn.execute(
+            conn.execute_cached(
                 "INSERT INTO utxos (txid, vout, address, amount_sat, height, status, flags, is_coinbase, asset_id, asset_amount, asset_unique_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'Confirmed', ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(txid, vout) DO UPDATE SET status = 'Confirmed', height = excluded.height
@@ -2296,7 +2470,7 @@ fn sync_utxo_status(
     from: TxStatus,
     to: TxStatus,
 ) -> Result<(), LedgerError> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE utxos SET status = ?2 WHERE txid = ?1 AND status = ?3",
         params![txid.as_bytes().to_vec(), to.db(), from.db()],
     )?;
@@ -2306,7 +2480,7 @@ fn sync_utxo_status(
 /// A pure status flip of the tx row — the lock/conflict/drop events change
 /// nothing but the state (no height, no amounts).
 fn set_tx_status(conn: &Connection, txid: &Txid, status: TxStatus) -> Result<(), LedgerError> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE transactions SET status = ?2 WHERE txid = ?1",
         params![txid.as_bytes().to_vec(), status.db()],
     )?;
@@ -2318,7 +2492,7 @@ fn set_tx_status(conn: &Connection, txid: &Txid, status: TxStatus) -> Result<(),
 /// it never drives a status transition, and it survives Confirmed, Final
 /// and a restart — history reads it back through `TxSummary`.
 fn set_instant_locked(conn: &Connection, txid: &Txid) -> Result<(), LedgerError> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE transactions SET instant_locked = 1 WHERE txid = ?1",
         params![txid.as_bytes().to_vec()],
     )?;
@@ -2329,13 +2503,43 @@ fn set_instant_locked(conn: &Connection, txid: &Txid) -> Result<(), LedgerError>
 /// `tip`: fewer than [`COINBASE_MATURITY`] confirmations → bit set. Called
 /// from `on_mined`, `on_tip` and `on_reorg`, so stored flags never drift
 /// from the persisted chain context (close/reopen safe).
+/// A flagged row: txid, vout, height, flags, is_coinbase.
+type FlaggedRow = (Vec<u8>, i64, Option<i64>, i64, i64);
+
 fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), LedgerError> {
-    let mut stmt = conn.prepare(
-        "SELECT txid, vout, height, flags FROM utxos WHERE is_coinbase = 1 AND height IS NOT NULL",
-    )?;
-    let rows: Vec<(Vec<u8>, i64, i64, i64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+    // P6-V41c (finding 069 item 6): read only the rows the rule can change
+    // instead of every mined coinbase row. A row outside both reads is a
+    // mature coinbase coin with its Immature flag already clear, so the
+    // rule below leaves it as it is. `young`: the coinbase rows the rule
+    // calls immature (height above `tip - 99`, every row before the first
+    // tip, a negative height as the rule's `as u64` reads it), served by
+    // `idx_utxos_coinbase_height`. `flagged`: the rows whose flag is set,
+    // served by `idx_utxos_immature`; the non-coinbase and unmined ones are
+    // filtered here, exactly as the old full read's `WHERE` did.
+    let floor = match tip {
+        Some(t) => i64::try_from(t).unwrap_or(i64::MAX) - (COINBASE_MATURITY as i64 - 1),
+        None => i64::MIN,
+    };
+    let mut rows: Vec<(Vec<u8>, i64, i64, i64)> = conn
+        .prepare_cached(COINBASE_YOUNG_SQL)?
+        .query_map(params![floor], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
+    let flagged: Vec<FlaggedRow> = conn
+        .prepare_cached(COINBASE_FLAGGED_SQL)?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.extend(
+        flagged
+            .into_iter()
+            .filter_map(|(txid, vout, height, flags, coinbase)| {
+                Some((txid, vout, height.filter(|_| coinbase == 1)?, flags))
+            }),
+    );
+    // A row in both reads is young and flagged: the rule keeps it as is.
     for (txid, vout, height, flags) in rows {
         let mature = match tip {
             Some(t) => t.saturating_sub(height as u64) + 1 >= COINBASE_MATURITY,
@@ -2343,14 +2547,26 @@ fn refresh_coinbase_flags(conn: &Connection, tip: Option<u64>) -> Result<(), Led
         };
         let new_flags = (flags as u32 & !FLAG_IMMATURE) | u32::from(!mature);
         if new_flags != flags as u32 {
-            conn.execute(
-                "UPDATE utxos SET flags = ?1 WHERE txid = ?2 AND vout = ?3",
-                params![new_flags as i64, txid, vout],
-            )?;
+            conn.prepare_cached("UPDATE utxos SET flags = ?1 WHERE txid = ?2 AND vout = ?3")?
+                .execute(params![new_flags as i64, txid, vout])?;
         }
     }
     Ok(())
 }
+
+/// [`refresh_coinbase_flags`]' young rows: the coinbase coins above the
+/// maturity floor (or with a negative height), `idx_utxos_coinbase_height`.
+const COINBASE_YOUNG_SQL: &str = "SELECT txid, vout, height, flags FROM utxos \
+     WHERE is_coinbase = 1 AND (height > ?1 OR height < 0)";
+/// The watch set's not-yet-`Final` txids ([`Ledger::unfinal_txids_on`]),
+/// served by the v10 partial index `idx_transactions_unfinal`.
+const UNFINAL_SQL: &str = "SELECT txid FROM transactions WHERE status != 'Final'";
+/// The Final rule's per-tip read of the `Confirmed` rows (`on_tip`),
+/// served by the v5 partial index `idx_transactions_confirmed`.
+const TIP_CONFIRMED_SQL: &str = "SELECT txid, height FROM transactions WHERE status = 'Confirmed'";
+/// [`refresh_coinbase_flags`]' flagged rows (`idx_utxos_immature`).
+const COINBASE_FLAGGED_SQL: &str =
+    "SELECT txid, vout, height, flags, is_coinbase FROM utxos WHERE (flags & 1) != 0";
 
 fn save_chain(conn: &Connection, c: &ChainContext) -> Result<(), LedgerError> {
     let tip = c.tip_height.map(|h| h.to_string()).unwrap_or_default();
@@ -2367,7 +2583,7 @@ fn save_chain(conn: &Connection, c: &ChainContext) -> Result<(), LedgerError> {
                 .unwrap_or_default(),
         ),
     ] {
-        conn.execute(
+        conn.execute_cached(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
@@ -2380,7 +2596,7 @@ fn load_chain(db: &WalletDb) -> Result<ChainContext, LedgerError> {
     let conn = db.conn();
     let get = |key: &str| -> Result<String, LedgerError> {
         Ok(conn
-            .query_row(
+            .query_row_cached(
                 "SELECT value FROM settings WHERE key = ?1",
                 params![key],
                 |r| r.get(0),
@@ -2449,7 +2665,7 @@ mod tests {
         }
     }
 
-    fn p2pkh_script(h: [u8; 20]) -> Vec<u8> {
+    pub(super) fn p2pkh_script(h: [u8; 20]) -> Vec<u8> {
         let mut s = vec![0x76u8, 0xa9, 0x14];
         s.extend_from_slice(&h);
         s.push(0x88);
@@ -2457,11 +2673,11 @@ mod tests {
         s
     }
 
-    fn addr_string(h: [u8; 20], params: &Params) -> String {
+    pub(super) fn addr_string(h: [u8; 20], params: &Params) -> String {
         output_address(&p2pkh_script(h), params).expect("P2PKH decodes")
     }
 
-    fn asset_out(to: [u8; 20], amount: i64) -> Vec<u8> {
+    pub(super) fn asset_out(to: [u8; 20], amount: i64) -> Vec<u8> {
         let transfer = AssetTransfer {
             asset_id: ASSET.into(),
             is_unique: false,
@@ -2474,7 +2690,7 @@ mod tests {
             .to_vec()
     }
 
-    fn plain_tx(inputs: Vec<TxIn>, outputs: Vec<TxOut>) -> RawTx {
+    pub(super) fn plain_tx(inputs: Vec<TxIn>, outputs: Vec<TxOut>) -> RawTx {
         RawTx {
             version: 1,
             tx_type: 0,
@@ -2485,7 +2701,7 @@ mod tests {
         }
     }
 
-    fn zero_input(vout: u32) -> TxIn {
+    pub(super) fn zero_input(vout: u32) -> TxIn {
         TxIn {
             prev_out: OutPoint {
                 txid: Txid::ZERO,
@@ -2498,7 +2714,7 @@ mod tests {
 
     /// A type-7 future tx paying `outputs`; `maturity`/`lock_time` of `-1`
     /// disable that trigger (spec 05 §3.5).
-    fn future_tx(outputs: Vec<TxOut>, maturity: i32, lock_time: i32) -> RawTx {
+    pub(super) fn future_tx(outputs: Vec<TxOut>, maturity: i32, lock_time: i32) -> RawTx {
         let payload = FutureTx {
             version: 1,
             maturity,
@@ -2525,7 +2741,7 @@ mod tests {
     }
 
     /// A fresh ledger in a temp dir.
-    fn temp_ledger(tag: &str) -> (PathBuf, Ledger) {
+    pub(super) fn temp_ledger(tag: &str) -> (PathBuf, Ledger) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -2544,7 +2760,7 @@ mod tests {
     /// trigger combinations), pure asset receipts, asset sends, and
     /// unconfirmed receives (Pending + Unverified) — plus `address_book`
     /// labels and equal header times per height band.
-    fn generate(ledger: &mut Ledger, n: usize) {
+    pub(super) fn generate(ledger: &mut Ledger, n: usize) {
         let params = ledger.params();
         let mut rng = Lcg::new(0x5EED_C0DE);
         let addrs: Vec<[u8; 20]> = (0..40).map(|_| rng.hash()).collect();

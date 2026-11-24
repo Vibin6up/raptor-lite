@@ -1,0 +1,15 @@
+# P6-V41c — the wallet stops repeating its queries (finding 069 items 3-6)
+# item 3: balances() reads the unspent coins and only the bodies it decodes; item 5: cached statements
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/ledger/query_tests.rs
+# item 4: one batched summary read per flush / reorg / tip; item 5: cached per-row lookups
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+# item 6: migration v10 partial indexes; item 5: statement cache capacity
+crates/rl-store/src/migrations/mod.rs
+crates/rl-store/src/migrations/v10_hot_query_indexes.rs
+crates/rl-store/src/db.rs
+# tests: latest schema version 9 -> 10
+crates/rl-store/tests/it/migrations.rs
+crates/rl-core/tests/it/asset_meta.rs
+.cards/P6-V41c.owns
