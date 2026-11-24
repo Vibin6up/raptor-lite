@@ -1,0 +1,15 @@
+# P6-V29b — the user guide matches the app, and a label check keeps it so (finding 044, the guide half; Claude 11-23)
+docs/USER-GUIDE.md
+crates/rl-gui/tests/it/docs_labels.rs
+# the one `mod docs_labels;` line
+crates/rl-gui/tests/it/main.rs
+.cards/P6-V29b.*
+# carried: P6-W18 (merged until it is in main)
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
