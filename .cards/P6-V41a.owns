@@ -5,13 +5,3 @@ crates/rl-core/src/wallet_runtime.rs
 crates/rl-wallet/src/ledger/mod.rs
 crates/rl-wallet/src/keys/watch_only.rs
 .cards/P6-V41a.owns
-
-# union: merged origin/swarm/p6-w18-mainreds (W18 not yet in main); its .cards/P6-W18.owns lines
-crates/rl-core/src/api.rs
-crates/rl-core/src/send.rs
-crates/rl-core/tests/it/send_change_reuse.rs
-crates/rl-core/tests/it/single_instance.rs
-crates/rl-cli/tests/it/cli.rs
-crates/rl-gui/tests/it/ui_send_form.rs
-.cards/P6-W17.*
-.cards/P6-W18.*
