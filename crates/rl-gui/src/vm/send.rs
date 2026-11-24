@@ -2008,21 +2008,17 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         // checks it once, before signing): the box beside this line says
         // what opens it again — the code or the password.
         CoreError::SpendingWindowClosed => "The sending window closed.".to_owned(),
-        // P6-V19b: the code box's answers, in Core's own words ("That code
-        // is not right. Try again.", "Wait 30 seconds, then enter a new
-        // code.", the clock hint, "Enter the code from your authenticator
-        // app.").
-        CoreError::SecondFactorRequired
-        | CoreError::SecondFactorWrong
-        | CoreError::SecondFactorWait { .. }
-        | CoreError::ClockOff => other_text(e),
+        // P6-V19b: the code box's answers, worded here per kind (the same
+        // sentences Core uses), never built from the error itself.
+        CoreError::SecondFactorRequired => "Enter the code from your authenticator app.".to_owned(),
+        CoreError::SecondFactorWrong => "That code is not right. Try again.".to_owned(),
+        CoreError::SecondFactorWait { seconds } => {
+            let unit = if *seconds == 1 { "second" } else { "seconds" };
+            format!("Wait {seconds} {unit}, then enter a new code.")
+        }
+        CoreError::ClockOff => "Check this computer's date and time.".to_owned(),
         other => format!("Send failed: {other}"),
     }
-}
-
-/// Core's own message for an error (its `Display`).
-fn other_text(e: &CoreError) -> String {
-    e.to_string()
 }
 
 /// P6-V19b: a confirm refusal the user answers on the sheet itself — a
