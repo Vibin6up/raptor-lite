@@ -38,6 +38,7 @@ mod ui_dirty_flags;
 mod ui_futures;
 mod ui_home;
 mod ui_lock;
+mod ui_messages;
 mod ui_nav;
 mod ui_onboarding_create;
 mod ui_onboarding_import;

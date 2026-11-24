@@ -30,6 +30,7 @@ pub mod format;
 pub mod futures;
 pub mod home;
 pub mod lock;
+mod messages;
 pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;

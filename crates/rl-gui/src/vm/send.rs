@@ -38,6 +38,7 @@ use crate::App;
 use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
+use crate::vm::messages::{self, AmountProblem};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride,
     SecretString, SendAmount, SendRequest,
@@ -307,9 +308,9 @@ impl SendVm {
         } else if text.is_empty() {
             self.address.clear();
             self.address_error.clear();
-        } else if let Err(e) = Address::parse(text, &self.params) {
+        } else if let Some(m) = messages::address_error(text, &self.params) {
             self.address = String::new();
-            self.address_error = format!("Invalid address: {e}");
+            self.address_error = m.to_owned();
         } else {
             self.address = text.to_owned();
             self.address_error.clear();
@@ -641,8 +642,14 @@ impl SendVm {
                 let Some(p) = &self.price else {
                     return Err("No price available".into());
                 };
-                fiat_to_sats(text, p.price)
-                    .ok_or_else(|| format!("'{text}' is not a valid amount"))?
+                // P6-V29a: say WHY in plain words, never echo the text.
+                fiat_to_sats(text, p.price).ok_or_else(|| match parse_fiat_units(text) {
+                    Err(m) => m,
+                    Ok(_) if p.price.is_finite() && p.price > 0.0 => {
+                        AmountProblem::TooLarge.message()
+                    }
+                    Ok(_) => "No price available".to_owned(),
+                })?
             }
             AmountMode::Rtm => parse_rtm_to_sats(text)?,
         };
@@ -1477,17 +1484,23 @@ pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
     };
     let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
     if int_part.is_empty() && frac_part.is_empty() {
-        return Err("amount is empty".into());
+        return Err(AmountProblem::Empty.message());
     }
     if !digits(int_part) || !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
+        return Err(AmountProblem::NotANumber.message());
     }
     if frac_part.len() > 8 {
-        return Err(format!("'{s}' has more than 8 decimal places"));
+        return Err(AmountProblem::TooManyDecimals(8).message());
     }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
+    // An empty whole part (".5") is still refused here, as on main; it
+    // reads as "not a number", not "too large" (P6-V29a: messages only).
+    let int: u128 = int_part.parse().map_err(|_| {
+        if int_part.is_empty() {
+            AmountProblem::NotANumber.message()
+        } else {
+            AmountProblem::TooLarge.message()
+        }
+    })?;
     let frac: u128 = if frac_part.is_empty() {
         0
     } else {
@@ -1497,8 +1510,8 @@ pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
     let base = int
         .checked_mul(10u128.pow(8))
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))?;
-    u64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+        .ok_or_else(|| AmountProblem::TooLarge.message())?;
+    u64::try_from(base).map_err(|_| AmountProblem::TooLarge.message())
 }
 
 /// Parse a fiat amount (same decimal shape, ≤ 8 places) into integer units
@@ -1511,17 +1524,23 @@ pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
     };
     let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
     if int_part.is_empty() && frac_part.is_empty() {
-        return Err("amount is empty".into());
+        return Err(AmountProblem::Empty.message());
     }
     if !digits(int_part) || !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
+        return Err(AmountProblem::NotANumber.message());
     }
     if frac_part.len() > 8 {
-        return Err(format!("'{s}' has more than 8 decimal places"));
+        return Err(AmountProblem::TooManyDecimals(8).message());
     }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
+    // An empty whole part (".5") is still refused here, as on main; it
+    // reads as "not a number", not "too large" (P6-V29a: messages only).
+    let int: u128 = int_part.parse().map_err(|_| {
+        if int_part.is_empty() {
+            AmountProblem::NotANumber.message()
+        } else {
+            AmountProblem::TooLarge.message()
+        }
+    })?;
     let frac: u128 = if frac_part.is_empty() {
         0
     } else {
@@ -1530,7 +1549,7 @@ pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
     };
     int.checked_mul(10u128.pow(8))
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))
+        .ok_or_else(|| AmountProblem::TooLarge.message())
 }
 
 /// Fiat → sats at `price` (RTM per unit of currency), **rounded half up**
@@ -1623,12 +1642,14 @@ pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
     }
     // More than 10 digits cannot fit i32; the parse also catches the
     // 10-digit values above i32::MAX.
-    let v: i64 = t.parse().map_err(|_| format!("'{t}' is too large"))?;
+    let v: i64 = t
+        .parse()
+        .map_err(|_| messages::NUMBER_TOO_LARGE.to_owned())?;
     if v == 0 {
         return Err("Must be more than zero".into());
     }
     if v > i32::MAX as i64 {
-        return Err(format!("'{t}' is too large"));
+        return Err(messages::NUMBER_TOO_LARGE.to_owned());
     }
     Ok(Some(v as i32))
 }
