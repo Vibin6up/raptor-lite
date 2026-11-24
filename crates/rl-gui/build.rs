@@ -38,7 +38,43 @@ fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     let rc = out.join("raptor-lite-icon.rc");
     let obj = out.join("raptor-lite-icon.o");
-    std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico.display()))?;
+    // P6-G19: beside the icon, the same .rc carries the exe's version
+    // information (resource type 16, the Windows file-properties dialog):
+    // the workspace version and the ONE publisher (CARGO_PKG_AUTHORS, "6up
+    // Labs"), so the exe, the installer and the About page say the same
+    // company — and the code-signing certificate matches it later.
+    let major = std::env::var("CARGO_PKG_VERSION_MAJOR")?;
+    let minor = std::env::var("CARGO_PKG_VERSION_MINOR")?;
+    let patch = std::env::var("CARGO_PKG_VERSION_PATCH")?;
+    let version = std::env::var("CARGO_PKG_VERSION")?;
+    let publisher = std::env::var("CARGO_PKG_AUTHORS")?;
+    std::fs::write(
+        &rc,
+        format!(
+            "1 ICON \"{}\"\n\
+             1 VERSIONINFO\n\
+             FILEVERSION {major},{minor},{patch},0\n\
+             PRODUCTVERSION {major},{minor},{patch},0\n\
+             BEGIN\n\
+             BLOCK \"StringFileInfo\"\n\
+             BEGIN\n\
+             BLOCK \"0409\"\n\
+             BEGIN\n\
+             VALUE \"CompanyName\", \"{publisher}\"\n\
+             VALUE \"FileVersion\", \"{version}\"\n\
+             VALUE \"LegalCopyright\", \"Copyright (C) 2026 {publisher}\"\n\
+             VALUE \"ProductName\", \"Raptor Lite\"\n\
+             VALUE \"ProductVersion\", \"{version}\"\n\
+             END\n\
+             END\n\
+             BLOCK \"VarFileInfo\"\n\
+             BEGIN\n\
+             VALUE \"Translation\", 0x409, 1252\n\
+             END\n\
+             END\n",
+            ico.display()
+        ),
+    )?;
     let windres =
         std::env::var("WINDRES").unwrap_or_else(|_| "x86_64-w64-mingw32-windres".to_string());
     let status = std::process::Command::new(&windres)
@@ -50,8 +86,14 @@ fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
         .status();
     match status {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", obj.display()),
-        Ok(s) => println!("cargo:warning={windres} failed ({s}): no icon in the exe"),
-        Err(e) => println!("cargo:warning={windres} did not run ({e}): no icon in the exe"),
+        Ok(s) => {
+            println!("cargo:warning={windres} failed ({s}): no icon or version info in the exe")
+        }
+        Err(e) => {
+            println!(
+                "cargo:warning={windres} did not run ({e}): no icon or version info in the exe"
+            )
+        }
     }
     Ok(())
 }

@@ -79,6 +79,16 @@ impl AboutVm {
         &self.version
     }
 
+    /// The publisher ("6up Labs") the About page shows — the ONE publisher
+    /// constant (finding 051 split 3, P6-G19): the workspace `authors` list
+    /// the build inherits (`CARGO_PKG_AUTHORS`), the same value `dist
+    /// windows` passes to the installer and the exe's version information
+    /// embeds, so it matches the code-signing certificate later.
+    #[must_use]
+    pub fn publisher() -> &'static str {
+        env!("CARGO_PKG_AUTHORS")
+    }
+
     /// The latest release tag (empty = no `update_info` result yet).
     #[must_use]
     pub fn update_tag(&self) -> &str {
@@ -233,5 +243,12 @@ mod tests {
     #[test]
     fn the_build_is_not_version_0_0_0() {
         assert_ne!(env!("CARGO_PKG_VERSION"), "0.0.0", "finding 037");
+    }
+
+    #[test]
+    fn the_publisher_is_the_one_constant() {
+        // finding 051 split 3 (P6-G19): one publisher everywhere — the
+        // installer, the exe's version information and this page.
+        assert_eq!(AboutVm::publisher(), "6up Labs");
     }
 }
