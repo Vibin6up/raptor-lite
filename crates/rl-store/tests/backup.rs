@@ -108,10 +108,7 @@ fn backup_restore_round_trip_is_row_identical() {
 
     let backup_path = dir.join("wallet-backup.rtbak");
     let payload_len = backup::backup(&db, &backup_path).unwrap();
-    assert_eq!(
-        payload_len,
-        std::fs::metadata(&db_path).unwrap().len() as usize
-    );
+    assert!(payload_len > 0);
 
     // Sanity: the envelope is self-describing (magic + version visible).
     let bytes = std::fs::read(&backup_path).unwrap();
@@ -121,6 +118,11 @@ fn backup_restore_round_trip_is_row_identical() {
 
     let restored_path = dir.join("restored.sqlite");
     backup::restore(&backup_path, &restored_path).unwrap();
+    // The payload is the database image restore writes back.
+    assert_eq!(
+        std::fs::metadata(&restored_path).unwrap().len() as usize,
+        payload_len
+    );
     let restored = WalletDb::open(&restored_path).unwrap();
 
     let original = row_snapshot(&db).unwrap();
@@ -319,5 +321,54 @@ fn restore_over_a_target_with_stale_wal_gives_the_backups_rows_only() {
         before,
         "restore must yield exactly the backup's rows and nothing else"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V23-F1: the backup is one consistent snapshot. Core opens more than
+/// one connection to the wallet file (the live scanner has its own), so a
+/// read transaction on another connection must not stop the backup, and a
+/// row another connection has committed only to the WAL must be in it.
+#[test]
+fn backup_is_a_consistent_snapshot_while_another_connection_reads() {
+    let dir = testing::temp_dir("bak-busy");
+    let db_path = dir.join("wallet.sqlite");
+    let db = WalletDb::create(&db_path).unwrap();
+    populate(&db).unwrap();
+
+    // A second connection commits a row that stays in the WAL...
+    let writer = WalletDb::open(&db_path).unwrap();
+    writer
+        .conn()
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    writer.settings_set("p6_v23_f1", "in-wal").unwrap();
+    // ...and a third holds a read transaction, as the scanner does, which
+    // keeps a full checkpoint from finishing.
+    let reader = rusqlite::Connection::open(&db_path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .unwrap();
+
+    let backup_path = dir.join("busy.rtbak");
+    backup::backup(&db, &backup_path)
+        .expect("a reader on another connection must not stop the backup");
+    reader.execute_batch("COMMIT").unwrap();
+
+    let restored_path = dir.join("restored.sqlite");
+    backup::restore(&backup_path, &restored_path).unwrap();
+    let restored = WalletDb::open(&restored_path).unwrap();
+    assert_eq!(
+        restored.settings_get("p6_v23_f1").unwrap().as_deref(),
+        Some("in-wal")
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("snapshot"))
+        .collect();
+    assert!(leftovers.is_empty(), "snapshot files left: {leftovers:?}");
+    drop(writer);
     let _ = std::fs::remove_dir_all(&dir);
 }

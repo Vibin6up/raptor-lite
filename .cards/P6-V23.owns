@@ -8,3 +8,6 @@ crates/rl-core/src/wallet_runtime.rs
 crates/rl-gui/src/vm/messages.rs
 docs/PLAN.md
 docs/THREAT-MODEL.md
+crates/rl-store/src/db.rs
+crates/rl-store/src/backup/mod.rs
+crates/rl-store/tests/backup.rs
