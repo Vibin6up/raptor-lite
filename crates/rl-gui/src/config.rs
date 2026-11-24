@@ -4,7 +4,7 @@
 //! defaults off), `electrum { enabled, servers }` (servers prefilled with the
 //! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
-//! (default false), `show_peers_on_home` (default off) and `connect` (default
+//! (default false), `show_peers_on_home` (default on, P6-W27) and `connect` (default
 //! unset — the normal seeds + address book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
@@ -172,7 +172,8 @@ pub struct GuiConfig {
     /// click on an explorer link shows it).
     pub explorer_notice_seen: bool,
     /// Whether Home shows the peers pill under the sync pill (P6-V15,
-    /// finding 024; default off).
+    /// finding 024; default on since P6-W27: the peer count shows a first
+    /// sync is working while the percentage jumps 0 -> 100).
     pub show_peers_on_home: bool,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
@@ -240,7 +241,7 @@ impl GuiConfig {
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
-            show_peers_on_home: false,
+            show_peers_on_home: true,
             connect: Vec::new(),
         }
     }
