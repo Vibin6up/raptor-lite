@@ -118,6 +118,10 @@ export component ActivityScreen inherits Rectangle {
                 placeholder: "Search label…";
                 value <=> Activity.label-query;
                 show-error-line: false;
+                // P6-G33 (062 item 1): the box has no visible label (its own
+                // reserved slot would push the title row), so without this it
+                // announced as the generic "field" — name it for the reader.
+                accessible-name: "Search labels";
                 // P6-V01 (Fable 007): the kit's per-edit report (typing, paste)
                 // — a programmatic write never looks like user input, and the
                 // report is synchronous (a deferred `changed value` handler

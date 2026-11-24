@@ -6,9 +6,12 @@
 //! presets, the Next gate); the screen renders what the VM pushes and
 //! reports raw text back through the global's callbacks.
 //!
-//! Input is headless: typing goes through `set_accessible_value` (the
-//! input's `accessible-action-set-value` action), clicks through
-//! `mock_single_click`; presentation is asserted through
+//! Input is headless but real (P6-V02, Fable 010): typing goes through key
+//! events into the focused box (`support::input::type_into`), a URI
+//! arrives by Ctrl+V (`paste_into`), and clicks go through
+//! `support::input::click`, which fails on a hidden or disabled control
+//! (`click_disabled` is the user's click on a control that must be off);
+//! presentation is asserted through
 //! `accessible_enabled`/`accessible_checked`, element presence (the custom
 //! fee field exists only while custom is selected) and the Text mirrors'
 //! accessible labels (rate line, fiat result, balance line).
@@ -19,6 +22,7 @@
 //! (P5-A2-3) — mirroring the onboarding UI tests' 1024x900 + flush loop.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::support::input::{click, click_disabled, paste_into, type_into};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, ScriptView, SecretString, SendAmount,
@@ -30,7 +34,7 @@ use rl_gui::vm::{
     send::{self, FeePreset, ReviewDoor, ReviewVm, SendVm},
 };
 use rl_gui::{App, SendForm};
-use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -142,8 +146,8 @@ fn set_spendable(app: &Rc<App>, vm: &Arc<Mutex<SendVm>>, sats: u64) {
 /// Fill the form the VM accepts: a valid address + a 1 RTM amount (the VM
 /// is reached through the wired callbacks).
 fn fill_valid(app: &App) {
-    find(app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(app, "Amount (RTM)").set_accessible_value("1");
+    type_into(app, &find(app, "Address"), REGTEST_ADDR);
+    type_into(app, &find(app, "Amount (RTM)"), "1");
 }
 
 /// A bad address: the error line shows and Next blocks; the
@@ -153,14 +157,14 @@ fn bad_address_shows_the_error_and_blocks_next() {
     let (app, vm) = setup(Chain::Regtest);
 
     let addr = find(&app, "Address");
-    addr.set_accessible_value("not-an-address");
+    type_into(app.as_ref(), &addr, "not-an-address");
     assert!(!app.global::<SendForm>().get_address_error().is_empty());
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
     assert!(!vm.lock().unwrap().can_next());
 
     // The right-network address clears it again — the error line does the
     // talking, the field keeps what the user typed.
-    addr.set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &addr, REGTEST_ADDR);
     let g = app.global::<SendForm>();
     assert_eq!(g.get_address_error().as_str(), "");
     assert_eq!(g.get_address_value().as_str(), REGTEST_ADDR);
@@ -173,11 +177,11 @@ fn wrong_network_address_is_invalid() {
     let (app, vm) = setup(Chain::Regtest);
 
     let addr = find(&app, "Address");
-    addr.set_accessible_value(MAINNET_ADDR);
+    type_into(app.as_ref(), &addr, MAINNET_ADDR);
     assert!(!app.global::<SendForm>().get_address_error().is_empty());
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
 
-    addr.set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &addr, REGTEST_ADDR);
     assert_eq!(app.global::<SendForm>().get_address_error().as_str(), "");
     assert!(
         !vm.lock().unwrap().can_next(),
@@ -204,7 +208,7 @@ fn too_much_amount_shows_the_error_and_blocks_next() {
     );
 
     let amt = find(&app, "Amount (RTM)");
-    amt.set_accessible_value("2");
+    type_into(app.as_ref(), &amt, "2");
     let g = app.global::<SendForm>();
     // P6-M4a (FINDINGS M4): the full sentence — it wraps under the box in
     // the window instead of clipping at the edge.
@@ -215,7 +219,7 @@ fn too_much_amount_shows_the_error_and_blocks_next() {
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
 
     // Back inside the balance: valid again.
-    amt.set_accessible_value("1");
+    type_into(app.as_ref(), &amt, "1");
     assert_eq!(app.global::<SendForm>().get_amount_error().as_str(), "");
     assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
 }
@@ -228,12 +232,12 @@ fn max_disables_the_field_and_sends_sendamount_max() {
     let (app, vm) = setup(Chain::Regtest);
     set_spendable(&app, &vm, 100_000_000);
 
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Amount (RTM)").set_accessible_value("2"); // over the balance
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "2"); // over the balance
     assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
 
     // P6-M4a (FINDINGS M4): a real kit switch ("Send all"), not grey text.
-    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Send all"));
     let g = app.global::<SendForm>();
     assert!(g.get_max());
     assert!(
@@ -262,9 +266,9 @@ fn max_disables_the_field_and_sends_sendamount_max() {
 fn send_all_shows_the_after_fee_amount_and_lines() {
     let (app, vm) = setup(Chain::Regtest);
     set_spendable(&app, &vm, 500_000_000); // 5 RTM
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
 
-    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Send all"));
     let g = app.global::<SendForm>();
     assert!(g.get_max());
     assert!(
@@ -313,9 +317,9 @@ fn funds_error_wraps_in_the_window_and_offers_send_all() {
         flush();
     }
     set_spendable(&app, &vm, 500_000_000); // 5 RTM
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
     // 5.00000384 RTM > the 5 RTM balance (the FINDINGS M4 repro shape).
-    find(&app, "Amount (RTM)").set_accessible_value("5.00000384");
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "5.00000384");
 
     // The full message renders — wrapped, inside the window.
     let err = find(
@@ -358,7 +362,7 @@ fn funds_error_wraps_in_the_window_and_offers_send_all() {
 
     // A click on the offer turns Send all on: the error clears, the box
     // goes read-only with the after-fee amount, and the offer is gone.
-    offer.mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &offer);
     let g = app.global::<SendForm>();
     assert!(g.get_max(), "Send all is on");
     assert_eq!(g.get_amount_error().as_str(), "", "the error clears");
@@ -418,7 +422,7 @@ fn each_preset_carries_its_exact_rate() {
         // takes no click, which is why these tests used to call
         // invoke_preset_changed directly. The chip's `clicked` reaches the
         // VM through SendForm.preset-changed(index).
-        find(&app, label).mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find(&app, label));
         assert!(
             find(&app, label).accessible_checked().unwrap_or(false),
             "selected chip {label} is checked (the accent look)"
@@ -448,11 +452,11 @@ fn each_preset_carries_its_exact_rate() {
     // reports EVERY edit, so the headless set-value (the typing stand-in)
     // reaches the VM on its own — no manual callback fire.
     absent(&app, "Custom fee (sat/vB)");
-    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Custom"));
     assert_eq!(app.global::<SendForm>().get_preset_index(), 2);
     let custom = find(&app, "Custom fee (sat/vB)");
-    custom.set_accessible_value("7");
-    // Scoped guards: the `set_accessible_value` below fires the wired
+    type_into(app.as_ref(), &custom, "7");
+    // Scoped guards: the `type_into` below fires the wired
     // callbacks on this thread, which lock the VM (non-reentrant).
     {
         let v = vm.lock().unwrap();
@@ -464,7 +468,7 @@ fn each_preset_carries_its_exact_rate() {
         "the custom rate line names its rate (P6-UI2a)"
     );
 
-    custom.set_accessible_value("1001");
+    type_into(app.as_ref(), &custom, "1001");
     {
         let v = vm.lock().unwrap();
         assert_eq!(v.custom_error(), "Fee must be 1–1000 sat/vB");
@@ -520,13 +524,13 @@ fn the_fee_chips_are_minimum_priority_custom() {
 #[test]
 fn fiat_needs_a_price_and_shows_the_rtm_result() {
     let (app, vm) = setup(Chain::Regtest);
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
 
     assert!(
         !find(&app, "Fiat").accessible_enabled().unwrap_or(false),
         "no price yet"
     );
-    find(&app, "Fiat").mock_single_click(PointerEventButton::Left);
+    click_disabled(app.as_ref(), &find(&app, "Fiat"));
     // A disabled toggle ignores the click — and even if it did fire, the
     // VM refuses without a price and the sync snaps the toggle back.
     assert!(!app.global::<SendForm>().get_fiat_mode());
@@ -539,11 +543,11 @@ fn fiat_needs_a_price_and_shows_the_rtm_result() {
     push(&app, &vm);
     assert!(find(&app, "Fiat").accessible_enabled().unwrap_or(false));
 
-    find(&app, "Fiat").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Fiat"));
     assert!(app.global::<SendForm>().get_fiat_mode());
     // The field relabels to fiat; the RTM result shows under it.
     let amt = find(&app, "Amount (fiat)");
-    amt.set_accessible_value("1");
+    type_into(app.as_ref(), &amt, "1");
     let g = app.global::<SendForm>();
     assert_eq!(g.get_amount_error().as_str(), "");
     assert!(
@@ -560,7 +564,7 @@ fn fiat_needs_a_price_and_shows_the_rtm_result() {
         currency: "usd".into(),
     }));
     push(&app, &vm);
-    amt.set_accessible_value("1");
+    type_into(app.as_ref(), &amt, "1");
     assert!(
         find(&app, "810,000,066 sats · 8.10000066 RTM").is_valid(),
         "fiat result line at the many-decimal price"
@@ -576,7 +580,12 @@ fn uri_paste_fills_address_amount_and_label() {
     let (app, vm) = setup(Chain::Regtest);
 
     let uri = format!("raptoreum:{REGTEST_ADDR}?amount=1.5&label=rent&message=ignored");
-    find(&app, "Address").set_accessible_value(&uri);
+    paste_into(
+        app.as_ref(),
+        &find(&app, "Label"),
+        &find(&app, "Address"),
+        &uri,
+    );
 
     // The sync pushed the PARSED values into the fields (the field held
     // the pasted URI); the unknown `message` param is ignored.
@@ -599,8 +608,7 @@ fn uri_paste_fills_address_amount_and_label() {
 fn next_fires_only_when_enabled() {
     let (app, vm) = setup(Chain::Regtest);
 
-    assert!(!find(&app, "Next").accessible_enabled().unwrap_or(false));
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click_disabled(app.as_ref(), &find(&app, "Next"));
     assert!(
         !vm.lock().unwrap().draft_in_flight(),
         "a disabled Next ignores the click"
@@ -620,7 +628,7 @@ fn next_fires_only_when_enabled() {
         "Minimum preset → wallet default"
     );
 
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     // Each `vm.lock()` guard is scoped to its own statement: a later click
     // fires the wired callback on THIS thread, which locks the VM (non-
     // reentrant) — a still-live guard would deadlock the test on itself.
@@ -629,7 +637,7 @@ fn next_fires_only_when_enabled() {
         !find(&app, "Next").accessible_enabled().unwrap_or(false),
         "in flight → Next off (double-send guard)"
     );
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click_disabled(app.as_ref(), &find(&app, "Next"));
     assert!(
         vm.lock().unwrap().draft_in_flight(),
         "the second click adds no second draft"
@@ -832,7 +840,7 @@ fn production_wiring_reaches_the_review_sheet() {
     // The Next press: the real handler (wire_next_review) fires the door
     // with the form's request — the placeholder handler would only build
     // it locally.
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     let reqs = fake.requests();
     assert_eq!(reqs.len(), 1, "the door got the draft request");
     assert_eq!(
@@ -898,14 +906,14 @@ fn production_wiring_over_balance_edit_fires_the_send_all_preview() {
     let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
 
     set_spendable(&app, &send_vm, 500_000_000); // 5 RTM
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
     for _ in 0..5 {
         flush();
     }
     assert!(fake.requests().is_empty(), "nothing fires before the error");
 
     // 5.00000384 RTM > the 5 RTM balance: the over-balance error.
-    find(&app, "Amount (RTM)").set_accessible_value("5.00000384");
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "5.00000384");
     for _ in 0..5 {
         flush();
     }
@@ -956,8 +964,8 @@ fn custom_fee_reaches_the_request() {
 
     // Filled through the UI: the per-edit reports reach the VM.
     fill_valid(&app);
-    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
-    find(&app, "Custom fee (sat/vB)").set_accessible_value("50");
+    click(app.as_ref(), &find(&app, "Custom"));
+    type_into(app.as_ref(), &find(&app, "Custom fee (sat/vB)"), "50");
     {
         let v = send_vm.lock().unwrap();
         assert_eq!(v.request_fee_rate(), Some(50), "the edit reached the VM");
@@ -966,7 +974,7 @@ fn custom_fee_reaches_the_request() {
 
     // The Next press: the request carries the typed rate, not the 1
     // sat/vB it used to.
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     let reqs = fake.requests();
     assert_eq!(reqs.len(), 1, "the door got the draft request");
     assert_eq!(
@@ -983,10 +991,10 @@ fn custom_fee_reaches_the_request() {
 fn custom_fee_zero_blocks_next() {
     let (app, vm) = setup(Chain::Regtest);
     fill_valid(&app);
-    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Custom"));
     let custom = find(&app, "Custom fee (sat/vB)");
 
-    custom.set_accessible_value("0");
+    type_into(app.as_ref(), &custom, "0");
     assert_eq!(
         app.global::<SendForm>().get_custom_error().as_str(),
         "Fee must be 1–1000 sat/vB"
@@ -1002,13 +1010,13 @@ fn custom_fee_zero_blocks_next() {
     }
 
     // A non-number blocks too…
-    custom.set_accessible_value("abc");
+    type_into(app.as_ref(), &custom, "abc");
     assert_eq!(
         app.global::<SendForm>().get_custom_error().as_str(),
         "Fee must be 1–1000 sat/vB"
     );
     // …and fixing the text lifts the block.
-    custom.set_accessible_value("50");
+    type_into(app.as_ref(), &custom, "50");
     assert_eq!(app.global::<SendForm>().get_custom_error().as_str(), "");
     assert!(find(&app, "Next").accessible_enabled().unwrap_or(false));
 }
@@ -1041,11 +1049,11 @@ fn label_reaches_the_request_and_is_saved_on_confirm() {
     // The per-edit report: the typed label reaches the VM (and the
     // request) the moment it is typed.
     fill_valid(&app);
-    find(&app, "Label").set_accessible_value("rent");
+    type_into(app.as_ref(), &find(&app, "Label"), "rent");
     assert_eq!(send_vm.lock().unwrap().label(), "rent");
 
     // The Next press: the request carries the label.
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     let reqs = fake.requests();
     assert_eq!(reqs.len(), 1, "the door got the draft request");
     assert_eq!(
@@ -1097,8 +1105,8 @@ fn uri_amount_turns_max_off() {
     let (app, vm) = setup(Chain::Regtest);
 
     // Send all on: the amount field goes idle and the request sweeps.
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Send all").mock_single_click(PointerEventButton::Left);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    click(app.as_ref(), &find(&app, "Send all"));
     assert!(app.global::<SendForm>().get_max());
     assert_eq!(
         vm.lock().unwrap().build_request().expect("request").amount,
@@ -1108,7 +1116,12 @@ fn uri_amount_turns_max_off() {
     // Paste a URI carrying an amount: Max goes OFF and the amount field
     // takes the payer's exact amount.
     let uri = format!("raptoreum:{REGTEST_ADDR}?amount=1.5");
-    find(&app, "Address").set_accessible_value(&uri);
+    paste_into(
+        app.as_ref(),
+        &find(&app, "Label"),
+        &find(&app, "Address"),
+        &uri,
+    );
     let g = app.global::<SendForm>();
     assert!(!g.get_max(), "Max turned off");
     assert_eq!(g.get_amount_value().as_str(), "1.5");
@@ -1209,7 +1222,7 @@ fn picked_contact_prefills_the_send_form() {
     );
 
     // The user adds an amount: a half-filled draft.
-    find(&app, "Amount (RTM)").set_accessible_value("2");
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "2");
     for _ in 0..3 {
         flush();
     }
@@ -1283,7 +1296,7 @@ fn fee_included_switch_sits_under_the_amount_and_starts_off() {
         "on the Send all row"
     );
 
-    fi.mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &fi);
     assert_eq!(fi.accessible_checked(), Some(true));
     assert!(vm.lock().unwrap().is_fee_included());
     assert!(
@@ -1326,7 +1339,7 @@ fn fee_included_is_locked_on_while_send_all_is_on() {
         find(&app, hint).is_valid(),
         "the hint shows for Send all too"
     );
-    fi.mock_single_click(PointerEventButton::Left);
+    click_disabled(app.as_ref(), &fi);
     flush();
     assert!(
         g.get_max(),
@@ -1616,10 +1629,10 @@ fn production_wiring_fee_included_reaches_the_draft_request() {
     let door: Arc<dyn ReviewDoor> = fake.clone();
     let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
     set_spendable(&app, &send_vm, 500_000_000);
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Amount (RTM)").set_accessible_value("2");
-    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "2");
+    click(app.as_ref(), &find(&app, "Fee included"));
+    click(app.as_ref(), &find(&app, "Next"));
     let reqs = fake.requests();
     assert_eq!(reqs.len(), 1, "the door got the draft request");
     assert_eq!(reqs[0].amount, SendAmount::FeeIncluded(200_000_000));
@@ -1640,7 +1653,7 @@ fn fee_included_row_fits_the_minimum_window() {
     }
     set_spendable(&app, &vm, 500_000_000);
     fill_valid(&app);
-    find(&app, "Fee included").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Fee included"));
     for _ in 0..3 {
         flush();
     }
@@ -1744,7 +1757,7 @@ fn book_picker_lists_the_entries_and_fills_both_boxes() {
     // Closed until the button is pressed; the pointer opens it.
     assert!(!app.global::<SendForm>().get_book_open());
     absent(&app, "Alice");
-    book_button(&app).mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &book_button(&app));
     for _ in 0..3 {
         flush();
     }
@@ -1765,7 +1778,7 @@ fn book_picker_lists_the_entries_and_fills_both_boxes() {
     absent(&app, "Search");
 
     // A row click fills the address and the label, and closes the picker.
-    find(&app, "Bob").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Bob"));
     for _ in 0..3 {
         flush();
     }
@@ -1809,7 +1822,7 @@ fn pasted_known_address_fills_an_empty_label() {
     land_book(&app, &vm, book_rows());
 
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
-    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), OTHER_ADDR);
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "Bob");
     assert_eq!(vm.lock().unwrap().label(), "Bob");
 
@@ -1817,8 +1830,8 @@ fn pasted_known_address_fills_an_empty_label() {
     // fresh form VM wired onto the same window, its book not loaded yet).
     let vm = Arc::new(Mutex::new(SendVm::new(Chain::Regtest)));
     send::wire(&app, &vm);
-    find(&app, "Label").set_accessible_value("");
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Label"), "");
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
     land_book(&app, &vm, book_rows());
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "Alice");
@@ -1832,8 +1845,8 @@ fn typed_label_is_kept_for_a_known_address() {
     let (app, vm) = setup(Chain::Regtest);
     land_book(&app, &vm, book_rows());
 
-    find(&app, "Label").set_accessible_value("rent");
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Label"), "rent");
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
     land_book(&app, &vm, book_rows());
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
@@ -1848,14 +1861,14 @@ fn unknown_address_leaves_the_label_alone() {
     // A book with Alice only: `OTHER_ADDR` is unknown.
     land_book(&app, &vm, book_rows()[..1].to_vec());
 
-    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    type_into(app.as_ref(), &find(&app, "Address"), OTHER_ADDR);
     assert_eq!(app.global::<SendForm>().get_address_error().as_str(), "");
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "");
     assert_eq!(vm.lock().unwrap().label(), "");
 
-    find(&app, "Label").set_accessible_value("rent");
-    find(&app, "Address").set_accessible_value("");
-    find(&app, "Address").set_accessible_value(OTHER_ADDR);
+    type_into(app.as_ref(), &find(&app, "Label"), "rent");
+    type_into(app.as_ref(), &find(&app, "Address"), "");
+    type_into(app.as_ref(), &find(&app, "Address"), OTHER_ADDR);
     assert_eq!(app.global::<SendForm>().get_label_value().as_str(), "rent");
     assert_eq!(vm.lock().unwrap().label(), "rent");
 }
@@ -1874,7 +1887,7 @@ fn escape_closes_the_book_picker() {
     }
     land_book(&app, &vm, book_rows());
 
-    book_button(&app).mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &book_button(&app));
     for _ in 0..3 {
         flush();
     }
@@ -1905,8 +1918,6 @@ fn escape_closes_the_book_picker() {
 // Before P6-V01 the first keystroke removed the kit boxes' one-way
 // `text: root.value` binding: every later VM write (the after-fee amount, a
 // picked contact, a pasted URI's fields) changed the global but not the box.
-
-use crate::support::input::{click, type_into};
 
 /// The box's visible text (the TextInput's accessible value IS its text for
 /// a non-password box).

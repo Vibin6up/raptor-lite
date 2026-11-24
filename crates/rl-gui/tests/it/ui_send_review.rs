@@ -496,7 +496,7 @@ fn two_days_builds_a_172800_lock_time() {
     flush();
 
     // Open the expander (a real click — the toggle is enabled).
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
     assert!(
         find(&app, "Make this a Future")
@@ -506,9 +506,8 @@ fn two_days_builds_a_172800_lock_time() {
     assert!(find(&app, "Unlock after (blocks)").is_valid());
     assert!(find(&app, "Days").is_valid());
 
-    // Type 2 days (the two-way binding) and report it the way Enter would.
-    find(&app, "Days").set_accessible_value("2");
-    app.global::<SendReview>().invoke_days_edited("2".into());
+    // Type 2 days: the box reports every edit itself (P6-V01, Fable 006).
+    type_into(app.as_ref(), &find(&app, "Days"), "2");
     flush();
     assert!(
         find(&app, "Build future send")
@@ -518,7 +517,7 @@ fn two_days_builds_a_172800_lock_time() {
     );
 
     // Build: the door gets the request — with `lock_time 172800`.
-    find(&app, "Build future send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Build future send"));
     assert_eq!(door.drafts().len(), 1);
     let req = &door.drafts()[0];
     let p = req.future.expect("the rebuild carries FutureParams");
@@ -563,11 +562,9 @@ fn over_a_year_without_the_ack_is_refused() {
     open_with_plain(&app, &_send, &review);
     flush();
 
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
-    find(&app, "Unlock after (blocks)").set_accessible_value("262801"); // one block over a year
-    app.global::<SendReview>()
-        .invoke_blocks_edited("262801".into());
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "262801"); // one block over a year
     flush();
 
     // The error line, the ack box, and a disabled Build.
@@ -586,16 +583,19 @@ fn over_a_year_without_the_ack_is_refused() {
         "Build stays off without the ack"
     );
 
-    // Pressing Build (directly — the disabled button ignores clicks) is
-    // refused: no door call, the sheet stays on the draft.
-    app.global::<SendReview>().invoke_build_future_pressed();
+    // A user's click on the disabled Build is refused: no door call, the
+    // sheet stays on the draft.
+    click_disabled(app.as_ref(), &find(&app, "Build future send"));
     assert_eq!(door.drafts().len(), 0, "refused → no door call");
     assert_eq!(app.global::<Router>().get_route(), 10);
     assert!(find(&app, "Over one year — tick \"I understand\" to continue").is_valid());
 
     // Tick the ack (a real click): the error clears, Build enables, and the
     // request carries the tier.
-    find(&app, "I understand — locked over one year").mock_single_click(PointerEventButton::Left);
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over one year"),
+    );
     flush();
     absent(&app, "Over one year — tick \"I understand\" to continue");
     assert!(
@@ -604,7 +604,7 @@ fn over_a_year_without_the_ack_is_refused() {
             .unwrap_or(false),
         "the ack un-refuses the expander"
     );
-    find(&app, "Build future send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Build future send"));
     let p = door
         .drafts()
         .pop()
@@ -723,7 +723,7 @@ fn cancel_drops_the_draft_and_returns_to_the_form() {
     open_with_plain(&app, &send, &review);
     flush();
 
-    find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     flush();
 
     assert_eq!(app.global::<Router>().get_route(), 9, "back to the form");
@@ -754,7 +754,7 @@ fn typing_in_the_future_fields_keeps_the_row_models() {
         fake_draft(REGTEST_ADDR, 200_000_000, None, vec![warning.clone()]),
     );
     flush();
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
 
     let g = app.global::<SendReview>();
@@ -1281,10 +1281,10 @@ fn home_on_the_sheet_cancels_the_draft_once() {
     // `wire_send` registered for the open above.
     vm::wire(&app, &app_vm);
 
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
+    let home = ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
         .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
-        .expect("the strip's Home button on the sheet")
-        .mock_single_click(PointerEventButton::Left);
+        .expect("the strip's Home button on the sheet");
+    click(app.as_ref(), &home);
     flush();
 
     assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
@@ -1837,7 +1837,7 @@ fn cancel_with_app_vm_returns_to_the_form_without_deadlocking() {
     assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
 
     with_deadlock_watchdog("the Cancel click", || {
-        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     });
     flush();
 
@@ -1919,10 +1919,10 @@ fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
     let depth_before_send = app_vm.lock().unwrap().route_depth();
 
     // The detail's form is filled through the UI and its Send pressed.
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (GAMMA)"), "2");
     flush();
-    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Send"));
     flush();
     assert_eq!(
         fake.reqs.lock().unwrap().len(),
@@ -1949,7 +1949,7 @@ fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
     );
 
     with_deadlock_watchdog("the asset-sheet Cancel click", || {
-        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     });
     flush();
 
@@ -2062,7 +2062,7 @@ fn fee_included_draft_shows_recipient_fee_and_total_sent() {
 // old tests reported the typing themselves (`invoke_days_edited`) and pressed
 // the disabled Build through the global, which is how MF-7 got through.
 
-use crate::support::input::{click, type_append, type_into, type_keys_focused};
+use crate::support::input::{click, click_disabled, type_append, type_into, type_keys_focused};
 
 /// Open the expander with a real click.
 fn open_expander(app: &Rc<App>) {
