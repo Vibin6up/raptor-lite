@@ -2809,8 +2809,8 @@ fn g34_scroll_to(app: &Rc<rl_gui::App>, label: &str, window_h: f32) {
     for _ in 0..80 {
         // The value-bearing a11y label (P6-G33) made a fixed-string search
         // unreliable across merges; the element id is stable.
-        if let Some(e) = ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::label-t")
-            .next()
+        if let Some(e) =
+            ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::label-t").next()
         {
             let (p, s) = (e.absolute_position(), e.size());
             if s.height > 0.0
