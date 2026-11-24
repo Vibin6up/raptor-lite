@@ -1207,3 +1207,102 @@ async fn over_the_cap_leaves_the_rest_for_the_next_run() {
     assert_eq!(plan.coins, 60_000);
     assert_eq!(plan.left_for_next_run, 50);
 }
+
+/// P6-V24a-R: the destination is proven by key before anything is signed.
+/// The plan reads "Your first address" from its `addresses` row; with that
+/// row changed behind the wallet's back the plan shows a stranger's
+/// address, and the confirm refuses it: no key of this wallet pays it.
+/// The same for the row passed as a chosen destination.
+#[tokio::test]
+async fn a_destination_no_wallet_key_pays_is_refused_at_confirm() {
+    let mut fx = Fx::hd("forged-destination").await;
+    let _first = fx.addr().await;
+    let second = fx.addr().await;
+    fx.fund(&second, &[RTM, RTM, RTM]);
+    let stranger = foreign();
+    let changed = rusqlite::Connection::open(wallet_path(&fx.dir))
+        .unwrap()
+        .execute(
+            "UPDATE addresses SET address = ?1 WHERE chain = 0 AND derivation_index = 0",
+            [stranger.display(&Params::REGTEST)],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the first address row");
+    for to in [None, Some(stranger.clone())] {
+        let plan = fx.plan(THRESHOLD, to).await;
+        assert_eq!(plan.destination, stranger, "the plan reads the row");
+        let e = fx.confirm(plan.id.unwrap()).await.unwrap_err();
+        assert!(
+            matches!(e, CoreError::Other(ref m) if m.contains("the destination is not an address of this wallet's keys")),
+            "{e:?}"
+        );
+        assert!(fx.core().consolidation_status().await.is_none());
+        assert!(fx.core().consolidation_signed_txs().await.is_empty());
+    }
+    // Nothing is held: a plan to a real address takes the three coins.
+    assert_eq!(fx.plan(THRESHOLD, Some(second)).await.coins, 3);
+}
+
+/// P6-V24a-R: a coin held by an in-flight confirm (P6-V33) fails the
+/// consolidation's own confirm too — the plan was made before that send
+/// was confirmed, so only the re-check at confirm can see the hold.
+#[tokio::test]
+async fn a_coin_held_by_an_in_flight_confirm_fails_the_confirm() {
+    let mut fx = Fx::hd("in-flight-confirm").await;
+    let a = fx.addr().await;
+    fx.fund(&a, &[RTM, RTM, RTM]);
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+    let d = fx
+        .core()
+        .draft_send(SendRequest {
+            to: foreign(),
+            amount: SendAmount::Max,
+            label: None,
+            fee_rate_sats_per_vb: RATE,
+            future: None,
+        })
+        .await
+        .unwrap();
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!(plan.coins, 3, "a draft alone holds nothing");
+    let id = plan.id.unwrap();
+    let core = fx.core();
+    let (sent, run) = tokio::join!(core.confirm(d.id, SecretString::new(PW.into())), async {
+        gate.entered.notified().await;
+        let r = core
+            .confirm_consolidation(id, SecretString::new(PW.into()))
+            .await;
+        gate.release.notify_one();
+        r
+    });
+    sent.unwrap();
+    assert_eq!(
+        run.unwrap_err(),
+        CoreError::Other(
+            "The coins changed since this plan was made. Nothing was sent. Review it again.".into()
+        )
+    );
+    assert!(fx.core().consolidation_status().await.is_none());
+    assert!(fx.core().consolidation_signed_txs().await.is_empty());
+}
+
+/// P6-V24a-R (finding 030): a coin frozen between the plan and the confirm
+/// is no longer spendable — nothing is signed, and the next plan leaves
+/// it out.
+#[tokio::test]
+async fn a_coin_frozen_after_the_plan_signs_nothing() {
+    let mut fx = Fx::hd("frozen-late").await;
+    let a = fx.addr().await;
+    let coins = fx.fund(&a, &[RTM, RTM, RTM]);
+    let id = fx.plan(THRESHOLD, None).await.id.unwrap();
+    fx.freeze(&coins[0]);
+    assert_eq!(
+        fx.confirm(id).await.unwrap_err(),
+        CoreError::Other(
+            "The coins changed since this plan was made. Nothing was sent. Review it again.".into()
+        )
+    );
+    assert!(fx.core().consolidation_signed_txs().await.is_empty());
+    assert_eq!(fx.plan(THRESHOLD, None).await.coins, 2);
+}

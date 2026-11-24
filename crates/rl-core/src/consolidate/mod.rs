@@ -196,6 +196,17 @@ pub(crate) fn confirm_begin(rt: &mut CoreRuntime, id: PlanId) -> Result<Signing,
     // From here on a failure drops the plan: nothing was signed.
     let coins = recheck(rt, &plan)?;
     let keys = send::keymap(rt.keychain.as_ref(), rt)?;
+    // P6-V24a-R: the destination is proven to be the wallet's before
+    // anything is signed. The plan took it from an `addresses` row (text
+    // on disk); the key map is derived from the loaded keys, so an address
+    // in it is one this wallet can sign for. Every output of every round
+    // pays it.
+    if !keys.contains_key(&plan.dest_text) {
+        return Err(CoreError::Other(format!(
+            "{}: the destination is not an address of this wallet's keys; nothing was sent",
+            send::DRAFT_MISMATCH
+        )));
+    }
     let run = RunId(rt.consolidation.next_id());
     rt.consolidation.signing = Some(SigningHold {
         run,
@@ -533,6 +544,163 @@ mod tests {
         assert!(slot.plan.is_some(), "a plan younger than the TTL stays");
         slot.purge_expired(1_000 + ttl, ttl);
         assert!(slot.plan.is_none(), "a plan as old as the TTL is gone");
+    }
+
+    /// A broadcaster that must never be called (V24a broadcasts nothing).
+    struct NoSend;
+
+    impl crate::broadcast::Broadcaster for NoSend {
+        fn broadcast<'a>(
+            &'a self,
+            _tx: &'a RawTx,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+        {
+            panic!("input consolidation must not broadcast at confirm");
+        }
+    }
+
+    /// P6-V24a-R: V32's check runs on EVERY signed transaction, against
+    /// what the plan showed for it, and a refusal frees everything. The
+    /// reviewed fee of one transaction is moved 1 sat off what the path
+    /// builds — in round 1, then in round 2: the confirm is refused as a
+    /// draft mismatch, no run exists, nothing stays reserved, and a new
+    /// plan takes every coin again. Red with the check skipped for round 2
+    /// (the second pass confirms), and with the signing hold kept on a
+    /// failed confirm (the first pass leaves the slot "in progress").
+    #[tokio::test]
+    async fn a_transaction_off_its_plan_is_refused_and_frees_the_coins() {
+        use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
+        use rl_primitives::hash::Hash256;
+        use rl_primitives::tx::TxIn;
+        use rl_wallet::ledger::{Ledger, LedgerEvent};
+
+        const PW: &str = "Kp4!zW9#mQ2x";
+        const COINS: usize = 601;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rl-consolidate-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::start(CoreConfig {
+            data_dir: dir.clone(),
+            network: crate::Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        })
+        .unwrap_or_else(|e| panic!("Core::start: {e}"));
+        core.create_wallet(CreateWallet {
+            name: "w".into(),
+            password: SecretString::new(PW.to_string()),
+            passphrase: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+        core.unlock(SecretString::new(PW.to_string()))
+            .await
+            .unwrap_or_else(|e| panic!("unlock: {e}"));
+        crate::core::set_broadcaster(std::sync::Arc::new(NoSend)).unwrap();
+
+        // 601 confirmed coins of 0.01 RTM on the first address: two
+        // round-1 transactions, then one round-2 transaction.
+        let addr = core.receive_address(None).await;
+        let script = send::p2pkh_script(&addr).unwrap();
+        let mut ledger = Ledger::open(
+            dir.join("regtest").join("wallets").join("w.sqlite"),
+            crate::Params::REGTEST,
+        )
+        .unwrap();
+        let mut left = COINS;
+        let mut seq = 0u32;
+        while left > 0 {
+            let n = left.min(200);
+            left -= n;
+            seq += 1;
+            let tx = RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: seq,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![
+                    TxOut {
+                        value: 1_000_000,
+                        script: script.clone(),
+                    };
+                    n
+                ],
+                nlocktime: 0,
+                extra_payload: vec![],
+            };
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx,
+                    height: 100,
+                    block_hash: Hash256::of(b"consolidate-unit-block"),
+                })
+                .unwrap();
+        }
+        ledger
+            .apply(&LedgerEvent::Tip {
+                height: 100,
+                pow_verified_through: 100,
+                chainlocked_height: None,
+            })
+            .unwrap();
+        drop(ledger);
+
+        let threshold = 200 * 100_000_000;
+        for round in [0usize, 1] {
+            let plan = core
+                .plan_consolidation(threshold, None, Some(1))
+                .await
+                .unwrap_or_else(|e| panic!("round {}: plan: {e}", round + 1));
+            assert_eq!(plan.coins, n32(COINS), "round {}", round + 1);
+            assert_eq!(
+                plan.rounds.iter().map(|r| r.txs).collect::<Vec<_>>(),
+                vec![2, 1]
+            );
+            crate::core::with_runtime(|rt| {
+                let p = rt.consolidation.plan.as_mut().expect("the pending plan");
+                p.rounds[round][0].reviewed.miner_fee_sats += 1;
+                Ok(())
+            })
+            .unwrap();
+            let e = core
+                .confirm_consolidation_unlocked(plan.id.expect("a stored plan"))
+                .await
+                .expect_err("a transaction off its plan must not be kept");
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(send::DRAFT_MISMATCH) && m.contains("a miner fee of")),
+                "round {}: {e:?}",
+                round + 1
+            );
+            assert!(core.consolidation_status().await.is_none(), "no run");
+            crate::core::with_runtime(|rt| {
+                let slot = &rt.consolidation;
+                assert!(slot.plan.is_none(), "round {}: the plan is gone", round + 1);
+                assert!(!slot.in_progress(), "round {}: nothing signs", round + 1);
+                assert!(
+                    slot.reserved().is_empty(),
+                    "round {}: no coin held",
+                    round + 1
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+        core.shutdown().await;
     }
 
     /// P6-V33-R: a consolidation transaction's spent values reach the last
