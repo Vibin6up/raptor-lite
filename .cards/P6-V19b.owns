@@ -1,0 +1,13 @@
+# P6-V19b — the review sheet and the top strip follow the spending window (Claude Opus subagent, 11-24)
+crates/rl-gui/ui/screens/send-review.slint
+# the confirm path only (the door calls, land_confirm, the Lock now wiring)
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/components/top-strip.slint
+crates/rl-gui/ui/components/lock-button.slint
+crates/rl-gui/src/vm/spend_window.rs
+# wiring and clear_secret_globals only
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+# the mod line only
+crates/rl-gui/tests/it/main.rs
+.cards/P6-V19b.*
