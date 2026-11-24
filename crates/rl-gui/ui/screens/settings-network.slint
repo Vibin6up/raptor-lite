@@ -1,6 +1,7 @@
 // Network & peers settings screen (P5-B3-1, PLAN §7.2): the read-only
-// PeerSummary (count + /16 groups), the SOCKS5 proxy (validated; covers
-// every connection), Electrum on/off + the server list — save writes
+// PeerSummary (count + /16 groups) + the "Show peers on Home" switch (P6-V15),
+// the SOCKS5 switch + its prefilled address (validated; covers every
+// connection), Electrum on/off + the prefilled server list — save writes
 // gui.toml and restarts the core ("Reconnecting…" until the next Sync
 // event, Fable 043).
 //
@@ -18,7 +19,11 @@ import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1
 export global SettingsNetwork {
     // The read-only peers line: "{connected}/{limit} peers · {n} network groups".
     in-out property<string> peers-text: "no peers reported yet";
-    // SOCKS5 proxy URL field ("" = direct connection).
+    // P6-V15 (finding 022): the "Use a SOCKS5 proxy" switch (off by
+    // default). Off: the box is disabled and Core connects directly.
+    in-out property<bool> socks5-enabled: false;
+    // SOCKS5 proxy URL field (prefilled with Tor's default; kept while the
+    // switch is off).
     in-out property<string> socks5-value: "";
     // The SOCKS5 validation error ("" = valid or empty).
     in-out property<string> socks5-error: "";
@@ -28,6 +33,9 @@ export global SettingsNetwork {
     in-out property<string> electrum-value: "";
     // The Electrum validation error ("" = valid).
     in-out property<string> electrum-error: "";
+    // P6-V15 (finding 024): "Show peers on Home" (gui.toml
+    // `show_peers_on_home`, default off; applies at once).
+    in-out property<bool> show-peers-on-home: false;
     // "Reconnecting…" is up while a restart runs (decision 1).
     in-out property<bool> restarting: false;
     // A field edited (live validation; the app VM mirrors the text and
@@ -39,6 +47,13 @@ export global SettingsNetwork {
     // The Electrum toggle changed (the in-out binding already moved the
     // new value into `electrum-enabled`).
     callback electrum-changed;
+    // P6-V15: the SOCKS5 switch clicked (the in-out binding already moved
+    // the new value; the VM refuses "on" with a bad address and turns it
+    // back off with the error line).
+    callback socks5-toggled;
+    // P6-V15: the "Show peers on Home" switch clicked (persists at once and
+    // updates Home without a restart).
+    callback show-peers-changed;
     // Save pressed: the app VM validates, saves gui.toml and restarts.
     callback save-network();
     // Public function: the headless test driver for save (it fires the
@@ -72,6 +87,10 @@ export component SettingsNetworkScreen inherits Rectangle {
 
         flick := Flickable {
             vertical-stretch: 1;
+            // P6-V15: an explicit width (as on Security): the wrapped notes give
+            // the column a small preferred width, and the stretch alone left the
+            // Flickable at that width (207 px at 1024x700).
+            width: parent.width - 2 * Theme.s4;
 
             col := VerticalLayout {
                 width: parent.width;
@@ -91,12 +110,12 @@ export component SettingsNetworkScreen inherits Rectangle {
                     accessible-label: SettingsNetwork.peers-text;
                 }
 
-                peers-limit := Text {
-                    text: "peers connect to the Raptoreum P2P network";
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "peers connect to the Raptoreum P2P network";
+                // P6-V15 (finding 024): the peers pill on Home is optional —
+                // this switch replaces the old "peers connect to …" line.
+                peers-home-toggle := KitToggle {
+                    label: "Show peers on Home";
+                    checked <=> SettingsNetwork.show-peers-on-home;
+                    changed => { SettingsNetwork.show-peers-changed(); }
                 }
 
                 if SettingsNetwork.restarting: reconnecting-t := Text {
@@ -117,12 +136,41 @@ export component SettingsNetworkScreen inherits Rectangle {
                     font-weight: 600;
                 }
 
+                // P6-V15 (finding 022): the switch, what the proxy covers, then
+                // the prefilled address (disabled — greyed, still readable —
+                // while the switch is off) and its helper line.
+                socks5-toggle := KitToggle {
+                    label: "Use a SOCKS5 proxy";
+                    checked <=> SettingsNetwork.socks5-enabled;
+                    changed => { SettingsNetwork.socks5-toggled(); }
+                }
+
+                socks5-note := Text {
+                    text: "All wallet connections (peers, Electrum, prices, updates, IPFS) go through the proxy. If the proxy is down the wallet does not connect.";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "SOCKS5 proxy note";
+                }
+
                 socks5-field := KitField {
                     label: "SOCKS5 proxy";
                     value <=> SettingsNetwork.socks5-value;
+                    disabled: !SettingsNetwork.socks5-enabled;
+                    placeholder: "socks5://host:port";
                     // P5-V F4: this field's error renders as the socks5-err row
                     // below — drop the kit's reserved error line.
                     show-error-line: false;
+                }
+
+                socks5-help := Text {
+                    text: "Tor's default is 127.0.0.1:9050 (Tor Browser: 9150).";
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "SOCKS5 proxy help";
                 }
 
                 if SettingsNetwork.socks5-error != "": socks5-err := Text {
@@ -136,13 +184,14 @@ export component SettingsNetworkScreen inherits Rectangle {
                     checked <=> SettingsNetwork.electrum-enabled;
                 }
 
-                // Fable 031 (B3): the one-line privacy note under the toggle
-                // (PLAN §7.1 wants one): the server learns this wallet's
-                // addresses.
+                // Fable 031 (B3): the privacy note under the toggle (PLAN
+                // §7.1 wants one). P6-V15 (finding 023): complete — the
+                // addresses AND the IP, and what the wallet checks itself.
                 electrum-note := Text {
-                    text: "The Electrum server learns this wallet's addresses.";
+                    text: "The Electrum server learns this wallet's addresses and your IP address (unless a proxy is on). Raptor Lite checks what the server says against the block headers it verified itself.";
                     color: Theme.muted;
                     font-size: Theme.t-caption;
+                    wrap: word-wrap;
                     accessible-role: AccessibleRole.text;
                     accessible-label: "Electrum privacy note";
                 }
@@ -150,6 +199,11 @@ export component SettingsNetworkScreen inherits Rectangle {
                 electrum-field := KitField {
                     label: "Electrum servers";
                     value <=> SettingsNetwork.electrum-value;
+                    // P6-V15 (finding 023): prefilled with the curated list;
+                    // disabled (still readable) while Electrum is off; empty
+                    // with Electrum on = the curated servers.
+                    disabled: !SettingsNetwork.electrum-enabled;
+                    placeholder: "Empty: use the curated servers";
                     // P5-V F4: this field's error renders as the electrum-err
                     // row below — drop the kit's reserved error line.
                     show-error-line: false;

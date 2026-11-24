@@ -23,6 +23,7 @@ mod support;
 
 mod amount_format_props;
 mod config;
+mod core_guard;
 mod core_handle;
 mod docs_labels;
 mod format;

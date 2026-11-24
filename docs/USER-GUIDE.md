@@ -39,28 +39,55 @@ published for each release.
 
 ### Windows
 
-- *Installer* — an NSIS installer (`.exe`) that puts the GUI and `rl-cli` on your machine. It
-  is not code-signed, so Windows SmartScreen will warn you on first run; verify your download
-  (below) before you run it.
-- *Portable zip* — a `x86_64-pc-windows-gnu` zip; unzip it anywhere and run the GUI or
-  `rl-cli` from that folder. No installer is needed.
+- **Installer** — `raptor-lite-<version>-setup.exe`, an NSIS installer that puts the GUI and
+  `rl-cli` on your machine.
+- **Portable zip** — `raptor-lite-<version>-windows-x86_64.zip` (`x86_64-pc-windows-gnu`); unzip
+  it anywhere and run the GUI or `rl-cli` from that folder. No installer is needed.
+
+The Windows files are not code-signed yet: until the release carries a code-signing certificate,
+Windows shows **"unknown publisher"** and a SmartScreen warning when you run the installer or an
+exe. That warning says nothing about whether the file is genuine, so **verify your download
+(below) before you run anything**.
 
 ### Verify your download
 
-Every release is checksummed and signed (minisign). Point the tool at the release directory
-(the unpacked zip, or the `dist/` directory of a source build):
+Every release is checksummed and signed with minisign. Each platform has its own checksum file,
+`SHA256SUMS-linux` or `SHA256SUMS-windows`, and every artifact and checksum file has a `.minisig`
+signature beside it. Download the files you want, their platform's checksum file and all their
+`.minisig` files into one folder.
+
+The release public key is `packaging/minisign.pub` in the source repository; never use a key that
+came inside the download folder. Its key id is published in two independent places (the release
+notes and the project's announcement): check that both match the id below before you trust a file.
+
+**With bash** (Linux, or WSL / Git Bash on Windows):
 
 ```
 tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned]
 ```
 
-It checks `SHA256SUMS` over every artifact, verifies each `.minisig` against the public key you
-pass (or `packaging/minisign.pub` — the committed release key), and prints the key id so you can
-match it against the published key. A key planted inside the release directory is ignored.
-Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
-signature failed, coverage is incomplete, or signatures exist but no usable key verifies them;
-`2` missing `SHA256SUMS` or an invalid key; `3` checksums ok but *not signed* — an unsigned
-release is refused unless you pass `--allow-unsigned`.
+It verifies each checksum file's `.minisig` first, then checks every listed artifact against its
+checksum and its `.minisig`, with the public key you pass (or `packaging/minisign.pub` — the
+committed release key), and prints the key id to match against the published one. A key planted
+inside the folder is ignored. Exit codes: `0` ok — or an unsigned release accepted with
+`--allow-unsigned`; `1` a checksum or signature failed, a file in the folder is not listed, or
+signatures exist but no usable key verifies them; `2` no `SHA256SUMS-*` file or an invalid key;
+`3` checksums ok but **not signed** — an unsigned release is refused unless you pass
+`--allow-unsigned`.
+
+**On Windows without bash** (PowerShell, plus the minisign Windows binary from the minisign
+project's releases), in the download folder:
+
+```
+minisign -Vm SHA256SUMS-windows -p minisign.pub
+Get-FileHash -Algorithm SHA256 raptor-lite-<version>-setup.exe
+minisign -Vm raptor-lite-<version>-setup.exe -p minisign.pub
+```
+
+The hash `Get-FileHash` prints must equal the file's line in `SHA256SUMS-windows` (upper or lower
+case does not matter), and each `minisign` line must print "Signature and comment signature
+verified". Do the same for the zip if you use it. The key id is the hex after "minisign public
+key" on the first line of `minisign.pub`.
 
 ### Data directory
 

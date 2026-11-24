@@ -1343,8 +1343,11 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
     );
     let toast = app.get_toast_message().to_string();
     assert_eq!(
-        toast, "The network rejected the send: insufficient fee",
-        "its own message — never \"the draft expired\""
+        toast,
+        "The network rejected the send: insufficient fee. This payment may still go \
+         through; check Activity before sending again",
+        "its own message — never \"the draft expired\" (P6-V40b: plus the \
+         may-still-go-through text)"
     );
     assert!(
         !send.lock().unwrap().draft_in_flight(),
@@ -2251,4 +2254,161 @@ fn a_wrong_password_is_printed_once() {
         .find_all()
         .len();
     assert_eq!(field_copies, 0, "the field's own error line stays off");
+}
+
+// ── P6-V40b (finding 040b): what a rejected or partly sent send tells the user ──
+//
+// Through the real controls: Next and "Confirm and send" are clicked (they
+// must be visible and enabled), the password is typed, and the toasts run out
+// their own dwell (time steps). The door's result reaches the screens through
+// the same hooks the send-result tests above use (the production closure's
+// posts + `finish_confirm`), and rl-core's own warnings for the send
+// (`send_warnings`, emitted on the bus before `confirm` returns) arrive
+// through the pump's flush.
+
+/// Let the on-screen toast run out its 4 s dwell, one 200 ms tick at a time
+/// (the testing backend's time step fires the toast's Timer), until the
+/// queue shows the next toast or none.
+fn wait_out_toast(app: &App) {
+    let before = app.get_toast_message();
+    for _ in 0..60 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+        flush();
+        if !app.get_toast_visible() || app.get_toast_message() != before {
+            return;
+        }
+    }
+    panic!("the toast {before:?} stayed past its dwell");
+}
+
+/// Open the sheet with a real click on the form's Next; the production
+/// closure's posts are the test's, as in [`open_sheet_via_vm`].
+fn open_sheet_by_click(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<FakeDoor>,
+    app_vm: &Rc<Mutex<AppVm>>,
+) {
+    click(app.as_ref(), &find(app, "Next"));
+    assert_eq!(door.drafts().len(), 1, "the click drafted");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(app, &mut sg, &mut rg, Ok(plain_draft()), true);
+    }
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
+}
+
+/// Type the password and click "Confirm and send".
+fn confirm_by_hand(app: &Rc<App>, door: &FakeDoor) {
+    type_into(app.as_ref(), &find(app, "Password"), "s3cret-test-only");
+    click(app.as_ref(), &find(app, "Confirm and send"));
+    assert_eq!(door.confirms().0, [DraftId(7)], "the click confirmed");
+}
+
+/// P6-V40b item 2: after "rejected" (every written sender rejected, P6-G03)
+/// the user is told the payment may still go through. The text is on screen
+/// as the sheet closes back to the form — where Next could send again.
+/// (Main said only "The network rejected the send: …".)
+#[test]
+fn a_rejected_send_says_it_may_still_go_through_before_sending_again() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_by_click(&app, &send, &review, &door, &app_vm);
+    confirm_by_hand(&app, &door);
+
+    let err = CoreError::BroadcastRejected("tx: bad-txns".to_owned());
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(
+        &err,
+    )));
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Err(err), true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert!(app.get_toast_visible(), "the message is on screen");
+    assert_eq!(
+        app.get_toast_message().to_string(),
+        "The network rejected the send: tx: bad-txns. This payment may still go \
+         through; check Activity before sending again"
+    );
+    assert!(
+        find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "the form could send again, and the text is already showing"
+    );
+}
+
+/// P6-V40b item 3: a send written to one peer only, never echoed, with one
+/// sender's reject: `confirm` returns Ok (the send went out — Home, recorded
+/// like a success, never the failure path), and the warnings show one after
+/// the other before the user can start another send: the reason with "may
+/// still go through", then "Sent to one peer only", then "Sent …".
+#[test]
+fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_by_click(&app, &send, &review, &door, &app_vm);
+    // The app-level wiring (a toast's dismissal → the queue's next), as the
+    // bootstrap runs it.
+    vm::wire(&app, &app_vm);
+    confirm_by_hand(&app, &door);
+
+    let txid = Txid::of(&[7]);
+    let notes = rl_core::broadcast::SendNotes {
+        unconfirmed: true,
+        one_peer: true,
+        reject_reason: Some("tx: bad-txns".into()),
+    };
+    app_vm
+        .lock()
+        .unwrap()
+        .handle_flush(&rl_gui::events::UiFlush {
+            warnings: rl_core::broadcast::send_warnings(&notes),
+            ..Default::default()
+        });
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendConfirmed { txid });
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, Ok(txid), true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 5, "sent: Home");
+
+    // What the user sees by waiting: each toast dwells its 4 s, then the next.
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        if !app.get_toast_visible() {
+            break;
+        }
+        seen.push(app.get_toast_message().to_string());
+        wait_out_toast(&app);
+    }
+    assert_eq!(
+        seen,
+        [
+            "Sent — waiting for the network to confirm it. A peer rejected it \
+             (tx: bad-txns). This payment may still go through; check Activity \
+             before sending again"
+                .to_owned(),
+            "Sent to one peer only — the second peer did not take it".to_owned(),
+            send::sent_toast_message(txid),
+        ]
+    );
+    assert_eq!(door.drafts().len(), 1, "no other send started meanwhile");
 }
