@@ -491,7 +491,7 @@ Data dir from `directories` (`RaptorLite`): Linux `~/.local/share/raptorlite/`, 
 `%APPDATA%\RaptorLite\`, macOS `~/Library/Application Support/RaptorLite/`.
 
 ```
-<data>/gui.toml            GUI settings: network, peers, SOCKS5, Electrum, theme, auto-lock, explorer links
+<data>/gui.toml            GUI settings: network, peers (+ Home pill), SOCKS5 (+ switch), Electrum, theme, auto-lock, explorer links
 <data>/<network>/
   chain/headers.dat        80-byte records, index = height − store_base_height (mmap'd)
   chain/chain.sqlite       meta, checkpoints, chainlocks, SML snapshots, quorums, sporks, peers
@@ -742,6 +742,11 @@ day the network resumes signing.
   names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
   config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4). The fail-closed rule covers
   gui.toml: a wrong-typed proxy value is an error (P6-G05).
+- GUI proxy switch (P6-V15): "Use a SOCKS5 proxy", off by default, above a box prefilled with
+  `socks5://127.0.0.1:9050` (Tor's port; Tor Browser uses 9150). gui.toml keeps the address while the
+  switch is off (`socks5`) plus `socks5_enabled`; an older file with `socks5` and no `socks5_enabled`
+  loads as on. Core gets the proxy only while the switch is on; on with an empty address is an error,
+  never a direct connection.
 - Floods (P6-V40c, finding 043b): every peer session's inbound queue is bounded (scan peers push back; a
   held mempool-pool peer whose queue stays full for 2 s is dropped), and a session drops a peer that sends
   over 100 frames or 1 MiB per second of commands the wallet did not ask for (replies never count).
@@ -879,6 +884,10 @@ On a reorg (never past a ChainLock): roll the ledger back to the fork point, mar
 recomputed from the new heights.
 
 ### 5.11 Electrum accelerator (optional, off by default; offered prominently on Restore)
+
+- The curated servers are one list, `rl_core::CURATED_ELECTRUM_SERVERS` (`x1.raptoreum.com:50002`,
+  `x2.raptoreum.com:50002`), used by the CLI's default and the GUI's prefilled server box (P6-V15). In the
+  GUI an empty box with Electrum on means the curated list; Electrum stays off by default.
 
 - Uses `blockchain.scripthash.get_history`/`listunspent`/`subscribe`, `blockchain.transaction.get`,
   `blockchain.transaction.get_merkle`.
@@ -1157,7 +1166,7 @@ tooltip.
 | Screen | Contents |
 |---|---|
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
-| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
+| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8 peers · 5 groups", a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", off by default, P6-V15), Send / Receive buttons, recent activity |
 | Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
 | Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |

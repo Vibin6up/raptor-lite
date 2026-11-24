@@ -15,7 +15,7 @@
 
 use std::cell::Cell;
 
-use rl_core::api::{Balances, FiatPrice, SyncPhase, SyncProgress, TxSummary};
+use rl_core::api::{Balances, FiatPrice, PeerSummary, SyncPhase, SyncProgress, TxSummary};
 
 use crate::events::UiFlush;
 use crate::vm::router::Screen;
@@ -84,6 +84,12 @@ pub struct HomeVm {
     /// is read; it never clears (a wallet that falls behind shows "Syncing"
     /// through the block gap, not through this flag).
     steady_seen: Cell<bool>,
+    /// P6-V15 (finding 024): the latest `PeerSummary` (`None` until the
+    /// first report — the pill reads "Connecting…").
+    peers: Option<PeerSummary>,
+    /// P6-V15: Network's "Show peers on Home" (gui.toml
+    /// `show_peers_on_home`, default off) — the pill exists only while on.
+    show_peers: bool,
 }
 
 impl HomeVm {
@@ -132,6 +138,9 @@ impl HomeVm {
         if let Some(t) = flush.tip {
             self.tip = Some(t.height);
         }
+        if let Some(p) = flush.peers {
+            self.peers = Some(p);
+        }
         for tx in &flush.txs {
             self.apply_tx(tx);
         }
@@ -151,6 +160,24 @@ impl HomeVm {
                 .then_with(|| a.txid.cmp(&b.txid))
         });
         self.txs.truncate(RECENT_LIMIT);
+    }
+
+    /// Show or hide the peers pill (P6-V15: Network's switch pushes it here
+    /// at once, and the loaded gui.toml seeds it at start).
+    pub fn set_show_peers(&mut self, on: bool) {
+        self.show_peers = on;
+    }
+
+    /// Whether the peers pill shows (Network's "Show peers on Home").
+    #[must_use]
+    pub const fn show_peers(&self) -> bool {
+        self.show_peers
+    }
+
+    /// The latest peer summary (`None` = no report yet).
+    #[must_use]
+    pub fn peers(&self) -> Option<PeerSummary> {
+        self.peers
     }
 
     /// Store a `fiat_price` result (`None` clears the fiat line — decision 1:
@@ -318,6 +345,12 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_syncing(syncing);
     // P5-FX-004b (Michael D5): the paused-scan banner.
     g.set_scan_paused(vm.paused_scan());
+    // P6-V15 (finding 024): the optional peers pill under the sync pill.
+    g.set_peers_visible(vm.show_peers());
+    let (text, tone, label) = format::peers_pill(vm.peers());
+    g.set_peers_text(SharedString::from(text));
+    g.set_peers_tone(tone);
+    g.set_peers_label(SharedString::from(label));
     // Decision 3: the five newest rows (already sorted + capped by the VM).
     let rows: Vec<ActivityRow> = vm
         .rows(now)
