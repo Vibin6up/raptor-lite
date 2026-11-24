@@ -765,6 +765,14 @@ fn send_phase(dir: &Path) {
     settle();
     note_snapshot(&handle);
 
+    // P6-W21: production posts `SendConfirmed` through the result channel
+    // (the AppVm stack resets to [Home]); this harness calls
+    // `finish_confirm` directly (no channel), which only sets the Slint
+    // route. Since P6-V41b, Home's global is written only while the
+    // AppVm's own router is on Home, so move the router there the way
+    // the navigation buttons do.
+    navigate(&app, &appvm, &pump, Some(&*send_vm), Screen::Home);
+
     // Home: the locked balance appears (the coin is confirmed, not
     // mature; the available dropped from ~9 to ~8 RTM, fees aside —
     // `locked >= 0.99` is what disambiguates it from the pre-send state).
