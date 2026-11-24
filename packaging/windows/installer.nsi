@@ -18,16 +18,20 @@ SetCompressor /SOLID lzma
 
 !define PRODUCT_NAME "Raptor Lite"
 !define PRODUCT_VERSION "${VERSION}"
-!define PRODUCT_PUBLISHER "Raptoreum"
+!define PRODUCT_PUBLISHER "${PUBLISHER}"
 !define PRODUCT_DIR_REGKEY "Software\Raptor Lite"
 !define PRODUCT_DIR_REGVAL "InstallDir"
 
 ; makensis defines (passed by `cargo xtask dist windows`):
 ;   -DVERSION=<version>   workspace version
+;   -DPUBLISHER=<name>    the one publisher (P6-G19)
 ;   -DSTAGE=<abs dir>     stage dir with exes, DLLs, licenses, icon
 ;   -DOUTFILE=<abs path>  where to write the installer
 !ifndef VERSION
   !error "VERSION must be passed as -DVERSION=<version>"
+!endif
+!ifndef PUBLISHER
+  !error "PUBLISHER must be passed as -DPUBLISHER=<publisher>"
 !endif
 !ifndef STAGE
   !error "STAGE must be passed as -DSTAGE=<dir>"
