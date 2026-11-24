@@ -20,6 +20,8 @@ import { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the rail/menu st
 export { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the VM reaches it
 import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P5-FX-002a
 export { OnboardingWelcome } from "screens/onboarding-welcome.slint"; // the VM reaches it (P5-FX-002a)
+import { OnboardingRestoreBackupScreen } from "screens/onboarding-restore-backup.slint"; // P6-V26b
+export { OnboardingRestoreBackup } from "screens/onboarding-restore-backup.slint"; // P6-V26b
 import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
@@ -52,6 +54,7 @@ import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
 import { ToolsScreen, ToolsCloseWarning } from "screens/tools.slint"; // P6-V26
 export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
+export { ToolsBackup } from "screens/tools-backup.slint"; // P6-V26b: the Tools backup section
 
 /// The router's view state (the VM writes; Escape fires `escape`).
 /// `route` IS the `Screen` discriminant (src/vm/router.rs — keep the two in sync;
@@ -260,6 +263,8 @@ export component App inherits Window {
         about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         tools-screen := ToolsScreen { visible: Router.route == 21; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        // P6-V26b: an onboarding screen (no rail, no top strip — like route 20).
+        onboarding-restore-backup-screen := OnboardingRestoreBackupScreen { visible: Router.route == 22; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
         // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
         // screen below the breakpoint: it opens the rail's list as an overlay,
