@@ -4,61 +4,13 @@
 // Fable 020 item 4 (P5-FX-020b): a second detail line for the pill's REAL state —
 // the backoff's last_error under "Retrying in N s", the incomplete fact under
 // "Scan paused". Empty detail = the classic one-line pill (height unchanged).
+// P6-V15 (finding 024): built on KitStatusPill, so the sync pill and Home's peers pill
+// are one family. The two states and their wording are unchanged (FINDINGS M15).
 
-import { Theme } from "../theme.slint";
+import { KitStatusPill, StatusTone } from "status-pill.slint";
 
-export component KitSyncPill inherits Rectangle {
-    in property<string> text: "Synced";
-    // The optional second line (Fable 020 item 4): "" = one-line pill.
-    in property<string> detail: "";
+export component KitSyncPill inherits KitStatusPill {
     in property<bool> syncing: false;
-
-    // Test mirrors.
-    out property<color> dot-color: dot.background;
-    out property<color> pill-background: self.background;
-    out property<string> pill-text: text-t.text;
-    out property<string> pill-detail: detail-t.text;
-
-    width: (root.detail == "" ? text-t.width : max(text-t.width, detail-t.width))
-        + Theme.s3 * 3 + Theme.s2;
-    height: root.detail == "" ? Theme.s5 : Theme.s5 + Theme.s3;
-    border-radius: self.height / 2;
-    background: Theme.surface;
-    border-color: Theme.border;
-    border-width: Theme.s1 / 2;
-
-    accessible-role: AccessibleRole.content-info;
-    accessible-label: root.detail == "" ? root.text : root.text + " — " + root.detail;
-
-    dot := Rectangle {
-        x: Theme.s3;
-        y: (root.height - self.height) / 2;
-        width: Theme.s3;
-        height: Theme.s3;
-        border-radius: self.width / 2;
-        background: root.syncing ? Theme.instant : Theme.success;
-    }
-
-    text-t := Text {
-        accessible-role: none;
-        x: dot.x + dot.width + Theme.s2;
-        y: Theme.s1;
-        text: root.text;
-        color: Theme.text;
-        font-size: Theme.t-caption;
-        font-weight: 500;
-    }
-
-    // The detail line (Fable 020 item 4): one caption row below the main
-    // text, muted; only visible when the VM set a detail.
-    detail-t := Text {
-        visible: root.detail != "";
-        accessible-role: none;
-        x: text-t.x;
-        y: Theme.s1 + Theme.t-caption + Theme.s1;
-        text: root.detail;
-        color: Theme.muted;
-        font-size: Theme.t-caption;
-        font-weight: 400;
-    }
+    text: "Synced";
+    dot: root.syncing ? StatusTone.busy : StatusTone.good;
 }

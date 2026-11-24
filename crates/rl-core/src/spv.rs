@@ -6076,7 +6076,8 @@ thread_local! {
 }
 
 /// Record the current Core generation as this thread's (the driver's
-/// `spv-startup` / `spv-pump` threads call it as their first act).
+/// `spv-startup` / `spv-pump` threads and the consolidation runner's
+/// thread call it as their first act).
 pub(crate) fn set_thread_generation() {
     THREAD_GEN.with(|g| g.set(Some(crate::core::generation())));
 }
@@ -6840,6 +6841,14 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 /// row is what the next `sync`'s startup reload re-registers.
 pub fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
+        // P6-V24b: a broadcast begun under an earlier Core (on a thread that
+        // recorded its generation: the driver's, the consolidation runner's)
+        // that returns after a restart writes nothing into the next Core's
+        // wallet. Checked under the slot lock, like `store_spv`, so a
+        // restart cannot slip in between.
+        if stale_driver_thread() {
+            return Ok(());
+        }
         if rt.spv_side.is_some() {
             // Fable 013 (P6-W4): the runtime is checked out (a driver holds it
             // out of the slot for a network sequence). Do NOT build a second
@@ -6881,21 +6890,25 @@ pub fn spv_register_own(tx: &RawTx) {
     }
 }
 
-/// P6-F002: surface "Sent — waiting for the network to confirm it" for an
-/// Unconfirmed send — the tx was written to at least one peer but no echo or
-/// matching lock arrived within the budget. It rides the existing
-/// warning-style event (`CoreWarning::Message`), which the GUI toast pump and
-/// the CLI surface verbatim; no new event variant is introduced. Soft-fails
-/// like [`spv_register_own`] when the SPV side is unwired (offline send).
-fn emit_broadcast_unconfirmed_warning() {
-    let ev = Event::Warning(CoreWarning::Message(
-        "Sent — waiting for the network to confirm it".to_string(),
-    ));
+/// P6-F002 / P6-V40b: surface a sent tx's warnings
+/// ([`crate::broadcast::send_warnings`]) — "Sent — waiting for the network
+/// to confirm it" for an Unconfirmed send (with a peer's reject reason and
+/// "this payment may still go through" when one rejected it), and "Sent to
+/// one peer only". They ride the existing warning-style event
+/// (`CoreWarning::Message`), which the GUI toast pump and the CLI surface
+/// verbatim; no new event variant is introduced. Soft-fails like
+/// [`spv_register_own`] when the SPV side is unwired (offline send).
+fn emit_broadcast_warnings(warnings: Vec<CoreWarning>) {
+    if warnings.is_empty() {
+        return;
+    }
     let _ = crate::core::with_runtime(|rt| {
         let Some(spv) = rt.spv.as_ref() else {
             return Ok(()); // No SPV wiring (offline side): no bus to warn on.
         };
-        send_ev(spv.bus.as_ref(), &spv.events, ev);
+        for w in warnings {
+            send_ev(spv.bus.as_ref(), &spv.events, Event::Warning(w));
+        }
         Ok(())
     });
 }
@@ -7051,19 +7064,18 @@ impl Broadcaster for RecordingBroadcaster {
         Box::pin(async move {
             let id = self.inner.broadcast(tx).await?;
             // P6-F002: a send that reached a peer but was never echoed within
-            // the budget is Unconfirmed — not "failed". The flag rides a
-            // side channel (the frozen seam flattens the outcome to
-            // `Result<Txid, CoreError>`), so read it here, exactly once.
-            let unconfirmed = rl_spv::broadcast::take_unconfirmed(id);
+            // the budget is Unconfirmed — not "failed". The notes (that, a
+            // one-peer write, a reject reason: P6-V40b) ride a side channel
+            // (the frozen seam flattens the outcome to
+            // `Result<Txid, CoreError>`), so read them here, exactly once.
+            let notes = rl_spv::broadcast::take_send_notes(id);
             // Own broadcast fact + rebroadcast registry (soft-fail: the
             // broadcast itself already succeeded). Recorded for BOTH the
             // Accepted and the Unconfirmed outcome — a sent-but-unechoed tx
             // joins the registry like success (its inputs stay held; the 48 h
             // drop releases them if it never appears).
             spv_register_own(tx);
-            if unconfirmed {
-                emit_broadcast_unconfirmed_warning();
-            }
+            emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
             Ok(id)
         })
     }

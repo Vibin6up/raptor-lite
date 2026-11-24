@@ -865,3 +865,184 @@ fn sync_pill_stays_synced_through_a_routine_round_at_the_tip() {
         "behind: the dot is the syncing colour"
     );
 }
+
+/// P6-V15 (finding 024): the peers pill. Setting off (the default) ⇒ no pill;
+/// on ⇒ it sits UNDER the sync pill and right-aligned with it, at 1024x700
+/// and at the 480x360 minimum, and follows the peer flushes ("Connecting…"
+/// before the first report, then the count with its accessible sentence).
+#[test]
+fn home_peers_pill_off_by_default_then_under_the_sync_pill() {
+    let (app, vm) = app_on_home();
+    let settle = || {
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let pill_by =
+        |app: &rl_gui::App, label: &str| ElementHandle::find_by_accessible_label(app, label).next();
+    settle();
+    assert!(
+        pill_by(app.as_ref(), "Connecting to peers").is_none(),
+        "setting off ⇒ no peers pill"
+    );
+
+    let dir = std::env::temp_dir().join(format!("rl-gui-home-peers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = rl_gui::config::GuiConfig::defaults(dir.clone());
+    cfg.show_peers_on_home = true;
+    vm.lock().expect("vm lock").apply_gui_config(cfg);
+    settle();
+    assert!(
+        pill_by(app.as_ref(), "Connecting to peers").is_some(),
+        "on, no report yet ⇒ Connecting…"
+    );
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        peers: Some(PeerSummary {
+            connected: 8,
+            limit: 8,
+            distinct_subnets: 5,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        app.global::<rl_gui::Home>().get_peers_text().as_str(),
+        "8 peers · 5 groups"
+    );
+    assert_eq!(
+        app.global::<rl_gui::Home>().get_peers_tone(),
+        rl_gui::StatusTone::Good
+    );
+    let label = "8 of 8 peers connected, 5 network groups";
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        settle();
+        let peers = pill_by(app.as_ref(), label).expect("the peers pill");
+        let sync = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::pill")
+            .next()
+            .expect("the sync pill");
+        let title = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::title-t")
+            .next()
+            .expect("the title");
+        let right = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+        assert!(
+            (right(&peers) - right(&sync)).abs() <= 1.0,
+            "{w}x{h}: right-aligned with the sync pill ({:.1} vs {:.1})",
+            right(&peers),
+            right(&sync)
+        );
+        assert!(
+            peers.absolute_position().y >= sync.absolute_position().y + sync.size().height,
+            "{w}x{h}: under the sync pill"
+        );
+        assert!(
+            right(&title) < peers.absolute_position().x,
+            "{w}x{h}: the pill does not overlap the title"
+        );
+        assert!(
+            right(&peers) <= w,
+            "{w}x{h}: the pill fits the window ({:.1})",
+            right(&peers)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V15 (finding 024): every dot tone the pill can show is ≥ 3:1 against
+/// the pill background, in every scheme, light and dark (the dot is a
+/// non-text graphic, WCAG 1.4.11). The tones map to these Theme tokens in
+/// ui/components/status-pill.slint.
+#[test]
+fn peers_pill_dot_tones_contrast() {
+    // Scheme and theme reach the window the product way: clicking the
+    // Settings chips (finding 010 click-rules; no global write, no invoke).
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::Settings,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    let dir = std::env::temp_dir().join(format!("rl-gui-pill-tones-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    vm.lock()
+        .expect("vm lock")
+        .apply_gui_config(rl_gui::config::GuiConfig::defaults(dir.clone()));
+    // The chip rows sit down the Settings form: a pointer scroll (the
+    // user's gesture) brings a clipped chip into view first.
+    let click = |label: &str| {
+        let find = || {
+            ElementHandle::find_by_accessible_label(app.as_ref(), label)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        };
+        let mut chip = find();
+        for _ in 0..12 {
+            if chip.is_some() {
+                break;
+            }
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(600.0, 400.0),
+                    delta_x: 0.0,
+                    delta_y: -120.0,
+                });
+            slint::platform::update_timers_and_animations();
+            chip = find();
+        }
+        chip.unwrap_or_else(|| panic!("no {label} chip"))
+            .mock_single_click(PointerEventButton::Left);
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let theme = app.global::<rl_gui::Theme>();
+    let lum = |c: slint::Color| {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue())
+    };
+    let ratio = |a: slint::Color, b: slint::Color| {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    for (scheme, scheme_label) in [(0, "Raptoreum Classic"), (1, "Blue"), (2, "Ink")] {
+        click(scheme_label);
+        for dark in [false, true] {
+            click(if dark { "Dark" } else { "Light" });
+            assert_eq!(theme.get_dark(), dark, "the chip reached the theme");
+            assert_eq!(theme.get_scheme(), scheme);
+            let bg = theme.get_surface();
+            for (name, dot) in [
+                ("good", theme.get_success()),
+                ("warn", theme.get_warning()),
+                ("bad", theme.get_danger()),
+                ("off", theme.get_muted()),
+            ] {
+                let r = ratio(dot, bg);
+                assert!(
+                    r >= 3.0,
+                    "scheme {scheme} dark={dark}: {name} dot {r:.2}:1 < 3:1"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

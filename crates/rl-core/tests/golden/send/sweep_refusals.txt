@@ -11,21 +11,20 @@ error: InsufficientFunds { required_sats: 192, available_sats: 100 }
 persisted: unchanged
 
 == the fee leaves a sub-dust output
-error: Other("sweep would pay a sub-dust output: the 340 sat miner fee leaves 360 sats, below the 546 sat threshold")
+error: Other("sweep would pay a sub-dust output: the 192 sat miner fee leaves 408 sats, below the 546 sat threshold")
 persisted: unchanged
 
 == at the 1000 sat/vB ceiling
 draft id: 1
 input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=100000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
-input 1: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=100 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
-input 2: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=600 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
-output 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=99512700 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
-miner_fee_sats: 488000
+output 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=99808000 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
+miner_fee_sats: 192000
 special_fee_sats: -
-size_bytes: 488
+size_bytes: 192
 change_index: -
 asset_change_index: -
 warning: sweep left one frozen coin in place on ycEp3KVZaJxfmVRLb8rhhsRxmh3XyjiPiR — unfreeze it to include it
 warning: sweep left one asset coin in place on yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 — spend it with `asset send`
-warning: sweep: moving 3 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
+warning: 2 coins too small to move were left
+warning: sweep: moving 1 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
 persisted: unchanged

@@ -3449,6 +3449,9 @@ impl AppVm {
         self.tx_detail
             .set_explorer_notice_seen(cfg.explorer_notice_seen);
         self.settings.apply_gui_config(cfg);
+        // P6-V15 (finding 024): Home's peers pill follows the loaded switch.
+        self.home.set_show_peers(self.settings.show_peers_on_home());
+        self.sync_home();
         if self.route() == Screen::Settings {
             self.sync_settings();
         }
@@ -3974,6 +3977,42 @@ impl AppVm {
             .global::<SettingsNetworkGlobal>()
             .get_electrum_enabled();
         self.settings.set_electrum_enabled(on);
+        self.sync_network();
+    }
+
+    /// The "Use a SOCKS5 proxy" switch clicked (P6-V15, finding 022): the
+    /// VM refuses "on" with an address that fails validation (the switch
+    /// goes back off and the error line shows); Save applies it.
+    pub fn on_socks5_toggled(&mut self) {
+        self.note_activity();
+        let on = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_socks5_enabled();
+        self.settings.set_socks5_enabled(on);
+        self.sync_network();
+    }
+
+    /// The "Show peers on Home" switch clicked (P6-V15, finding 024):
+    /// persists to `gui.toml` at once and pushes the choice to the Home view
+    /// model in the same handler, so Home changes without a restart (the
+    /// step the explorer-links switch forgot, finding 019). A write failure
+    /// toasts and the switch reverts.
+    pub fn on_show_peers_changed(&mut self) {
+        self.note_activity();
+        let on = self
+            .app
+            .global::<SettingsNetworkGlobal>()
+            .get_show_peers_on_home();
+        if let Err(e) = self.settings.set_show_peers_on_home(on) {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.home.set_show_peers(self.settings.show_peers_on_home());
+        self.sync_home();
         self.sync_network();
     }
 
@@ -5987,6 +6026,16 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsNetworkGlobal>()
         .on_electrum_changed(move || {
             with_vm(&v, |vm| vm.on_electrum_changed());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_socks5_toggled(move || {
+            with_vm(&v, |vm| vm.on_socks5_toggled());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_show_peers_changed(move || {
+            with_vm(&v, |vm| vm.on_show_peers_changed());
         });
     let v = vm.clone();
     app.global::<SettingsNetworkGlobal>()

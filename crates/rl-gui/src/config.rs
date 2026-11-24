@@ -1,9 +1,11 @@
 //! `gui.toml` (PLAN §4.6 `<data>/gui.toml`, P5-A1-1): the GUI-side settings —
-//! `network`, `peer_limit`, `socks5`, `electrum { enabled, servers }`,
-//! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2), `explorer_links`
-//! (default on, finding 019), `explorer_notice_seen` (default false) and
-//! `connect` (default unset — the normal seeds + address
-//! book, as on mainnet; P5-A2-E).
+//! `network`, `peer_limit`, `socks5` + `socks5_enabled` (P6-V15: the address,
+//! prefilled with Tor's default and kept while the switch is off; the switch
+//! defaults off), `electrum { enabled, servers }` (servers prefilled with the
+//! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
+//! `explorer_links` (default on, finding 019), `explorer_notice_seen`
+//! (default false), `show_peers_on_home` (default off) and `connect` (default
+//! unset — the normal seeds + address book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
@@ -20,6 +22,21 @@ use std::path::{Path, PathBuf};
 
 use rl_core::Chain;
 use rl_core::api::CoreConfig;
+
+/// The SOCKS5 box's prefill (P6-V15, finding 022): the Tor service's standard
+/// local port. Tor Browser's own proxy listens on 9150 (the screen's helper
+/// line says so).
+pub const DEFAULT_SOCKS5: &str = "socks5://127.0.0.1:9050";
+
+/// The curated Electrum servers as owned strings (rl-core's one list,
+/// [`rl_core::CURATED_ELECTRUM_SERVERS`], P6-V15 finding 023).
+#[must_use]
+pub fn curated_electrum_servers() -> Vec<String> {
+    rl_core::CURATED_ELECTRUM_SERVERS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
 
 /// The window theme (`gui.toml` `theme`; the `Theme` global's `dark` flag).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,11 +143,20 @@ pub struct GuiConfig {
     pub network: Chain,
     /// Outbound peer slots (PLAN §5.3; default 8).
     pub peer_limit: u32,
-    /// Optional SOCKS5 proxy URL (`socks5://host:port`, PLAN §5.3).
+    /// The SOCKS5 proxy address (`socks5://host:port`, PLAN §5.3), kept
+    /// while the switch is off (P6-V15). Default: [`DEFAULT_SOCKS5`]; `None`
+    /// = an empty box (`socks5 = ""`). It reaches Core only while
+    /// [`Self::socks5_enabled`] is on.
     pub socks5: Option<String>,
+    /// The "Use a SOCKS5 proxy" switch (P6-V15, default off). An older file
+    /// with a `socks5` address and no `socks5_enabled` key loads as ON — a
+    /// set address was an active proxy, and a user who had one must never
+    /// silently connect directly after the update.
+    pub socks5_enabled: bool,
     /// Whether the Electrum fast path is enabled (PLAN §5.11; default off).
     pub electrum_enabled: bool,
-    /// Curated Electrum server addresses.
+    /// The Electrum server list (default: the curated list, P6-V15). Empty
+    /// with Electrum on means the curated list ([`Self::to_core_config`]).
     pub electrum_servers: Vec<String>,
     /// Window theme (default: light).
     pub theme: Theme,
@@ -145,6 +171,9 @@ pub struct GuiConfig {
     /// The one-time explorer notice was accepted (default false: the first
     /// click on an explorer link shows it).
     pub explorer_notice_seen: bool,
+    /// Whether Home shows the peers pill under the sync pill (P6-V15,
+    /// finding 024; default off).
+    pub show_peers_on_home: bool,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
@@ -202,14 +231,16 @@ impl GuiConfig {
             data_dir,
             network: Chain::Mainnet,
             peer_limit: 8,
-            socks5: None,
+            socks5: Some(DEFAULT_SOCKS5.to_string()),
+            socks5_enabled: false,
             electrum_enabled: false,
-            electrum_servers: Vec::new(),
+            electrum_servers: curated_electrum_servers(),
             theme: Theme::Light,
             scheme: Scheme::Classic,
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
+            show_peers_on_home: false,
             connect: Vec::new(),
         }
     }
@@ -255,22 +286,43 @@ impl GuiConfig {
             toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))?;
         cfg.network = parse_network(&value)?;
         cfg.peer_limit = parse_peer_limit(&value)?;
-        cfg.socks5 = match value.get("socks5") {
-            // Present but not a string (e.g. `socks5 = 9050`): fail loudly
-            // instead of silently dropping a proxy the user configured
-            // (finding 046). `""` is an explicit no-proxy.
-            Some(v) => match v.as_str() {
-                Some("") => None,
-                Some(s) => Some(s.to_string()),
+        // Present but not a string (e.g. `socks5 = 9050`): fail loudly
+        // instead of silently dropping a proxy the user configured
+        // (finding 046). `""` is an explicit no-proxy (an empty box).
+        // Absent: the prefilled default address (the switch decides).
+        if let Some(v) = value.get("socks5") {
+            match v.as_str() {
+                Some("") => cfg.socks5 = None,
+                Some(s) => cfg.socks5 = Some(s.to_string()),
                 None => {
                     return Err(ConfigError::InvalidValue(
                         "socks5 must be a string (a \"socks5://host:port\" URL or \"\" for no proxy)"
                             .into(),
                     ));
                 }
-            },
-            None => None,
+            }
+        }
+        // P6-V15 (finding 022): the switch. Absent ⇒ the old meaning — a
+        // non-empty `socks5` address IS an active proxy (the migration that
+        // must not go wrong); absent with no address ⇒ off. Present but not
+        // a boolean is an error, never a default (finding 046).
+        cfg.socks5_enabled = match value.get("socks5_enabled") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                ConfigError::InvalidValue("socks5_enabled must be a boolean".into())
+            })?,
+            None => value
+                .get("socks5")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
         };
+        // Fail closed: the switch on with no address can never mean a direct
+        // connection.
+        if cfg.socks5_enabled && cfg.socks5.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return Err(ConfigError::InvalidValue(
+                "socks5_enabled is true but socks5 is empty (set a \"socks5://host:port\" address or turn the proxy off)"
+                    .into(),
+            ));
+        }
         if let Some(electrum) = value.get("electrum") {
             if let Some(enabled) = electrum.get("enabled") {
                 match enabled.as_bool() {
@@ -284,6 +336,9 @@ impl GuiConfig {
                 }
             }
             if let Some(servers) = electrum.get("servers").and_then(toml::Value::as_array) {
+                // A present list replaces the curated default (an empty one
+                // stays empty: with Electrum on it means the curated list).
+                cfg.electrum_servers.clear();
                 for s in servers {
                     match s.as_str() {
                         Some(s) => cfg.electrum_servers.push(s.to_string()),
@@ -339,6 +394,12 @@ impl GuiConfig {
             },
             None => false,
         };
+        cfg.show_peers_on_home = match value.get("show_peers_on_home") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                ConfigError::InvalidValue("show_peers_on_home must be a boolean".into())
+            })?,
+            None => false,
+        };
         cfg.connect = parse_connect(&value)?;
         Ok(cfg)
     }
@@ -374,8 +435,8 @@ impl GuiConfig {
     /// launch dialing seeds on mainnet or failing to start on regtest
     /// (Fable 006). With no existing file it writes a fresh one.
     ///
-    /// `socks5` is written only while set; clearing it removes the key
-    /// (absence = no proxy, the default). A file that exists but is not
+    /// `socks5` is always written (P6-V15: the address, `""` for an empty
+    /// box) together with `socks5_enabled`. A file that exists but is not
     /// valid TOML is an error and is NOT overwritten. Comments in the file
     /// are lost (the round-trip goes through a `toml` table).
     ///
@@ -409,16 +470,18 @@ impl GuiConfig {
             "peer_limit".into(),
             toml::Value::Integer(self.peer_limit.into()),
         );
-        match &self.socks5 {
-            Some(s) => {
-                table.insert("socks5".into(), toml::Value::String(s.clone()));
-            }
-            // Cleared in the GUI → drop any stale key so absence means "no
-            // proxy" (the default), matching a freshly-written file.
-            None => {
-                table.remove("socks5");
-            }
-        }
+        // P6-V15: the address is kept while the switch is off; an empty box
+        // is written as `""` (absence would load the prefilled default). The
+        // switch is always written, so the old-file migration never applies
+        // to a file this GUI saved.
+        table.insert(
+            "socks5".into(),
+            toml::Value::String(self.socks5.clone().unwrap_or_default()),
+        );
+        table.insert(
+            "socks5_enabled".into(),
+            toml::Value::Boolean(self.socks5_enabled),
+        );
         let mut electrum = toml::map::Map::new();
         electrum.insert(
             "enabled".into(),
@@ -450,6 +513,10 @@ impl GuiConfig {
         table.insert(
             "explorer_notice_seen".into(),
             toml::Value::Boolean(self.explorer_notice_seen),
+        );
+        table.insert(
+            "show_peers_on_home".into(),
+            toml::Value::Boolean(self.show_peers_on_home),
         );
         let raw = toml::to_string(&toml::Value::Table(table))
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
@@ -502,9 +569,21 @@ impl GuiConfig {
             data_dir: self.data_dir.clone(),
             network: self.network,
             peer_limit: self.peer_limit,
-            socks5: self.socks5.clone(),
+            // P6-V15: the proxy only while the switch is on. On with no
+            // address hands Core an empty one, which it refuses at start —
+            // fail closed, never a direct fallback (load already rejects
+            // that file).
+            socks5: self
+                .socks5_enabled
+                .then(|| self.socks5.clone().unwrap_or_default()),
             electrum_enabled: self.electrum_enabled,
-            electrum_servers: self.electrum_servers.clone(),
+            // P6-V15 (finding 023): Electrum on with an empty list means the
+            // curated servers — never "enabled with no server".
+            electrum_servers: if self.electrum_enabled && self.electrum_servers.is_empty() {
+                curated_electrum_servers()
+            } else {
+                self.electrum_servers.clone()
+            },
             paranoid: false,
         }
     }

@@ -1,0 +1,3 @@
+# P6-W22 (Claude 11-24): main-level red since the P6-V15 merge, a stale click-rule allowlist entry (socks5_edit)
+.cards/P6-W22.*
+xtask/rl-gui-click-rule.allowlist

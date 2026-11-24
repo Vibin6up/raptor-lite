@@ -10,6 +10,7 @@ import { KitIconButton } from "icon-button.slint";
 import { KitCard } from "card.slint";
 import { KitBadge } from "badge.slint";
 import { KitSyncPill } from "sync-pill.slint";
+import { KitStatusPill, StatusTone } from "status-pill.slint";
 import { KitToggle } from "toggle.slint";
 import { KitField } from "field.slint";
 import { KitListRow } from "list-row.slint";
@@ -35,6 +36,7 @@ export { KitIconButton } from "icon-button.slint";
 export { KitCard } from "card.slint";
 export { KitBadge, BadgeStatus } from "badge.slint";
 export { KitSyncPill } from "sync-pill.slint";
+export { KitStatusPill, StatusTone } from "status-pill.slint"; // P6-V15: the pill family
 export { KitToggle } from "toggle.slint";
 export { KitField } from "field.slint";
 export { KitListRow } from "list-row.slint";
@@ -130,6 +132,18 @@ export component KitGallery inherits Window {
             KitBadge { badge-status: final; }
             KitBadge { badge-status: conflicted; }
             KitBadge { badge-status: dropped; }
+        }
+
+        // P6-V15 (finding 024): the status pill's four peer tones (Home's
+        // optional peers pill) - green / yellow / red by share of the limit,
+        // grey for none. The live Home shows only one tone at a time.
+        HorizontalLayout {
+            spacing: Theme.s2;
+            alignment: start;
+            KitStatusPill { text: "6 peers"; dot: StatusTone.good; }
+            KitStatusPill { text: "3 peers"; dot: StatusTone.warn; }
+            KitStatusPill { text: "1 peer"; dot: StatusTone.bad; }
+            KitStatusPill { text: "No peers"; dot: StatusTone.off; }
         }
 
         // Chip row (P5-FX-029): the single-choice picker — selected is a
