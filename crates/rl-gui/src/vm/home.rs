@@ -278,7 +278,7 @@ impl HomeVm {
                     badge: sb.badge,
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
-                    title: format::row_title(&t.label, t.net_sats, None),
+                    title: format::row_title(t, None),
                     subtitle: format::relative_time(t.timestamp, now),
                     trailing: format::net_amount(t.net_sats),
                 }
@@ -387,6 +387,7 @@ mod tests {
             net_sats: net,
             label: None,
             instant_locked: false,
+            consolidation: false,
         }
     }
 
@@ -442,6 +443,7 @@ mod tests {
             net_sats: 150_000_000,
             label: Some("alice".to_owned()),
             instant_locked: false,
+            consolidation: false,
         };
         vm.apply_tx(&labeled);
         // The confirmation-count reference: under tip 2_000 the row at 101 has

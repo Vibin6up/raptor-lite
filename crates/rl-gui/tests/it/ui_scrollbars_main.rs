@@ -304,6 +304,7 @@ fn home_at(size: (f32, f32)) -> (Rc<App>, Last) {
             timestamp: 1_700_000_000 + i64::from(i) * 600,
             label: None,
             instant_locked: false,
+            consolidation: false,
         })
         .collect();
     vm.lock().expect("vm lock").handle_flush(&UiFlush {
@@ -423,6 +424,7 @@ fn received_with(inputs: usize) -> rl_core::api::TxDetail {
             timestamp: 1_700_000_000,
             label: None,
             instant_locked: false,
+            consolidation: false,
         },
         inputs: (0..inputs)
             .map(|i| coin(10_000_000 + i as u64, addr(1), false))

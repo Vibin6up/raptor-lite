@@ -188,6 +188,7 @@ fn see_all_opens_activity_and_escape_returns() {
             net_sats: 10,
             label: None,
             instant_locked: false,
+            consolidation: false,
         }],
         ..Default::default()
     });
@@ -540,6 +541,7 @@ fn back_on_the_detail_screens_lands_where_escape_lands() {
             timestamp: 1_700_000_000,
             label: None,
             instant_locked: false,
+            consolidation: false,
         }],
     );
     by_label(

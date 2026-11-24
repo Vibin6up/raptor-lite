@@ -14,11 +14,13 @@
 //! fires `invoke_from_event_loop`, so a test delivers a confirm's result
 //! through `send::land_confirm`, the body the event loop would run). Times
 //! go through the app VM's clock seams (`set_last_activity_at`,
-//! `on_auto_lock_tick_at`) — never sleeps. Every press is a real click or
-//! accessible action on the element; no global is written directly.
+//! `on_auto_lock_tick_at`) — never sleeps. Every press and every typed box
+//! goes through `support::input` (a user click, real key events); no global
+//! is written directly.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::support::input;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, LockStatus, ScriptView, SecretString, SendRequest,
@@ -29,7 +31,7 @@ use rl_gui::vm::{self as vm, AppVm, VmResult, router::Screen};
 use rl_gui::{App, Router, SendReview, TopStrip};
 use slint::ComponentHandle;
 use slint::LogicalPosition;
-use slint::platform::{PointerEventButton, WindowEvent};
+use slint::platform::WindowEvent;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -282,8 +284,15 @@ fn id_shown(app: &App, id: &str) -> bool {
     ElementHandle::find_by_element_id(app, id).next().is_some()
 }
 
+/// A user click (P6-V02: asserts the control is visible and enabled).
 fn click(app: &App, label: &str) {
-    find(app, label).mock_single_click(PointerEventButton::Left);
+    input::click(app, &find(app, label));
+    flush();
+}
+
+/// A user typing into the box with this label (real key events).
+fn type_in(app: &App, label: &str, text: &str) {
+    input::type_into(app, &find(app, label), text);
     flush();
 }
 
@@ -346,7 +355,7 @@ fn window_closed_with_2fa_shows_the_code_box() {
         "the code box"
     );
     assert!(!shown(&s.app, "Lock now"));
-    find(&s.app, "Code").set_accessible_value(CODE);
+    type_in(&s.app, "Code", CODE);
     click(&s.app, "Confirm and send");
     assert_eq!(s.door.calls().with_code, [(DraftId(7), true)]);
     assert!(s.door.calls().unlocked.is_empty() && s.door.calls().confirm.is_empty());
@@ -364,7 +373,7 @@ fn window_closed_without_2fa_shows_the_password_box() {
         ("row/code/password", false, false, true),
         "the password box"
     );
-    find(&s.app, "Password").set_accessible_value(PW);
+    type_in(&s.app, "Password", PW);
     click(&s.app, "Confirm and send");
     assert_eq!(s.door.calls().confirm, [(DraftId(7), true)]);
     assert_eq!(s.app.global::<SendReview>().get_password(), "");
@@ -403,7 +412,7 @@ fn window_closed_at_confirm_brings_the_box_back_and_keeps_the_draft() {
         Some(DraftId(7)),
         "the draft stays"
     );
-    find(&s.app, "Code").set_accessible_value(CODE);
+    type_in(&s.app, "Code", CODE);
     click(&s.app, "Confirm and send");
     assert_eq!(
         s.door.calls().with_code,
@@ -461,7 +470,7 @@ fn lock_now_cancels_the_sheet_and_locks() {
 fn auto_lock_cancels_the_sheet_and_empties_the_boxes() {
     let s = setup(status(false, true, None));
     open_sheet(&s);
-    find(&s.app, "Password").set_accessible_value(PW);
+    type_in(&s.app, "Password", PW);
     let before = s.vm.lock().unwrap().sheet_cancel_count();
     let (t0, w0) = clocks();
     s.vm.lock().unwrap().set_last_activity_at(t0, w0);
@@ -615,7 +624,7 @@ fn a_wallet_without_2fa_follows_the_v17a_rules() {
     let s = setup(status(false, true, None));
     open_sheet(&s);
     assert!(id_shown(&s.app, PASSWORD_BOX), "the password box");
-    find(&s.app, "Password").set_accessible_value(PW);
+    type_in(&s.app, "Password", PW);
     click(&s.app, "Confirm and send");
     assert_eq!(s.door.calls().confirm, [(DraftId(7), true)]);
     // Core sent it and opened the window.
@@ -639,7 +648,7 @@ fn a_wallet_without_2fa_follows_the_v17a_rules() {
         "the password box"
     );
     assert_eq!(s.review.lock().unwrap().draft_id(), Some(DraftId(7)));
-    find(&s.app, "Password").set_accessible_value(PW);
+    type_in(&s.app, "Password", PW);
     click(&s.app, "Confirm and send");
     assert_eq!(s.door.calls().confirm.len(), 2, "the legacy confirm again");
 }

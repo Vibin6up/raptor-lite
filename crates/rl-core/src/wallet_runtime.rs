@@ -267,6 +267,12 @@ impl CoreRuntime {
         self.wallet_name.as_deref()
     }
 
+    /// `<chain_dir>/wallets`, where every wallet file lives (P6-V23's
+    /// restore places a backup there).
+    pub(crate) fn wallets_dir(&self) -> &Path {
+        &self.wallets_dir
+    }
+
     // ------------------------------------------------------------------
     // create (api.rs row 504)
 
@@ -1270,6 +1276,40 @@ impl CoreRuntime {
         Ok(())
     }
 
+    /// P6-V23 (finding 065 A): move a restored backup's database into the
+    /// runtime **locked** — the way `start` finds a wallet that is already
+    /// on disk, not the way a create or a words restore leaves it. No key
+    /// material is held, no spending window opens, and the normal unlock
+    /// (with the code when two-step unlock is on) follows. Everything that
+    /// can fail is read before the runtime changes, so a refusal leaves the
+    /// runtime as it was and the caller can remove the file.
+    pub(crate) fn activate_locked(&mut self, db: WalletDb, name: &str) -> Result<(), CoreError> {
+        let watch_only = Self::read_xpub_row(&db)?
+            .map(|x| WatchOnly::from_xpub(&x, DEFAULT_ACCOUNT, &self.params))
+            .transpose()
+            .map_err(map_key)?;
+        let external = next_external_index(&db)?;
+        let internal = next_internal_index(&db)?;
+        self.lock();
+        self.watch_only = watch_only;
+        self.file_changed = false;
+        self.code_wait_mono = None;
+        self.code_failed = 0;
+        // PLAN §3.13: the backup's counters give the scan range, as at start.
+        let mut gap = GapPolicy::new();
+        if external > 0 {
+            gap.mark_used(false, external - 1);
+        }
+        if internal > 0 {
+            gap.mark_used(true, internal - 1);
+        }
+        self.gap = gap;
+        self.db = Some(db);
+        self.wallet_name = Some(name.to_string());
+        self.watch_changed();
+        Ok(())
+    }
+
     /// Seed the gap policy from the persisted allocation counters
     /// (PLAN §3.13: the dump's chain counters give the exact scan range).
     /// An allocated address is a known address — the same rule
@@ -1297,7 +1337,11 @@ impl CoreRuntime {
     /// Build the result value; `words` is set only by create (the once-only
     /// channel, PLAN §4.7). The xpub is read back from B1's keys row (v0
     /// shortcut — superseded by the P3-B4 snapshot).
-    fn wallet_info(&self, name: &str, words: Option<Vec<String>>) -> Result<WalletInfo, CoreError> {
+    pub(crate) fn wallet_info(
+        &self,
+        name: &str,
+        words: Option<Vec<String>>,
+    ) -> Result<WalletInfo, CoreError> {
         let xpub = self
             .db
             .as_ref()
@@ -1678,7 +1722,7 @@ fn persist_wif_restore(
 }
 
 /// Best-effort removal of a half-created wallet file and its WAL sidecars.
-fn discard_wallet_files(path: &Path) {
+pub(crate) fn discard_wallet_files(path: &Path) {
     for p in [
         path.to_path_buf(),
         path.with_extension("sqlite-wal"),
@@ -1807,7 +1851,7 @@ fn is_windows_device_name(name: &str) -> bool {
 
 /// Validate a wallet name: it becomes a filename under `wallets/`. Delegates
 /// to the shared [`wallet_name_error`] so Core and the GUI share one rule set.
-fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
+pub(crate) fn validate_wallet_name(name: &str) -> Result<(), CoreError> {
     if let Some(err) = wallet_name_error(name) {
         return Err(CoreError::Other(err.message().into()));
     }
