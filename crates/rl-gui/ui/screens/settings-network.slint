@@ -10,6 +10,7 @@
 // global, written by `vm::settings::sync_network_to_global`; the callbacks
 // hand user actions to the app VM (`vm::wire`).
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitField } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 import { KitButton } from "../components/kit.slint";
@@ -104,6 +105,7 @@ export component SettingsNetworkScreen inherits Rectangle {
         }
 
         flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             vertical-stretch: 1;
             // P6-V15: an explicit width (as on Security): the wrapped notes give
             // the column a small preferred width, and the stretch alone left the

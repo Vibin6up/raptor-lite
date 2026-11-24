@@ -8,6 +8,7 @@
 // tokens only.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 
 export component KitField inherits FocusScope {
     in property<string> label: "";
@@ -143,6 +144,7 @@ export component KitField inherits FocusScope {
             // P5-FX-009: every change (typing, paste) reports up — the VM
             // validates live, the two-way `value` binding alone was not a
             // report (the custom fee and the labels never reached the VM).
+            AutoLock.activity(); // P6-V34b: the user's typing or paste is input
             root.edited(self.text);
         }
         // Enter in the input: the base TextInput's `accepted` (a Return key
@@ -162,6 +164,7 @@ export component KitField inherits FocusScope {
         // same user change, not a VM write. P6-V01: with the two-way binding
         // the assignment moves the box's text too, as a keystroke does.
         accessible-action-set-value(value) => {
+            AutoLock.activity(); // P6-V34b: the same user change as a keystroke
             root.value = value;
             root.edited(value);
         }

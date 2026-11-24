@@ -13,6 +13,7 @@
 // three formats — the typed Core error is the oracle (malformed input →
 // the error line, the form comes back with everything kept).
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
 
@@ -103,6 +104,7 @@ export component OnboardingImportScreen inherits FocusScope {
         // window bottom and the scrolled-to Import button (and the new bar's
         // track) ended below the window.
         steps-scroll := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: parent.width;
             vertical-stretch: 1;
 
