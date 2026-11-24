@@ -100,7 +100,7 @@ pub(crate) const DRAFT_TTL_SECS: i64 = 600;
 static DRAFT_TTL_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 
 /// The TTL in force right now (the test override, else the constant).
-fn draft_ttl_secs() -> i64 {
+pub(crate) fn draft_ttl_secs() -> i64 {
     match DRAFT_TTL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
         t if t >= 0 => t,
         _ => DRAFT_TTL_SECS,
@@ -108,7 +108,7 @@ fn draft_ttl_secs() -> i64 {
 }
 
 /// Unix seconds now (clock skew → 0; a timestamp, never a secret).
-fn now_unix_secs() -> i64 {
+pub(crate) fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -223,10 +223,24 @@ pub(crate) struct Reviewed {
     /// The draft's own size estimate in bytes (the ceiling compares with
     /// it, so a signature shorter than the estimate never trips it).
     pub(crate) size_bytes: usize,
+    /// P6-V32-F1 (V33-R item D2): the indexes into `outputs` that go back
+    /// to the wallet — the draft's RTM change and asset change, or a
+    /// sweep's single output. `prepare_confirm` proves, before signing,
+    /// that each one pays the key at the draft's change destination
+    /// ([`check_change`]). Empty for a draft with no change destination.
+    pub(crate) change_outputs: Vec<usize>,
+    /// P6-V32-F1 (V33-R item D3): a future's triggers as the draft built
+    /// them, `(maturity, lock_time)` (`-1` = disabled); `None` when the
+    /// draft is not a future. The check compares them with the signed
+    /// payload.
+    pub(crate) future_triggers: Option<(i32, i32)>,
 }
 
 impl Reviewed {
-    /// The reviewed parts of `d`.
+    /// The reviewed parts of `d`: its change outputs are the ones the
+    /// draft names (`change_index`, `asset_change_index`); [`seal`] adds a
+    /// sweep's output and a future's triggers, which a `Draft` does not
+    /// carry.
     pub(crate) fn of(d: &Draft) -> Self {
         Self {
             outputs: d
@@ -237,17 +251,174 @@ impl Reviewed {
             miner_fee_sats: d.miner_fee_sats,
             special_fee_sats: d.special_fee_sats,
             size_bytes: d.size_bytes as usize,
+            change_outputs: d
+                .change_index
+                .into_iter()
+                .chain(d.asset_change_index)
+                .collect(),
+            future_triggers: None,
         }
     }
 }
 
 /// P6-V32: record what the user is about to review beside the stored
 /// draft, and hand the draft back. Every draft path ends here.
-fn seal(rt: &mut CoreRuntime, d: Draft) -> Draft {
-    if let Some(s) = rt.drafts.get_mut(&d.id) {
-        s.reviewed = Some(Reviewed::of(&d));
+///
+/// P6-V32-F1 (V33-R item D1): each output's script is first built again
+/// from what the user reads — its address, and its asset transfer when it
+/// shows one ([`check_shown_scripts`]). A view that pays anything else, or
+/// shows no address, drops the stored draft (its change index is released
+/// with it) and refuses with [`DRAFT_MISMATCH`].
+///
+/// The change outputs are the ones the draft names. A draft that keeps a
+/// change destination but names no change output is a sweep: its single
+/// output is the destination (any other shape is refused here).
+fn seal(rt: &mut CoreRuntime, d: Draft) -> Result<Draft, CoreError> {
+    if let Err(e) = check_shown_scripts(&d) {
+        rt.drafts.remove(&d.id);
+        return Err(e);
     }
-    d
+    let Some((has_dest, future)) = rt.drafts.get(&d.id).map(|s| (s.dest.is_some(), s.future))
+    else {
+        // Not stored: it can never confirm (`UnknownDraft`).
+        return Ok(d);
+    };
+    let mut reviewed = Reviewed::of(&d);
+    if reviewed.change_outputs.is_empty() && has_dest {
+        if d.outputs.len() != 1 {
+            rt.drafts.remove(&d.id);
+            return Err(mismatch(
+                "the draft keeps a change address but names no change output",
+            ));
+        }
+        reviewed.change_outputs = vec![0];
+    }
+    reviewed.future_triggers = future.map(|f| (f.maturity, f.lock_time));
+    if let Some(s) = rt.drafts.get_mut(&d.id) {
+        s.reviewed = Some(reviewed);
+    }
+    Ok(d)
+}
+
+/// P6-V32-F1 (V33-R item D1): the script each output view must carry,
+/// built from what the user reads — the P2PKH script of its address, or
+/// the asset transfer script on that address's key hash when the view
+/// shows a transfer. `None` when the view shows no address it can pay.
+fn shown_script(o: &crate::api::ScriptView) -> Option<Vec<u8>> {
+    let addr = o.address.as_ref()?;
+    match (&o.asset, addr) {
+        (None, _) => p2pkh_script(addr).ok(),
+        (Some(t), Address::P2pkh(h)) => Script::p2pkh_asset_transfer(*h, t)
+            .ok()
+            .map(|s| s.as_bytes().to_vec()),
+        (Some(_), _) => None,
+    }
+}
+
+/// P6-V32-F1 (V33-R item D1): every output view's script is the one its
+/// address (and asset transfer) gives ([`shown_script`]).
+fn check_shown_scripts(d: &Draft) -> Result<(), CoreError> {
+    for (i, o) in d.outputs.iter().enumerate() {
+        match shown_script(o) {
+            None => {
+                return Err(mismatch(format!(
+                    "output {i} shows no address the wallet can pay"
+                )));
+            }
+            Some(s) if s != o.script => {
+                return Err(mismatch(format!(
+                    "output {i} does not pay the address it shows"
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// P6-V32-F1: whether `script` pays the key hash `h` — its P2PKH script, or
+/// an asset transfer script on `h` (rebuilt byte for byte from the
+/// transfer the script carries).
+fn pays_hash(script: &[u8], h: Hash160) -> bool {
+    if p2pkh_script(&Address::p2pkh(h)).is_ok_and(|s| s == script) {
+        return true;
+    }
+    let sc = Script::new(script.to_vec());
+    sc.is_asset_script()
+        && sc
+            .asset_transfer()
+            .ok()
+            .and_then(|t| Script::p2pkh_asset_transfer(h, &t).ok())
+            .is_some_and(|rebuilt| rebuilt.as_bytes() == script)
+}
+
+/// P6-V32-F1 (V33-R item D2): the change is proven to be the wallet's,
+/// before anything is signed. For a derived destination (the change, or a
+/// sweep's target) the key at its chain and index is derived again: its
+/// address must be the destination's address text (the `addresses` row
+/// `prepare_confirm` writes next), and every change output must pay that
+/// key's hash. For an imported-key wallet's change every change output
+/// must pay one of the imported keys' hashes. A draft with no destination
+/// has no change output. Refusals are [`DRAFT_MISMATCH`].
+fn check_change(
+    rt: &CoreRuntime,
+    dest: Option<&DraftTarget>,
+    reviewed: &Reviewed,
+) -> Result<(), CoreError> {
+    let Some(dest) = dest else {
+        if reviewed.change_outputs.is_empty() {
+            return Ok(());
+        }
+        return Err(mismatch(
+            "the draft shows change but keeps no change address",
+        ));
+    };
+    if reviewed.change_outputs.is_empty() {
+        return Err(mismatch(
+            "the draft keeps a change address but no output pays it",
+        ));
+    }
+    let hashes: Vec<Hash160> = match dest {
+        DraftTarget::Internal { index, address } | DraftTarget::External { index, address } => {
+            let internal = matches!(dest, DraftTarget::Internal { .. });
+            let chain = if internal { "internal" } else { "external" };
+            let kc = rt
+                .keychain
+                .as_ref()
+                .ok_or_else(|| mismatch("no keychain is loaded to prove the change address"))?;
+            let pk = kc
+                .pubkey_at(ACCOUNT, internal, *index)
+                .map_err(|e| mismatch(format!("the {chain} key at index {index}: {e}")))?;
+            let h = Hash160::of(&pk.serialize());
+            if Address::p2pkh(h).display(&rt.params) != *address {
+                return Err(mismatch(format!(
+                    "the change address is not the wallet's {chain} key at index {index}"
+                )));
+            }
+            vec![h]
+        }
+        DraftTarget::ImportedAddress => rt
+            .imported
+            .as_ref()
+            .map(|acc| {
+                acc.keys()
+                    .map(|k| Hash160::of(&k.public_key_bytes()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    for &i in &reviewed.change_outputs {
+        let (script, _) = reviewed
+            .outputs
+            .get(i)
+            .ok_or_else(|| mismatch(format!("change output {i} does not exist")))?;
+        if !hashes.iter().any(|h| pays_hash(script, *h)) {
+            return Err(mismatch(format!(
+                "change output {i} does not pay the wallet's change key"
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -262,13 +433,13 @@ fn seal(rt: &mut CoreRuntime, d: Draft) -> Draft {
 // part of what a caller sees, and it differs between the paths.
 
 /// The open wallet database, or the typed `NoWallet`.
-fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
+pub(crate) fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
     rt.db.as_ref().ok_or(CoreError::NoWallet)
 }
 
 /// Locked means NEITHER key source is loaded (Fable F11, P4-B5-1): a
 /// WIF-only wallet unlocks with no keychain but a loaded imported account.
-fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
+pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
     if rt.keychain.is_none() && rt.imported.is_none() {
         return Err(CoreError::WalletLocked);
     }
@@ -279,7 +450,7 @@ fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 /// handle is dropped before any write path). `Ledger::selectable_utxos`
 /// already excludes spent coins and the untrusted unconfirmed (P3-H6,
 /// Fable F17); the coin flags are left to `Coin::is_spendable`.
-fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
+pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
     let ledger = Ledger::open(db.path(), params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
     ledger
@@ -300,13 +471,33 @@ pub(crate) struct DraftContext {
 
 impl DraftContext {
     /// Read the ledger rows, then the key forms.
+    ///
+    /// P6-V24a (finding 039, consolidation spec §3.4): a coin an input
+    /// consolidation holds — the round-1 inputs while it signs, the inputs
+    /// of every signed transaction not sent yet — is left out, so no draft
+    /// path can select a coin a signed round needs.
     pub(crate) fn load(rt: &CoreRuntime, db: &WalletDb) -> Result<Self, CoreError> {
-        let views = selectable_views(db, rt.params)?;
+        let mut views = selectable_views(db, rt.params)?;
+        let reserved = rt.consolidation.reserved();
+        if !reserved.is_empty() {
+            views.retain(|v| {
+                !reserved.contains(&OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                })
+            });
+        }
         let uncompressed = uncompressed_addresses(rt)?;
         Ok(Self {
             views,
             uncompressed,
         })
+    }
+
+    /// The address belongs to an uncompressed imported key: a coin there
+    /// is a 180-byte input (finding 025).
+    pub(crate) fn is_uncompressed(&self, address: &str) -> bool {
+        self.uncompressed.contains(address)
     }
 
     /// One ledger row as a selection [`Coin`] with its REAL input size
@@ -335,7 +526,7 @@ impl DraftContext {
 /// the preset default. The floor and the ceiling both live in
 /// [`fee_rate_from_sats_per_vb`] (P6-F005). A request rate is used without
 /// reading the setting.
-fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
+pub(crate) fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
     let sat_vb = match requested {
         Some(v) => Some(v),
         None => settings_fee(db)?,
@@ -927,7 +1118,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         change_index: rtm_change_index,
         asset_change_index: None,
     };
-    Ok(seal(rt, draft))
+    seal(rt, draft)
 }
 
 // ---------------------------------------------------------------------------
@@ -1066,7 +1257,7 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         change_index: None,
         asset_change_index: None,
     };
-    Ok(seal(rt, draft))
+    seal(rt, draft)
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,6 +1418,16 @@ pub(crate) fn draft_asset_send(
     } else {
         select_unique_by_ids(&asset_coins, &req.asset_id, &named_ids)?
     };
+    // P6-V36 (finding 027): the selection carries exactly the requested
+    // amount, on both branches, so request and selection stay in step for
+    // good (a named-id send once drafted only the ids it found; a corrupt
+    // fractional unique coin would spend more than its output).
+    if sel.inputs_amount.checked_sub(sel.change_amount) != Some(req.amount) {
+        return Err(CoreError::Other(format!(
+            "asset {}: the selected coins ({} base units, change {}) are out of step with the {} base units requested; nothing was drafted",
+            req.asset_id, sel.inputs_amount, sel.change_amount, req.amount
+        )));
+    }
 
     // 6. Key-path map for the scan window (unlocked keychain derivation).
     let keymap = keymap(Some(keychain), rt)?;
@@ -1582,7 +1783,7 @@ pub(crate) fn draft_asset_send(
         change_index: rtm_change_index,
         asset_change_index,
     };
-    Ok(seal(rt, draft))
+    seal(rt, draft)
 }
 
 /// `select_asset`'s error → frozen `CoreError` (asset-specific variants
@@ -1606,6 +1807,12 @@ fn map_select_asset(e: coinselect::SelectError) -> CoreError {
 /// not named — raptor-lite spends unique coins WHOLE: a coin's range is
 /// never split (Core's `sendasset` splits ranges wallet-side; the SPV
 /// wallet keeps the stricter, simpler rule).
+///
+/// P6-V36 (finding 027): every named id must be held. When some are and
+/// some are not, the refusal names each missing id
+/// ([`CoreError::UniqueIdsNotHeld`]); it used to send the ids it found.
+/// When no coin covers any named id, the older message stays (V08's
+/// golden `asset_unique_by_ids` records it).
 fn select_unique_by_ids(
     coins: &[AssetCoin],
     asset_id: &str,
@@ -1623,16 +1830,25 @@ fn select_unique_by_ids(
         )));
     }
     let mut chosen: Vec<AssetCoin> = Vec::new();
+    let mut missing: BTreeSet<u64> = ids.clone();
     for c in &mine {
         let start = c.unique_id.unwrap_or(0);
-        let end = start + c.unique_count() as u64;
-        if (start..end).any(|id| ids.contains(&id)) {
+        let end = start.saturating_add(u64::try_from(c.unique_count()).unwrap_or(0));
+        // The named ids inside the coin's range: a range query, so the work
+        // is the named ids, never the size of the coin's range.
+        let named = ids.range(start..end).count() as u64;
+        if named > 0 {
             // Whole-coin rule: EVERY id the coin holds must be named,
             // or the request would split the coin's range.
-            if !(start..end).all(|id| ids.contains(&id)) {
+            if named != end - start {
                 return Err(CoreError::Other(format!(
                     "unique ids refused for {asset_id}: the coin holding {start}-{end} includes ids not named — raptor-lite spends unique coins whole (a range is never split)"
                 )));
+            }
+            // Every id of this coin is named (above), so this walks named
+            // ids only.
+            for id in start..end {
+                missing.remove(&id);
             }
             chosen.push((**c).clone());
         }
@@ -1641,6 +1857,11 @@ fn select_unique_by_ids(
         return Err(CoreError::Other(format!(
             "no coin holdings cover the named unique ids for {asset_id} (held ranges never overlap them)"
         )));
+    }
+    if !missing.is_empty() {
+        return Err(CoreError::UniqueIdsNotHeld {
+            ids: missing.into_iter().collect(),
+        });
     }
     chosen.sort_by_key(|c| c.unique_id.unwrap_or(0));
     let inputs_amount: i64 = chosen.iter().map(|c| c.amount).sum();
@@ -1756,13 +1977,13 @@ fn map_select(e: coinselect::SelectError) -> CoreError {
 }
 
 /// B3-1 build error → frozen `CoreError` (no key material crosses, rule 8).
-fn map_build(e: BuildError) -> CoreError {
+pub(crate) fn map_build(e: BuildError) -> CoreError {
     CoreError::Other(e.to_string())
 }
 
 /// The P2PKH `scriptPubKey` for an address (25 bytes). v0 builds P2PKH
 /// payments only (RTM is No-SegWit, ADR-0004).
-fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
+pub(crate) fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
     match addr {
         Address::P2pkh(h) => {
             let h = h.as_bytes();
@@ -1785,7 +2006,7 @@ fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
 /// keys' addresses (Fable F11, P4-B5-1) when the imported account is
 /// loaded. A WIF-only wallet therefore gets a map of its imported
 /// addresses alone.
-fn keymap(
+pub(crate) fn keymap(
     keychain: Option<&Keychain>,
     rt: &CoreRuntime,
 ) -> Result<HashMap<String, KeySource>, CoreError> {
@@ -1906,7 +2127,10 @@ fn mismatch(detail: impl std::fmt::Display) -> CoreError {
 ///   from the draft's; an RTM
 ///   output below dust (546 sat) other than an asset output (which must
 ///   carry 0) or a future's locked output; a future whose special fee is
-///   not the draft's, or a special transaction where the draft shows none.
+///   not the draft's, or a special transaction where the draft shows none;
+///   a future that locks any output but the payment (`lockOutputIndex`
+///   must be 0) or whose triggers are not the ones the draft was built
+///   with (P6-V32-F1, V33-R item D3).
 ///
 /// Fee refusals keep V03's "fee check failed" wording; a size refusal is
 /// the typed `TxTooLarge`; everything else is `Other`, starting with
@@ -1968,7 +2192,29 @@ pub(crate) fn check_against_draft(
                     "a special fee of {carried} sats where the draft shows {sf}"
                 )));
             }
-            (sf, Some(usize::from(ft.lock_output_index)))
+            // P6-V32-F1 (V33-R item D3): the future locks the payment
+            // (output 0, built first by every future path), never the
+            // change, and with the triggers the draft was built with.
+            if ft.lock_output_index != 0 {
+                return Err(mismatch(format!(
+                    "the future locks output {}, not the payment (output 0)",
+                    ft.lock_output_index
+                )));
+            }
+            match reviewed.future_triggers {
+                Some((maturity, lock_time))
+                    if ft.maturity == maturity && ft.lock_time == lock_time => {}
+                Some((maturity, lock_time)) => {
+                    return Err(mismatch(format!(
+                        "the future's triggers (maturity {}, lock time {}) are not the draft's ({maturity}, {lock_time})",
+                        ft.maturity, ft.lock_time
+                    )));
+                }
+                None => {
+                    return Err(mismatch("the draft shows a future but no triggers"));
+                }
+            }
+            (sf, Some(0))
         }
     };
     let inputs = spent
@@ -2073,6 +2319,12 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
             "draft is stale: an input is held by another send".into(),
         ));
     }
+    // P6-V24a (consolidation spec §3.4): a coin an input consolidation
+    // holds is stale for a draft made before the consolidation took it.
+    let reserved = rt.consolidation.reserved();
+    if stored.inputs.iter().any(|i| reserved.contains(&i.outpoint)) {
+        return Err(CoreError::Other("draft is stale: inputs changed".into()));
+    }
     // Fable F13 staleness re-check, BEFORE signing: re-read the ledger on
     // the same WAL file (read-only open; the handle is dropped before any
     // write path, as in `draft_send`). `selectable_utxos` is the exact
@@ -2122,6 +2374,16 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     if keychain.is_none() && imported.is_none() {
         return Err(CoreError::WalletLocked);
     }
+    // P6-V32 (finding 071): what the user reviewed. P6-V32-F1 (V33-R item
+    // D2): before signing, the change is proven to be the wallet's — the
+    // key at the destination's index gives its address, and every change
+    // output pays that key. The draft is already removed: a refusal drops
+    // it, writes no address row and broadcasts nothing.
+    let reviewed = stored
+        .reviewed
+        .as_ref()
+        .ok_or_else(|| mismatch("the draft has no reviewed copy"))?;
+    check_change(rt, stored.dest.as_ref(), reviewed)?;
 
     let prevouts: Vec<PrevOut> = stored
         .inputs
@@ -2164,12 +2426,9 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
     // P6-V03 (finding 025): the last check — the signed transaction's real
     // size and miner fee — before anything is persisted or broadcast ...
     // P6-V32 (finding 071): ... and against the draft the user reviewed
-    // (fee exact, outputs exact, dust, the future's special fee). The
-    // draft is already removed: a refusal drops it.
-    let reviewed = stored
-        .reviewed
-        .as_ref()
-        .ok_or_else(|| mismatch("the draft has no reviewed copy"))?;
+    // (fee exact, outputs exact, dust, the future's special fee, lock
+    // index and triggers). The draft is already removed: a refusal drops
+    // it.
     check_against_draft(&signed.tx, &spent, reviewed)?;
     // P3-B4-11 item 3: persist a derived destination BEFORE the broadcast.
     // A crash after broadcast must not lose the destination, and neither
@@ -2449,7 +2708,7 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         change_index: None,
         asset_change_index: None,
     };
-    Ok(seal(rt, draft))
+    seal(rt, draft)
 }
 
 /// P4F-4 (finding 029): a sweep-skipped imported coin, named for the
@@ -3021,7 +3280,7 @@ mod tests {
         use rl_store::VaultSecrets;
         use rl_store::vault::KdfParams;
         use rl_wallet::coinselect::ASSET_COIN;
-        use rl_wallet::ledger::{FLAG_ASSET, TxStatus};
+        use rl_wallet::ledger::{FLAG_ASSET, FLAG_FUTURE_LOCKED, TxStatus};
         use std::collections::BTreeSet;
         use std::path::Path;
 
@@ -3250,6 +3509,37 @@ mod tests {
             let ids: BTreeSet<u64> = [5].iter().copied().collect();
             let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
             assert!(e.to_string().contains("no coin holdings cover"), "{e}");
+        }
+
+        /// P6-V36 (finding 027): named ids the wallet does not hold are
+        /// refused, and the error names every one of them. The old
+        /// selection dropped them and sent the ids it found.
+        #[test]
+        fn unique_by_ids_names_every_id_not_held() {
+            let coins = vec![coin(1, UNIQUE_ID, true, Some(42), ASSET_COIN)]; // [42,43)
+            let ids: BTreeSet<u64> = [42, 99].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            let ids: BTreeSet<u64> = [7, 42, 99, 100].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[7, 99, 100]),
+                "{e:?}"
+            );
+            // Only the held id: one coin, exactly id 42.
+            let ids: BTreeSet<u64> = [42].into_iter().collect();
+            let sel = select_unique_by_ids(&coins, UNIQUE_ID, &ids)
+                .unwrap_or_else(|e| panic!("select: {e}"));
+            assert_eq!(sel.coins.len(), 1, "{sel:?}");
+            assert_eq!(sel.coins[0].unique_id, Some(42), "{sel:?}");
+            assert_eq!(sel.inputs_amount, ASSET_COIN, "{sel:?}");
+            // Addendum D: a future-locked coin holding 42 is not offered.
+            let mut locked = coins[0].clone();
+            locked.flags |= FLAG_FUTURE_LOCKED;
+            assert!(select_unique_by_ids(&[locked], UNIQUE_ID, &ids).is_err());
         }
 
         // — through the api (verified gate + build) —
@@ -3622,6 +3912,75 @@ mod tests {
             assert!(e.to_string().contains("never split"), "{e}");
             core.shutdown().await;
         }
+
+        /// P6-V36 (finding 027) through the api: ids {42, 99} with only 42
+        /// held is refused and names 99 (the old draft sent 42 alone); {42}
+        /// builds one asset output for exactly id 42.
+        #[tokio::test]
+        async fn unique_named_ids_not_held_are_named() {
+            let (core, dir) = start_unlocked("notheld").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(42),
+                amount: ASSET_COIN,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            let e = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, 2 * ASSET_COIN, vec![42, 99]))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            assert_eq!(e.to_string(), "This wallet does not hold unique id #99.");
+            let d = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, vec![42]))
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            let sent: Vec<AssetTransfer> =
+                d.outputs.iter().filter_map(|o| o.asset.clone()).collect();
+            assert_eq!(sent.len(), 1, "{d:?}");
+            assert!(
+                sent[0].is_unique && sent[0].unique_id == Some(42) && sent[0].amount == ASSET_COIN,
+                "{sent:?}"
+            );
+            core.shutdown().await;
+        }
+
+        /// P6-V36 (finding 027, second half): after selection, on both
+        /// branches, the selected amount minus the change must equal the
+        /// request. A unique coin whose amount is not a whole number of ids
+        /// (1.5, corrupt data) matches one id; the old code drafted a send
+        /// that spends 1.5 for an output of 1 (and the count branch tripped
+        /// a debug assertion). Now a typed refusal.
+        #[tokio::test]
+        async fn asset_selection_out_of_step_with_the_request_is_refused() {
+            let (core, dir) = start_unlocked("outofstep").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(7),
+                amount: ASSET_COIN + ASSET_COIN / 2,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            for ids in [vec![7], vec![]] {
+                let e = core
+                    .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, ids.clone()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("out of step")),
+                    "ids {ids:?}: {e:?}"
+                );
+            }
+            core.shutdown().await;
+        }
     }
 
     /// P6-V32 (finding 071): the signed transaction is checked against the
@@ -3641,6 +4000,9 @@ mod tests {
         use rl_wallet::keys::ImportedAccount;
         use std::sync::Arc;
 
+        /// The wallet password of every wallet below: `start_unlocked`'s, and
+        /// the restored ones'. P6-V17 checks it first on `confirm`, before
+        /// the draft check (P6-V24a: the V17/V33 merge).
         const PW: &str = "Kp4!zW9#mQ2x";
 
         /// Wire a counting broadcaster into the running core.
@@ -3944,6 +4306,8 @@ mod tests {
                 miner_fee_sats: fee,
                 special_fee_sats: None,
                 size_bytes: est,
+                change_outputs: vec![],
+                future_triggers: None,
             };
             let coin = tx.inputs[0].prev_out;
             check_against_draft(&tx, &[(coin, value + fee)], &reviewed(fee))
@@ -3982,6 +4346,8 @@ mod tests {
                 miner_fee_sats: fee,
                 special_fee_sats: None,
                 size_bytes: e.finish().len(),
+                change_outputs: vec![],
+                future_triggers: None,
             };
             check_against_draft(&tx, &spent, &reviewed).expect("the draft's own transaction");
             let refused = |tx: &RawTx, spent: &[(OutPoint, u64)], shown: &Reviewed, what: &str| {
@@ -4097,6 +4463,433 @@ mod tests {
                 signed += 1;
             }
             assert!(signed >= 30, "only {signed} valid cases were signed");
+            core.shutdown().await;
+        }
+
+        // -------------------------------------------------------------------
+        // P6-V32-F1 (V33-R item D): the guards that re-derive what the user
+        // reads instead of trusting what the path built.
+
+        /// A refusal is the typed draft mismatch naming `what`.
+        fn assert_mismatch(r: Result<(), CoreError>, what: &str) {
+            let e = r.unwrap_err();
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(DRAFT_MISMATCH) && m.contains(what)),
+                "{what}: {e:?}"
+            );
+        }
+
+        /// The wallet's `addresses` rows on the internal chain.
+        fn internal_rows() -> i64 {
+            crate::core::with_runtime(|rt| {
+                rt.db
+                    .as_ref()
+                    .unwrap()
+                    .conn()
+                    .query_row(
+                        "SELECT COUNT(*) FROM addresses WHERE chain = ?1",
+                        [crate::wallet_runtime::CHAIN_INTERNAL],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| CoreError::Io(e.to_string()))
+            })
+            .unwrap()
+        }
+
+        /// The address of the wallet's internal key at `index`.
+        fn internal_addr(rt: &CoreRuntime, index: u32) -> String {
+            let pk = rt
+                .keychain
+                .as_ref()
+                .unwrap()
+                .pubkey_at(ACCOUNT, true, index)
+                .unwrap();
+            Address::p2pkh(Hash160::of(&pk.serialize())).display(&rt.params)
+        }
+
+        /// Change the stored draft's change destination after `seal`.
+        fn doctor_dest(id: DraftId, f: impl FnOnce(&CoreRuntime, u32) -> (u32, String)) {
+            crate::core::with_runtime(|rt| {
+                let (index, address) = match rt.drafts[&id].dest.as_ref() {
+                    Some(DraftTarget::Internal { index, address }) => (*index, address.clone()),
+                    other => panic!("not an internal change: {other:?}"),
+                };
+                let (new_index, new_address) = f(rt, index);
+                assert!(new_index != index || new_address != address, "unchanged");
+                rt.drafts.get_mut(&id).unwrap().dest = Some(DraftTarget::Internal {
+                    index: new_index,
+                    address: new_address,
+                });
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        /// A send with change whose destination is doctored by `f` after
+        /// `seal`: refused before signing, no address row, no broadcast.
+        async fn doctored_change_is_refused(
+            tag: &str,
+            f: impl FnOnce(&CoreRuntime, u32) -> (u32, String),
+        ) {
+            let (core, dir) = start_unlocked(tag).await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 1_000_000);
+            let cap = counting();
+            let rows = internal_rows();
+            let d = core
+                .draft_send(send(foreign_addr(), SendAmount::Sats(500_000), 1))
+                .await
+                .unwrap();
+            assert_eq!(d.change_index, Some(1), "{d:?}");
+            doctor_dest(d.id, f);
+            assert_refused(&core, d.id, &cap, tag).await;
+            assert_eq!(internal_rows(), rows, "{tag}: no address row written");
+            core.shutdown().await;
+        }
+
+        /// D1: `seal` builds each output's script again from what the user
+        /// reads (the address, and the asset transfer when shown). A view
+        /// whose script pays another hash, a view with no address, and an
+        /// asset view whose script carries another transfer are refused;
+        /// through `seal`, the stored draft is dropped. Red with the
+        /// comparison in `check_shown_scripts` switched off.
+        #[tokio::test]
+        async fn seal_refuses_a_view_that_pays_another_hash() {
+            let to = foreign_addr();
+            let Address::P2pkh(h) = to.clone() else {
+                panic!("P2PKH test address")
+            };
+            let t = AssetTransfer {
+                asset_id: b32::FUNGIBLE_ID.into(),
+                is_unique: false,
+                unique_id: None,
+                amount: 5,
+            };
+            let view = |script: Vec<u8>, address: Option<Address>, asset: Option<AssetTransfer>| {
+                crate::api::ScriptView {
+                    script,
+                    address,
+                    value_sats: Some(1_000),
+                    is_ours: false,
+                    asset,
+                }
+            };
+            let draft = |outputs: Vec<crate::api::ScriptView>| Draft {
+                id: DraftId(u64::MAX),
+                inputs: vec![],
+                outputs,
+                miner_fee_sats: 0,
+                special_fee_sats: None,
+                size_bytes: 0,
+                warnings: vec![],
+                change_index: None,
+                asset_change_index: None,
+            };
+            let pay = p2pkh_script(&to).unwrap();
+            let asset_pay = Script::p2pkh_asset_transfer(h, &t)
+                .unwrap()
+                .as_bytes()
+                .to_vec();
+            check_shown_scripts(&draft(vec![
+                view(pay.clone(), Some(to.clone()), None),
+                view(asset_pay.clone(), Some(to.clone()), Some(t.clone())),
+            ]))
+            .expect("views that pay what they show");
+            let mut other = pay.clone();
+            other[5] ^= 1;
+            assert_mismatch(
+                check_shown_scripts(&draft(vec![view(other.clone(), Some(to.clone()), None)])),
+                "output 0 does not pay the address it shows",
+            );
+            assert_mismatch(
+                check_shown_scripts(&draft(vec![view(pay.clone(), None, None)])),
+                "output 0 shows no address",
+            );
+            let more = AssetTransfer {
+                amount: 6,
+                ..t.clone()
+            };
+            assert_mismatch(
+                check_shown_scripts(&draft(vec![
+                    view(pay.clone(), Some(to.clone()), None),
+                    view(asset_pay.clone(), Some(to.clone()), Some(more)),
+                ])),
+                "output 1 does not pay the address it shows",
+            );
+            assert_mismatch(
+                check_shown_scripts(&draft(vec![view(
+                    asset_pay.clone(),
+                    Some(to.clone()),
+                    None,
+                )])),
+                "output 0 does not pay the address it shows",
+            );
+
+            // Through `seal`: a real draft whose payment view pays another
+            // hash than the address it shows.
+            let (core, dir) = start_unlocked("v32f1-seal").await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 1_000_000);
+            let d = core
+                .draft_send(send(foreign_addr(), SendAmount::Sats(500_000), 1))
+                .await
+                .unwrap();
+            crate::core::with_runtime(|rt| {
+                let mut shown = d.clone();
+                shown.outputs[0].script[5] ^= 1;
+                assert_mismatch(seal(rt, shown).map(|_| ()), "output 0 does not pay");
+                assert!(
+                    !rt.drafts.contains_key(&d.id),
+                    "the stored draft is dropped"
+                );
+                Ok(())
+            })
+            .unwrap();
+            core.shutdown().await;
+        }
+
+        /// D2: the change index raised by one after `seal` (the address
+        /// text left as it was): refused before signing, no address row,
+        /// no broadcast. Red with `check_change` switched off.
+        #[tokio::test]
+        async fn change_index_raised_after_seal_is_refused() {
+            doctored_change_is_refused("v32f1-index", |rt, i| (i + 1, internal_addr(rt, i))).await;
+        }
+
+        /// D2: the change address text changed after `seal` (the index left
+        /// as it was; the change output still pays the key at that index):
+        /// refused. Red with the address comparison in `check_change`
+        /// switched off.
+        #[tokio::test]
+        async fn change_address_text_changed_is_refused() {
+            doctored_change_is_refused("v32f1-address", |rt, i| (i, internal_addr(rt, i + 1)))
+                .await;
+        }
+
+        /// D2: index and address moved together to the next key after
+        /// `seal`, so the destination is a real wallet key but the change
+        /// output does not pay it (the row would not cover the paid
+        /// address): refused. Red with the per-output test in
+        /// `check_change` switched off.
+        #[tokio::test]
+        async fn change_output_not_paying_the_destination_is_refused() {
+            doctored_change_is_refused("v32f1-pays", |rt, i| (i + 1, internal_addr(rt, i + 1)))
+                .await;
+        }
+
+        /// D2 for a WIF-only wallet: its change must pay one of the imported
+        /// keys. A change output (stored and reviewed alike, so the draft
+        /// comparison agrees) that pays another key is refused; the honest
+        /// draft passes and goes out.
+        #[tokio::test]
+        async fn imported_change_must_pay_an_imported_key() {
+            let (wif, imp) = imported_key(0x43, true);
+            let (core, dir) = restored("v32f1-imported", |_| RestoreSource::Wif(wif)).await;
+            feed_mined_funding(&dir, &imp, 1_000_000);
+            let cap = counting();
+            let req = send(foreign_addr(), SendAmount::Sats(500_000), 1);
+            let d = core.draft_send(req.clone()).await.unwrap();
+            let ci = d.change_index.expect("a change output");
+            let elsewhere = p2pkh_script(&Address::p2pkh(Hash160::of(&[0xCD_u8; 20]))).unwrap();
+            crate::core::with_runtime(|rt| {
+                let s = rt.drafts.get_mut(&d.id).unwrap();
+                assert!(
+                    matches!(s.dest, Some(DraftTarget::ImportedAddress)),
+                    "{:?}",
+                    s.dest
+                );
+                s.outputs[ci].script = elsewhere.clone();
+                s.reviewed.as_mut().unwrap().outputs[ci].0 = elsewhere.clone();
+                Ok(())
+            })
+            .unwrap();
+            assert_refused(&core, d.id, &cap, "imported").await;
+            let d = core.draft_send(req).await.unwrap();
+            core.confirm(d.id, SecretString::new(PW.to_string()))
+                .await
+                .unwrap_or_else(|e| panic!("imported change refused: {e:?}"));
+            assert_eq!(*cap.0.lock().unwrap(), 1, "the honest send went out");
+            core.shutdown().await;
+        }
+
+        /// Seed spork 22 (a 100 RTM futures fee) the way the sporks phase
+        /// would (the same seed as `tests/it/futures_triggers.rs`).
+        fn seed_spork22(data_dir: &std::path::Path) {
+            let chain_dir = data_dir.join("regtest");
+            std::fs::create_dir_all(&chain_dir).unwrap();
+            let conn = Connection::open(chain_dir.join("chain.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sporks (name TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO sporks (name, value) VALUES ('10021', 25700)",
+                [],
+            )
+            .unwrap();
+        }
+
+        /// D3: the stored future's maturity, then its lock time, changed
+        /// after `seal` (the builder signs what is stored): each refused,
+        /// nothing broadcast. The honest future passes and goes out. Red
+        /// with the trigger comparison in `check_against_draft` switched
+        /// off.
+        #[tokio::test]
+        async fn future_triggers_changed_after_seal_are_refused() {
+            let (core, dir) = start_unlocked("v32f1-future").await;
+            seed_spork22(&dir);
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 300 * COIN);
+            let cap = counting();
+            let req = SendRequest {
+                future: Some(crate::api::FutureParams {
+                    maturity: Some(10),
+                    lock_time: Some(3_600),
+                    long_lock: LongLockOverride::None,
+                    updatable_by_destination: false,
+                }),
+                ..send(foreign_addr(), SendAmount::Sats(COIN), 1)
+            };
+            for tag in ["maturity", "lock time"] {
+                let d = core.draft_send(req.clone()).await.unwrap();
+                assert!(d.special_fee_sats.is_some(), "{d:?}");
+                crate::core::with_runtime(|rt| {
+                    let f = rt.drafts.get_mut(&d.id).unwrap().future.as_mut().unwrap();
+                    if tag == "maturity" {
+                        f.maturity += 1;
+                    } else {
+                        f.lock_time += 1;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                assert_refused(&core, d.id, &cap, tag).await;
+            }
+            let d = core.draft_send(req).await.unwrap();
+            core.confirm(d.id, SecretString::new(PW.to_string()))
+                .await
+                .unwrap_or_else(|e| panic!("honest future refused: {e:?}"));
+            assert_eq!(*cap.0.lock().unwrap(), 1, "the honest future went out");
+            core.shutdown().await;
+        }
+
+        /// D3 on the check itself: a future whose payload locks output 1
+        /// (the change) is refused, and so are triggers that are not the
+        /// draft's, or a reviewed future with no triggers. Red with the
+        /// lock-index test (and the trigger comparison) switched off.
+        #[test]
+        fn future_payload_must_lock_the_payment_with_the_drafts_triggers() {
+            let (value, change, fee, sf) = (600_000, 300_000, 1_000, 100 * COIN);
+            let payload = |lock_output_index: u16, maturity: i32, lock_time: i32| {
+                let ft = FutureTx {
+                    version: 1,
+                    maturity,
+                    lock_time,
+                    lock_output_index,
+                    fee: 100,
+                    updatable_by_destination: false,
+                    ex_chain_type: 0,
+                    external_payout_script: vec![],
+                    external_txid: Hash256::ZERO,
+                    external_confirmations: 0,
+                    inputs_hash: Hash256::ZERO,
+                };
+                let mut e = Encoder::new();
+                ft.encode(&mut e).unwrap();
+                e.finish()
+            };
+            let mut tx = one_input_tx(107, value);
+            tx.version = 3;
+            tx.tx_type = TxType::Future.to_u8() as u16;
+            tx.outputs.push(TxOut {
+                value: change,
+                script: p2pkh_script(&Address::p2pkh(Hash160::of(&[0xCD_u8; 20]))).unwrap(),
+            });
+            tx.extra_payload = payload(0, 10, 3_600);
+            let coin = tx.inputs[0].prev_out;
+            let spent = [(coin, value + change + fee + sf)];
+            let mut e = Encoder::new();
+            tx.encode(&mut e).unwrap();
+            let reviewed = Reviewed {
+                outputs: tx
+                    .outputs
+                    .iter()
+                    .map(|o| (o.script.clone(), Some(o.value)))
+                    .collect(),
+                miner_fee_sats: fee,
+                special_fee_sats: Some(sf),
+                size_bytes: e.finish().len(),
+                change_outputs: vec![],
+                future_triggers: Some((10, 3_600)),
+            };
+            check_against_draft(&tx, &spent, &reviewed).expect("the draft's own future");
+            let with = |p: Vec<u8>| RawTx {
+                extra_payload: p,
+                ..tx.clone()
+            };
+            assert_mismatch(
+                check_against_draft(&with(payload(1, 10, 3_600)), &spent, &reviewed),
+                "the future locks output 1",
+            );
+            assert_mismatch(
+                check_against_draft(&with(payload(0, 11, 3_600)), &spent, &reviewed),
+                "the future's triggers",
+            );
+            assert_mismatch(
+                check_against_draft(&with(payload(0, 10, 3_601)), &spent, &reviewed),
+                "the future's triggers",
+            );
+            let untriggered = Reviewed {
+                future_triggers: None,
+                ..reviewed.clone()
+            };
+            assert_mismatch(
+                check_against_draft(&tx, &spent, &untriggered),
+                "no triggers",
+            );
+        }
+
+        /// D2 on the helper: a sweep keeps a destination and names no change
+        /// output, so `seal` marks its single output; a change destination
+        /// with two outputs and none named is refused. `check_change`
+        /// refuses change with no destination and a destination with no
+        /// change.
+        #[tokio::test]
+        async fn change_outputs_and_destination_go_together() {
+            let (core, dir) = start_unlocked("v32f1-shape").await;
+            let addr = core.receive_address(None).await;
+            feed_mined_funding(&dir, &addr, 1_000_000);
+            let d = core
+                .draft_send(send(foreign_addr(), SendAmount::Sats(500_000), 1))
+                .await
+                .unwrap();
+            crate::core::with_runtime(|rt| {
+                let s = &rt.drafts[&d.id];
+                let reviewed = s.reviewed.clone().unwrap();
+                assert_eq!(reviewed.change_outputs, vec![1]);
+                check_change(rt, s.dest.as_ref(), &reviewed).expect("the honest change");
+                let none = Reviewed {
+                    change_outputs: vec![],
+                    ..reviewed.clone()
+                };
+                assert_mismatch(
+                    check_change(rt, s.dest.as_ref(), &none),
+                    "no output pays it",
+                );
+                assert_mismatch(check_change(rt, None, &reviewed), "keeps no change address");
+                // The change index not named, two outputs: refused by seal.
+                let unnamed = Draft {
+                    change_index: None,
+                    ..d.clone()
+                };
+                assert_mismatch(seal(rt, unnamed).map(|_| ()), "names no change output");
+                assert!(
+                    !rt.drafts.contains_key(&d.id),
+                    "the stored draft is dropped"
+                );
+                Ok(())
+            })
+            .unwrap();
             core.shutdown().await;
         }
     }

@@ -1,13 +1,20 @@
 # Raptor Lite — User Guide
 
-Raptor Lite is a desktop wallet for the Raptoreum (RTM) network. It is a **light wallet**: it
+<!-- The label rule (P6-V29b): bold text in this guide is text the app shows (a button, field,
+heading, chip, toggle or status word), written exactly as the app shows it. Use italics for
+emphasis and code spans for CLI commands, flags and file names. A bold run-in paragraph heading
+ends in "." or ":". crates/rl-gui/tests/it/docs_labels.rs checks every other bold span against
+the strings in the GUI's .slint files and its Rust code; its allowlist holds the few bold words
+that are not literal app text, each with a reason. -->
+
+Raptor Lite is a desktop wallet for the Raptoreum (RTM) network. It is a *light wallet*: it
 verifies the blocks itself (GhostRider proof-of-work, checkpoints, the smartnode list, and
 ChainLocks when the network produces them) instead of running a full node, so it stays up to date in seconds and uses very
-little disk. A **Slint** graphical app and a **command-line tool** (`rl-cli`) share the same
+little disk. A Slint graphical app and a *command-line tool* (`rl-cli`) share the same
 wallet. This guide covers both, and prefers the GUI.
 
-> Raptoreum mainnet port is **10226**. One RTM = 100,000,000 sat. Blocks take ~120 s, and a
-> coin is "Final" at 6 confirmations.
+> Raptoreum mainnet port is `10226`. One RTM = 100,000,000 sat. Blocks take ~120 s, and a
+> payment reads **Confirmed** at 6 confirmations.
 
 ---
 
@@ -18,7 +25,7 @@ published for each release.
 
 ### Linux
 
-- **AppImage** — `raptor-lite-<version>-x86_64.AppImage`. Make it executable and run it:
+- *AppImage* — `raptor-lite-<version>-x86_64.AppImage`. Make it executable and run it:
   ```
   chmod +x raptor-lite-<version>-x86_64.AppImage
   ./raptor-lite-<version>-x86_64.AppImage
@@ -32,10 +39,10 @@ published for each release.
 
 ### Windows
 
-- **Installer** — an NSIS installer (`.exe`) that puts the GUI and `rl-cli` on your machine. It
+- *Installer* — an NSIS installer (`.exe`) that puts the GUI and `rl-cli` on your machine. It
   is not code-signed, so Windows SmartScreen will warn you on first run; verify your download
   (below) before you run it.
-- **Portable zip** — a `x86_64-pc-windows-gnu` zip; unzip it anywhere and run the GUI or
+- *Portable zip* — a `x86_64-pc-windows-gnu` zip; unzip it anywhere and run the GUI or
   `rl-cli` from that folder. No installer is needed.
 
 ### Verify your download
@@ -52,7 +59,7 @@ pass (or `packaging/minisign.pub` — the committed release key), and prints the
 match it against the published key. A key planted inside the release directory is ignored.
 Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
 signature failed, coverage is incomplete, or signatures exist but no usable key verifies them;
-`2` missing `SHA256SUMS` or an invalid key; `3` checksums ok but **not signed** — an unsigned
+`2` missing `SHA256SUMS` or an invalid key; `3` checksums ok but *not signed* — an unsigned
 release is refused unless you pass `--allow-unsigned`.
 
 ### Data directory
@@ -69,54 +76,59 @@ the other. Pass `--data-dir <PATH>` to either to use a different one.
 
 ## First run — create a wallet
 
-On first launch the app walks you through three steps.
+On first launch the welcome screen offers **Create a new wallet**, **Restore from words** and
+**Import a private key**. Creating a wallet takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
-1. **Name and password.** Give the wallet a name (1–64 characters; no `/`, `\` or a leading
-   `.`) and choose a **vault password**, then type it again. The password unlocks the keys;
-   you will enter it when the app is locked and when sending.
+1. **Name and password.** Give the wallet a **Wallet name** (1–64 characters; no `/`, `\` or a
+   leading `.`), choose a **Vault password** and type it again in **Repeat the password**, then
+   press **Create wallet**. The password unlocks the keys; you will enter it when the app is
+   locked and when sending.
 
-   **The password rule.** A new password needs all five: **12 characters**, an **upper-case
-   letter**, a **lower-case letter**, a **number** and a **special character** (any printable
-   character that is not a letter, a digit or a space). A checklist under the box turns each
+   **The password rule.** A new password needs all five: **12 characters**,
+   **An upper-case letter**, **A lower-case letter**, **A number** and **A special character**
+   (any printable character that is not a letter, a digit or a space). A checklist under the box turns each
    line green with a tick as you meet it, and the button stays off until all five are met.
    A password on the built-in common list (`Password123!`) or one that contains the wallet's
    name is refused even with five green lines: "This password is too common. Choose
    another." Paste works, **Show** reveals what you typed, and the limit is 256 characters.
    Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
-   The same rule and checklist apply to **Restore**, **Import** and **Change password**, and
+   The same rule and checklist apply to restore, import and **Change password**, and
    `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
    words: if you forget its password, keep your original key or file.
 
    *Existing wallets are never locked out.* If you unlock with a password made before this
    rule and it does not meet it, the app says so once and **Settings → Security** shows a
    line until you change it.
-2. **Write down the words.** The app generates a **24-word** BIP39 mnemonic and shows it on
-   screen exactly once. Copy it onto paper. You can see it again later under
-   **Settings → Security**, but only with your password.
-3. **Verify.** The app asks for three of the words by their grid position. Type them to confirm
-   you recorded them correctly.
+2. **Write down the words.** The app generates a 24-word BIP39 mnemonic and shows it in a
+   numbered grid. The words cannot be selected or copied: write them on paper. As the screen
+   says, you can see them again later in **Settings → Security** with your password. Press
+   **I wrote them down** when you have them.
+3. **Verify.** The app asks for three of the words by their grid position. Type them and press
+   **Verify** to confirm you recorded them correctly. A wrong word is marked in its own field
+   so you can try again, and **Show the words again** shows the grid once more.
 
-The **create** step has no passphrase field: a BIP39 passphrase at creation is CLI-only
-(`rl-cli create` takes `--passphrase-file`). The **restore** screen does offer a passphrase
-field for a mnemonic.
+The create steps have no passphrase field: a BIP39 passphrase at creation is CLI-only
+(`rl-cli create` takes `--passphrase-file`). The restore screen does offer
+**Passphrase (optional)** for your words.
 
-You can leave onboarding at any point with a confirmation dialog; the wallet already exists and
-its words can be shown again from Settings → Security.
+Before the words are shown, Back leaves without creating anything. After that, leaving asks
+first (**Leave onboarding?**, with **Stay** and **Leave**): the wallet already exists, and its
+words can be shown again in Settings → Security.
 
 From the command line the same thing is `rl-cli create`:
 ```
 rl-cli create --name main --password-file pw.txt
 ```
-It prints the mnemonic **exactly once** to standard output.
+It prints the mnemonic *exactly once* to standard output.
 
-**Passing secrets.** The CLI reads secrets from a **file or stdin**, not the command
+**Passing secrets.** The CLI reads secrets from a *file or stdin*, not the command
 line (a `--password` there sits in your shell history and is visible to other users in
 the process list for the process's life):
 
 - `--<name>-file <PATH>` — the value comes from a file; one trailing line ending (LF or CR LF) is removed.
-- `--<name>-file -` — the value is read from **stdin** to EOF.
+- `--<name>-file -` — the value is read from *stdin* to EOF.
 - The inline `--password` / `--passphrase` / `--words` / `--wif` still work but are
   hidden from `--help` and print a one-line warning to stderr each time.
 - With nothing given, `$RL_VAULT_PASSWORD` (vault password only) is the fallback;
@@ -131,29 +143,29 @@ accepts `-` for stdin.
 
 ## Restore and import
 
-Restore a wallet you created before, or import keys from another tool. The GUI offers three
-restore sources, and two scan modes for a mnemonic.
+Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
+the two apart: **Restore from words** takes your recovery words, and **Import a private key**
+takes a dump file, a WIF key or an xpub.
+
+### Restore from words
 
 ![Restore](../reports/p5-shots/onboarding-restore-light-1024x700.png)
 
-**Sources** (also on the import screen —
-[`onboarding-import`](../reports/p5-shots/onboarding-import-light-1024x700.png)):
+The **Restore a wallet** screen asks for a **Wallet name**, a **Vault password** (typed again
+in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 words**), and
+**Passphrase (optional)** if your words had one. Then it asks **When was it created?** (see
+*Birthday* below) and how to scan:
 
-- **Words** — your 24-word mnemonic (plus an optional passphrase).
-- **`dumpwallet` file** — a Raptoreum/Core `dumpwallet` export.
-- **WIF** — an inline private key in Wallet Import Format.
-- **Account xpub** — a watch-only extended public key (it can track balances but cannot sign
-  spends).
-
-**Scan mode** (for a mnemonic restore):
-
-- **Private — P2P only, slower.** The wallet talks only to Raptoreum peers and verifies
+- **Private** (P2P only, slower). The wallet talks only to Raptoreum peers and verifies
   everything itself. This is the private choice.
-- **Fast — Electrum, verified.** A curated Electrum server supplies history quickly, and every
+- **Fast** (Electrum, verified). A curated Electrum server supplies history quickly, and every
   answer is proven against the wallet's own headers before it is used. The trade-off is
   privacy: *the Electrum server learns this wallet's addresses.*
 
-**The old-futures note.** Whichever mode you pick, the app warns:
+Press **Restore wallet** to start. The restore shows its progress; you can close the window,
+and it picks up where it left off when you open the wallet again.
+
+**The old-futures note.** Under the **Private** choice the app warns:
 
 > Private can miss futures and asset transactions older than about a day. If this wallet used
 > them, choose Fast.
@@ -162,11 +174,28 @@ That is because the network does not include futures and asset transaction types
 (P2P) blocks, so a private restore sees them only through full-block catch-up (roughly the last
 day). If the wallet ever sent futures or assets, restore in **Fast** mode so nothing is missed.
 
-**Birthday.** When restoring you are asked when the wallet was first used. A birthday bounds the
-scan — a recent birthday means a short restore; "I don't know" scans the full history (slower,
-and the app shows what that costs before you start).
+**Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
+**I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
+**I don't know** scans the full history (slower, and the app shows what that costs before you
+start).
 
-From the command line:
+### Import a private key
+
+The **Import a wallet** screen
+([`onboarding-import`](../reports/p5-shots/onboarding-import-light-1024x700.png)) asks for a
+**Wallet name** and a **Vault password** (typed again in **Repeat the password**), then the
+source:
+
+- **Dump file** — a Raptoreum Core `dumpwallet` export; type its location in
+  **dumpwallet file path**.
+- **WIF** — one private key from another wallet, in **WIF private key**.
+- **xpub** — a watch-only account key, in **Account xpub (watch-only)**. The wallet can receive
+  and follow balances, but it cannot spend.
+
+Press **Import wallet** to start. An imported wallet has no recovery words: if you forget its
+password, keep your original key or file.
+
+### From the command line
 ```
 rl-cli restore --words-file words.txt --password-file pw.txt
 rl-cli restore --file dump.txt --password-file pw.txt
@@ -184,14 +213,17 @@ spend like any other coin; see *sweep* in the CLI reference.
 
 ## Receive
 
-The **Receive** screen shows the wallet's next unused receive address.
+The **Receive** screen shows the wallet's next unused receive address and its QR code.
 
 ![Receive](../reports/p5-shots/receive-light-1024x700.png)
 
-- **Copy** copies the address to the clipboard.
+- The copy icon beside the address copies the address to the clipboard.
+- **Amount (RTM)** and **Label** are optional. An amount turns the QR code into a payment
+  request, and **Copy payment link** copies that link (the address is the same regardless). A
+  label is saved for this address when you press Enter or leave the field.
 - **New address** issues the next unused address.
-- **Amount (RTM)** and **Label** are optional fields for a payment request (the address is the
-  same regardless).
+- **Your addresses** lists the wallet's receiving addresses, newest first; click one to show it
+  at the top. **Show more** lists more.
 
 Addresses start with `R` on mainnet. Send RTM to this address from any Raptoreum source.
 
@@ -219,21 +251,24 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   back in the box; that is the amount Next sends.
   If you type more than you can spend, the error names both amounts and offers
   **Send all instead**.
-  The **Fee included** switch beside it makes the amount you type the **total** that leaves
+  The **Fee included** switch beside it makes the amount you type the *total* that leaves
   your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
   your history shows a round number. The review shows **Recipient gets**, **Fee** and
   **Total sent**. It is off for every new send, and it is on, and locked, while Send all is
   on (Send all already takes the fee out of the amount); a Future can't be made from a
   fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
-- **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
-  the preset, the wallet uses its saved fee rate or the normal preset.
+- **Fee** — four chips: **Economy**, **Normal**, **Priority** and **Custom**. **Normal** is
+  the default and uses the wallet's default fee rate. The line under the chips
+  names the rate, for example "Normal · 2 sat/vB (wallet default)". **Custom** opens
+  **Custom fee (sat/vB)**, 1–1000.
 - **Label** — optional; tag the destination.
 
 ![Review](../reports/p5-shots/send-review-light-1024x700.png)
 
-Press **Next** and the **review sheet** shows the amount, the fee, the change and the total.
-Confirm to broadcast: the transaction is written to two peers and a third — left unwritten —
+Press **Next** and the review sheet (**Review send**) shows each output (the **Recipient** and
+your change), the **Miner fee** and the **Total leaving your wallet**. Type your **Password**
+and press **Confirm and send** to broadcast, or **Cancel** to go back: the transaction is written to two peers and a third — left unwritten —
 must relay it back as an echo; a sender's rejection fails the send. Until the network confirms
 it, the payment appears in **Activity** (below). A send that no peer echoes within 30 s is still
 recorded as unconfirmed, and the app warns: "Sent — waiting for the network to confirm it" —
@@ -251,20 +286,26 @@ fee; without `--yes` the CLI prompts you to confirm.
 
 ### Futures
 
-A **future** is RTM sent now that the receiver can spend only after a set number of blocks, or
+A *future* is RTM sent now that the receiver can spend only after a set number of blocks, or
 a set time, past its confirmation.
 
 ![Futures](../reports/p5-shots/futures-light-1024x700.png)
 
-The **Futures** screen lists your **incoming** and **outgoing** locks, each with its amount,
+The **Futures** screen lists your **Incoming** and **Outgoing** locks, each with its amount,
 unlock rule (blocks or time) and a live countdown. A lock is spendable when either trigger has
-fired.
+fired. **Send a future** opens the Send screen.
 
-Sending a future uses a **special network fee** taken from spork 22 (currently 100 RTM on
-mainnet), shown on top of the miner fee *before* you confirm. Set the unlock with
-`--after-blocks <N>` and/or `--after-time <UNIX|ISO8601>`; at least one is required.
+To send a future, fill in the Send form as usual and press **Next**. On the review sheet, turn
+on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time from now in
+**Days**, **Hours** and **Minutes**, or both (at least one; the earlier one unlocks). A lock
+over one year asks you to tick **I understand — locked over one year** (over ten years, also
+**I understand — locked over ten years**). Press **Build future send**: the sheet becomes
+**Review future send** and shows the **Special (future) fee**, taken from spork 22 (currently
+100 RTM on mainnet), on top of the miner fee *before* you confirm. A **Fee included** send
+can't be made a future, and an asset send has no **Make this a Future** switch.
 
-From the command line:
+From the command line, set the unlock with `--after-blocks <N>` and/or
+`--after-time <UNIX|ISO8601>`; at least one is required:
 ```
 rl-cli future send --to <ADDR> --amount <SAT> --after-blocks 1000 --password-file pw.txt --yes
 rl-cli future list
@@ -286,13 +327,14 @@ Each row carries a status word:
 - **Dropped** — an unconfirmed send that never reached a block (48 h).
 
 Received funds count as **Available** and can be spent after one block, as the Raptoreum chain
-allows, while the row still reads **Unconfirmed 1/6** and so on until six.
+allows, while the row still reads Unconfirmed 1/6, 2/6 and so on until six.
 
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
 lock icon beside the badge; the network produces no such locks on mainnet today, so you will
 not see the icon there. "Final" is not a word you will read — it is the wallet's internal name
-for a payment confirmed six deep. The legend explaining the statuses sits behind the **info
-icon** beside the Activity title: a press shows it, a second press or Escape hides it.
+for a payment confirmed six deep. The legend explaining the statuses (**What the statuses
+mean**) sits behind the *i* button beside the search box: a press shows it, and a second press,
+**Close** or Escape hides it.
 
 ### Transaction detail
 
@@ -302,30 +344,42 @@ spent, so a sender's address that paid with several coins shows once, as **×N i
 **Fee** card appears only when the wallet knows the fee — your own sends; a payment you
 received shows none.
 
-On mainnet the transaction id and each address are **explorer links**: a click opens
+On mainnet the transaction id and each address are explorer links: a click opens
 explorer.raptoreum.com in your browser. Nothing is sent until you click. The first click shows
 a one-time notice: the site sees the transaction or address you look up and your internet (IP)
 address, and the wallet's proxy setting does not apply to the browser. Choose **Open** to go
-on (the notice does not come back) or **Cancel**. Turn the links off in Settings.
+on (the notice does not come back) or **Cancel**. Turn the links off with **Explorer links** in
+Settings.
 
 ---
 
 ## Assets
 
-Raptoreum supports user-created **assets** (fungible tokens and unique items). The **Assets**
-screen lists your holdings per asset — id, name, decimals, amount, and any unique ranges.
+Raptoreum supports user-created assets (fungible tokens and unique items). The **Assets**
+screen lists your holdings per asset: name, amount, and any unique ranges.
 
 ![Assets](../reports/p5-shots/assets-light-1024x700.png)
 
-Open an asset to see its detail, including an optional **IPFS preview** image (downloaded only
-when you open it — see Services). To move an asset, use `rl-cli asset send`:
-
-- **Fungible** — pass `--amount` in the asset's units (a plain decimal, e.g. `1.5`).
-- **Unique** — name the ids with `--unique-id N ...`; the amount must equal their count.
+Open an asset to see its detail (its decimals, and the unique IDs you hold), including an
+optional IPFS preview image (downloaded only when you open it — see Services).
 
 An asset's fee is paid in RTM (asset outputs carry 0 RTM), and the asset's decimals must be
-**verified** before you can send it — the verified-metadata gate. To verify an asset's metadata
-now:
+*verified* before you can send it — the verified-metadata gate. Until then the detail reads
+"Metadata unverified — sending disabled." Press **Verify this asset**: the app names the
+Electrum server it will ask (the server learns you are interested in this asset), and
+**Verify** asks it, or **Cancel** stops.
+
+To send an asset, fill in the form under the detail: **Address**, then **Amount** in the asset's
+units, or for a unique asset the **Unique IDs** to send (for example `5, 7-9`). Press **Send**;
+the same review sheet as an RTM send opens (**Review asset send**), and you confirm with your
+password.
+
+From the command line, `rl-cli asset send` moves an asset:
+
+- *Fungible* — pass `--amount` in the asset's units (a plain decimal, e.g. `1.5`).
+- *Unique* — name the ids with `--unique-id N ...`; the amount must equal their count.
+
+To verify an asset's metadata from the command line:
 ```
 rl-cli asset resolve <ID>
 ```
@@ -350,18 +404,23 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 ![Settings](../reports/p5-shots/settings-light-1024x700.png)
 
-Settings has three pages plus a general section (currency, explorer links, theme). The general
-section also has a **Colour scheme** choice beside Light/Dark: **Raptoreum Classic** (the
-raptoreum.com palette — the default), **Blue**, and **Ink**. Picking one applies at once and
-is saved in `gui.toml` as `scheme`. **Explorer links** (on by default) make the transaction id
-and the addresses in a transaction's detail open the block explorer in your browser; turning
-the switch off removes the links at once, no restart.
+The **Settings** screen leads to three pages, **Network and peers**, **Security** and
+**About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
+(**Light**, **Dark** or **System**) and **Colour scheme**, and then the **Services** section.
+
+**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette — the default),
+**Blue**, and **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`.
+**Explorer links** (on by default) make the transaction id and the addresses in a transaction's
+detail open the block explorer in your browser; turning the switch off removes the links at
+once, no restart.
 
 ### Network and peers
 
 ![Network](../reports/p5-shots/settings-network-light-1024x700.png)
 
-- **Connections** — the live count of P2P peers.
+The page (titled **Network**) starts with the live peer line: how many peers are connected out
+of the limit, and in how many network groups. Under the **Connections** heading:
+
 - **SOCKS5 proxy** — a `socks5://host:port` URL. With it set, *every* connection (P2P, Electrum,
   the online services) goes through the proxy and none connect direct; a bad or unreachable
   proxy is a command error (fail-closed).
@@ -384,8 +443,9 @@ the switch off removes the links at once, no restart.
 
 ### Services
 
-Outbound online services are optional and fail-closed — turning one off never blocks the
-wallet.
+The **Services** section, at the bottom of the Settings screen, holds the outbound online
+services. They are optional and fail-closed — turning one off never blocks the wallet. Press
+**Save services** to keep your changes.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
   to them).
@@ -402,7 +462,7 @@ are `fiat-price`, `update-check`, `ipfs-previews` (`ask` only applies to `ipfs-p
 
 ## Backup
 
-**The 24 words are the backup** — for the coins on addresses the words derive. There is no
+*The 24 words are the backup* — for the coins on addresses the words derive. There is no
 file export and no cloud backup. Write the words down in a safe place; anyone who has the words
 (and, if you set one, the passphrase) can restore your wallet. You can re-show the words at any
 time under **Settings → Security** with your password.
@@ -410,19 +470,19 @@ time under **Settings → Security** with your password.
 **Keys you imported are not covered by the words.** Keys brought in with `rl-cli import` (a WIF)
 or as the non-HD keys of a `dumpwallet` restore are not derived from the words: they live only
 in the wallet's vault, and there is no export for them. If you keep receiving on such an
-address, keep the original WIF or dump file — or move the coins with **sweep** to an address
+address, keep the original WIF or dump file — or move the coins with `rl-cli sweep` to an address
 the words do cover. A restore from the words alone will not bring imported coins back.
 
 Store your data directory separately if you want a convenience copy of cached chain data — but
-restoring it does **not** recover keys. The words recover the keys the words derive; imported
+restoring it does *not* recover keys. The words recover the keys the words derive; imported
 keys come back only if you kept their WIF or dump file.
 
 ---
 
 ## Lock
 
-Raptor Lite locks itself after the idle minutes you set in **Settings → Security**, and you can
-lock it manually.
+Raptor Lite locks itself after the idle minutes you set in **Settings → Security**. The open
+padlock icon at the right of the top bar locks it at once.
 
 ![Lock](../reports/p5-shots/lock-light-1024x700.png)
 
@@ -441,11 +501,14 @@ without the password. On Unix the data directory is created `0700` and `wallet.s
 
 ### Diagnostics log
 
-The Windows GUI opens no console window. Its diagnostic lines (peer connections, sync steps,
-errors) go to a log file in the data directory instead:
+The GUI's diagnostic lines (peer connections, sync steps, errors) go to a log file in the data
+directory — the Windows GUI opens no console window, and a Linux app started from the desktop
+has no terminal:
 
-- `%APPDATA%\RaptorLite\logs\rl-gui.log` — the current log (under `logs\` in your data
-  directory if you set `RL_DATA_DIR`).
+- Windows: `%APPDATA%\RaptorLite\logs\rl-gui.log` — the current log.
+- Linux: `~/.local/share/raptorlite/logs/rl-gui.log` (`$XDG_DATA_HOME/raptorlite/logs/` if you
+  set `XDG_DATA_HOME`).
+- If you set `RL_DATA_DIR`, the log is under `logs/` in that directory instead.
 - `rl-gui.log.1` beside it — the previous part. The log is capped at two files of 5 MiB each;
   the oldest lines are dropped first.
 
@@ -453,8 +516,6 @@ Each start of the app writes a `--- raptor-lite <version> start` line; a run tha
 error ends with an `exited with code` line. Most lines are normal: peers that are offline or
 refuse connections show up as "connect timed out" or "handshake failed", and the wallet simply
 tries other peers. The log never contains seed words, passwords or keys.
-
-On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
 
 ### "Raptor Lite is already running with this wallet folder"
 
@@ -496,16 +557,16 @@ are in the changelog's known limitations.
 - To catch a stale wallet up quickly, run `rl-cli sync`, which runs until the wallet is steady
   (add `--timeout 5m` to stop after a duration). A one-shot short `sync` saves progress per scan
   batch, so for a very stale wallet use a longer run (or the GUI, which runs a catch-up sync).
-- Turn **Electrum** on for a fast restore; the answers are still verified against your own
-  headers.
+- Restore in **Fast** mode, with **Enable Electrum** on in **Settings → Network**; the answers
+  are still verified against your own headers.
 - `rl-cli sync --follow` keeps following new tips after steady state (a steady-state pump every
   5 s) until Ctrl-C.
 
 ### Electrum off
 
 If you disabled Electrum, the wallet falls back to P2P only: everything still works and is fully
-self-verified, but restores and initial syncs are slower. Re-enable it under
-**Settings → Network** when you want the speed. Note again the privacy trade-off: the Electrum
+self-verified, but restores and initial syncs are slower. Turn **Enable Electrum** back on
+under **Settings → Network** when you want the speed. Note again the privacy trade-off: the Electrum
 server learns your wallet's addresses.
 
 ### A future looks spendable but isn't (or vice versa)

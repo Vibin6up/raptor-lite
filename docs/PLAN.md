@@ -660,6 +660,37 @@ changes.
 - `CoreRuntime::authorize(password, code)` is the one gate for later calls that hand out secrets (the encrypted
   backup, exports).
 
+**Input consolidation (P6-V24a, finding 039, Michael 11-22; additive contract change).** Four calls and one event
+arm; no new `CoreError` variant (the texts ride `Other`):
+
+```rust
+impl Core {
+    pub async fn plan_consolidation(&self, threshold_sats: u64, destination: Option<Address>,
+                                    fee_rate_sats_per_vb: Option<u32>) -> Result<ConsolidationPlan, CoreError>;
+    pub async fn confirm_consolidation(&self, plan: PlanId, password: SecretString) -> Result<RunId, CoreError>;
+    pub async fn confirm_consolidation_unlocked(&self, plan: PlanId) -> Result<RunId, CoreError>;
+    pub async fn consolidation_status(&self) -> Option<ConsolidationStatus>;   // the running or the last run
+    pub async fn stop_consolidation(&self) -> Result<(), CoreError>;           // idempotent
+}
+pub enum Event { /* … */ Consolidation(ConsolidationProgress) }                // on every state change
+```
+
+- `plan_consolidation` uses no key and signs nothing. `destination: None` = "Your first address" (receive index 0;
+  a WIF-only wallet: its imported address); `Some` must be an own receive or imported address ("Unused address" =
+  pass `current_receive_address()`). A non-empty plan (`id: Some`) is the one pending plan: a newer plan replaces
+  it, the draft TTL (10 minutes) expires it, a lock drops it. An empty plan has `id: None` and `empty`
+  (`NoCoins` / `OneCoin`). The plan reports coins, total in, total fee, the rounds (transactions, inputs, fee
+  each), the result coins and the coins skipped as uneconomic, unconfirmed, left for the next run, or still
+  under the threshold.
+- `confirm_consolidation` follows the confirm rule of `confirm` (and `_unlocked` that of `confirm_unlocked`): a
+  wrong password, a missing code or a closed window keeps the plan. It signs every transaction of every round at
+  once (§6.6) and returns the `RunId`; nothing is broadcast by the call itself.
+- `ConsolidationProgress` counts the run's transactions (total, sent, confirmed, not accepted, not sent), the
+  coins combined and unchanged, the round, the next block's estimated time while waiting, the end
+  (`Completed`, `Stopped`, `Partial`, `Failed`) and `fee_too_low`. `ConsolidationStatus` adds each transaction
+  (round, txid, inputs, fee, state `Queued` / `Sent` / `Confirmed` / `TimedOut` / `NotAccepted` / `NotSent`) and
+  the last refusal text.
+
 ---
 
 ## 5. Sync and verification
@@ -814,6 +845,10 @@ mode back automatically.
 
 - After `filterload`, send `mempool`. Unconfirmed txs from a single peer are "Unverified" until a second
   peer relays them, an IS lock verifies, or a block includes them.
+  With exactly two mempool peers each watched item still goes to only one of them (so neither sees the
+  whole watch set), so such a payment stays "Unverified" until a block and the wallet says so once
+  ("seen by one peer; waiting for a block"); with three or more, each item's two holders are picked in
+  different /16s when the cohort allows (P6-V43, finding 049).
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
   InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
@@ -857,6 +892,10 @@ recomputed from the new heights.
   (120 s + 2 s per request), so blank-line keep-alives can't hold it open forever.
 - **Replies are per-method capped** (P6-G04): `get_merkle`/`block.header` at 64 KiB, `transaction.get` at
   512 KiB, everything else at the 8 MiB blanket cap.
+- **Histories are capped** (P6-V40a): at most 10,000 entries per address and 50,000 per burst; beyond that
+  the server is refused (`HistoryTooLarge`) and the restore falls back to the P2P scan.
+- **Proofs verify as they stream** (P6-V40a): each proof reply is checked as it arrives and only the proven
+  result is kept, so a proof burst's memory follows the 32-reply window, not the history's size.
 - Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
   P2P scan; disagreement is a bug or an attack and is reported.
 
@@ -1014,12 +1053,33 @@ Conflicted and Dropped keep their words.
 - Fee included (Michael 11-21): the recipient's output pays the fee; the typed amount is the
   total sent (`SendAmount::FeeIncluded`, CLI `send --fee-included`). Refused with a future wrapper;
   a recipient share below dust is a typed error.
+- **Input consolidation (finding 039, Michael 11-22; Tools page).** Combines every coin a normal send could spend
+  that is confirmed (Confirmed or Final) and holds less than the threshold (default 200 RTM) into one output to
+  one own address, no change. Coins worth at most their own input fee are left out and counted. At most 600
+  inputs and an estimated 99,000 bytes per transaction (each input at its real size, 148 / 180 B); fee = size ×
+  rate. The coins, largest first, are dealt across the fewest transactions the limits allow, so the outputs are
+  about equal. Outputs still under the threshold are combined in a next round, until fewer than two remain. At
+  most 100 transactions in round 1 (60,000 coins); the smallest coins past that are left for the next run.
+  While a confirm signs, its coins are **reserved**, and afterwards the inputs of every signed transaction not
+  sent yet: no draft path selects a reserved coin, and a draft made before is stale at its confirm. A coin
+  held by a confirm in flight cannot enter a plan.
 
 ### 6.6 Building and signing
 
 P2PKH inputs only (v1). Legacy sighash including `vExtraPayload` for type-7 txs (§3.4). RFC 6979
 deterministic low-S signatures. Every built tx is re-parsed and its signatures re-verified locally before
 it can be confirmed.
+
+**Input consolidation (finding 039).** Every transaction of every round is built and signed at confirm, inside
+the one spending window, and each is checked against what the plan showed (one output to the destination, the
+planned value and fee, under the size limit, the fee ≥ 1 sat/byte of the real size) before it is kept; the
+round-1 coins are re-checked first (still spendable and confirmed, else nothing is signed), and the destination
+must be an address of the wallet's loaded keys (P6-V24a-R). The run then holds
+signed transactions only, so a lock does not stop it. A later round spends the earlier round's outputs and is
+sent only after they are in a block (Core refuses more than 25 unconfirmed ancestors or 101 kB of them; one
+600-input parent is about 89 kB). A transaction still unconfirmed after 30 minutes counts as timed out, and
+only its dependants are dropped. Stop drops every transaction not sent yet. Nothing of a plan or a run is on
+disk: closing the app loses the unsent rounds; what was sent is ordinary own transactions.
 
 ### 6.7 Futures
 

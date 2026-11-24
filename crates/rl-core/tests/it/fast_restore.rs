@@ -10,6 +10,9 @@
 //!   `ElectrumDisagreement` and the P2P fallback; nothing Electrum said
 //!   is kept (the forged txid never reaches the ledger, the real payment
 //!   lands exactly once — via the fallback).
+//! - `history_over_the_cap_falls_back_to_p2p_and_keeps_nothing` — a
+//!   history over the per-address cap is refused before any proof is
+//!   asked (P6-V40a) and the P2P fallback runs; nothing is kept.
 //! - `tip_disagreement_falls_back_with_warning` — a server whose tip
 //!   header does not hash to ours is refused before any history is
 //!   asked, with the same warning + fallback.
@@ -1101,6 +1104,79 @@ fn one_unproven_item_falls_back_with_warning_and_keeps_nothing() {
         utxo_rows(&db).len(),
         1,
         "exactly one row — the P2P fallback's payment (no double-apply)"
+    );
+    assert_eq!(scanned_height(&db), Some("11".to_string()));
+}
+
+/// P6-V40a (finding 041): a server whose history for a watched address
+/// lists more than `MAX_HISTORY_PER_ADDRESS` entries (the real payment
+/// plus 10,000 bogus ones) is refused before any proof is asked
+/// (`HistoryTooLarge`), and the restore falls back to the P2P scan —
+/// nothing that server said is kept. On `main` the client accepts the
+/// 10,001-entry history and fires a proof burst over all of it (the bogus
+/// entries then fail as malformed), so proof requests reach the server
+/// and the warning does not name the cap.
+#[test]
+fn history_over_the_cap_falls_back_to_p2p_and_keeps_nothing() {
+    let sc = scenario();
+    let a = addr(1);
+
+    let mut tables = Tables::default();
+    tables_for(&sc, &sc.pay_a.0, sc.pay_a.1, &mut tables);
+    let bogus: Vec<Hash256> = (0..rl_electrum::MAX_HISTORY_PER_ADDRESS as u32)
+        .map(|i| Hash256::of(&i.to_le_bytes()))
+        .collect();
+    let mut listed = vec![(sc.pay_a.0.txid().to_display_hex(), 3)];
+    listed.extend(bogus.iter().map(|t| (t.to_display_hex(), 3)));
+    tables.histories.insert(sh_of(&a), listed);
+    let fe = FakeElectrum::start(honest_state(&sc, tables));
+
+    let side = Arc::new(FakeSide::new(sc.blocks.clone()));
+    side.queue_payment(sc.pay_a.0.clone(), sc.pay_a.1);
+    let (calls, events, _dir, db) = run_runtime(
+        "v40a-too-large",
+        &sc,
+        side.clone(),
+        ScriptedWallet::new(vec![a]),
+        &[],
+        Some(ElectrumConfig {
+            servers: vec![fe.server.clone()],
+            socks5: None,
+        }),
+        &[a],
+    );
+
+    let warns = disagreements(&events);
+    assert_eq!(
+        warns.len(),
+        1,
+        "exactly one ElectrumDisagreement: {warns:?}"
+    );
+    assert!(
+        warns[0].contains("history too large"),
+        "the fallback names the history cap: {}",
+        warns[0]
+    );
+    assert_eq!(calls.len(), 1, "the P2P fallback scan ran: {calls:?}");
+    let proofs = fe
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("blockchain.transaction."))
+        .count();
+    assert_eq!(proofs, 0, "no proof request may reach the refused server");
+    // Nothing the refused server said is kept: no bogus txid in the
+    // ledger, and the real payment lands exactly once — via the fallback.
+    let l = Ledger::open(&db, Params::REGTEST).unwrap();
+    for t in bogus.iter().take(3) {
+        assert!(
+            l.status_of(t).unwrap().is_none(),
+            "a listed-only txid must not be recorded"
+        );
+    }
+    assert_eq!(
+        utxo_rows(&db).len(),
+        1,
+        "exactly one row — the P2P fallback's payment"
     );
     assert_eq!(scanned_height(&db), Some("11".to_string()));
 }

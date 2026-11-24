@@ -8,6 +8,7 @@
 // which opens the SAME review sheet + confirm path as the send flow.
 // All formatting happens in src/vm/assets.rs (PLAN §7 rule 1: binds only).
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitButton, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
@@ -101,6 +102,9 @@ export global AssetDetail {
 export component AssetDetailScreen inherits Rectangle {
     background: Theme.bg;
     flick := Flickable {
+        // P6-V34 (finding 063): a wheel or drag scroll by the user is input
+        // (`flicked` never fires for a programmatic viewport write).
+        flicked => { AutoLock.activity(); }
         width: parent.width;
         height: parent.height;
         column := VerticalLayout {

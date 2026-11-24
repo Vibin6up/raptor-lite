@@ -1,0 +1,183 @@
+//! `plan_consolidation` (P6-V24a; consolidation spec §2.2): the wallet's
+//! coins → V12's round plan → the API's [`ConsolidationPlan`]. No key is
+//! used; nothing is signed or sent.
+
+use rl_wallet::coinselect::consolidate::{
+    CONSOLIDATE_MAX_ROUND1_TXS, ConsolidationCoin, EmptyReason, InputSource, plan_consolidation,
+};
+use rl_wallet::coinselect::{self, FeeRate};
+
+use super::{RUNNING, n32, store_plan};
+use crate::Address;
+use crate::api::{ConsolidationEmpty, ConsolidationPlan, ConsolidationRound, CoreError};
+use crate::send::{self, DraftContext};
+use crate::wallet_runtime::{CHAIN_EXTERNAL, CoreRuntime};
+
+/// A zero threshold.
+const ZERO_THRESHOLD: &str = "Enter an amount above zero.";
+
+/// A destination that is not one of this wallet's own addresses.
+const NOT_OWN: &str = "Choose one of this wallet's own addresses.";
+
+/// Plan an input consolidation (`Core::plan_consolidation`).
+///
+/// Order (spec §2.2): a zero threshold and a run in progress are refused
+/// first; then `NoWallet`, `WalletLocked` (also a watch-only wallet), the
+/// coins, the fee rate, and the destination.
+pub(crate) fn plan(
+    rt: &mut CoreRuntime,
+    threshold_sats: u64,
+    destination: Option<Address>,
+    fee_rate_sats_per_vb: Option<u32>,
+) -> Result<ConsolidationPlan, CoreError> {
+    if threshold_sats == 0 {
+        return Err(CoreError::Other(ZERO_THRESHOLD.into()));
+    }
+    if rt.consolidation.in_progress() {
+        return Err(CoreError::Other(RUNNING.into()));
+    }
+    let db = send::wallet_db(rt)?;
+    send::require_keys(rt)?;
+    // The selectable coins, less every reserved one (`load`) and every coin
+    // a confirm in flight holds (P6-V33: its own-broadcast hold lands only
+    // when the broadcast returns).
+    let ctx = DraftContext::load(rt, db)?;
+    let rate = send::resolve_rate(db, fee_rate_sats_per_vb)?;
+    let held: std::collections::HashSet<_> = rt
+        .drafts
+        .values()
+        .filter(|d| d.confirming)
+        .flat_map(|d| d.inputs.iter().map(|i| i.outpoint))
+        .collect();
+    let coins: Vec<ConsolidationCoin> = ctx
+        .coins()
+        .into_iter()
+        .filter(|c| !held.contains(&c.outpoint))
+        .map(|coin| ConsolidationCoin {
+            input_size: coin.input_size,
+            coin,
+        })
+        .collect();
+
+    let dest = resolve_destination(rt, destination)?;
+    let dest_text = dest.display(&rt.params);
+    let dest_input_size = coinselect::input_size(!ctx.is_uncompressed(&dest_text));
+    let p = plan_consolidation(
+        &coins,
+        threshold_sats,
+        (),
+        dest_input_size,
+        rate,
+        CONSOLIDATE_MAX_ROUND1_TXS,
+    );
+
+    let destination_label = rt
+        .own_labels()
+        .ok()
+        .and_then(|labels| labels.into_iter().find(|(a, _)| *a == dest))
+        .map(|(_, l)| l);
+    let rounds: Vec<ConsolidationRound> = p
+        .rounds
+        .iter()
+        .map(|r| ConsolidationRound {
+            txs: n32(r.txs.len()),
+            inputs: n32(r.txs.iter().map(|t| t.inputs.len()).sum()),
+            fee_sats: r.fee_sat(),
+        })
+        .collect();
+    // Outputs no later round spends.
+    let spent_again: usize = p
+        .rounds
+        .iter()
+        .flat_map(|r| &r.txs)
+        .flat_map(|t| &t.inputs)
+        .filter(|i| matches!(i.source, InputSource::Output { .. }))
+        .count();
+    let result_coins = n32(p.tx_count().saturating_sub(spent_again));
+    let mut out = ConsolidationPlan {
+        id: None,
+        threshold_sats,
+        destination: dest.clone(),
+        destination_label,
+        fee_rate_sats_per_vb: sats_per_vb(rate),
+        coins: n32(p.coins),
+        total_in_sats: p.total_in_sat,
+        total_fee_sats: p.total_fee_sat,
+        rounds,
+        result_coins,
+        skipped_uneconomic: n32(p.uneconomic),
+        skipped_unconfirmed: n32(p.skipped_unconfirmed),
+        left_for_next_run: n32(p.left_for_next_run),
+        remaining_under_threshold: n32(p.remaining_under_threshold),
+        empty: p.empty_reason.map(|e| match e {
+            EmptyReason::NoCoins => ConsolidationEmpty::NoCoins,
+            EmptyReason::OneCoin => ConsolidationEmpty::OneCoin,
+        }),
+    };
+    if !p.rounds.is_empty() {
+        let rounds = p.rounds.into_iter().map(|r| r.txs).collect();
+        out.id = Some(store_plan(rt, &dest, dest_text, rate, rounds)?);
+    }
+    Ok(out)
+}
+
+/// The resolved rate in sat/vB (every rate here is a whole number of them).
+fn sats_per_vb(rate: FeeRate) -> u32 {
+    u32::try_from(rate.sat_per_kb() / 1_000).unwrap_or(u32::MAX)
+}
+
+/// Spec §2.2 step 2. `None` = "Your first address": receive index 0, or the
+/// current receive address when nothing is allocated yet; a WIF-only
+/// wallet's imported address. `Some(a)` must be own: a receive-chain row or
+/// an imported key's address (never a change address, never typed by hand
+/// from elsewhere).
+fn resolve_destination(
+    rt: &mut CoreRuntime,
+    destination: Option<Address>,
+) -> Result<Address, CoreError> {
+    let Some(a) = destination else {
+        if rt.keychain.is_none() {
+            // WIF-only: its imported address.
+            return rt.current_receive_address();
+        }
+        return match first_receive_row(rt)? {
+            Some(a) => Ok(a),
+            None => rt.current_receive_address(),
+        };
+    };
+    let text = a.display(&rt.params);
+    let db = send::wallet_db(rt)?;
+    let in_rows = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM addresses WHERE account = 0 AND chain = ?1 AND address = ?2",
+            rusqlite::params![CHAIN_EXTERNAL, text],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| CoreError::Io(e.to_string()))?
+        > 0;
+    let imported = rt.imported.as_ref().is_some_and(|acc| {
+        acc.keys()
+            .any(|k| k.address(&rt.params).is_ok_and(|s| s == text))
+    });
+    if !(in_rows || imported) || send::p2pkh_script(&a).is_err() {
+        return Err(CoreError::Other(NOT_OWN.into()));
+    }
+    Ok(a)
+}
+
+/// The stored receive address at index 0, if any.
+fn first_receive_row(rt: &CoreRuntime) -> Result<Option<Address>, CoreError> {
+    let db = send::wallet_db(rt)?;
+    let row: Option<String> = match db.conn().query_row(
+        "SELECT address FROM addresses WHERE account = 0 AND chain = ?1 AND derivation_index = 0",
+        rusqlite::params![CHAIN_EXTERNAL],
+        |r| r.get(0),
+    ) {
+        Ok(s) => Some(s),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(CoreError::Io(e.to_string())),
+    };
+    row.map(|s| Address::parse(&s, &rt.params).map_err(|e| CoreError::Other(e.to_string())))
+        .transpose()
+}

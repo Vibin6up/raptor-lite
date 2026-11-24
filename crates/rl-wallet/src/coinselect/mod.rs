@@ -441,16 +441,15 @@ pub enum SelectError {
     /// No subset of the unique-asset coins matches the requested ids
     /// exactly: raptor-lite spends unique coins whole (never splits a
     /// coin's id range), so a non-matching send is refused rather than
-    /// minting change ranges.
-    #[error(
-        "no exact unique-id match for {asset_id}: need {target} base units, {available} available"
-    )]
+    /// minting change ranges. Both numbers are id counts (P6-V36,
+    /// Addendum C: one id is [`ASSET_COIN`] base units).
+    #[error("no exact unique-id match for {asset_id}: need {target} ids, {available} held")]
     UniqueInsufficient {
         /// The asset id (txid hex, display order).
         asset_id: String,
-        /// The requested amount in base units (a multiple of COIN).
+        /// The requested number of ids.
         target: i64,
-        /// Total id count of the selectable unique coins, in base units.
+        /// Total id count of the selectable unique coins.
         available: i64,
     },
 }
@@ -1065,16 +1064,24 @@ impl AssetCoin {
     }
 
     /// The coin is eligible for asset selection: the creating tx is live
-    /// (the same rule as [`Coin::is_spendable`]) and it is not frozen. The
+    /// and none of the `Immature`, `FutureLocked` or `Frozen` flags is set
+    /// — the same rule as [`Coin::is_spendable`] (P6-V36, Addendum D). The
     /// `Asset` flag is required, so an asset coin can never leak into RTM
     /// selection (and [`Coin::is_spendable`] excludes it in the other
     /// direction).
+    ///
+    /// A type-7 future can lock an asset output, and the ledger flags it
+    /// `FutureLocked`; [`crate::ledger::Ledger::selectable_utxos`] hands a
+    /// matured lock down with the flag cleared, as for RTM coins, so only a
+    /// still-locked coin is refused here. `Immature` (coinbase only) never
+    /// meets `Asset` on a valid chain: Core refuses an asset output in a
+    /// coinbase (`bad-cb-contains-asset`).
     pub fn is_selectable(&self) -> bool {
         matches!(
             self.status,
             TxStatus::Pending | TxStatus::Instant | TxStatus::Confirmed | TxStatus::Final
         ) && self.flags & FLAG_ASSET != 0
-            && self.flags & FLAG_FROZEN == 0
+            && self.flags & (FLAG_IMMATURE | FLAG_FUTURE_LOCKED | FLAG_FROZEN) == 0
     }
 
     /// The number of unique ids held (`amount / ASSET_COIN`; 0 for
@@ -1211,8 +1218,24 @@ fn select_asset_unique(
     if target % ASSET_COIN != 0 || target / ASSET_COIN <= 0 {
         return Err(SelectError::InvalidTarget { target });
     }
-    let need = (target / ASSET_COIN) as usize;
-    let available: i64 = coins.iter().map(|c| c.unique_count()).sum();
+    let need_ids = target / ASSET_COIN;
+    let available = coins
+        .iter()
+        .fold(0i64, |sum, c| sum.saturating_add(c.unique_count()));
+    // Both sides in ids (Addendum C).
+    let insufficient = || SelectError::UniqueInsufficient {
+        asset_id: asset_id.to_string(),
+        target: need_ids,
+        available,
+    };
+    // Finding 028: the table below has `need + 1` entries, so a count above
+    // the holdings is refused first: the table is bounded by what the
+    // wallet holds, never by the request (10^9 ids typed used to ask for
+    // about 16 GB and abort).
+    if need_ids > available {
+        return Err(insufficient());
+    }
+    let need = need_ids as usize;
     // Dynamic programming over id counts: `dp[s]` records the coin that
     // first reached sum `s` (its predecessor is `dp[s - count]`, or the
     // coin alone when `s == count`). Counts larger than `need` can never
@@ -1230,11 +1253,7 @@ fn select_asset_unique(
         }
     }
     let Some(lead) = dp[need] else {
-        return Err(SelectError::UniqueInsufficient {
-            asset_id: asset_id.to_string(),
-            target,
-            available,
-        });
+        return Err(insufficient());
     };
     let mut picked: Vec<AssetCoin> = Vec::new();
     // Walk the recorded chain back to zero. `lead` is the coin that
@@ -1253,17 +1272,16 @@ fn select_asset_unique(
         let Some(next) = dp[s] else {
             // Unreachable by construction; never panic in library code
             // (AGENTS.md rule 5) — report the selection as unsatisfiable.
-            return Err(SelectError::UniqueInsufficient {
-                asset_id: asset_id.to_string(),
-                target,
-                available,
-            });
+            return Err(insufficient());
         };
         i = next;
     }
     picked.sort_by_key(|c| c.unique_id.unwrap_or(0));
+    // `sum == target` for coins that hold whole ids (every valid coin). A
+    // corrupt row's fraction is not asserted here (no panic on data from
+    // disk, AGENTS rule 5): `draft_asset_send` compares the selection with
+    // the request and refuses a mismatch with a typed error (P6-V36).
     let sum: i64 = picked.iter().map(|c| c.amount).sum();
-    debug_assert_eq!(sum, target, "exact match by construction");
     let _ = change; // unique sends are exact — there is no change output
     Ok(AssetSelection {
         coins: picked,

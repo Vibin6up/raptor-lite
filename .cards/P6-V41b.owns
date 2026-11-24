@@ -1,0 +1,12 @@
+# P6-V41b (finding 069 items 1, 2, 7 + the Linux log file: hidden screens sync on entry, settings load back-off, constant/row models, Linux rotating log)
+.cards/P6-V41b.owns
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/log_file.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/tests/it/ui_dirty_flags.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/journeys.rs
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+docs/USER-GUIDE.md

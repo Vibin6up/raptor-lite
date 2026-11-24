@@ -16,6 +16,7 @@
 // press point inside the track, on move shift the thumb by the pointer delta
 // (clamped to the track) and map the thumb position back to the scroll.
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 
 export component KitScrollbar inherits Rectangle {
     /// Two-way bound to the Flickable's `content-y` (negative = scrolled down).
@@ -95,6 +96,7 @@ export component KitScrollbar inherits Rectangle {
         accessible-label: "scroll position";
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                AutoLock.activity(); // P6-V34: a press on the scrollbar is input
                 root.grabbing = true;
                 root.grab-offset = self.mouse-y;
             } else if (event.kind == PointerEventKind.up

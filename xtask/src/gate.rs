@@ -2,6 +2,7 @@
 //! cannot run is an error, never a skip.
 
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // P5-T3 decision 4: `--dry-run` prints the phase's suite list and
             // exits without running anything (no builds, no suites, no tag).
             let dry_run = args.iter().any(|a| a == "--dry-run");
-            phase_gate(phase, tag, dry_run)
+            phase_gate(phase, tag, dry_run, &env_map())
         }
         // P5-T1-F1: G1's final step on its own (the gate_enforcement fixture
         // exercises its E2E-SKIP scan + down-in-every-outcome without the
@@ -44,22 +45,77 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// What a gate step did (P6-V38, finding 070 item 4): it ran and passed, or
+/// it found nothing of its kind to run. A skip is its own outcome, with its
+/// own word, colour and count, never a silent `ok`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StepRun {
+    Ran,
+    Skipped(String),
+}
+
 fn step(name: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    step_or_skip(name, &mut Vec::new(), || f().map(|()| StepRun::Ran))
+}
+
+/// `step` for a step that may have nothing to run. A skip prints
+/// `SKIPPED — <why>` (yellow on a terminal) and lands in `skips` as
+/// `<name>: <why>`, so the gate counts and lists it; it still passes.
+fn step_or_skip(
+    name: &str,
+    skips: &mut Vec<String>,
+    f: impl FnOnce() -> Result<StepRun, String>,
+) -> Result<(), String> {
     let t0 = Instant::now();
     print!("  [{name}] ");
-    match f() {
-        Ok(()) => {
-            // Finding 017 item 5: the duration goes on the same line — a
-            // slow green step is visible where a bare `ok` was invisible.
-            println!("ok ({:.1}s)", t0.elapsed().as_secs_f64());
+    let res = f();
+    let secs = t0.elapsed().as_secs_f64();
+    match res {
+        // Finding 017 item 5: the duration goes on the same line — a
+        // slow green step is visible where a bare `ok` was invisible.
+        Ok(StepRun::Ran) => {
+            println!("ok ({secs:.1}s)");
+            Ok(())
+        }
+        Ok(StepRun::Skipped(why)) => {
+            println!("{} — {why} ({secs:.1}s)", skipped_word(colour_stdout()));
+            skips.push(format!("{name}: {why}"));
             Ok(())
         }
         Err(e) => {
-            println!("FAIL ({:.1}s)", t0.elapsed().as_secs_f64());
+            println!("FAIL ({secs:.1}s)");
             eprintln!("{e}");
             Err(format!("{name}: {e}"))
         }
     }
+}
+
+/// The skip word: yellow on a terminal, plain in a log file or with
+/// `NO_COLOR` set.
+fn skipped_word(colour: bool) -> &'static str {
+    if colour {
+        "\x1b[33mSKIPPED\x1b[0m"
+    } else {
+        "SKIPPED"
+    }
+}
+
+fn colour_stdout() -> bool {
+    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// The tools-only gate's skip count, printed just above `G0 PASS` (P6-V38).
+/// Worded without `skipped: ` so a grep for the live-test count
+/// (`live tests skipped: N`) never matches it.
+fn steps_skipped_line(skips: &[String]) -> String {
+    if skips.is_empty() {
+        return "steps skipped (nothing to run): 0".to_string();
+    }
+    format!(
+        "steps skipped (nothing to run): {} — {}",
+        skips.len(),
+        skips.join("; ")
+    )
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Result<(), String> {
@@ -180,6 +236,9 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // removal cards, so the gate passes now and new ones fail.
             if c == "rl-gui" {
                 step("ui click-rule", || checks::rl_gui_click_rule(&root))?;
+                // P6-V34 (finding 063): the idle signal comes from input
+                // handlers only — never a `changed` block (app writes fire it).
+                step("ui auto-lock rule", || checks::rl_gui_autolock_rule(&root))?;
             }
             step("owned files", || checks::owned_check(&card))?;
             // P6-E7: the final line carries the live-skip count (0 for a
@@ -192,9 +251,16 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // owned files + the card's declared acceptance command.
             println!("G0 tools-only card gate — card {card}");
             step("fmt", || cargo(&root, &["fmt", "--check"]))?;
-            step("shellcheck", || shellcheck_owned(&root, &card))?;
-            step("py-syntax", || py_syntax_owned(&root, &card))?;
-            step("acceptance", || accept_card(&root, &card))?;
+            // P6-V38 (finding 070 item 4): a step with nothing of its kind
+            // to run passes as SKIPPED, counted on the line above G0 PASS.
+            let mut skips = Vec::new();
+            step_or_skip("shellcheck", &mut skips, || {
+                shellcheck_files(&root, &owned_with_ext(&root, &card, ".sh")?)
+            })?;
+            step_or_skip("py-syntax", &mut skips, || {
+                py_syntax_files(&root, &owned_with_ext(&root, &card, ".py")?)
+            })?;
+            step_or_skip("acceptance", &mut skips, || accept_card(&root, &card))?;
             // P6-E2: same secret-scan step as the crate branch — a tools-only
             // card can still add a fixture in another crate's tree, so the
             // scan runs here too (there is no --crate to skip it for).
@@ -202,6 +268,7 @@ fn card_gate(args: &[String]) -> Result<(), String> {
                 cargo(&root, &["test", "-p", "rl-wallet", "--test", "secret_scan"])
             })?;
             step("owned files", || checks::owned_check(&card))?;
+            println!("{}", steps_skipped_line(&skips));
             println!("G0 PASS (tools-only @ {card})");
         }
     }
@@ -224,17 +291,20 @@ fn owned_files(root: &Path, card: &str) -> Result<Vec<String>, String> {
     Ok(owned)
 }
 
-fn shellcheck_owned(root: &Path, card: &str) -> Result<(), String> {
-    let files: Vec<String> = owned_files(root, card)?
+/// The card's changed, owned files ending in `ext` (`.sh`, `.py`).
+fn owned_with_ext(root: &Path, card: &str, ext: &str) -> Result<Vec<String>, String> {
+    Ok(owned_files(root, card)?
         .into_iter()
-        .filter(|f| f.ends_with(".sh"))
-        .collect();
+        .filter(|f| f.ends_with(ext))
+        .collect())
+}
+
+fn shellcheck_files(root: &Path, files: &[String]) -> Result<StepRun, String> {
     if files.is_empty() {
-        println!("no owned *.sh — skipped");
-        return Ok(());
+        return Ok(StepRun::Skipped("no owned *.sh".into()));
     }
     let mut cmd = Command::new("shellcheck");
-    for f in &files {
+    for f in files {
         cmd.arg(root.join(f));
     }
     let st = cmd
@@ -243,17 +313,12 @@ fn shellcheck_owned(root: &Path, card: &str) -> Result<(), String> {
     if !st.success() {
         return Err("shellcheck reported errors".into());
     }
-    Ok(())
+    Ok(StepRun::Ran)
 }
 
-fn py_syntax_owned(root: &Path, card: &str) -> Result<(), String> {
-    let files: Vec<String> = owned_files(root, card)?
-        .into_iter()
-        .filter(|f| f.ends_with(".py"))
-        .collect();
+fn py_syntax_files(root: &Path, files: &[String]) -> Result<StepRun, String> {
     if files.is_empty() {
-        println!("no owned *.py — skipped");
-        return Ok(());
+        return Ok(StepRun::Skipped("no owned *.py".into()));
     }
     // P4F-17-F1 (F2): compile each file IN MEMORY in one interpreter.
     // `python3 -m py_compile` writes __pycache__/*.pyc next to every file
@@ -293,16 +358,15 @@ sys.exit(bad)
             msg.to_string()
         });
     }
-    Ok(())
+    Ok(StepRun::Ran)
 }
 
 /// A card may declare a free-form acceptance command in `.cards/<ID>.accept`
 /// (one line, run from the repo root). P0-03/P0-05 use this.
-fn accept_card(root: &Path, card: &str) -> Result<(), String> {
+fn accept_card(root: &Path, card: &str) -> Result<StepRun, String> {
     let p = root.join(".cards").join(format!("{card}.accept"));
     if !p.is_file() {
-        println!("no .cards/{card}.accept — skipped");
-        return Ok(());
+        return Ok(StepRun::Skipped(format!("no .cards/{card}.accept")));
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     let cmd = text
@@ -320,7 +384,7 @@ fn accept_card(root: &Path, card: &str) -> Result<(), String> {
     if !st.success() {
         return Err(format!("acceptance command failed: {cmd}"));
     }
-    Ok(())
+    Ok(StepRun::Ran)
 }
 
 // ---------------------------------------------------------------------------
@@ -1039,20 +1103,14 @@ pub fn workspace_gate() -> Result<(), String> {
     step("deps-check", checks::deps_check)?;
     step("unsafe-check", checks::unsafe_check)?;
     step("vector suite", checks::vectors_check)?;
-    step("regtest E2E suite", || regtest_e2e_suite(&root))?;
+    // P6-V38 (finding 070 item 4): no "not wired yet" skip any more — a
+    // missing tools/regtest/rl_env.py fails this step (dispatch::regtest).
+    step("regtest E2E suite", || {
+        dispatch::regtest(&["e2e".to_string()])
+    })?;
     step("rl-cli e2e (live harness)", || cli_e2e_regtest(&root))?;
     println!("G1 PASS");
     Ok(())
-}
-
-fn regtest_e2e_suite(root: &Path) -> Result<(), String> {
-    // Not wired until P0-05 (tools/regtest/rl_env.py). Fail closed once wired.
-    let marker = root.join("tools/regtest/rl_env.py");
-    if !marker.is_file() {
-        println!("SKIP: regtest E2E not wired until P0-05 (tools/regtest/rl_env.py absent)");
-        return Ok(());
-    }
-    dispatch::regtest(&["e2e".to_string()])
 }
 
 /// P3-B4-5: run `rl-cli`'s live regtest E2E (`crates/rl-cli/tests/
@@ -1227,8 +1285,57 @@ fn phase_four_suites(spend: &'static [(&'static str, &'static str)]) -> Vec<Phas
     ]
 }
 
-fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), String> {
+/// The process environment as a map (non-UTF-8 values lossy), read once at
+/// the phase gate's start so its refusal checks are pure functions of it.
+fn env_map() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The env var through which the money suites find the rl-cli under test.
+const SPEND_CLI_VAR: &str = "RL_SPEND_CLI";
+
+/// P6-V38 (finding 070 items 1 and 3): the phase gate refuses to start
+/// with any env var set that lets it pass without checking. `RL_SPEND_CLI`
+/// used to swap the binary under test for whatever file it named (the gate
+/// now always builds its own release rl-cli with `--locked`);
+/// `RL_BENCH_LIMIT_*` raise the §2.3 limits, and `RL_BENCH_PRINT_LIMITS`
+/// makes `bench --check` succeed without measuring. Set at all counts, even
+/// empty. `tools/suites/mainnet-spend.sh`'s self-tests set `RL_SPEND_CLI`
+/// on their own child commands, never in the gate's environment.
+fn phase_preflight(env: &BTreeMap<String, String>) -> Result<(), String> {
+    let set: Vec<&str> = env
+        .keys()
+        .map(String::as_str)
+        .filter(|k| *k == SPEND_CLI_VAR || crate::bench::is_override_var(k))
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "gate phase refuses to run with {} set: the gate tests the release rl-cli \
+         it builds itself (--locked) against the §2.3 bench defaults; unset it and \
+         run again",
+        set.join(", ")
+    ))
+}
+
+fn phase_gate(
+    phase: u32,
+    tag: Option<String>,
+    dry_run: bool,
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
     println!("G2 phase gate — phase {phase} (fail closed, PLAN §9.5)");
+    // Before anything runs, a dry run included: it then says that the real
+    // run would refuse.
+    phase_preflight(env)?;
     if dry_run {
         // P5-T3 decision 4: print the suite list and exit — no builds, no
         // suites, no report, no tag.
@@ -1284,39 +1391,41 @@ fn phase_gate(phase: u32, tag: Option<String>, dry_run: bool) -> Result<(), Stri
         _ => {}
     }
     // Suites that shell out to rl-cli (mainnet-spend) locate it through
-    // RL_SPEND_CLI; an `RL_SPEND_CLI` already in the environment wins over
-    // the freshly built binary (P3's first gate failed on "rl-cli not on
-    // PATH"). `bench` builds rl-cli itself and needs no env; `upstream-watch`
-    // shells out to git (PLAN Appendix D) and needs none either.
-    let existing = std::env::var_os("RL_SPEND_CLI").map(|v| v.to_string_lossy().into_owned());
-    if existing.is_none() {
-        // `--locked` (P6-F008): the release binary the suites run builds from
-        // the committed Cargo.lock exactly.
-        step("build rl-cli (release)", || {
-            cargo(&root, &["build", "--release", "--locked", "-p", "rl-cli"])
-        })?;
-    }
-    let spend_cli = spend_cli_env(&crate::target_dir(&root)?, existing.as_deref());
-    run_suites(&phase_profile(phase), &[spend_cli], &mut rows)?;
+    // RL_SPEND_CLI, always the release binary built right here (P3's first
+    // gate failed on "rl-cli not on PATH"; P6-V38 dropped the old "an
+    // exported RL_SPEND_CLI wins" path, which `phase_preflight` now refuses).
+    // `--locked` (P6-F008): it builds from the committed Cargo.lock exactly.
+    // `bench` builds rl-cli itself and needs no env; `upstream-watch` shells
+    // out to git (PLAN Appendix D) and needs none either.
+    step("build rl-cli (release)", || {
+        cargo(&root, &["build", "--release", "--locked", "-p", "rl-cli"])
+    })?;
+    let spend_cli = spend_cli_env(&crate::target_dir(&root)?);
+    run_suites(&phase_profile(phase), &[spend_cli], env, &mut rows)?;
 
     let tag_name = tag.clone().unwrap_or_else(|| format!("phase-{phase}"));
     let report = report_file_name(phase, tag.as_deref());
-    write_phase_report(&root, phase, &report, &rows)?;
-    tag_phase(&root, &tag_name)?;
+    let screenshots = screenshots_section(&root, &crate::target_dir(&root)?)?;
+    let body = phase_report_body(phase, &today_iso()?, &rows, &screenshots);
+    publish_phase_report(&root.join("reports"), &report, &body, || {
+        tag_phase(&root, &tag_name)
+    })?;
     println!("G2 PASS (phase {phase}) — report written ({report}), tag {tag_name} created");
     Ok(())
 }
 
-/// The `RL_SPEND_CLI` value the phase suites receive: an `RL_SPEND_CLI`
-/// already exported by the operator wins (`Some`); otherwise the release
-/// binary the gate just built at `<build dir>/release/rl-cli` (the cargo
-/// build dir, `target/` by default).
-fn spend_cli_env(target: &Path, existing: Option<&str>) -> (String, String) {
-    let value = match existing {
-        Some(v) => v.to_string(),
-        None => target.join("release").join("rl-cli").display().to_string(),
-    };
-    ("RL_SPEND_CLI".to_string(), value)
+/// The `RL_SPEND_CLI` pair the phase suites receive: the release binary the
+/// gate just built at `<build dir>/release/rl-cli` (the cargo build dir,
+/// `target/` by default).
+fn spend_cli_env(target: &Path) -> (String, String) {
+    let value = target.join("release").join("rl-cli").display().to_string();
+    (SPEND_CLI_VAR.to_string(), value)
+}
+
+/// The phase report's `bench` row: the result plus the limits the run
+/// measured against (P6-V38, finding 070 item 3).
+fn bench_row(limits: &crate::bench::Limits) -> String {
+    format!("PASS (limits: {})", crate::bench::limits_summary(limits))
 }
 
 /// Report filename for a phase gate: `PHASE_<n>_REPORT.md` without `--tag`,
@@ -1332,6 +1441,7 @@ fn report_file_name(phase: u32, tag: Option<&str>) -> String {
 fn run_suites(
     suites: &[PhaseSuite],
     extra_env: &[(String, String)],
+    gate_env: &BTreeMap<String, String>,
     rows: &mut Vec<(String, String)>,
 ) -> Result<(), String> {
     for s in suites {
@@ -1344,7 +1454,10 @@ fn run_suites(
         // the key sets are disjoint (RL_SPEND_CLI vs RL_ALLOW_MAINNET_SPEND).
         env.extend(extra_env.iter().cloned());
         let r: Result<String, String> = match s.name {
-            "bench" => dispatch::bench(&["--check".to_string()]).map(|()| "PASS".into()),
+            // P6-V38: the gate's own bench entry measures against the §2.3
+            // defaults and errors on any override (never the print-only
+            // hook); the row names the limits it used.
+            "bench" => crate::bench::check_for_gate(gate_env).map(|l| bench_row(&l)),
             // `ui-shots` (P5-T2): render every screen headless; a render
             // failure exits non-zero and fails the gate (P5-T3 decision 1).
             "ui-shots" => dispatch::ui_shots(&[]).map(|()| "PASS".into()),
@@ -1399,29 +1512,70 @@ fn today_iso() -> Result<String, String> {
     Ok(format!("{y:04}-{m:02}-{d:02}"))
 }
 
-fn write_phase_report(
-    root: &Path,
+/// The phase report's text. Pure, so a test pins it. Rows whose result
+/// starts with `SKIPPED` are listed at the top, above the result line
+/// (P6-V38, finding 070 item 4). `screenshots` is the "Screenshots (P5+)"
+/// body (P5-T3 decision 1: every PNG of the run's `ui-shots` step, copied
+/// next to the report; "(none)" before P5).
+fn phase_report_body(
     phase: u32,
-    file_name: &str,
+    date: &str,
     rows: &[(String, String)],
-) -> Result<(), String> {
-    let reports = root.join("reports");
-    std::fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
-    let date = today_iso()?;
-    let mut s = format!("# Phase {phase} report — {date}\n\n## Result: GREEN\n\n");
+    screenshots: &str,
+) -> String {
+    let mut s = format!("# Phase {phase} report — {date}\n\n");
+    let skipped: Vec<String> = rows
+        .iter()
+        .filter(|(_, res)| res.starts_with("SKIPPED"))
+        .map(|(name, res)| format!("- {name}: {res}"))
+        .collect();
+    if skipped.is_empty() {
+        s += "## Result: GREEN\n\n";
+    } else {
+        s += &format!(
+            "## Skipped steps ({n})\n\n{}\n\n## Result: GREEN with {n} skipped (listed above)\n\n",
+            skipped.join("\n"),
+            n = skipped.len()
+        );
+    }
     s += "| Suite | Result |\n|---|---|\n";
     for (name, res) in rows {
         s += &format!("| {name} | {res} |\n");
     }
     s += "\n## Merged cards\n\n(fill in by the integrator)\n";
     s += "\n## Open issues / blocked cards\n\n(none — phase gate is green)\n";
-    // P5-T3 decision 1: every PNG of the run's `ui-shots` step, copied next
-    // to the report; pre-P5 phases keep the "(none)" placeholder.
-    let screenshots = screenshots_section(root, &crate::target_dir(root)?)?;
     s += &format!("\n## Screenshots (P5+)\n\n{screenshots}\n");
     s += "\n## What to try yourself (optional)\n\n    cargo xtask help\n";
-    std::fs::write(reports.join(file_name), s).map_err(|e| e.to_string())?;
-    Ok(())
+    s
+}
+
+/// Write the phase report so that it carries its real name only once the
+/// tag exists (P6-V38, finding 070 item 3b): the body goes to
+/// `<file_name>.pending` first (a disk error fails before any tag), `tag`
+/// runs, and only then is the file renamed. A failed tag removes the
+/// pending file and returns the tag's error, so it never leaves a "passed"
+/// report behind.
+fn publish_phase_report(
+    reports: &Path,
+    file_name: &str,
+    body: &str,
+    tag: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(reports).map_err(|e| e.to_string())?;
+    let done = reports.join(file_name);
+    let pending = reports.join(format!("{file_name}.pending"));
+    std::fs::write(&pending, body).map_err(|e| format!("write {}: {e}", pending.display()))?;
+    if let Err(e) = tag() {
+        let _ = std::fs::remove_file(&pending);
+        return Err(e);
+    }
+    std::fs::rename(&pending, &done).map_err(|e| {
+        format!(
+            "tag created, but renaming {} to {} failed: {e}",
+            pending.display(),
+            done.display()
+        )
+    })
 }
 
 /// The "Screenshots (P5+)" section body (P5-T3 decision 1): lists every PNG
@@ -1600,7 +1754,7 @@ mod tests {
 
     #[test]
     fn spend_cli_env_defaults_to_the_built_release_binary() {
-        let (k, v) = spend_cli_env(Path::new("/repo/target"), None);
+        let (k, v) = spend_cli_env(Path::new("/repo/target"));
         assert_eq!(k, "RL_SPEND_CLI");
         assert_eq!(v, "/repo/target/release/rl-cli");
     }
@@ -1679,11 +1833,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// P6-V38 (finding 070 item 1): an `RL_SPEND_CLI` in the gate's own
+    /// environment stops the phase gate before anything runs — shown through
+    /// a dry run, which returns before any build or suite either way (the
+    /// money suites come long after this check in a real run).
     #[test]
-    fn spend_cli_env_existing_export_wins() {
-        let (k, v) = spend_cli_env(Path::new("/repo/target"), Some("/opt/rl-cli"));
-        assert_eq!(k, "RL_SPEND_CLI");
-        assert_eq!(v, "/opt/rl-cli");
+    fn rl_spend_cli_in_the_gate_env_stops_the_phase_gate() {
+        let env = env_of(&[("PATH", "/usr/bin"), ("RL_SPEND_CLI", "/bin/true")]);
+        let err = phase_gate(6, None, true, &env).expect_err("RL_SPEND_CLI must stop the gate");
+        assert!(
+            err.contains("RL_SPEND_CLI"),
+            "the error names the var: {err}"
+        );
+        // Set at all counts, even empty.
+        assert!(phase_preflight(&env_of(&[("RL_SPEND_CLI", "")])).is_err());
+        // Without it the gate goes on (the dry run prints the suite list).
+        assert!(phase_gate(6, None, true, &env_of(&[("PATH", "/usr/bin")])).is_ok());
+    }
+
+    /// P6-V38 (finding 070 item 3): a raised bench limit or the print-only
+    /// hook in the gate's environment stops the phase gate.
+    #[test]
+    fn bench_overrides_in_the_gate_env_stop_the_phase_gate() {
+        for var in [
+            "RL_BENCH_LIMIT_RSS_BYTES",
+            "RL_BENCH_PRINT_LIMITS",
+            "RL_BENCH_LIMIT_SOME_FUTURE_LIMIT",
+        ] {
+            let env = env_of(&[("PATH", "/usr/bin"), (var, "1")]);
+            let err =
+                phase_gate(6, None, true, &env).expect_err(&format!("{var} must stop the gate"));
+            assert!(err.contains(var), "the error names {var}: {err}");
+        }
+        // A look-alike name is not an override.
+        assert!(phase_preflight(&env_of(&[("RL_BENCH_LIMITS_NOTE", "1")])).is_ok());
+    }
+
+    /// P6-V38 (finding 070 item 3): the report's bench row prints the
+    /// limits the run used.
+    #[test]
+    fn bench_row_prints_the_limits_it_used() {
+        let row = bench_row(&crate::bench::DEFAULT_LIMITS);
+        assert!(row.starts_with("PASS"), "{row}");
+        for want in [
+            format!("cold_start_ms={}", crate::bench::COLD_START_LIMIT_MS),
+            format!("peak_rss_bytes={}", crate::bench::PEAK_RSS_LIMIT_BYTES),
+            format!("gui_max_frame_ms={}", crate::bench::GUI_MAX_FRAME_LIMIT_MS),
+        ] {
+            assert!(row.contains(&want), "row lacks `{want}`: {row}");
+        }
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d = std::env::temp_dir().join(format!("rl-gate-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// P6-V38 (finding 070 item 3b): a failing tag step (a fake tagger)
+    /// leaves no "passed" phase report on disk; a working one finds no
+    /// report yet when it runs, and the report is there after.
+    #[test]
+    fn a_failed_tag_leaves_no_passed_report() {
+        let dir = scratch_dir("tag");
+        let body = "# Phase 9 report\n\n## Result: GREEN\n";
+        let err = publish_phase_report(&dir, "PHASE_9_REPORT.md", body, || {
+            Err("tag phase-9 already exists — refusing to re-gate".into())
+        })
+        .expect_err("a failed tag fails the publish");
+        assert!(err.contains("already exists"), "{err}");
+        assert!(!dir.join("PHASE_9_REPORT.md").exists());
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            assert!(
+                !text.contains("Result: GREEN"),
+                "a passed report survived a failed tag: {}",
+                p.display()
+            );
+        }
+
+        let done = dir.join("PHASE_9_REPORT.md");
+        publish_phase_report(&dir, "PHASE_9_REPORT.md", body, || {
+            assert!(!done.exists(), "the report must not exist before the tag");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&done).unwrap(), body);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no pending file left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V38 (finding 070 item 4): a card that owns no `.sh`, no `.py` and
+    /// no `.accept` passes each of those steps as SKIPPED, one count each,
+    /// and the tools-only gate's count line lists them.
+    #[test]
+    fn a_card_owning_nothing_of_a_kind_passes_with_one_skip_per_step() {
+        let root = scratch_dir("skips");
+        let mut skips = Vec::new();
+        assert!(step_or_skip("shellcheck", &mut skips, || shellcheck_files(&root, &[])).is_ok());
+        assert_eq!(
+            skips,
+            vec!["shellcheck: no owned *.sh"],
+            "count 1 after one step"
+        );
+        assert!(step_or_skip("py-syntax", &mut skips, || py_syntax_files(&root, &[])).is_ok());
+        assert!(step_or_skip("acceptance", &mut skips, || accept_card(&root, "P0-NONE")).is_ok());
+        assert_eq!(skips.len(), 3);
+        assert_eq!(
+            steps_skipped_line(&skips),
+            "steps skipped (nothing to run): 3 — shellcheck: no owned *.sh; \
+             py-syntax: no owned *.py; acceptance: no .cards/P0-NONE.accept"
+        );
+        // A step that ran adds nothing; the count line never reads like the
+        // live-test count (`live tests skipped: N`).
+        assert!(step_or_skip("fmt", &mut skips, || Ok(StepRun::Ran)).is_ok());
+        assert_eq!(skips.len(), 3);
+        assert!(!steps_skipped_line(&[]).contains("skipped: "));
+        assert_eq!(steps_skipped_line(&[]), "steps skipped (nothing to run): 0");
+        // Its own colour on a terminal, plain in a log.
+        assert_eq!(skipped_word(false), "SKIPPED");
+        assert_eq!(skipped_word(true), "\x1b[33mSKIPPED\x1b[0m");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// P6-V38 (finding 070 item 4): a phase report with skipped rows lists
+    /// them at the top, above the result line.
+    #[test]
+    fn a_phase_report_with_skips_lists_them_at_the_top() {
+        let rows = vec![
+            ("G1 workspace".to_string(), "PASS".to_string()),
+            (
+                "regtest e2e".to_string(),
+                "SKIPPED — no harness".to_string(),
+            ),
+        ];
+        let body = phase_report_body(6, "2026-11-23", &rows, "(none)");
+        let skipped = body.find("## Skipped steps (1)").expect("a skip section");
+        let result = body.find("## Result:").expect("a result line");
+        assert!(skipped < result, "skips come first:\n{body}");
+        assert!(
+            body.contains("- regtest e2e: SKIPPED — no harness"),
+            "{body}"
+        );
+        // No skips: the plain GREEN shape, no skip section.
+        let clean = phase_report_body(6, "2026-11-23", &rows[..1], "(none)");
+        assert!(clean.contains("## Result: GREEN\n"), "{clean}");
+        assert!(!clean.contains("Skipped"), "{clean}");
     }
 
     /// P6-E0: the build-dir helper's env branch — an absolute `CARGO_TARGET_DIR`

@@ -11,6 +11,7 @@
 // the box never stretches unless its parent asks.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 
 export component KitAmountInput inherits FocusScope {
     in property<string> label: "";
@@ -73,12 +74,17 @@ export component KitAmountInput inherits FocusScope {
         accessible-role: AccessibleRole.text-input;
         accessible-label: root.label == "" ? "amount" : root.label;
         edited => {
+            // P6-V34 (finding 063): `edited` fires for the user's typing
+            // and paste only (never for a VM write through `value`), so it
+            // is the field's real-input signal.
+            AutoLock.activity();
             root.text-edited(self.text);
         }
         // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
         // simulation is behind the testing backend's `ffi` feature; the documented path
         // is this accessible action, driven via set_accessible_value(..) in tests).
         accessible-action-set-value(value) => {
+            AutoLock.activity(); // P6-V34: the same user change as a keystroke
             root.value = value;
             root.text-edited(value);
         }
