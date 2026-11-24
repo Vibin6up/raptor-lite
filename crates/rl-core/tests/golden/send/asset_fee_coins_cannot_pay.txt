@@ -1,0 +1,7 @@
+== no RTM coin at all
+error: InsufficientFunds { required_sats: 536, available_sats: 0 }
+persisted: unchanged
+
+== every RTM coin together is short
+error: InsufficientFunds { required_sats: 684, available_sats: 310 }
+persisted: unchanged

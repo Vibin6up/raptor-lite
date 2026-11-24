@@ -18,6 +18,10 @@
 //!    broadcaster dials the address book's handshake-passed peers (best
 //!    score first, ≤ 8) and the node — running `-acceptnonstdtxn=0`, the
 //!    mainnet relay policy (P4-T2 decision 1) — accepts the tx.
+//! 6. An uncompressed imported key: own address, sync sees the coin, sweep.
+//! 7. Two-step unlock (P6-V18): a wallet with 2FA turned on through the
+//!    Core API in-process; a wrong code sends nothing, the right code by
+//!    `--code` and by `$RL_2FA_CODE` sends.
 //!
 //! `$E2E_ONLY` ("1,2,3,4,5") narrows the run to a scenario subset; unset
 //! defaults to the acceptance set {1, 2, 3, 4, 5}. The scenarios share one
@@ -50,8 +54,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use assert_cmd::Command;
+use rl_core::Chain;
+use rl_core::api::{Core, CoreConfig, SecretString};
+use rl_core::totp::{TotpSecret, step_at};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -253,9 +260,19 @@ fn wait_fund_lock(nodes: &[Node], txid: &str, budget_s: u64) -> bool {
 
 /// The built `rl-cli` binary, hermetic (no ambient data-dir/password leak).
 fn cli(args: &[&str]) -> std::process::Output {
+    cli_env(args, &[])
+}
+
+/// [`cli`] with extra environment variables (P6-V18: `RL_2FA_CODE`).
+fn cli_env(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     let mut c = Command::cargo_bin("rl-cli").expect("rl-cli binary is built by cargo test");
     c.env_remove("RL_DATA_DIR");
     c.env_remove("RL_VAULT_PASSWORD");
+    c.env_remove("RL_2FA_CODE");
+    // stdin is closed (never a terminal): a code prompt is an error, not a wait.
+    for (k, v) in env {
+        c.env(k, v);
+    }
     c.args(args);
     c.output().unwrap()
 }
@@ -1402,10 +1419,229 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     );
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Turn two-step unlock (2FA) on for the wallet in `dir` through the Core
+/// API in-process (this test binary starts no other Core), and hand back
+/// the authenticator secret. The setup's code uses the current step.
+fn enable_2fa(dir: &str) -> TotpSecret {
+    let core = Core::start(CoreConfig {
+        data_dir: PathBuf::from(dir),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: Vec::new(),
+        paranoid: false,
+    })
+    .expect("core starts on the scenario 7 wallet");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let pw = || SecretString::new(PASSWORD.to_string());
+    rt.block_on(core.unlock(pw())).expect("unlock");
+    let setup = rt
+        .block_on(core.begin_second_factor_setup())
+        .expect("setup begins");
+    let key: String = setup
+        .setup_key
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let secret = TotpSecret::from_base32(&key).expect("setup key is base32");
+    let code = SecretString::new(format!("{:06}", secret.code_at_step(step_at(now_secs()))));
+    let status = rt
+        .block_on(core.confirm_second_factor_setup(pw(), code))
+        .expect("2FA turns on");
+    assert!(status.second_factor);
+    rt.block_on(core.lock());
+    rt.block_on(core.shutdown());
+    secret
+}
+
+/// The step after now: fresh (newer than any step used so far once the
+/// clock has moved past it) and inside the ±1 step window.
+fn fresh_code(secret: &TotpSecret, after_step: u64) -> (String, u64) {
+    // A code whose step is not newer than the last used one is refused as
+    // used: wait for the clock to move on.
+    while step_at(now_secs()) < after_step {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let step = step_at(now_secs()) + 1;
+    (format!("{:06}", secret.code_at_step(step)), step)
+}
+
+fn assert_code_hidden(out: &std::process::Output, code: &str) {
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains(code),
+        "the code leaked into stdout"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains(code),
+        "the code leaked into stderr"
+    );
+}
+
+fn scenario_7_two_step_unlock_send(dir: &str, nodes: &[Node], endpoints: &str) {
+    println!("[scenario 7] two-step unlock: wrong code sends nothing; --code and RL_2FA_CODE send");
+    let w7 = format!("{dir}/w7");
+    std::fs::create_dir_all(&w7).expect("w7 data dir");
+    let out = cli(&[
+        "create",
+        "--data-dir",
+        &w7,
+        "--network",
+        "regtest",
+        "--password",
+        PASSWORD,
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "create failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Two coins, so the second send has a confirmed one left whatever the
+    // first send picks. Six blocks make them PoW-final in either harness
+    // mode (an InstantSend lock is not needed).
+    let addr = receive(&w7);
+    settle();
+    let mut funds = Vec::new();
+    for _ in 0..2 {
+        let out = xtask_ok(&["fund", &addr, FUND_RTM]);
+        funds.push(parse_fund(&out).0);
+    }
+    mocktime(700);
+    mine_tx(&funds.iter().map(String::as_str).collect::<Vec<_>>());
+    for _ in 0..5 {
+        mocktime(60);
+        mine(1);
+    }
+    sync(&w7, endpoints);
+    let pre = confirmed_sats(&w7);
+    assert!(
+        pre >= 2_000_000_000,
+        "scenario 7 needs both 10 RTM coins confirmed (got {pre} sats)"
+    );
+
+    let secret = enable_2fa(&w7);
+    let node_addr = rpc(&nodes[0], "getnewaddress", json!([]))
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .expect("node0 answers getnewaddress");
+    let amount = SEND_SATS.to_string();
+    let send_args = |extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = [
+            "send",
+            &node_addr,
+            &amount,
+            "--yes",
+            "--password",
+            PASSWORD,
+            "--data-dir",
+            &w7,
+            "--network",
+            "regtest",
+            "--connect",
+            endpoints,
+            "--json",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    let run = |args: &[String], env: &[(&str, &str)]| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        cli_env(&refs, env)
+    };
+
+    // A wrong code: refused at the unlock (exit 2), nothing sent.
+    let now = step_at(now_secs());
+    let taken: Vec<u32> = (now.saturating_sub(2)..=now + 2)
+        .map(|s| secret.code_at_step(s))
+        .collect();
+    let mut w = (secret.code_at_step(now) + 500_000) % 1_000_000;
+    while taken.contains(&w) {
+        w = (w + 1) % 1_000_000;
+    }
+    let wrong = format!("{w:06}");
+    let out = run(&send_args(&["--code", &wrong]), &[]);
+    assert_eq!(out.status.code(), Some(2), "wrong code must refuse");
+    let v = json_stdout(&out);
+    assert!(v.get("txid").is_none(), "{v}");
+    assert!(
+        v["error"].as_str().unwrap_or("").contains("not right"),
+        "{v}"
+    );
+    assert_code_hidden(&out, &wrong);
+    assert_eq!(confirmed_sats(&w7), pre, "a refused send spends nothing");
+
+    let in_mempool = |txid: &str| {
+        rpc(&nodes[0], "getrawmempool", json!([]))
+            .ok()
+            .and_then(|m| m.as_array().cloned())
+            .is_some_and(|a| a.iter().any(|t| t.as_str() == Some(txid)))
+    };
+
+    // The right code by --code sends.
+    let (code, used) = fresh_code(&secret, 0);
+    let out = run(&send_args(&["--code", &code]), &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "send with --code failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_code_hidden(&out, &code);
+    let v = json_stdout(&out);
+    let txid = v["txid"]
+        .as_str()
+        .expect("send json carries the txid")
+        .to_string();
+    assert!(
+        in_mempool(&txid),
+        "the --code send reached the node mempool"
+    );
+
+    // The right code by $RL_2FA_CODE sends (a newer step: codes are
+    // single-use).
+    let (code, _) = fresh_code(&secret, used);
+    let out = run(&send_args(&[]), &[("RL_2FA_CODE", &code)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "send with RL_2FA_CODE failed: stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_code_hidden(&out, &code);
+    let v = json_stdout(&out);
+    let txid2 = v["txid"]
+        .as_str()
+        .expect("send json carries the txid")
+        .to_string();
+    assert_ne!(txid, txid2);
+    assert!(
+        in_mempool(&txid2),
+        "the RL_2FA_CODE send reached the node mempool"
+    );
+
+    // Mine both so the harness is left with an empty mempool.
+    mocktime(700);
+    mine_tx(&[&txid, &txid2]);
+}
+
 // ---------------------------------------------------------------------------
 // entry
 
-/// All six scenarios against one live harness (or the `$E2E_ONLY`
+/// All seven scenarios against one live harness (or the `$E2E_ONLY`
 /// subset). Without a live env json the test prints an `E2E-SKIP:` marker
 /// and passes.
 #[test]
@@ -1463,7 +1699,7 @@ fn e2e_regtest_scenarios() {
     );
     assert_eq!(json_stdout(&out).get("ok"), Some(&Value::Bool(true)));
 
-    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5, 6]));
+    let only = only_scenarios().or(Some(vec![1, 2, 3, 4, 5, 6, 7]));
     let want = |n: u32| only.as_deref().is_some_and(|v| v.contains(&n));
     if want(1) {
         scenario_1_full_mode(dir, &nodes, &endpoints);
@@ -1483,6 +1719,9 @@ fn e2e_regtest_scenarios() {
     if want(6) {
         scenario_6_uncompressed_import_sweep(dir, &nodes, &endpoints);
     }
+    if want(7) {
+        scenario_7_two_step_unlock_send(dir, &nodes, &endpoints);
+    }
 
     // Leave the harness as found: full mode, a fresh chainlocked block.
     xtask_ok(&["mode", "full"]);
@@ -1492,8 +1731,8 @@ fn e2e_regtest_scenarios() {
     println!("scenarios {only:?} green; harness restored to full mode");
 }
 
-/// `$E2E_ONLY` ("1,2,3,4,5,6") narrows the run to a scenario subset. Unset
-/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5, 6}.
+/// `$E2E_ONLY` ("1,2,3,4,5,6,7") narrows the run to a scenario subset. Unset
+/// (or unparseable) defaults to the acceptance set {1, 2, 3, 4, 5, 6, 7}.
 /// Scenario 4 (reorg across restarts) needs a FRESH harness per full run:
 /// its mainnet round-trip leaves InstantSend unrecoverable on the same
 /// mesh, so run `regtest down && up` between full runs.

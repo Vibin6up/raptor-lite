@@ -1,0 +1,21 @@
+== draft
+draft id: 1
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=10500000000 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=50000000 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+output 1: address=yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM value=449999378 ours=true asset=- script=76a9141cb73920b5ac38f460e38deb684b9c4a408ff3c088ac
+miner_fee_sats: 622
+special_fee_sats: 10000000000
+size_bytes: 311
+change_index: 1
+asset_change_index: -
+warning: this future costs 100 RTM in network fees on top of the miner fee
+persisted: unchanged
+
+== confirm
+txid: 83b18b718fea3ac47d0bb91d3db84d87bdfeef83b47151386236d6c5d7b52eff
+signed size: 310
+tx type: 7
+raw: 0300070001d89328cb36f9f13b94948a3080fea9d40094fd647b3890048cb6bbdd3c6b3463000000006a473044022009b110c1225994da43d72864a73f5d74c960ed677e3b2e18ea0d39b744a7d4a2022049ca8dcdeae7c1c6d14ad67ec68f4420b7105622f232c99c6800730fb57f283d012102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6ffffffff0280f0fa02000000001976a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac1272d21a000000001976a9141cb73920b5ac38f460e38deb684b9c4a408ff3c088ac0000000054010005000000100e0000000064000000000000000000000000000000000000000000000000000000000000000000000000000000c9e0723e5e7cf768b2465001432af790741a13f2a0fc98b602657f7128c44d00
+persisted:
+  counter/0/internal: - -> 1
+  + address chain=1 index=0 yNwHG9D2rnrJRQ8j7TG6xnWfbr8D634HeM

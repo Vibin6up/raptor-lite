@@ -1,0 +1,582 @@
+//! P6-V33 acceptance (finding 073 and addendum 1 addition G).
+//!
+//! 1. `failed_sends_reuse_one_change_address` — twenty-one confirms whose
+//!    broadcast fails, then one that succeeds: the success pays its change
+//!    to internal index 0 (the first change address never paid), not 21; a
+//!    later draft never gets that paid address again; a restore from the
+//!    words finds the change.
+//! 2. `out_of_order_confirms_keep_the_counter` — two drafts confirmed out
+//!    of order leave `counter/0/internal` at 2, not 1.
+//! 3. `crash_after_the_row_write_keeps_the_change_watched` — the change row
+//!    is written before the broadcast: a send that never went out, then a
+//!    restart, still has the address in the ledger and the watch set, and a
+//!    coin later paid to it is recorded.
+//! 4. `two_confirms_sharing_a_coin_sign_once` — a second confirm of a draft
+//!    that shares a coin with a confirm still in flight is refused before
+//!    it is signed: the broadcaster sees exactly one transaction.
+//!
+//! 5. `a_confirm_in_flight_cannot_be_confirmed_again` (P6-V33-R) — a second
+//!    confirm of the SAME draft while its broadcast is in flight is
+//!    `UnknownDraft`, and nothing is signed twice.
+//!
+//! `Core` keeps one process-wide runtime slot: every test holds this file's
+//! slot for its whole body (send_change.rs pattern) and the gate runs the
+//! `it` binary single-threaded.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rl_core::api::{
+    Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
+    SendAmount, SendRequest,
+};
+use rl_core::broadcast::Broadcaster;
+use rl_core::spv::{RuntimeWatch, WalletWatch};
+use rl_core::{Address, Chain, Params};
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_wallet::ledger::{Ledger, LedgerEvent};
+
+/// One RTM in satoshi.
+const RTM: u64 = 100_000_000;
+
+static SLOT: std::sync::OnceLock<tokio::sync::Mutex<Option<Core>>> = std::sync::OnceLock::new();
+
+fn fresh_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!(
+        "rl-change-reuse-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn cfg(dir: &Path) -> CoreConfig {
+    CoreConfig {
+        data_dir: dir.to_path_buf(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    }
+}
+
+/// Start a Core on a fresh dir and create the wallet: the slot guard (held
+/// for the whole test), the data dir and the words.
+async fn start_wallet(
+    tag: &str,
+) -> (
+    tokio::sync::MutexGuard<'static, Option<Core>>,
+    PathBuf,
+    Vec<String>,
+) {
+    let mut guard = SLOT
+        .get_or_init(|| tokio::sync::Mutex::new(None))
+        .lock()
+        .await;
+    if let Some(prev) = guard.take() {
+        prev.shutdown().await;
+    }
+    let dir = fresh_dir(tag);
+    let core = Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let info = core
+        .create_wallet(CreateWallet {
+            name: "w".into(),
+            password: pw(),
+            passphrase: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+    let words = info.words.clone().expect("create_wallet returns the words");
+    *guard = Some(core);
+    (guard, dir, words)
+}
+
+async fn release(guard: &mut tokio::sync::MutexGuard<'static, Option<Core>>) {
+    if let Some(core) = guard.take() {
+        let _ = core.shutdown().await;
+    }
+}
+
+fn ledger_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("regtest").join("wallets").join("w.sqlite")
+}
+
+fn p2pkh_script(addr: &Address) -> Vec<u8> {
+    let h = p2pkh_hash160(addr);
+    let mut script = vec![0x76u8, 0xa9, 0x14];
+    script.extend_from_slice(h.as_bytes());
+    script.push(0x88);
+    script.push(0xac);
+    script
+}
+
+/// A synthetic tx paying `addr` (P2PKH), spending a made-up outpoint whose
+/// `vout` makes each funding txid distinct.
+fn funding(addr: &Address, amount_sats: u64, tag: u32) -> RawTx {
+    RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::ZERO,
+                vout: tag,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script: p2pkh_script(addr),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    }
+}
+
+fn foreign_addr() -> Address {
+    Address::p2pkh(Hash160::of(&[0xABu8; 20]))
+}
+
+/// Record `tx` as mined at `height` (plus a tip covering it).
+fn feed_ledger(data_dir: &Path, tx: &RawTx, height: u64, block_hash: Hash256) {
+    let mut ledger = Ledger::open(ledger_path(data_dir), Params::REGTEST).expect("ledger open");
+    ledger
+        .apply(&LedgerEvent::Mined {
+            tx: tx.clone(),
+            height,
+            block_hash,
+        })
+        .unwrap_or_else(|e| panic!("apply Mined: {e}"));
+    ledger
+        .apply(&LedgerEvent::Tip {
+            height,
+            pow_verified_through: height,
+            chainlocked_height: None,
+        })
+        .unwrap_or_else(|e| panic!("apply Tip: {e}"));
+}
+
+fn p2pkh_hash160(addr: &Address) -> Hash160 {
+    match addr {
+        Address::P2pkh(h) => *h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    }
+}
+
+/// The internal (`chain = 1`) `addresses` row at `index`, parsed.
+fn internal_row(data_dir: &Path, index: u32) -> Option<Address> {
+    let ledger = Ledger::open(ledger_path(data_dir), Params::REGTEST).expect("ledger open");
+    ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT address FROM addresses\n             WHERE account = 0 AND chain = 1 AND derivation_index = ?1",
+            rusqlite::params![index as i64],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .map(|s| Address::parse(&s, &Params::REGTEST).expect("row parses"))
+}
+
+/// The internal index of `addr`'s `addresses` row.
+fn internal_index_of(data_dir: &Path, addr: &Address) -> Option<u32> {
+    let ledger = Ledger::open(ledger_path(data_dir), Params::REGTEST).expect("ledger open");
+    let s = addr.display(&Params::REGTEST);
+    ledger
+        .db()
+        .conn()
+        .query_row(
+            "SELECT derivation_index FROM addresses\n             WHERE account = 0 AND chain = 1 AND address = ?1",
+            rusqlite::params![s],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .map(|i| i as u32)
+}
+
+fn internal_counter(data_dir: &Path) -> Option<String> {
+    let db = rl_store::WalletDb::open(ledger_path(data_dir)).expect("open db");
+    db.settings_get("counter/0/internal").expect("settings_get")
+}
+
+fn pw() -> SecretString {
+    // P6-V17 password rule (12+ characters) on create (P6-V24a merge).
+    SecretString::new("Kp4!zW9#mQ2x".to_string())
+}
+
+fn send_req(to: Address, amount_sats: u64) -> SendRequest {
+    SendRequest {
+        to,
+        amount: SendAmount::Sats(amount_sats),
+        label: None,
+        fee_rate_sats_per_vb: None,
+        future: None,
+    }
+}
+
+fn change_of(d: &rl_core::api::Draft) -> Address {
+    d.outputs
+        .last()
+        .and_then(|o| o.address.clone())
+        .expect("the draft has a change output")
+}
+
+/// A broadcaster that fails while `fail` is set and otherwise resolves
+/// with the txid; counts every call.
+#[derive(Default)]
+struct Switch {
+    fail: AtomicBool,
+    calls: AtomicUsize,
+    last: Mutex<Option<RawTx>>,
+}
+
+impl Broadcaster for Switch {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let fail = self.fail.load(Ordering::SeqCst);
+        *self.last.lock().unwrap() = Some(tx.clone());
+        let id = tx.txid();
+        Box::pin(async move {
+            if fail {
+                Err(CoreError::Other("no peer accepted the transaction".into()))
+            } else {
+                Ok(id)
+            }
+        })
+    }
+}
+
+/// A broadcaster whose FIRST call stays in flight until `open` is
+/// notified (it signals `entered` first); later calls resolve at once.
+#[derive(Default)]
+struct Gate {
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+    calls: AtomicUsize,
+}
+
+impl Gate {
+    /// Wait until the first broadcast is in flight. A confirm that fails
+    /// BEFORE its broadcast never gets there: fail then, never hang
+    /// (P6-V33-R: this wait had no limit, and a red run sat for hours).
+    async fn in_flight(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(60), self.entered.notified())
+            .await
+            .expect("the first confirm never reached the broadcaster");
+    }
+}
+
+impl Broadcaster for Gate {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        let id = tx.txid();
+        Box::pin(async move {
+            if n == 0 {
+                self.entered.notify_one();
+                self.open.notified().await;
+            }
+            Ok(id)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn failed_sends_reuse_one_change_address() {
+    let (mut guard, dir, words) = start_wallet("failed").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let coin_a = funding(&addr, 2 * RTM, 0);
+    let coin_b = funding(&addr, 3 * RTM, 1);
+    feed_ledger(&dir, &coin_a, 100, Hash256::of(b"reuse-block-1"));
+    feed_ledger(&dir, &coin_b, 101, Hash256::of(b"reuse-block-2"));
+
+    // The production wrapper: a success records the own broadcast (its
+    // change row is "paid" at once), a failure records nothing.
+    let sw = Arc::new(Switch::default());
+    sw.fail.store(true, Ordering::SeqCst);
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(sw.clone()))).unwrap();
+
+    for i in 0..21 {
+        let d = core
+            .draft_send(send_req(foreign_addr(), RTM))
+            .await
+            .unwrap_or_else(|e| panic!("draft {i}: {e}"));
+        let e = core.confirm(d.id, pw()).await.unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Other(m) if m == "no peer accepted the transaction"),
+            "confirm {i} fails at the broadcast: {e:?}"
+        );
+    }
+    assert_eq!(sw.calls.load(Ordering::SeqCst), 21, "21 broadcasts tried");
+
+    sw.fail.store(false, Ordering::SeqCst);
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft after the failures: {e}"));
+    let change = change_of(&d);
+    core.confirm(d.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("the successful confirm: {e}"));
+    let idx = internal_index_of(&dir, &change).expect("the change row is persisted");
+    assert!(
+        idx <= 1,
+        "after 21 failed sends the change goes to index 0 (at most 1), not {idx}"
+    );
+
+    // The paid address (the broadcast pays it, unconfirmed) is never handed
+    // out again: the next draft (the other coin) takes a fresh index.
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap_or_else(|e| panic!("draft after the success: {e}"));
+    let change2 = change_of(&d2);
+    assert_ne!(
+        change2, change,
+        "an address a broadcast transaction pays is never handed out again"
+    );
+    let signed = sw.last.lock().unwrap().clone().expect("captured signed tx");
+    release(&mut guard).await;
+
+    // A restore from the words finds the change inside its first window.
+    let dir_b = fresh_dir("failed-restore");
+    *guard = Some(Core::start(cfg(&dir_b)).unwrap_or_else(|e| panic!("Core::start B: {e}")));
+    let core_b = guard.as_ref().unwrap();
+    core_b
+        .restore_wallet(RestoreWallet {
+            name: "w".into(),
+            password: pw(),
+            source: RestoreSource::Mnemonic {
+                words: words.join(" "),
+                passphrase: None,
+            },
+            birthday: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+    RuntimeWatch
+        .mark_paid(&p2pkh_hash160(&change))
+        .expect("mark_paid change");
+    assert_eq!(
+        internal_row(&dir_b, idx).as_ref(),
+        Some(&change),
+        "the restored wallet finds the change at index {idx}"
+    );
+    feed_ledger(&dir_b, &coin_a, 100, Hash256::of(b"reuse-block-1"));
+    feed_ledger(&dir_b, &coin_b, 101, Hash256::of(b"reuse-block-2"));
+    feed_ledger(&dir_b, &signed, 102, Hash256::of(b"reuse-block-3"));
+    let ledger_b = Ledger::open(ledger_path(&dir_b), Params::REGTEST).expect("ledger B");
+    let utxos = ledger_b.utxos().expect("utxos B");
+    assert!(
+        utxos.iter().any(|v| v.txid == signed.txid() && v.vout == 1),
+        "the restored wallet records the change coin"
+    );
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn out_of_order_confirms_keep_the_counter() {
+    let (mut guard, dir, _words) = start_wallet("order").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"order-1"),
+    );
+    feed_ledger(
+        &dir,
+        &funding(&addr, 3 * RTM, 1),
+        101,
+        Hash256::of(b"order-2"),
+    );
+    let sw = Arc::new(Switch::default());
+    rl_core::set_broadcaster(sw.clone()).unwrap();
+
+    let d1 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_ne!(
+        change_of(&d1),
+        change_of(&d2),
+        "two drafts, two change indexes"
+    );
+    core.confirm(d2.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm d2: {e}"));
+    assert_eq!(internal_counter(&dir).as_deref(), Some("2"));
+    core.confirm(d1.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm d1: {e}"));
+    assert_eq!(
+        internal_counter(&dir).as_deref(),
+        Some("2"),
+        "confirming the older draft must not lower the stored counter"
+    );
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn crash_after_the_row_write_keeps_the_change_watched() {
+    let (mut guard, dir, _words) = start_wallet("crash").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"crash-1"),
+    );
+    // The send never goes out: the state a crash between the row write and
+    // the broadcast leaves on disk.
+    let sw = Arc::new(Switch::default());
+    sw.fail.store(true, Ordering::SeqCst);
+    rl_core::set_broadcaster(sw.clone()).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    let change = change_of(&d);
+    assert!(core.confirm(d.id, pw()).await.is_err());
+    release(&mut guard).await;
+
+    // Restart on the same data dir.
+    *guard = Some(Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("restart: {e}")));
+    assert_eq!(
+        internal_row(&dir, 0).as_ref(),
+        Some(&change),
+        "the change row survives the restart"
+    );
+    let watch = RuntimeWatch.watch().expect("watch set");
+    assert!(
+        watch.hash160s.contains(&p2pkh_hash160(&change)),
+        "the change address is watched after the restart"
+    );
+    let paid = funding(&change, RTM / 3, 7);
+    feed_ledger(&dir, &paid, 101, Hash256::of(b"crash-2"));
+    let ledger = Ledger::open(ledger_path(&dir), Params::REGTEST).expect("ledger");
+    assert!(
+        ledger
+            .utxos()
+            .expect("utxos")
+            .iter()
+            .any(|v| v.txid == paid.txid()),
+        "a coin paid to the change address is recorded"
+    );
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn two_confirms_sharing_a_coin_sign_once() {
+    let (mut guard, dir, _words) = start_wallet("share").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"share-1"),
+    );
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+
+    // Two drafts spending the only coin.
+    let d1 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    let d2 = core
+        .draft_send(send_req(foreign_addr(), RTM / 2))
+        .await
+        .unwrap();
+    assert_eq!(d1.inputs, d2.inputs, "both drafts spend the same coin");
+
+    let (r1, r2) = tokio::join!(core.confirm(d1.id, pw()), async {
+        // The first confirm is signed and in flight (its broadcast waits).
+        gate.in_flight().await;
+        let r = core.confirm(d2.id, pw()).await;
+        gate.open.notify_one();
+        r
+    });
+    r1.unwrap_or_else(|e| panic!("the first confirm goes out: {e}"));
+    let e = r2.expect_err("the second confirm must be refused");
+    assert!(
+        matches!(&e, CoreError::Other(m) if m == "draft is stale: an input is held by another send"),
+        "refused before signing, with the stale-draft wording: {e:?}"
+    );
+    assert_eq!(
+        gate.calls.load(Ordering::SeqCst),
+        1,
+        "nothing is signed and broadcast twice"
+    );
+    // The refused draft is dropped, like any stale draft.
+    let e2 = core.confirm(d2.id, pw()).await.unwrap_err();
+    assert!(matches!(e2, CoreError::UnknownDraft), "{e2:?}");
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn a_confirm_in_flight_cannot_be_confirmed_again() {
+    let (mut guard, dir, _words) = start_wallet("again").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"again-1"),
+    );
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(core.confirm(d.id, pw()), async {
+        // The confirm is signed and in flight (its broadcast waits).
+        gate.in_flight().await;
+        let r = core.confirm(d.id, pw()).await;
+        gate.open.notify_one();
+        r
+    });
+    r1.unwrap_or_else(|e| panic!("the confirm goes out: {e}"));
+    assert!(matches!(r2, Err(CoreError::UnknownDraft)), "{r2:?}");
+    assert_eq!(
+        gate.calls.load(Ordering::SeqCst),
+        1,
+        "the draft is signed and broadcast once"
+    );
+    release(&mut guard).await;
+}

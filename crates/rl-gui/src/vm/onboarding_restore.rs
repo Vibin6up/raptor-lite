@@ -29,6 +29,7 @@
 //! "Scan paused — Resume" banner, Michael D5); before that it returns to
 //! the form — the words + passphrase fields clear with it (P5-FX-014).
 
+use super::password_checklist::{self, PasswordChecklist};
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
     WordError,
@@ -282,6 +283,8 @@ pub struct OnboardingRestoreVm {
     name_error: String,
     password_error: String,
     confirm_error: String,
+    /// P6-V20: the live password checklist.
+    checklist: PasswordChecklist,
     /// The chosen word count (12 or 24).
     word_count_sel: usize,
     /// The words field, as typed (closed lane: SecretString).
@@ -345,6 +348,7 @@ impl OnboardingRestoreVm {
             passphrase: SecretString::new(String::new()),
             name_error: String::new(),
             password_error: String::new(),
+            checklist: PasswordChecklist::default(),
             confirm_error: String::new(),
             word_count_sel: 12,
             words_raw: SecretString::new(String::new()),
@@ -648,6 +652,23 @@ impl OnboardingRestoreVm {
         self.refresh_word_counter();
     }
 
+    /// The live password checklist (P6-V20: rl-core's rule on every edit).
+    #[must_use]
+    pub const fn checklist(&self) -> &PasswordChecklist {
+        &self.checklist
+    }
+
+    /// The password or the name field was edited: judge the password again
+    /// with rl-core's rule (P6-V20).
+    pub fn password_edited(&mut self, password: &str, name: &str) {
+        self.checklist.edited(password, name);
+    }
+
+    /// The password field was cleared (leaving the screen, a result).
+    pub fn clear_checklist(&mut self) {
+        self.checklist.clear();
+    }
+
     // ── submit / progress / cancel ──────────────────────────────────────────
 
     /// Validate the form and move to Restoring (decision 2). Returns the
@@ -668,7 +689,9 @@ impl OnboardingRestoreVm {
         if password.is_empty() {
             self.password_error = "choose a password".to_string();
         } else {
-            self.password_error.clear();
+            // P6-V20: Core's rule (the button is disabled until it passes).
+            self.password_error =
+                password_checklist::problem_message(password, name).unwrap_or_default();
         }
         if password != confirm {
             self.confirm_error = "the passwords don't match".to_string();
@@ -1253,7 +1276,7 @@ mod tests {
         );
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("main", "pw-12345", "pw-12345", "")
+        vm.begin_restore("main", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
             .expect("submit");
         assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
@@ -1285,7 +1308,7 @@ mod tests {
         );
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("main", "pw-12345", "pw-12345", "")
+        vm.begin_restore("main", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
             .expect("submit");
         assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
         assert_eq!(
@@ -1308,19 +1331,22 @@ mod tests {
         assert!(vm.confirm_error().is_empty());
         assert_eq!(vm.step(), Step::Form);
         // name + password, but no valid words
-        vm.begin_restore("main", "pw-12345", "pw-12345", "");
+        vm.begin_restore("main", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "");
         assert!(vm.name_error().is_empty());
         assert!(vm.password_error().is_empty());
         assert!(vm.confirm_error().is_empty());
         assert!(!vm.words_ok());
         assert!(
-            vm.begin_restore("main", "pw-12345", "pw-12345", "")
+            vm.begin_restore("main", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
                 .is_none()
         );
         // mismatched confirm
-        vm.begin_restore("main", "pw-12345", "other", "");
+        vm.begin_restore("main", "Gu7$hYp2!kMz", "other", "");
         assert!(!vm.confirm_error().is_empty());
-        assert!(vm.begin_restore("main", "pw-12345", "other", "").is_none());
+        assert!(
+            vm.begin_restore("main", "Gu7$hYp2!kMz", "other", "")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1333,7 +1359,12 @@ mod tests {
         vm.birthday_selected(34); // February 2024 (newest-first index from November 2026)
         vm.mode_selected(1); // Fast
         let req = vm
-            .begin_restore("restore-main", "pw-12345", "pw-12345", "pass-phrase")
+            .begin_restore(
+                "restore-main",
+                "Gu7$hYp2!kMz",
+                "Gu7$hYp2!kMz",
+                "pass-phrase",
+            )
             .expect("valid form submits");
         assert_eq!(req.name, "restore-main");
         assert_eq!(req.words.as_str(), phrase);
@@ -1347,7 +1378,7 @@ mod tests {
         assert!(vm.restore_in_flight());
         // a second submit while in flight is refused
         assert!(
-            vm.begin_restore("x-1", "pw-12345", "pw-12345", "")
+            vm.begin_restore("x-1", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
                 .is_none()
         );
     }
@@ -1361,7 +1392,10 @@ mod tests {
         let mut vm = vm_with_phrase(phrase);
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
+        assert!(
+            vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_some()
+        );
         assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
         assert_eq!(vm.step(), Step::Form);
         assert!(!vm.restore_in_flight());
@@ -1370,12 +1404,18 @@ mod tests {
         assert_eq!(vm.word_count_typed(), 0);
         assert!(!vm.words_ok());
         // a resubmit without the words is refused
-        assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_none());
+        assert!(
+            vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_none()
+        );
         // and the form can submit again once the words are back and checked
         vm.words_edited(phrase);
         let check_gen = vm.begin_check().expect("a full phrase is checkable");
         vm.apply_check_words(check_gen, Ok(()));
-        assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
+        assert!(
+            vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_some()
+        );
     }
 
     #[test]
@@ -1384,7 +1424,10 @@ mod tests {
         let mut vm = vm_with_phrase(phrase);
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        assert!(vm.begin_restore("m", "pw-12345", "pw-12345", "").is_some());
+        assert!(
+            vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_some()
+        );
         assert_eq!(
             vm.apply_restore(Err(CoreError::NotStarted)),
             RestoreOutcome::None
@@ -1403,7 +1446,7 @@ mod tests {
         );
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
             .expect("submit");
         assert_eq!(vm.step(), Step::Restoring);
         assert_eq!(vm.cancel_restore(), CancelOutcome::PreVault);
@@ -1424,7 +1467,7 @@ mod tests {
         );
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
             .expect("submit");
         let info = WalletInfo {
             name: "m".to_string(),
@@ -1455,7 +1498,7 @@ mod tests {
         );
         vm.begin_check();
         vm.apply_check_words(vm.check_gen.unwrap(), Ok(()));
-        vm.begin_restore("m", "pw-12345", "pw-12345", "")
+        vm.begin_restore("m", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
             .expect("submit");
         let info = WalletInfo {
             name: "m".to_string(),
@@ -1714,15 +1757,15 @@ mod tests {
         assert!(
             vm.begin_restore(
                 "secret-name",
-                "hunter2-pass-9",
-                "hunter2-pass-9",
+                "Hunter2-Pass-9!",
+                "Hunter2-Pass-9!",
                 "zaphod-pass-7"
             )
             .is_some(),
             "the form must submit so the secrets are held"
         );
         let dbg = format!("{vm:?}");
-        for secret in ["abandon", "hunter2-pass-9", "zaphod-pass-7"] {
+        for secret in ["abandon", "Hunter2-Pass-9!", "zaphod-pass-7"] {
             assert!(!dbg.contains(secret), "Debug leaked {secret:?}: {dbg}");
         }
         assert!(

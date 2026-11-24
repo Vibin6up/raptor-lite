@@ -9,7 +9,10 @@
 //! consumed. Pipelined bursts ([`ElectrumClient::request_many`] and the
 //! typed [`ElectrumClient::scripthash_get_histories`]) keep up to the
 //! 32-reply window (`PIPELINE_WINDOW`) in flight on the same connection
-//! and match each reply by its id, in any arrival order.
+//! and match each reply by its id, in any arrival order. The typed bursts
+//! stream (finding 041, P6-V40a): each reply is checked as it arrives and
+//! only the checked result is kept, and histories are capped
+//! ([`MAX_HISTORY_PER_ADDRESS`], [`MAX_HISTORY_PER_BURST`]).
 //!
 //! Request builders and result decoders are pure functions (unit-tested
 //! without a socket, like `rl-spv::electrumx`).
@@ -50,6 +53,19 @@ pub const PIPELINE_WINDOW: usize = 32;
 /// (the old `read_line` grew a `String` unbounded until an OOM abort).
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
+/// The most entries one address's `get_history` may list (finding 041,
+/// P6-V40a). A busy merchant address lists thousands; a wallet address
+/// listing more than this is refused as
+/// [`ElectrumError::HistoryTooLarge`], and the fast restore falls back
+/// to the P2P scan (the trusted path) instead of proving it.
+pub const MAX_HISTORY_PER_ADDRESS: usize = 10_000;
+
+/// The most history entries one burst may carry in total (finding 041,
+/// P6-V40a): the sum over a `scripthash_get_histories` burst, and over
+/// the histories one `VerifiedHistory::prove_many` call proves. Beyond
+/// it the server is refused like an over-long single history.
+pub const MAX_HISTORY_PER_BURST: usize = 50_000;
+
 /// The reply-line cap for one method (finding 041): most methods answer
 /// in a few hundred bytes, so the blanket [`MAX_REPLY_BYTES`] (8 MiB) is
 /// a generous worst case a malicious server (or a MITM, since TLS accepts
@@ -57,12 +73,86 @@ pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 /// methods are capped at 64 KiB — a 32-sibling `MAX_BRANCH_LEN` branch
 /// is ~2 KiB of hex — and the raw-tx `get` at 512 KiB (a max-size
 /// transaction is far smaller). Everything else keeps the blanket cap.
-fn reply_cap(method: &str) -> usize {
+pub(crate) fn reply_cap(method: &str) -> usize {
     match method {
         "blockchain.transaction.get_merkle" | "blockchain.block.header" => 64 * 1024,
         "blockchain.transaction.get" => 512 * 1024,
         _ => MAX_REPLY_BYTES,
     }
+}
+
+/// The `get_history` method name (the history caps key on it).
+const GET_HISTORY: &str = "blockchain.scripthash.get_history";
+
+/// JSON objects a `get_history` reply line may hold beyond its entries:
+/// the reply envelope and an `error` object.
+const HISTORY_LINE_SPARE_OBJECTS: usize = 2;
+
+/// JSON values a `get_history` reply line may hold: a real entry is one
+/// object of 2-3 scalar members (4 counted values with its separator),
+/// so 6 per entry plus the envelope leaves room for an extra field.
+const MAX_HISTORY_LINE_VALUES: usize = MAX_HISTORY_PER_ADDRESS * 6 + 16;
+
+/// What a reply line must pass before it is parsed (finding 041,
+/// P6-V40a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineCheck {
+    /// Only the method's reply cap.
+    Plain,
+    /// A `get_history` reply: [`history_line_check`] runs on the raw
+    /// line before the parse, and a line past the reply cap is a history
+    /// too large ([`ElectrumError::HistoryTooLarge`]).
+    History,
+}
+
+/// One history over [`MAX_HISTORY_PER_ADDRESS`] (finding 041, P6-V40a).
+pub(crate) fn history_too_large(entries: usize) -> ElectrumError {
+    ElectrumError::HistoryTooLarge {
+        cap: MAX_HISTORY_PER_ADDRESS,
+        detail: format!("one address lists {entries} entries"),
+    }
+}
+
+/// A burst over [`MAX_HISTORY_PER_BURST`] (finding 041, P6-V40a).
+pub(crate) fn burst_too_large(entries: usize) -> ElectrumError {
+    ElectrumError::HistoryTooLarge {
+        cap: MAX_HISTORY_PER_BURST,
+        detail: format!("one burst lists at least {entries} entries"),
+    }
+}
+
+/// Refuse a `get_history` reply line that cannot hold a history within
+/// [`MAX_HISTORY_PER_ADDRESS`] BEFORE it is parsed (finding 041,
+/// P6-V40a). A parsed `Value` is many times larger than its text (~700 B
+/// per entry object against ~90 B of JSON), so an 8 MiB line naming
+/// ~90,000 entries would cost well over 100 MB to parse only to be
+/// refused afterwards. One pass over the bytes bounds both the objects
+/// (each entry is one) and all values (`,` `[` `{` each start at most one
+/// more); a brace or comma inside a string only over-counts, which can
+/// only refuse sooner, never let a larger reply through.
+fn history_line_check(line: &str) -> Result<(), ElectrumError> {
+    let (mut objects, mut values) = (0usize, 1usize);
+    for &b in line.as_bytes() {
+        match b {
+            b'{' => {
+                objects += 1;
+                values += 1;
+            }
+            b'[' | b',' => values += 1,
+            _ => {}
+        }
+    }
+    if objects > MAX_HISTORY_PER_ADDRESS + HISTORY_LINE_SPARE_OBJECTS
+        || values > MAX_HISTORY_LINE_VALUES
+    {
+        return Err(ElectrumError::HistoryTooLarge {
+            cap: MAX_HISTORY_PER_ADDRESS,
+            detail: format!(
+                "the get_history reply holds {objects} objects and up to {values} values (refused before parsing)"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Provenance of one connected ElectrumX server (PLAN §5.11: every fact
@@ -272,6 +362,11 @@ impl ElectrumClient {
     /// protocol defines it. Entries come back in the server's order
     /// (chronological on a healthy server); `height == -1` marks a mempool
     /// entry.
+    ///
+    /// A history over [`MAX_HISTORY_PER_ADDRESS`] entries is refused as
+    /// [`ElectrumError::HistoryTooLarge`] (finding 041, P6-V40a) — a reply
+    /// line that cannot hold one within the cap is refused before it is
+    /// parsed.
     pub async fn scripthash_get_history(
         &mut self,
         scripthash: &str,
@@ -279,14 +374,18 @@ impl ElectrumClient {
         let id = self.next_id();
         self.write_line(&json!({
             "id": id,
-            "method": "blockchain.scripthash.get_history",
+            "method": GET_HISTORY,
             "params": [scripthash],
         }))
         .await?;
         let result = self
-            .result(id, reply_cap("blockchain.scripthash.get_history"))
+            .result_checked(id, reply_cap(GET_HISTORY), LineCheck::History)
             .await?;
-        decode_history_result(&result).map_err(ElectrumError::Malformed)
+        let history = decode_history_result(&result).map_err(ElectrumError::Malformed)?;
+        if history.len() > MAX_HISTORY_PER_ADDRESS {
+            return Err(history_too_large(history.len()));
+        }
+        Ok(history)
     }
 
     /// `blockchain.scripthash.listunspent(scripthash)` — the unspent
@@ -501,22 +600,13 @@ impl ElectrumClient {
     /// an id this burst did not assign (including a pushed
     /// notification), a timeout or an EOF fails the whole burst — nothing
     /// is returned partial. Returns one `result` value per request, in
-    /// request order.
+    /// request order. The typed bursts stream instead (finding 041,
+    /// P6-V40a): they check each reply as it arrives and keep only the
+    /// checked result.
     pub async fn request_many(
         &mut self,
         reqs: &[(&str, Value)],
     ) -> Result<Vec<Value>, ElectrumError> {
-        // Finding 041: when the caller has not set a read deadline, bound
-        // the whole burst with one — a base of 120 s plus 2 s per request —
-        // so a server that answers with blank lines (or stalls) cannot
-        // hold the exchange open indefinitely. The prior deadline is
-        // restored on every exit (the inner burst completes either way).
-        let prev = self.read_deadline;
-        if prev.is_none() {
-            // 120 s base + 2 s per request, in one addition.
-            self.read_deadline =
-                Some(Instant::now() + Duration::from_secs(120 + 2 * reqs.len() as u64));
-        }
         // The largest reply cap among the burst's methods: one in-flight
         // `get` (512 KiB) must not be throttled by a `get_merkle`'s
         // 64 KiB cap (finding 041).
@@ -525,28 +615,83 @@ impl ElectrumClient {
             .map(|(method, _)| reply_cap(method))
             .max()
             .unwrap_or(MAX_REPLY_BYTES);
-        let result = self.burst(reqs, cap).await;
+        let mut out: Vec<Value> = vec![Value::Null; reqs.len()];
+        self.request_stream(
+            reqs.len(),
+            cap,
+            LineCheck::Plain,
+            |i| (reqs[i].0, reqs[i].1.clone()),
+            |pos, result| {
+                out[pos] = result;
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(out)
+    }
+
+    /// The streaming burst under [`Self::request_many`] (finding 041,
+    /// P6-V40a): `n` requests on the one connection, request `i` built by
+    /// `make(i)` only when the window has room, and each reply's `result`
+    /// handed to `on_reply(i, result)` the moment it arrives — in arrival
+    /// order, not request order. The caller checks and shrinks each reply
+    /// at once, so the burst holds at most `PIPELINE_WINDOW` replies, not
+    /// `n`. Same window, burst deadline and failure rules as
+    /// `request_many`; an error from `on_reply` also ends the burst. After
+    /// any error the connection is mid-burst: the caller drops it, as
+    /// after a failed `request_many`. `cap` bounds each reply line;
+    /// `check` adds the history pre-parse check ([`LineCheck::History`]).
+    pub(crate) async fn request_stream<'m, M, F>(
+        &mut self,
+        n: usize,
+        cap: usize,
+        check: LineCheck,
+        mut make: M,
+        mut on_reply: F,
+    ) -> Result<(), ElectrumError>
+    where
+        M: FnMut(usize) -> (&'m str, Value),
+        F: FnMut(usize, Value) -> Result<(), ElectrumError>,
+    {
+        // Finding 041: when the caller has not set a read deadline, bound
+        // the whole burst with one — a base of 120 s plus 2 s per request —
+        // so a server that answers with blank lines (or stalls) cannot
+        // hold the exchange open indefinitely. The prior deadline is
+        // restored on every exit (the inner burst completes either way).
+        let prev = self.read_deadline;
+        if prev.is_none() {
+            // 120 s base + 2 s per request, in one addition.
+            self.read_deadline = Some(Instant::now() + Duration::from_secs(120 + 2 * n as u64));
+        }
+        let result = self.burst(n, cap, check, &mut make, &mut on_reply).await;
         self.read_deadline = prev;
         result
     }
 
-    /// The pipelined burst itself (the [`Self::request_many`] body):
-    /// fire the requests up to the window, collect each reply by id.
-    /// `cap` is the largest reply cap among the burst's methods.
-    async fn burst(
+    /// The pipelined burst itself (the [`Self::request_stream`] body):
+    /// fire the requests up to the window, hand each reply on by its
+    /// position in the burst.
+    async fn burst<'m, M, F>(
         &mut self,
-        reqs: &[(&str, Value)],
+        n: usize,
         cap: usize,
-    ) -> Result<Vec<Value>, ElectrumError> {
-        // Every reply still awaited, as `(id, position in reqs)`.
-        let mut pending: Vec<(u64, usize)> = Vec::new();
-        let mut out: Vec<Value> = vec![Value::Null; reqs.len()];
-        for (i, (method, params)) in reqs.iter().enumerate() {
+        check: LineCheck,
+        make: &mut M,
+        on_reply: &mut F,
+    ) -> Result<(), ElectrumError>
+    where
+        M: FnMut(usize) -> (&'m str, Value),
+        F: FnMut(usize, Value) -> Result<(), ElectrumError>,
+    {
+        // Every reply still awaited, as `(id, position in the burst)`.
+        let mut pending: Vec<(u64, usize)> = Vec::with_capacity(PIPELINE_WINDOW);
+        for i in 0..n {
             while pending.len() == PIPELINE_WINDOW {
-                let (pos, result) = self.take_reply(&pending, cap).await?;
-                out[pos] = result;
+                let (pos, result) = self.take_reply(&pending, cap, check).await?;
                 pending.retain(|&p| p.1 != pos);
+                on_reply(pos, result)?;
             }
+            let (method, params) = make(i);
             let id = self.next_id();
             self.write_line(&json!({
                 "id": id,
@@ -557,11 +702,11 @@ impl ElectrumClient {
             pending.push((id, i));
         }
         while !pending.is_empty() {
-            let (pos, result) = self.take_reply(&pending, cap).await?;
-            out[pos] = result;
+            let (pos, result) = self.take_reply(&pending, cap, check).await?;
             pending.retain(|&p| p.1 != pos);
+            on_reply(pos, result)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The typed history burst: every `scripthash`'s full history in one
@@ -569,22 +714,43 @@ impl ElectrumClient {
     /// the result is `scripthashes[i]`'s history, decoded — a bad reply
     /// shape for one scripthash names it in the error and fails the
     /// whole burst.
+    ///
+    /// Finding 041 (P6-V40a): each reply is decoded the moment it
+    /// arrives and its JSON dropped. A history over
+    /// [`MAX_HISTORY_PER_ADDRESS`] entries, or more than
+    /// [`MAX_HISTORY_PER_BURST`] across the burst, is refused as
+    /// [`ElectrumError::HistoryTooLarge`] as soon as it is seen; nothing
+    /// of the burst is returned.
     pub async fn scripthash_get_histories(
         &mut self,
         scripthashes: &[&str],
     ) -> Result<Vec<Vec<HistoryEntry>>, ElectrumError> {
-        let reqs: Vec<(&str, Value)> = scripthashes
-            .iter()
-            .map(|sh| ("blockchain.scripthash.get_history", json!([sh])))
-            .collect();
-        let results = self.request_many(&reqs).await?;
-        let mut histories = Vec::with_capacity(scripthashes.len());
-        for (i, result) in results.into_iter().enumerate() {
-            let history = decode_history_result(&result)
-                .map_err(|m| ElectrumError::Malformed(format!("{}: {m}", scripthashes[i])))?;
-            histories.push(history);
-        }
-        Ok(histories)
+        let mut slots: Vec<Option<Vec<HistoryEntry>>> = scripthashes.iter().map(|_| None).collect();
+        let mut total = 0usize;
+        self.request_stream(
+            scripthashes.len(),
+            reply_cap(GET_HISTORY),
+            LineCheck::History,
+            |i| (GET_HISTORY, json!([scripthashes[i]])),
+            |i, result| {
+                let history = decode_history_result(&result)
+                    .map_err(|m| ElectrumError::Malformed(format!("{}: {m}", scripthashes[i])))?;
+                if history.len() > MAX_HISTORY_PER_ADDRESS {
+                    return Err(history_too_large(history.len()));
+                }
+                total += history.len();
+                if total > MAX_HISTORY_PER_BURST {
+                    return Err(burst_too_large(total));
+                }
+                slots[i] = Some(history);
+                Ok(())
+            },
+        )
+        .await?;
+        slots
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ElectrumError::Malformed("internal: a history reply is missing".into()))
     }
 
     /// Read one line and match it against `pending` by JSON-RPC id (the
@@ -592,15 +758,24 @@ impl ElectrumClient {
     /// whose id is not among the pending ids — including a pushed
     /// null-id notification — is [`ElectrumError::Malformed`]; a JSON-RPC
     /// error object is [`ElectrumError::Rpc`]; a missing `result` is
-    /// [`ElectrumError::Malformed`]. Hands back the reply's position in
+    /// [`ElectrumError::Malformed`]. With [`LineCheck::History`] a line
+    /// that cannot hold a history within the caps is refused before it is
+    /// parsed (finding 041, P6-V40a). Hands back the reply's position in
     /// the burst and its `result` value.
     async fn take_reply(
         &mut self,
         pending: &[(u64, usize)],
         cap: usize,
+        check: LineCheck,
     ) -> Result<(usize, Value), ElectrumError> {
-        let line = self.read_line(cap).await.map_err(read_end_error)?;
-        let v: Value = serde_json::from_str(&line).map_err(|e| {
+        let line = self
+            .read_line(cap)
+            .await
+            .map_err(|e| read_end_error_for(e, check))?;
+        if check == LineCheck::History {
+            history_line_check(&line)?;
+        }
+        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
             ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
         })?;
         let id = v.get("id").and_then(Value::as_u64).ok_or_else(|| {
@@ -628,7 +803,9 @@ impl ElectrumClient {
                 .to_string();
             return Err(ElectrumError::Rpc { code, message });
         }
-        let result = v.get("result").cloned().ok_or_else(|| {
+        // Moved out, not cloned: a deep copy of a large result doubled the
+        // reply's peak memory (finding 041, P6-V40a).
+        let result = v.get_mut("result").map(Value::take).ok_or_else(|| {
             ElectrumError::Malformed(format!("id {id}: neither result nor error"))
         })?;
         Ok((pos, result))
@@ -681,7 +858,11 @@ impl ElectrumClient {
             if line.iter().all(|b| b.is_ascii_whitespace()) {
                 continue; // blank line
             }
-            return Ok(String::from_utf8_lossy(&line).into_owned());
+            // Valid UTF-8 (every sane reply) becomes the String in place,
+            // with no second copy of a reply line up to the cap (finding
+            // 041, P6-V40a); anything else is replaced lossily, as before.
+            return Ok(String::from_utf8(line)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
         }
     }
 
@@ -734,8 +915,27 @@ impl ElectrumClient {
     /// value; a JSON-RPC error object becomes [`ElectrumError::Rpc`].
     /// The reply line is bounded by the method's cap (`cap`).
     async fn result(&mut self, id: u64, cap: usize) -> Result<Value, ElectrumError> {
-        let line = self.read_line(cap).await.map_err(read_end_error)?;
-        let v: Value = serde_json::from_str(&line).map_err(|e| {
+        self.result_checked(id, cap, LineCheck::Plain).await
+    }
+
+    /// [`Self::result`] with a pre-parse line check: with
+    /// [`LineCheck::History`] a `get_history` line that cannot hold a
+    /// history within [`MAX_HISTORY_PER_ADDRESS`] is refused before it is
+    /// parsed (finding 041, P6-V40a).
+    async fn result_checked(
+        &mut self,
+        id: u64,
+        cap: usize,
+        check: LineCheck,
+    ) -> Result<Value, ElectrumError> {
+        let line = self
+            .read_line(cap)
+            .await
+            .map_err(|e| read_end_error_for(e, check))?;
+        if check == LineCheck::History {
+            history_line_check(&line)?;
+        }
+        let mut v: Value = serde_json::from_str(&line).map_err(|e| {
             ElectrumError::Malformed(format!("line `{}`: {e}", truncate(&line, 120)))
         })?;
         let got = v.get("id").and_then(Value::as_u64).unwrap_or(u64::MAX);
@@ -753,8 +953,9 @@ impl ElectrumClient {
                 .to_string();
             return Err(ElectrumError::Rpc { code, message });
         }
-        v.get("result")
-            .cloned()
+        // Moved out, not cloned (finding 041, P6-V40a).
+        v.get_mut("result")
+            .map(Value::take)
             .ok_or_else(|| ElectrumError::Malformed(format!("id {id}: neither result nor error")))
     }
 }
@@ -783,6 +984,20 @@ fn read_end_error(e: ReadEnd) -> ElectrumError {
         ReadEnd::OverCap(cap) => ElectrumError::Malformed(format!(
             "reply line exceeds the {cap}-byte cap — disconnecting"
         )),
+    }
+}
+
+/// [`read_end_error`] for a line read under `check`: a `get_history`
+/// line over its reply cap holds more than any history within the caps,
+/// so it is [`ElectrumError::HistoryTooLarge`] (finding 041, P6-V40a),
+/// which sends the restore to the P2P scan.
+fn read_end_error_for(e: ReadEnd, check: LineCheck) -> ElectrumError {
+    match (e, check) {
+        (ReadEnd::OverCap(cap), LineCheck::History) => ElectrumError::HistoryTooLarge {
+            cap: MAX_HISTORY_PER_ADDRESS,
+            detail: format!("the get_history reply line exceeds the {cap}-byte cap"),
+        },
+        (e, _) => read_end_error(e),
     }
 }
 

@@ -76,6 +76,22 @@ On first launch the app walks you through three steps.
 1. **Name and password.** Give the wallet a name (1–64 characters; no `/`, `\` or a leading
    `.`) and choose a **vault password**, then type it again. The password unlocks the keys;
    you will enter it when the app is locked and when sending.
+
+   **The password rule.** A new password needs all five: **12 characters**, an **upper-case
+   letter**, a **lower-case letter**, a **number** and a **special character** (any printable
+   character that is not a letter, a digit or a space). A checklist under the box turns each
+   line green with a tick as you meet it, and the button stays off until all five are met.
+   A password on the built-in common list (`Password123!`) or one that contains the wallet's
+   name is refused even with five green lines: "This password is too common. Choose
+   another." Paste works, **Show** reveals what you typed, and the limit is 256 characters.
+   Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
+   The same rule and checklist apply to **Restore**, **Import** and **Change password**, and
+   `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
+   words: if you forget its password, keep your original key or file.
+
+   *Existing wallets are never locked out.* If you unlock with a password made before this
+   rule and it does not meet it, the app says so once and **Settings → Security** shows a
+   line until you change it.
 2. **Write down the words.** The app generates a **24-word** BIP39 mnemonic and shows it on
    screen exactly once. Copy it onto paper. You can see it again later under
    **Settings → Security**, but only with your password.
@@ -198,14 +214,17 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   name; a label you typed is never overwritten.
 - **Amount (RTM)** — the amount. The **Send all** switch below the box sends your whole
   spendable amount: while it is on, the box is read-only and shows what the recipient gets
-  after the fee (the fee and the total — your spendable balance — appear under the box).
+  after the fee, and the **Fee** and the **Total** (your spendable balance) show directly
+  under the box, above the switches. Turning Send all off puts the amount you had typed
+  back in the box; that is the amount Next sends.
   If you type more than you can spend, the error names both amounts and offers
   **Send all instead**.
   The **Fee included** switch beside it makes the amount you type the **total** that leaves
   your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
   your history shows a round number. The review shows **Recipient gets**, **Fee** and
-  **Total sent**. It is off for every new send, and it turns Send all off (Send all already
-  includes the fee); a Future can't be made from a fee-included send. A **Fiat** toggle
+  **Total sent**. It is off for every new send, and it is on, and locked, while Send all is
+  on (Send all already takes the fee out of the amount); a Future can't be made from a
+  fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
 - **Fee** — a preset (the wallet default) or a **custom fee** in sat/vB (1–1000). If you leave
   the preset, the wallet uses its saved fee rate or the normal preset.
@@ -275,6 +294,20 @@ not see the icon there. "Final" is not a word you will read — it is the wallet
 for a payment confirmed six deep. The legend explaining the statuses sits behind the **info
 icon** beside the Activity title: a press shows it, a second press or Escape hides it.
 
+### Transaction detail
+
+Click a row to open its detail: the status, the transaction id, the amount and time, the label,
+and the inputs and outputs. A light wallet does not know the amounts of coins someone else
+spent, so a sender's address that paid with several coins shows once, as **×N inputs**. The
+**Fee** card appears only when the wallet knows the fee — your own sends; a payment you
+received shows none.
+
+On mainnet the transaction id and each address are **explorer links**: a click opens
+explorer.raptoreum.com in your browser. Nothing is sent until you click. The first click shows
+a one-time notice: the site sees the transaction or address you look up and your internet (IP)
+address, and the wallet's proxy setting does not apply to the browser. Choose **Open** to go
+on (the notice does not come back) or **Cancel**. Turn the links off in Settings.
+
 ---
 
 ## Assets
@@ -320,7 +353,9 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 Settings has three pages plus a general section (currency, explorer links, theme). The general
 section also has a **Colour scheme** choice beside Light/Dark: **Raptoreum Classic** (the
 raptoreum.com palette — the default), **Blue**, and **Ink**. Picking one applies at once and
-is saved in `gui.toml` as `scheme`.
+is saved in `gui.toml` as `scheme`. **Explorer links** (on by default) make the transaction id
+and the addresses in a transaction's detail open the block explorer in your browser; turning
+the switch off removes the links at once, no restart.
 
 ### Network and peers
 
@@ -341,7 +376,8 @@ is saved in `gui.toml` as `scheme`.
 ![Security](../reports/p5-shots/settings-security-light-1024x700.png)
 
 - **Auto-lock** — the wallet locks itself after *N* idle minutes.
-- **Change password** — set a new vault password (current + new + repeat, with a strength hint).
+- **Change password** — set a new vault password (current + new + repeat), with the same
+  checklist as Create: the button turns on only when the new password meets the rule.
 - **Show words (the backup)** — with your password, re-display the 24 words. *Your password
   proves it's you. The words appear on this screen only — keep it private. The words ARE the
   backup: there is no file export.*
@@ -420,6 +456,21 @@ tries other peers. The log never contains seed words, passwords or keys.
 
 On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
 
+### "Raptor Lite is already running with this wallet folder"
+
+Only one copy of Raptor Lite can use a wallet folder at a time. If you start the app again while it
+is already open (for example, its window is minimized or behind another window), the second copy
+shows this message with a **Quit** button and does not open the wallet: find the first window on
+the taskbar instead. While the app (or `rl-cli sync --follow`) has the wallet open, the
+read-only `rl-cli` commands still work on the same folder: `balance`, `history`, `assets`,
+`future list`, `status`, `peers` and `xpub`. Every other command (`send`, `receive`, `sync`,
+`restore`, `import`, `services`, `price` and the rest) stops with the same message and exit
+code 3 and changes nothing; close the app first. After a crash nothing needs cleaning up: the
+next start works.
+
+Release check (Windows, manual): double-click `rl-gui.exe` twice; one wallet window opens, and the
+second start shows only this message.
+
 ### No peers / not syncing
 
 - The wallet finds peers in tiers: peers it has talked to before (best score first), then the
@@ -482,6 +533,8 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal and stops with an error otherwise. The CLI cannot turn two-step unlock on or off: use the app. |
+| `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
 Commands:
@@ -513,6 +566,6 @@ Commands:
 Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input) · `2` vault / wrong
-password · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
+password or two-step unlock code · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
 error (the restore/import source is malformed) · `5` sync timed out before reaching steady
 state.

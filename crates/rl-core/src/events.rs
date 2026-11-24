@@ -138,7 +138,9 @@ impl EventBus {
             }
             Event::BalanceChanged(b) => s.balances = *b,
             Event::PeersChanged(p) => s.peers = *p,
-            Event::TxChanged(_) | Event::Warning(_) => {}
+            // P6-V24a: a consolidation run's progress has no snapshot field;
+            // `Core::consolidation_status` is its read-back.
+            Event::TxChanged(_) | Event::Warning(_) | Event::Consolidation(_) => {}
         }
     }
 

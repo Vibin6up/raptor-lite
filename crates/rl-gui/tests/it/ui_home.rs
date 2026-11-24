@@ -527,7 +527,10 @@ fn one_paused_flag_drives_banner_and_pill_together() {
         );
         let check_gen = o.begin_check().expect("a 12-word phrase checks");
         o.apply_check_words(check_gen, Ok(()));
-        assert!(o.begin_restore("paused-test", "pw", "pw", "").is_some());
+        assert!(
+            o.begin_restore("paused-test", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_some()
+        );
         assert_eq!(
             o.apply_restore(Ok(WalletInfo {
                 name: "paused-test".to_owned(),

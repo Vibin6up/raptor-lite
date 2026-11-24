@@ -1,0 +1,21 @@
+== draft
+draft id: 1
+input 0: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=300000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+input 1: address=yacFY3svRs1HFvKViFHoWHPYNxuAeaVFA8 value=100000000 ours=true asset=- script=76a9149cbf638391d8ae6bbca0811381342874772fd5b788ac
+output 0: address=yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg value=399999320 ours=true asset=- script=76a9145d98148b89fdf1ba41622f6e1531912985267b3388ac
+miner_fee_sats: 680
+special_fee_sats: -
+size_bytes: 340
+change_index: -
+asset_change_index: -
+warning: sweep: moving 2 imported coin(s) into a fresh receive address (offer-only, PLAN §6.1)
+persisted: unchanged
+
+== confirm
+txid: ba1af6a73cb2ba972b99e391cc4b137e165bdc4da8d991bc47e188ba1fafe774
+signed size: 339
+tx type: 0
+raw: 0200000002f92efc560694000c2d69de8e70e4cfe341dabca009ffc2f353768e5439ef2163000000006a47304402200b688a68511c93041b6a2df2d97ce4ad24b67fec75ba4ec058efe67a26f8315902202580b0d70f5e230596a0c500b2fcb69e78984375d0a15179dafa316aa76ceda3012102b21db47a75ceee5c010f69f66d48d5a017e4e2f46b47b496ddf03498c26e1cecfffffffff92efc560694000c2d69de8e70e4cfe341dabca009ffc2f353768e5439ef2163010000006b48304502210092a0b1e5636a217b907231d1a1c7885ef8dc3e3e922ebc031df215118bca16b902203d421829e22eb4f26e657b6fe2a1a3ebb7fcff47ac35bfe7838bc926a5cc3244012102b21db47a75ceee5c010f69f66d48d5a017e4e2f46b47b496ddf03498c26e1cecffffffff015881d717000000001976a9145d98148b89fdf1ba41622f6e1531912985267b3388ac00000000
+persisted:
+  counter/0/external: 1005 -> 1006
+  + address chain=0 index=1005 yUrKsmJM98jNukdpZeECJH4mhHkarzsEvg

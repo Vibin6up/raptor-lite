@@ -202,7 +202,7 @@ pub struct SettingsVm {
     /// A currency persist is in flight: `(attempted, previous)` — on error
     /// the previous value is restored.
     currency_pending: Option<(String, String)>,
-    /// Explorer links on/off (persists to `gui.toml` on change).
+    /// Explorer links on/off (persists to `gui.toml` on change; default on).
     explorer_links: bool,
     /// The selected theme (applies at once — `Theme.dark` mirrors
     /// `theme.is_dark()` on every sync).
@@ -240,7 +240,7 @@ impl Default for SettingsVm {
             currency: "usd".into(),
             currency_error: String::new(),
             currency_pending: None,
-            explorer_links: false,
+            explorer_links: true, // finding 019: on by default
             theme: Theme::Light,
             scheme: Scheme::Classic,
             auto_lock_minutes: 10,
@@ -440,9 +440,9 @@ impl SettingsVm {
     }
 
     /// Explorer links toggled (persists to `gui.toml` at once — no
-    /// restart: the tx detail reads it from the running config). The
-    /// in-memory value changes only on a successful write (the toggle
-    /// reverts; the `Err` is surfaced as a toast).
+    /// restart: the app VM pushes the saved value to the tx detail, finding
+    /// 019). The in-memory value changes only on a successful write (the
+    /// toggle reverts; the `Err` is surfaced as a toast).
     pub fn set_explorer_links(&mut self, on: bool) -> Result<(), SettingsSaveError> {
         let Some(gui) = self.gui.as_mut() else {
             return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
@@ -450,6 +450,17 @@ impl SettingsVm {
         gui.explorer_links = on;
         gui.save()?;
         self.explorer_links = on;
+        Ok(())
+    }
+
+    /// The one-time explorer notice was accepted (finding 019): persist
+    /// `explorer_notice_seen = true` so it never shows again.
+    pub fn set_explorer_notice_seen(&mut self) -> Result<(), SettingsSaveError> {
+        let Some(gui) = self.gui.as_mut() else {
+            return Err(SettingsSaveError::Invalid("no gui.toml loaded".to_owned()));
+        };
+        gui.explorer_notice_seen = true;
+        gui.save()?;
         Ok(())
     }
 

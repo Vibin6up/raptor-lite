@@ -1,0 +1,90 @@
+// Kit AddressRow (P6-V11, Fable 015): ONE address row for the Address book and
+// Receive's "Your addresses" list — the book's row look (Theme.surface fill, r-md
+// radius, no border; the Activity cell container). A title line (the label, or a
+// muted placeholder when `title-muted`), the address line (content info: a screen
+// reader hears `address-accessible`, the full address), an optional meta line, then
+// the screen's own trailing controls (`@children`: buttons, icon buttons, a chip).
+//
+// `selectable` rows (Receive) carry a body TouchArea — a button named
+// `select-accessible` — UNDER the content, so a click on the row's free space fires
+// `clicked` while the trailing controls keep their own presses. `selected` draws the
+// accent outline (the address Receive is showing).
+
+import { Theme } from "../theme.slint";
+
+export component KitAddressRow inherits Rectangle {
+    in property<string> title: "";
+    in property<bool> title-muted: false;
+    in property<string> title-accessible: root.title;
+    in property<string> address: "";
+    in property<string> address-accessible: root.address;
+    in property<string> meta: "";
+    in property<bool> selectable: false;
+    in property<bool> selected: false;
+    in property<string> select-accessible: "Show " + root.address;
+    callback clicked;
+
+    height: root.meta == "" ? Theme.s8 : Theme.s8 + Theme.s4;
+    background: Theme.surface;
+    border-radius: Theme.r-md;
+    border-color: root.selected ? Theme.accent : transparent;
+    border-width: Theme.s1 / 2;
+
+    if root.selectable: body := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: button;
+        accessible-label: root.select-accessible;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    inner := HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s2;
+        cross-axis-alignment: center;
+
+        texts := VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.s1 / 2;
+            alignment: center;
+
+            title-t := Text {
+                text: root.title;
+                overflow: elide;
+                horizontal-stretch: 1;
+                color: root.title-muted ? Theme.muted : Theme.text;
+                font-size: Theme.t-body;
+                font-weight: root.title-muted ? 400 : 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.title-accessible;
+            }
+
+            addr-t := Text {
+                text: root.address;
+                overflow: elide;
+                horizontal-stretch: 1;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.content-info;
+                accessible-label: root.address-accessible;
+            }
+
+            if root.meta != "": meta-t := Text {
+                text: root.meta;
+                overflow: elide;
+                horizontal-stretch: 1;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                accessible-role: AccessibleRole.text;
+                accessible-label: root.meta;
+            }
+        }
+
+        @children
+    }
+}

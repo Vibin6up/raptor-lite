@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::Chain;
-use rl_gui::config::{GuiConfig, Theme};
+use rl_gui::config::{
+    ConfigError, GuiConfig, Theme, bad_config_mentions_proxy, quarantine_bad_config,
+};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -34,7 +36,7 @@ fn missing_file_is_the_default() {
     assert!(!cfg.electrum_enabled);
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
-    assert!(!cfg.explorer_links);
+    assert!(cfg.explorer_links, "finding 019: explorer links default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -105,7 +107,7 @@ fn missing_keys_fall_back_to_defaults() {
     );
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
-    assert!(!cfg.explorer_links);
+    assert!(cfg.explorer_links, "finding 019: explorer links default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -295,6 +297,24 @@ fn save_with_no_file_writes_a_fresh_one() {
     assert_eq!(loaded.network, Chain::Mainnet);
     assert_eq!(loaded.peer_limit, 8);
     assert!(loaded.connect.is_empty(), "a fresh file has no connect");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 019: a fresh `gui.toml` (no keys) has explorer links on and the
+/// one-time notice unseen; both keys round trip through `save`.
+#[test]
+fn explorer_keys_default_and_round_trip() {
+    let dir = temp_dir("explorer-keys");
+    std::fs::write(dir.join("gui.toml"), "theme = \"light\"\n").expect("write");
+    let mut cfg = GuiConfig::load(&dir).expect("loads");
+    assert!(cfg.explorer_links, "links on without the key");
+    assert!(!cfg.explorer_notice_seen, "the notice not yet seen");
+    cfg.explorer_links = false;
+    cfg.explorer_notice_seen = true;
+    cfg.save().expect("save");
+    let back = GuiConfig::load(&dir).expect("reload");
+    assert!(!back.explorer_links);
+    assert!(back.explorer_notice_seen);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -576,5 +596,144 @@ fn reset_network_settings_clears_both_proxy_keys() {
     let core = GuiConfig::load(&dir).expect("reload").to_core_config();
     assert_eq!(core.socks5, None);
     assert!(!core.electrum_enabled);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 052: a TRUNCATED gui.toml that mentions a proxy is a load error,
+/// and the raw bytes still say `socks5` — the start-failure window tells
+/// the user whose damaged file set a proxy (the check works on text that
+/// does not parse; a missing file is "no proxy").
+#[test]
+fn a_truncated_file_with_a_proxy_is_an_error_and_mentions_the_proxy() {
+    let dir = temp_dir("trunc-proxy");
+    std::fs::write(
+        dir.join("gui.toml"),
+        "network = \"mainnet\"\nsocks5 = \"socks5://127.0.0.1:90",
+    )
+    .expect("write the truncated file");
+
+    assert!(
+        matches!(GuiConfig::load(&dir), Err(ConfigError::Parse(_))),
+        "an unterminated string must not load"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "the raw bytes mention socks5 even though the file does not parse"
+    );
+    // Case-insensitive: an upper-case key is still a proxy mention.
+    let upper = temp_dir("trunc-upper");
+    std::fs::write(
+        upper.join("gui.toml"),
+        "SOCKS5 = \"socks5://127.0.0.1:9050\"",
+    )
+    .expect("write the upper-case file");
+    assert!(bad_config_mentions_proxy(&upper));
+    let empty = temp_dir("trunc-none");
+    assert!(
+        !bad_config_mentions_proxy(&empty),
+        "no file → no proxy mention"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&upper);
+}
+
+/// P6-G16-F1 (fail closed): a gui.toml that exists but will not READ (here a
+/// directory in its place — any error but NotFound) counts as a proxy
+/// mention, so the window makes Quit the default instead of guessing "no
+/// proxy".
+#[test]
+fn an_unreadable_gui_toml_counts_as_a_proxy() {
+    let dir = temp_dir("unreadable");
+    std::fs::create_dir(dir.join("gui.toml")).expect("a directory in gui.toml's place");
+    assert!(
+        GuiConfig::load(&dir).is_err(),
+        "an unreadable gui.toml must not load"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "a read error other than NotFound fails closed (proxy)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-G16-F1: an EMPTY gui.toml loads its backup, so a damaged
+/// gui.toml.bak is where the parse error comes from — the proxy check reads
+/// the backup too, not only gui.toml.
+#[test]
+fn an_empty_file_with_a_damaged_backup_mentions_the_backups_proxy() {
+    let dir = temp_dir("bak-proxy");
+    std::fs::write(dir.join("gui.toml"), "").expect("write an empty gui.toml");
+    std::fs::write(
+        dir.join("gui.toml.bak"),
+        "socks5 = \"socks5://127.0.0.1:9050\"\nnetwork = \n",
+    )
+    .expect("write a damaged backup with a proxy");
+    assert!(
+        matches!(GuiConfig::load(&dir), Err(ConfigError::Parse(_))),
+        "the damaged backup is the load error"
+    );
+    assert!(
+        bad_config_mentions_proxy(&dir),
+        "the backup the error came from set a proxy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 052: "Start with default settings" QUARANTINES the damaged
+/// gui.toml — renamed to `gui.toml.bad-YYYYMMDD-HHMMSS` (UTC), never
+/// deleted, never overwritten — and the next load finds no file (the
+/// default, no proxy).
+#[test]
+fn quarantine_renames_byte_identical_and_the_next_load_is_the_default() {
+    let dir = temp_dir("quarantine");
+    let damaged = b"network = \"mainnet\"\nsocks5 = \"socks5://127.0.0.1:90";
+    std::fs::write(dir.join("gui.toml"), damaged).expect("write the damaged file");
+
+    // 1_700_000_000 = 2023-11-14 22:13:20 UTC (a fixed clock: the name is
+    // deterministic, so the format is pinned).
+    let moved = quarantine_bad_config(&dir, 1_700_000_000).expect("quarantine");
+    assert_eq!(
+        moved.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320"),
+        "the quarantined name is gui.toml.bad-YYYYMMDD-HHMMSS in UTC"
+    );
+    assert!(!dir.join("gui.toml").exists(), "gui.toml is gone");
+    assert_eq!(
+        std::fs::read(&moved).expect("read the quarantined file"),
+        damaged.as_slice(),
+        "the quarantined file is byte-identical (never rewritten)"
+    );
+    let cfg = GuiConfig::load(&dir).expect("no file → the default");
+    assert_eq!(cfg.network, Chain::Mainnet);
+    assert_eq!(cfg.socks5, None, "no file → no proxy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 052: two quarantines in the SAME second keep BOTH files — the
+/// second gets `-2`, it never overwrites the first.
+#[test]
+fn two_quarantines_in_one_second_keep_both_files() {
+    let dir = temp_dir("quarantine-two");
+    let t = 1_700_000_000i64;
+
+    let first = b"socks5 = \"socks5://127.0.0.1:90\"";
+    std::fs::write(dir.join("gui.toml"), first).expect("first damaged file");
+    let p1 = quarantine_bad_config(&dir, t).expect("first quarantine");
+
+    let second = b"network = \"regtest\"";
+    std::fs::write(dir.join("gui.toml"), second).expect("second damaged file");
+    let p2 = quarantine_bad_config(&dir, t).expect("second quarantine");
+
+    assert_eq!(
+        p1.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320")
+    );
+    assert_eq!(
+        p2.file_name().and_then(|n| n.to_str()),
+        Some("gui.toml.bad-20231114-221320-2"),
+        "the taken name gets -2 (never overwritten)"
+    );
+    assert_eq!(std::fs::read(&p1).expect("first kept"), first);
+    assert_eq!(std::fs::read(&p2).expect("second kept"), second);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -130,10 +130,10 @@ fn currency_picker_round_trips_and_theme_switches_at_once() {
     let settings = || app.global::<rl_gui::Settings>();
 
     // The default: usd selected (the chip row shows it enabled), no error,
-    // explorer links off, light theme (the `Theme` global is not dark).
+    // explorer links on (finding 019), light theme (the `Theme` global is not dark).
     assert_eq!(settings().get_currency_choice(), 0);
     assert_eq!(settings().get_currency_error().as_str(), "");
-    assert!(!settings().get_explorer_links());
+    assert!(settings().get_explorer_links());
     assert_eq!(settings().get_theme_choice(), 0);
     assert!(!app.global::<rl_gui::Theme>().get_dark());
 
@@ -202,20 +202,22 @@ fn explorer_links_round_trip_in_guiconfig() {
     let dir = temp_dir("explorer");
     let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
     let settings = || app.global::<rl_gui::Settings>();
+    // Finding 019 (Michael 11-22): on by default.
+    assert!(settings().get_explorer_links(), "on by default");
 
     // The toggle fires the changed callback (a real click on the KitToggle).
     by_label(app.as_ref(), "Explorer links", AccessibleRole::Switch)
         .mock_single_click(PointerEventButton::Left);
-    assert!(settings().get_explorer_links(), "the toggle turned it on");
-    let reloaded = GuiConfig::load(&dir).expect("reload");
-    assert!(reloaded.explorer_links, "gui.toml carries the choice");
-
-    // Off again: the file follows.
-    by_label(app.as_ref(), "Explorer links", AccessibleRole::Switch)
-        .mock_single_click(PointerEventButton::Left);
     assert!(!settings().get_explorer_links(), "the toggle turned it off");
     let reloaded = GuiConfig::load(&dir).expect("reload");
-    assert!(!reloaded.explorer_links);
+    assert!(!reloaded.explorer_links, "gui.toml carries the choice");
+
+    // On again: the file follows.
+    by_label(app.as_ref(), "Explorer links", AccessibleRole::Switch)
+        .mock_single_click(PointerEventButton::Left);
+    assert!(settings().get_explorer_links(), "the toggle turned it on");
+    let reloaded = GuiConfig::load(&dir).expect("reload");
+    assert!(reloaded.explorer_links);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

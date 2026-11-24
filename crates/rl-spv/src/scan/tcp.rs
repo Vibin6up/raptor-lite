@@ -21,7 +21,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,8 @@ use rl_p2p::discovery::{FilterAdd, GetHeaders, Inv, InvType};
 use rl_p2p::framing::Frame;
 use rl_p2p::payload::Payload;
 use rl_p2p::peer::handshake::{Handshake, HandshakeConfig};
-use rl_p2p::peer::transport::{Endpoint, Proxy, Transport, connect, take_frame};
+use rl_p2p::peer::rate::{Clock, RateLimit, UnsolicitedGuard};
+use rl_p2p::peer::transport::{Endpoint, FrameReader, Proxy, Transport, connect};
 use rl_primitives::block::BlockHeader;
 use rl_primitives::encoding::{Decoder, Encoder};
 use rl_primitives::hash::Hash256;
@@ -248,6 +249,312 @@ pub fn session_inbound() -> Arc<BoundedInbox> {
     Arc::new(BoundedInbox::new(INBOUND_BOUND))
 }
 
+/// P6-V40c (finding 043b): the private inbox bound of a mempool-pool peer,
+/// a session the pool holds between rounds (`live::LiveNet`). Between two
+/// rounds an honest Core peer sends a few announcements (a trickled tx
+/// `inv` every ~5 s, one block and one `clsig` `inv` per block); during a
+/// round the watcher drains every poll (100 ms). 1,024 messages is hours
+/// of honest announcements.
+pub const POOL_INBOX_MESSAGES: usize = 1024;
+/// The pool inbox's byte bound (the wire bytes of the queued frames): two
+/// maximum-size (4 MiB) frames, so one honest maximum-size reply always fits.
+pub const POOL_INBOX_BYTES: usize = 8 << 20;
+/// How long a pool peer's worker waits on a full inbox before it ends the
+/// session: a round drains every 100 ms, so an inbox still full after this
+/// is not being read, and the pool drops the peer.
+pub const POOL_INBOX_FULL_GRACE: Duration = Duration::from_secs(2);
+
+/// What a peer's private inbox does when it is full (P6-V40c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnFull {
+    /// Park the worker until the owner drains: no message is lost, the
+    /// worker stops reading its socket and TCP pushes back (scan peers, the
+    /// same rule as [`BoundedInbox`]).
+    Wait,
+    /// Park the worker at most this long; an inbox that stays full ends the
+    /// session with the reason, and the owner drops the peer (the mempool
+    /// pool).
+    DropAfter(Duration),
+}
+
+/// The bound of a peer's PRIVATE inbox (P6-V40c, finding 043b): before, a
+/// peer opened without the shared [`BoundedInbox`] reported into an
+/// unbounded channel, so a held mempool session queued every frame until
+/// the next round. `Ready` and the final death report are outside the
+/// bound (one each per session), so a death reason always arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboxBound {
+    /// The most scan messages queued at once.
+    pub messages: usize,
+    /// The most wire bytes queued at once (a single message always fits
+    /// an empty inbox).
+    pub bytes: usize,
+    /// What a full inbox does.
+    pub on_full: OnFull,
+}
+
+impl InboxBound {
+    /// A standalone scan peer: the shared inbox's count bound
+    /// ([`INBOUND_BOUND`]) with back-pressure, so the scan loses nothing.
+    pub const SCAN: Self = Self {
+        messages: INBOUND_BOUND,
+        bytes: usize::MAX,
+        on_full: OnFull::Wait,
+    };
+    /// A mempool-pool peer: [`POOL_INBOX_MESSAGES`] / [`POOL_INBOX_BYTES`],
+    /// dropped once its inbox stays full for [`POOL_INBOX_FULL_GRACE`].
+    pub const POOL: Self = Self {
+        messages: POOL_INBOX_MESSAGES,
+        bytes: POOL_INBOX_BYTES,
+        on_full: OnFull::DropAfter(POOL_INBOX_FULL_GRACE),
+    };
+}
+
+/// The per-session limits of a [`TcpScanPeer`]'s worker (P6-V40c): its
+/// private inbox bound and the unsolicited-traffic rule
+/// ([`rl_p2p::peer::rate`]) with the clock that rule reads.
+#[derive(Debug, Clone)]
+pub struct SessionLimits {
+    /// The private inbox bound.
+    pub inbox: InboxBound,
+    /// N frames / M bytes per second of commands the wallet did not ask for.
+    pub rate: RateLimit,
+    /// The clock of the rate rule (a manual one in tests).
+    pub clock: Clock,
+}
+
+impl SessionLimits {
+    /// A scan peer: [`InboxBound::SCAN`], the default rate, system clock.
+    #[must_use]
+    pub fn scan() -> Self {
+        Self {
+            inbox: InboxBound::SCAN,
+            rate: RateLimit::DEFAULT,
+            clock: Clock::System,
+        }
+    }
+
+    /// A mempool-pool peer: [`InboxBound::POOL`], the default rate, system
+    /// clock.
+    #[must_use]
+    pub fn pool() -> Self {
+        Self {
+            inbox: InboxBound::POOL,
+            ..Self::scan()
+        }
+    }
+}
+
+/// What a peer's private inbox holds now, and the most it held at once
+/// (scan messages and their wire bytes; control reports not counted).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InboxStats {
+    /// Messages queued now.
+    pub messages: usize,
+    /// Wire bytes queued now.
+    pub bytes: usize,
+    /// The most messages queued at once.
+    pub peak_messages: usize,
+    /// The most wire bytes queued at once.
+    pub peak_bytes: usize,
+}
+
+struct InboxState {
+    queue: VecDeque<(Inbound, usize)>,
+    stats: InboxStats,
+    /// The worker's end was dropped (it exited): an empty queue is then
+    /// "disconnected", like a dropped `mpsc::Sender`.
+    worker_gone: bool,
+    /// The owner dropped the peer: pushes are moot and return at once.
+    owner_gone: bool,
+}
+
+/// A peer's private inbox (P6-V40c): the [`BoundedInbox`] pattern for the
+/// worker → owner channel, with a byte bound and an [`OnFull`] rule.
+struct PeerInbox {
+    state: Mutex<InboxState>,
+    not_empty: Condvar,
+    not_full: Condvar,
+    bound: InboxBound,
+}
+
+/// Why a scan message was not queued.
+enum PushError {
+    /// The owner dropped the peer: the message is moot.
+    OwnerGone,
+    /// The inbox stayed full past the grace: the session must end.
+    StayedFull(InboxStats),
+}
+
+/// The worker's end of a [`PeerInbox`]; dropping it (the worker exits)
+/// marks the inbox disconnected.
+struct InboxTx(Arc<PeerInbox>);
+
+/// The owner's end of a [`PeerInbox`].
+struct InboxRx(Arc<PeerInbox>);
+
+impl std::fmt::Debug for InboxRx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboxRx")
+            .field("bound", &self.0.bound)
+            .field("stats", &inbox_lock(&self.0.state).stats)
+            .finish()
+    }
+}
+
+/// A private inbox with this bound: (worker end, owner end).
+fn peer_inbox(bound: InboxBound) -> (InboxTx, InboxRx) {
+    let inbox = Arc::new(PeerInbox {
+        state: Mutex::new(InboxState {
+            queue: VecDeque::new(),
+            stats: InboxStats::default(),
+            worker_gone: false,
+            owner_gone: false,
+        }),
+        not_empty: Condvar::new(),
+        not_full: Condvar::new(),
+        bound: InboxBound {
+            messages: bound.messages.max(1),
+            ..bound
+        },
+    });
+    (InboxTx(Arc::clone(&inbox)), InboxRx(inbox))
+}
+
+impl InboxTx {
+    /// Queue a control report (`Ready`, the final `Error`): outside the
+    /// bound and never blocking, so the death reason always arrives.
+    fn send_control(&self, msg: Inbound) {
+        debug_assert!(!matches!(msg, Inbound::Msg(_)));
+        let mut g = inbox_lock(&self.0.state);
+        g.queue.push_back((msg, 0));
+        self.0.not_empty.notify_one();
+    }
+
+    /// Queue one scan message of `bytes` wire bytes under the bound. A
+    /// full inbox parks the worker ([`OnFull::Wait`]: until the owner
+    /// drains; [`OnFull::DropAfter`]: at most the grace, then
+    /// `StayedFull`).
+    fn send_msg(&self, msg: ScanMessage, bytes: usize) -> Result<(), PushError> {
+        let inbox = &*self.0;
+        let deadline = match inbox.bound.on_full {
+            OnFull::Wait => None,
+            OnFull::DropAfter(grace) => Some(Instant::now() + grace),
+        };
+        let mut g = inbox_lock(&inbox.state);
+        loop {
+            if g.owner_gone {
+                return Err(PushError::OwnerGone);
+            }
+            let s = g.stats;
+            if s.messages == 0
+                || (s.messages < inbox.bound.messages
+                    && s.bytes.saturating_add(bytes) <= inbox.bound.bytes)
+            {
+                break;
+            }
+            match deadline {
+                None => {
+                    g = inbox
+                        .not_full
+                        .wait(g)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(PushError::StayedFull(s));
+                    }
+                    g = inbox
+                        .not_full
+                        .wait_timeout(g, deadline - now)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+        }
+        g.queue.push_back((Inbound::Msg(msg), bytes));
+        let s = &mut g.stats;
+        s.messages += 1;
+        s.bytes = s.bytes.saturating_add(bytes);
+        s.peak_messages = s.peak_messages.max(s.messages);
+        s.peak_bytes = s.peak_bytes.max(s.bytes);
+        inbox.not_empty.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for InboxTx {
+    fn drop(&mut self) {
+        let mut g = inbox_lock(&self.0.state);
+        g.worker_gone = true;
+        self.0.not_empty.notify_all();
+    }
+}
+
+impl InboxRx {
+    /// Pop the front item, keeping the counts.
+    fn pop(&self, g: &mut InboxState) -> Option<Inbound> {
+        let (msg, bytes) = g.queue.pop_front()?;
+        if matches!(msg, Inbound::Msg(_)) {
+            g.stats.messages = g.stats.messages.saturating_sub(1);
+            g.stats.bytes = g.stats.bytes.saturating_sub(bytes);
+            self.0.not_full.notify_one();
+        }
+        Some(msg)
+    }
+
+    /// `mpsc::Receiver::try_recv`'s contract: `Empty`, or `Disconnected`
+    /// once the worker is gone and the queue is drained.
+    fn try_recv(&self) -> Result<Inbound, TryRecvError> {
+        let mut g = inbox_lock(&self.0.state);
+        match self.pop(&mut g) {
+            Some(msg) => Ok(msg),
+            None if g.worker_gone => Err(TryRecvError::Disconnected),
+            None => Err(TryRecvError::Empty),
+        }
+    }
+
+    /// Wait up to `timeout` for one item (`None` on timeout, or once the
+    /// worker is gone with nothing queued).
+    fn recv_timeout(&self, timeout: Duration) -> Option<Inbound> {
+        let deadline = Instant::now() + timeout;
+        let mut g = inbox_lock(&self.0.state);
+        loop {
+            if let Some(msg) = self.pop(&mut g) {
+                return Some(msg);
+            }
+            let now = Instant::now();
+            if g.worker_gone || now >= deadline {
+                return None;
+            }
+            g = self
+                .0
+                .not_empty
+                .wait_timeout(g, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// The owner is dropping the peer: wake a worker parked on a full
+    /// inbox so it returns instead of hanging the drop's join.
+    fn close(&self) {
+        let mut g = inbox_lock(&self.0.state);
+        g.owner_gone = true;
+        self.0.not_full.notify_all();
+    }
+
+    fn stats(&self) -> InboxStats {
+        inbox_lock(&self.0.state).stats
+    }
+
+    /// The worker has exited (its end was dropped).
+    fn worker_gone(&self) -> bool {
+        inbox_lock(&self.0.state).worker_gone
+    }
+}
+
 /// P4F-15 (finding 030): the height → block-hash index shared by every
 /// scan peer of one session. Before, each [`TcpScanPeer`] built its own
 /// `BTreeMap<u64, Hash256>` over the WHOLE scan range at connect — four
@@ -375,8 +682,9 @@ pub struct TcpScanPeer {
     index: HeightIndex,
     /// Commands for the worker thread.
     out: Option<tokio::sync::mpsc::Sender<OutCmd>>,
-    /// Messages from the worker thread.
-    inbound: Receiver<Inbound>,
+    /// Messages from the worker thread: the private inbox, bounded
+    /// (P6-V40c, finding 043b).
+    inbound: InboxRx,
     /// The worker thread (joined on drop; `None` once reaped).
     worker: Option<std::thread::JoinHandle<()>>,
     /// The session's shared inbox and this worker's stop flag, when the
@@ -405,6 +713,8 @@ impl TcpScanPeer {
     /// sender ends the worker's `recv`. A worker already gone just
     /// joins.
     fn stop_worker(&mut self) {
+        // P6-V40c: a worker parked on a full PRIVATE inbox returns too.
+        self.inbound.close();
         if let Some((inbox, stop)) = self.inbox_stop.as_ref() {
             stop.store(true, Ordering::Release);
             inbox.wake_senders();
@@ -493,7 +803,69 @@ impl TcpScanPeer {
         read_timeout: Duration,
         proxy: Proxy,
     ) -> Result<Self, PeerError> {
-        Self::connect_inner(magic, endpoint, index, read_timeout, proxy, None)
+        Self::connect_with_limits(
+            magic,
+            endpoint,
+            index,
+            read_timeout,
+            proxy,
+            SessionLimits::scan(),
+        )
+    }
+
+    /// A mempool-pool peer (P6-V40c, finding 043b): [`Self::connect_proxied`]
+    /// with [`SessionLimits::pool`] — a bounded private inbox, and a
+    /// session that ends (the pool drops the peer, naming the reason) once
+    /// that inbox stays full for [`POOL_INBOX_FULL_GRACE`]. The pool holds
+    /// its sessions between rounds, when nothing drains them.
+    pub fn connect_pooled(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        index: HeightIndex,
+        proxy: Proxy,
+    ) -> Result<Self, PeerError> {
+        Self::connect_with_limits(
+            magic,
+            endpoint,
+            index,
+            READ_TIMEOUT,
+            proxy,
+            SessionLimits::pool(),
+        )
+    }
+
+    /// [`Self::connect_with`] with explicit [`SessionLimits`] (P6-V40c):
+    /// the private inbox bound, the unsolicited-traffic rate and its clock
+    /// (tests pass a manual clock).
+    pub fn connect_with_limits(
+        magic: [u8; 4],
+        endpoint: Endpoint,
+        index: HeightIndex,
+        read_timeout: Duration,
+        proxy: Proxy,
+        limits: SessionLimits,
+    ) -> Result<Self, PeerError> {
+        Self::connect_inner(magic, endpoint, index, read_timeout, proxy, None, limits)
+    }
+
+    /// What the private inbox holds now and the most it held at once
+    /// (P6-V40c): scan messages and their wire bytes.
+    #[must_use]
+    pub fn inbox_stats(&self) -> InboxStats {
+        self.inbound.stats()
+    }
+
+    /// Whether the session is over, noticed WITHOUT a round draining the
+    /// inbox (P6-V40c): a held pool session whose worker ended between
+    /// rounds (its inbox stayed full, the rate rule, a closed socket) is
+    /// marked dead here with the worker's reported reason, so the pool
+    /// drops it before the next round instead of driving a dead session.
+    pub fn poll_closed(&mut self) -> bool {
+        if !self.dead && self.inbound.worker_gone() {
+            self.dead = true;
+            self.drain_last_error("session ended without a reported error");
+        }
+        self.dead
     }
 
     /// [`Self::connect_with`] reporting the scan payloads into the
@@ -525,6 +897,7 @@ impl TcpScanPeer {
             read_timeout,
             proxy,
             Some((inbound, peer_index)),
+            SessionLimits::scan(),
         )
     }
 
@@ -535,6 +908,7 @@ impl TcpScanPeer {
         read_timeout: Duration,
         proxy: Proxy,
         session_inbound: Option<(Arc<BoundedInbox>, usize)>,
+        limits: SessionLimits,
     ) -> Result<Self, PeerError> {
         let name = format!("{endpoint}");
         let Some(tip) = index.tip() else {
@@ -563,7 +937,8 @@ impl TcpScanPeer {
             None => (None, None),
         };
         let (out, out_rx) = tokio::sync::mpsc::channel::<OutCmd>(64);
-        let (in_tx, inbound) = std::sync::mpsc::channel::<Inbound>();
+        // P6-V40c (finding 043b): the private channel is bounded too.
+        let (in_tx, inbound) = peer_inbox(limits.inbox);
         let worker = std::thread::Builder::new()
             .name(format!("scan-peer-{name}"))
             .spawn(move || {
@@ -575,6 +950,7 @@ impl TcpScanPeer {
                     read_timeout,
                     proxy,
                     worker_inbound,
+                    limits,
                 )
             })
             .map_err(|e| PeerError::Failed(format!("{name}: spawn worker: {e}")))?;
@@ -592,7 +968,7 @@ impl TcpScanPeer {
         };
         // Wait for the handshake result (or a failure reason).
         match peer.inbound.recv_timeout(HANDSHAKE_WAIT) {
-            Ok(Inbound::Ready(services)) => {
+            Some(Inbound::Ready(services)) => {
                 if services & NODE_BLOOM == 0 {
                     peer.stop_worker();
                     return Err(PeerError::Failed(format!(
@@ -602,13 +978,13 @@ impl TcpScanPeer {
                 }
                 Ok(peer)
             }
-            Ok(Inbound::Error(reason)) => {
+            Some(Inbound::Error(reason)) => {
                 if let Some(worker) = peer.worker.take() {
                     let _ = worker.join();
                 }
                 Err(PeerError::Failed(format!("{}: {reason}", peer.name)))
             }
-            Ok(Inbound::Msg(_)) => {
+            Some(Inbound::Msg(_)) => {
                 // Unreachable: the worker reports Ready before any message.
                 if let Some(worker) = peer.worker.take() {
                     let _ = worker.join();
@@ -618,7 +994,7 @@ impl TcpScanPeer {
                     peer.name
                 )))
             }
-            Err(_) => {
+            None => {
                 if let Some(worker) = peer.worker.take() {
                     let _ = worker.join();
                 }
@@ -633,17 +1009,20 @@ impl TcpScanPeer {
 
 /// Run the session on the worker thread: connect, handshake, then pump
 /// frames until the peer goes away.
+// The worker's whole configuration, moved in once from `connect_inner`.
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     magic: [u8; 4],
     endpoint: Endpoint,
     mut out_rx: tokio::sync::mpsc::Receiver<OutCmd>,
-    in_tx: mpsc::Sender<Inbound>,
+    in_tx: InboxTx,
     read_timeout: Duration,
     proxy: Proxy,
     session_inbound: Option<(Arc<BoundedInbox>, usize, Arc<AtomicBool>)>,
+    limits: SessionLimits,
 ) {
-    let report = |in_tx: &mpsc::Sender<Inbound>, msg: Inbound| {
-        let _ = in_tx.send(msg);
+    let report = |in_tx: &InboxTx, msg: Inbound| {
+        in_tx.send_control(msg);
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -664,15 +1043,27 @@ fn run_worker(
         // without limit. Without one (a standalone peer) they fall back
         // to the private channel, as before. `Ready` and the final
         // death report always travel the private channel.
-        let report_msg = |msg: ScanMessage| {
+        // P6-V40c (finding 043b): the private channel is a bounded
+        // [`PeerInbox`]; `Err` carries the reason when it stayed full past
+        // its grace (a pool peer) and the session must end.
+        let report_msg = |msg: ScanMessage, bytes: usize| -> Result<(), String> {
             if let Some((inbox, peer_index, stop)) = &session_inbound {
                 // `false` = the peer is being dropped: the message is
                 // moot and the loop's next `select!` sees the close.
                 let _ = inbox.send_unless((*peer_index, msg), stop);
-            } else {
-                let _ = in_tx.send(Inbound::Msg(msg));
+                return Ok(());
+            }
+            match in_tx.send_msg(msg, bytes) {
+                Ok(()) | Err(PushError::OwnerGone) => Ok(()),
+                Err(PushError::StayedFull(s)) => Err(format!(
+                    "inbound queue stayed full ({} messages / {} bytes queued, bound {} / {}) — peer dropped",
+                    s.messages, s.bytes, limits.inbox.messages, limits.inbox.bytes
+                )),
             }
         };
+        // P6-V40c: N frames / M bytes per second of commands the wallet
+        // did not ask for end the session; replies are never counted.
+        let mut guard = UnsolicitedGuard::new(limits.rate, limits.clock.clone());
         let t =
             match tokio::time::timeout(CONNECT_TIMEOUT, connect(&endpoint, proxy, CONNECT_TIMEOUT))
                 .await
@@ -707,23 +1098,35 @@ fn run_worker(
         // `read_frame` (two `read_exact` calls), so a read cancelled by
         // a winning outbound/ping branch lost its half-frame and the
         // next decode failed mid-burst. `read_buf` only fills up to the
-        // buffer's spare capacity (it does not extend an empty Vec), so
-        // start with room for a whole merkleblock frame; take_frame
-        // drains completed frames and frees the room.
-        let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+        // buffer's spare capacity (it does not extend an empty Vec);
+        // `FrameReader::read_target` guarantees that room, and frames
+        // leave through a cursor (P6-G18, finding 043a: no quadratic
+        // copying behind a large frame).
+        let mut reader = FrameReader::new(magic);
 
         loop {
             // Drain every complete frame already buffered before
             // touching the network again, so a burst queued behind a
             // busy outbound branch is still processed this round. An
-            // oversize length declaration ends the session.
+            // oversize length declaration or a foreign magic ends the
+            // session.
             loop {
-                match take_frame(&mut buf) {
+                match reader.take_frame() {
                     Ok(Some(raw)) => {
                         let frame = match Frame::decode(&raw) {
                             Ok(frame) => frame,
                             Err(e) => return report(&in_tx, Inbound::Error(format!("frame: {e}"))),
                         };
+                        // P6-V40c (finding 043b): count what the wallet
+                        // did not ask for; over the rate ends the session.
+                        let wire = raw.len();
+                        if let Err(e) =
+                            guard.on_received(frame.command.as_str(), &frame.payload, wire)
+                        {
+                            let reason = format!("{e} — peer dropped");
+                            eprintln!("scan peer {name}: {reason}");
+                            return report(&in_tx, Inbound::Error(reason));
+                        }
                         // A scan peer must not die on a frame it does not
                         // consume. Core broadcasts every lock under
                         // `islock` (including deterministic locks) and
@@ -753,24 +1156,21 @@ fn run_worker(
                         } else {
                             continue; // not ours — keep draining
                         };
-                        match decoded {
+                        let queued = match decoded {
                             Payload::MerkleBlock(mb) => {
-                                report_msg(ScanMessage::MerkleBlock(mb));
+                                report_msg(ScanMessage::MerkleBlock(mb), wire)
                             }
-                            Payload::Tx(tx) => {
-                                report_msg(ScanMessage::Tx(tx));
-                            }
+                            Payload::Tx(tx) => report_msg(ScanMessage::Tx(tx), wire),
                             Payload::Notfound(invs) => {
-                                for inv in invs {
-                                    report_msg(ScanMessage::NotFound(inv.hash));
-                                }
+                                // One message per entry: share the frame's
+                                // bytes between them.
+                                let each = wire.div_ceil(invs.len().max(1));
+                                invs.into_iter().try_for_each(|inv| {
+                                    report_msg(ScanMessage::NotFound(inv.hash), each)
+                                })
                             }
-                            Payload::Inv(invs) => {
-                                report_msg(ScanMessage::Inv(invs));
-                            }
-                            Payload::IsLock(lock) => {
-                                report_msg(ScanMessage::IsLock(lock));
-                            }
+                            Payload::Inv(invs) => report_msg(ScanMessage::Inv(invs), wire),
+                            Payload::IsLock(lock) => report_msg(ScanMessage::IsLock(lock), wire),
                             Payload::Ping(nonce) => {
                                 let mut enc = Encoder::new();
                                 if Payload::Pong(nonce).encode(&mut enc).is_err() {
@@ -782,9 +1182,14 @@ fn run_worker(
                                 if !write_or_die(&mut t, frame, &in_tx, "pong").await {
                                     return;
                                 }
+                                Ok(())
                             }
                             // addr / spork / whatever: not consumed here.
-                            _ => {}
+                            _ => Ok(()),
+                        };
+                        if let Err(reason) = queued {
+                            eprintln!("scan peer {name}: {reason}");
+                            return report(&in_tx, Inbound::Error(reason));
                         }
                     }
                     Ok(None) => break, // no more complete frames — fall to select!
@@ -792,15 +1197,11 @@ fn run_worker(
                 }
             }
 
-            // True when a partial frame already waits in `buf`: if the
-            // peer closes before completing it, that frame is truncated.
-            let had_partial = !buf.is_empty();
-            // A full Vec exposes no spare capacity to read_buf (it would
-            // report 0 bytes on a live peer — a false EOF), so guarantee
-            // headroom before every read round.
-            if buf.len() >= buf.capacity() {
-                buf.reserve(8 * 1024);
-            }
+            // True when a partial frame already waits in the reader: if
+            // the peer closes before completing it, that frame is
+            // truncated. (`read_target` below guarantees read headroom: a
+            // full Vec would make read_buf report a false EOF.)
+            let had_partial = reader.pending() > 0;
 
             // Once the gap since the last inbound byte passed
             // `read_timeout`, end the session. The pre-check (not just
@@ -816,6 +1217,8 @@ fn run_worker(
             tokio::select! {
                 cmd = out_rx.recv() => match cmd {
                     Some(OutCmd::Frame(frame)) => {
+                        // P6-V40c: what we ask for, its answers do not count.
+                        guard.on_sent(frame.command.as_str(), &frame.payload);
                         if t.write_frame(&frame).await.is_err() {
                             return report(&in_tx, Inbound::Error("write failed".to_string()));
                         }
@@ -834,7 +1237,7 @@ fn run_worker(
                         break
                     }
                 },
-                read = tokio::time::timeout(remaining, t.read_buf(&mut buf)) => {
+                read = tokio::time::timeout(remaining, t.read_buf(reader.read_target())) => {
                     match read {
                         Err(_) => {
                             return report(&in_tx, Inbound::Error("read timeout".to_string()))
@@ -880,6 +1283,7 @@ fn run_worker(
                     let Some(frame) = build_frame(magic, "ping", enc.finish()) else {
                         continue;
                     };
+                    guard.on_sent(frame.command.as_str(), &frame.payload);
                     if !write_or_die(&mut t, frame, &in_tx, "ping").await {
                         return;
                     }
@@ -899,16 +1303,11 @@ fn build_frame(magic: [u8; 4], command: &str, payload: Vec<u8>) -> Option<Frame>
 
 /// Write one frame to the peer. On a write failure the reason is reported
 /// to the owner and `false` is returned (the session must end).
-async fn write_or_die(
-    t: &mut Transport,
-    frame: Frame,
-    in_tx: &mpsc::Sender<Inbound>,
-    what: &str,
-) -> bool {
+async fn write_or_die(t: &mut Transport, frame: Frame, in_tx: &InboxTx, what: &str) -> bool {
     match t.write_frame(&frame).await {
         Ok(()) => true,
         Err(_) => {
-            let _ = in_tx.send(Inbound::Error(format!("{what} write failed")));
+            in_tx.send_control(Inbound::Error(format!("{what} write failed")));
             false
         }
     }
@@ -1370,8 +1769,9 @@ mod tests {
     use rl_primitives::network::Params;
     use std::io::{Read, Write};
     use std::sync::Arc;
+    use std::sync::mpsc;
 
-    fn test_peer(rx: Receiver<Inbound>) -> TcpScanPeer {
+    fn test_peer(rx: InboxRx) -> TcpScanPeer {
         TcpScanPeer {
             name: "127.0.0.1:1".to_string(),
             magic: [0u8; 4],
@@ -1391,12 +1791,13 @@ mod tests {
     /// kept.
     #[test]
     fn drain_last_error_pulls_queued_error() {
-        let (tx, rx) = mpsc::channel::<Inbound>();
+        let (tx, rx) = peer_inbox(InboxBound::SCAN);
         let mut peer = test_peer(rx);
-        tx.send(Inbound::Msg(ScanMessage::NotFound(Hash256::ZERO)))
-            .unwrap();
-        tx.send(Inbound::Error("payload: trailing byte(s)".to_string()))
-            .unwrap();
+        assert!(
+            tx.send_msg(ScanMessage::NotFound(Hash256::ZERO), 61)
+                .is_ok()
+        );
+        tx.send_control(Inbound::Error("payload: trailing byte(s)".to_string()));
         peer.drain_last_error("worker gone: send channel closed");
         assert_eq!(
             peer.last_error.as_deref(),
@@ -1404,16 +1805,16 @@ mod tests {
         );
 
         // Nothing queued: the send error's text is the reason.
-        let (_tx, rx) = mpsc::channel::<Inbound>();
+        let (_tx, rx) = peer_inbox(InboxBound::SCAN);
         let mut peer = test_peer(rx);
         peer.drain_last_error("send queue full");
         assert_eq!(peer.last_error.as_deref(), Some("send queue full"));
 
         // An existing reason is never overwritten by the fallback.
-        let (tx, rx) = mpsc::channel::<Inbound>();
+        let (tx, rx) = peer_inbox(InboxBound::SCAN);
         let mut peer = test_peer(rx);
         peer.last_error = Some("real reason".to_string());
-        tx.send(Inbound::Error("stale".to_string())).unwrap();
+        tx.send_control(Inbound::Error("stale".to_string()));
         peer.drain_last_error("fallback again");
         assert_eq!(peer.last_error.as_deref(), Some("real reason"));
     }

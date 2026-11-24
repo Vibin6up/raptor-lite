@@ -704,10 +704,25 @@ fn send_review_fits_the_design_window_without_the_bar() {
     assert_fits_without_bar(&app, &SEND_REVIEW, &last);
 }
 
+/// P6-V11 (Fable 015): Receive now carries the address list below its
+/// actions, so at the design size the page scrolls (the bar shows) — but the
+/// request part (address, copy icon, amount, label, "New address") is fully in
+/// view unscrolled; only the list runs below the fold.
 #[test]
-fn receive_fits_the_design_window_without_the_bar() {
+fn receive_shows_new_address_unscrolled_and_the_bar_for_the_list_at_the_design_window() {
     let (app, last) = receive_at(DESIGN);
-    assert_fits_without_bar(&app, &RECEIVE, &last);
+    let flick = by_id(&app, RECEIVE.flick).expect("ReceiveScreen::flick is on screen");
+    assert!(
+        by_id(&app, RECEIVE.bar).is_some(),
+        "the bar shows at 1024x700: the address list makes the page taller"
+    );
+    let el = last
+        .find(&app)
+        .expect("New address is on screen unscrolled");
+    assert!(
+        Rect::of(&el).inside(&Rect::of(&flick)),
+        "New address is fully in view unscrolled"
+    );
 }
 
 #[test]

@@ -32,8 +32,8 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, 
 use zeroize::Zeroizing;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, SecretString,
-    WalletInfo, WordError,
+    CoreConfig, CoreError, CreateWallet, DraftId, ReceiveAddress, RestoreSource, RestoreWallet,
+    SecretString, WalletInfo, WordError,
 };
 use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
@@ -81,6 +81,9 @@ pub(crate) struct CoreRuntime {
     pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
     /// Next draft id handed out (monotonic within the process).
     pub(crate) next_draft_id: u64,
+    /// P6-V24a (finding 039): the input consolidation slot — the one
+    /// pending plan, the signing hold and the run (memory only).
+    pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
     /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
     /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
     /// `CoreConfig` carries no p2p peer list).
@@ -201,6 +204,7 @@ impl CoreRuntime {
             gap: GapPolicy::new(),
             drafts: HashMap::new(),
             next_draft_id: 1,
+            consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,
             file_changed: false,
@@ -612,6 +616,10 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V24a: the pending consolidation plan goes with the drafts (it
+        // is reviewed again after the unlock); a confirmed run holds signed
+        // transactions only and keeps going.
+        self.consolidation.plan = None;
         // P6-V17b: a setup in progress dies with the lock (its secret is
         // wiped on drop); nothing of it was written.
         self.pending_setup = None;
@@ -1035,6 +1043,83 @@ impl CoreRuntime {
     /// [`Self::address_book`].
     pub(crate) fn own_labels(&self) -> Result<Vec<(Address, String)>, CoreError> {
         self.book_kind("own")
+    }
+
+    /// The receiving addresses (P6-V11, Fable 015): account 0's EXTERNAL
+    /// chain (change is never listed), newest index first, `limit` rows
+    /// from `offset`. One query: `addresses` LEFT JOIN the book's `own`
+    /// rows, plus aggregates over the `utxos` rows that paid each address.
+    /// `used` = any `utxos` row (spent rows stay — `spent_by_txid`), the
+    /// test [`count_unused_external`] uses; the payment count and the
+    /// received total skip asset coins and conflicted / dropped txs. A
+    /// stored address that no longer parses is corrupt data: a typed error.
+    pub(crate) fn receive_addresses(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ReceiveAddress>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT a.address, a.derivation_index, b.label,
+                        EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address),
+                        (SELECT COUNT(DISTINCT u.txid) FROM utxos u
+                           LEFT JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address AND (u.flags & 4) = 0
+                            AND COALESCE(t.status, '') NOT IN ('Conflicted', 'Dropped')),
+                        (SELECT COALESCE(SUM(u.amount_sat), 0) FROM utxos u
+                           LEFT JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address AND (u.flags & 4) = 0
+                            AND COALESCE(t.status, '') NOT IN ('Conflicted', 'Dropped')),
+                        (SELECT MAX(t.time) FROM utxos u
+                           JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address)
+                   FROM addresses a
+                   LEFT JOIN address_book b ON b.address = a.address AND b.kind = 'own'
+                  WHERE a.account = ?1 AND a.chain = ?2
+                  ORDER BY a.derivation_index DESC
+                  LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![
+                    DEFAULT_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    i64::from(limit),
+                    i64::from(offset)
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (a, index, label, used, payments, received, last_used) =
+                row.map_err(|e| map_store(StoreError::Db(e)))?;
+            let address =
+                Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+            out.push(ReceiveAddress {
+                address,
+                index: u32::try_from(index).unwrap_or(0),
+                label,
+                used,
+                payments: u32::try_from(payments).unwrap_or(u32::MAX),
+                received_sats: u64::try_from(received).unwrap_or(0),
+                last_used,
+            });
+        }
+        Ok(out)
     }
 
     /// One `kind` half of the book (P6-BOOK-1): that kind's rows,
