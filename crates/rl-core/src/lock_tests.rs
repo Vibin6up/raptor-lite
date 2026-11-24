@@ -11,6 +11,9 @@
 //! clock: time passes only when a test advances it, so the exact-second
 //! checks hold on a slow or busy machine.
 
+// P6-G07: the tests hold the crate-wide test guard across awaits on purpose
+// (one runtime per process, so they run one at a time).
+#![allow(clippy::await_holding_lock)]
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::future::Future;
@@ -47,15 +50,10 @@ const LIGHT_KDF: KdfParams = KdfParams {
     p: 1,
 };
 
-static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// One runtime per process: serialize, clear what a panicked test left
-/// (its runtime and its clock), and hand back the guard.
-async fn guard() -> tokio::sync::MutexGuard<'static, ()> {
-    let g = TEST_LOCK.lock().await;
-    crate::core::shutdown();
-    crate::core::test_reset();
-    test_clock::reset();
+/// One runtime per process: take the crate-wide guard (P6-G07; it clears
+/// what a panicked test left), freeze the clock, and hand back the guard.
+async fn guard() -> std::sync::MutexGuard<'static, ()> {
+    let g = crate::core::test_guard();
     test_clock::freeze();
     test_seam::set_clock_reference(None);
     g

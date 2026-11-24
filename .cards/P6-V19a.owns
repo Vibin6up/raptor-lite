@@ -1,0 +1,25 @@
+# P6-V19a (lock screen follows the two-step rule; union with P6-V34's owns)
+.cards/P6-V19a.*
+.cards/P6-V19a.owns
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/src/vm/lock.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/tests/it/ui_lock.rs
+.cards/P6-V34.*
+.cards/P6-V34.owns
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/auto-lock.slint
+crates/rl-gui/ui/components/amount-input.slint
+crates/rl-gui/ui/components/address-input.slint
+crates/rl-gui/ui/components/scrollbar.slint
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/ui/screens/assets.slint
+crates/rl-gui/ui/screens/asset-detail.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/settings-security.slint
+xtask/src/checks.rs
+xtask/src/gate.rs
+crates/rl-gui/tests/it/ui_security.rs

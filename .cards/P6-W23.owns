@@ -1,0 +1,3 @@
+# P6-W23 (Claude 11-24): de-bold the non-app phrases in the guide (P6-V29b label rule)
+.cards/P6-W23.*
+docs/USER-GUIDE.md

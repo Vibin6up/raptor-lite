@@ -23,6 +23,7 @@
 
 mod api_gui;
 mod asset_meta;
+mod core_guard;
 mod driver;
 mod events;
 mod fast_restore;
