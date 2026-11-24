@@ -399,7 +399,8 @@ impl GuiConfig {
             Some(v) => v.as_bool().ok_or_else(|| {
                 ConfigError::InvalidValue("show_peers_on_home must be a boolean".into())
             })?,
-            None => false,
+            // P6-W27: on by default, so an absent key is on too.
+            None => true,
         };
         cfg.connect = parse_connect(&value)?;
         Ok(cfg)

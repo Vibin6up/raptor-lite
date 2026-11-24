@@ -6,3 +6,5 @@ crates/rl-gui/src/vm/settings.rs
 crates/rl-gui/src/vm/home.rs
 crates/rl-gui/tests/it/ui_home.rs
 crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/tests/it/ui_activity.rs
