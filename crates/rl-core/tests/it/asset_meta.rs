@@ -56,6 +56,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use crate::core_guard::CoreOnly;
+
 // ---------------------------------------------------------------------------
 // scripted Electrum server (same pattern as rl-electrum/tests/proof.rs)
 // ---------------------------------------------------------------------------
@@ -995,10 +997,11 @@ fn core_config(data_dir: std::path::PathBuf) -> CoreConfig {
 #[tokio::test]
 async fn asset_meta_source_without_wallet_is_none() {
     let _g = lock().await;
-    let core =
-        Core::start(core_config(fresh_dir("am-nw"))).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(
+        Core::start(core_config(fresh_dir("am-nw"))).unwrap_or_else(|e| panic!("Core::start: {e}")),
+    );
     assert_eq!(core.asset_meta_source(&"ab".repeat(32)).await, None);
-    core.shutdown().await;
+    core.stop();
 }
 
 /// With a wallet: a cached `verified` row is reported for its id, an
@@ -1008,7 +1011,9 @@ async fn asset_meta_source_without_wallet_is_none() {
 async fn asset_meta_source_reads_the_cache() {
     let _g = lock().await;
     let dir = fresh_dir("am-wallet");
-    let core = Core::start(core_config(dir.clone())).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(
+        Core::start(core_config(dir.clone())).unwrap_or_else(|e| panic!("Core::start: {e}")),
+    );
     core.create_wallet(CreateWallet {
         name: "w".into(),
         password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
@@ -1043,7 +1048,7 @@ async fn asset_meta_source_reads_the_cache() {
     // No held asset coins: no balances (P4-B3-2's draft_asset_send will
     // feed the ladder for assets actually held).
     assert!(core.assets().await.is_empty());
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1769,7 +1774,7 @@ async fn resolve_asset_with_electrum_off_proves_from_the_configured_server() {
     let mut cfg = core_config(dir.clone());
     cfg.electrum_servers = vec![format!("127.0.0.1:{}", srv.port())];
     // `electrum_enabled` stays FALSE — the fast path is off (the default).
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
 
     // The resolve drives its own current-thread runtime — run it off the
     // pool so the (separate-thread) scripted server keeps answering.
@@ -1795,7 +1800,7 @@ async fn resolve_asset_with_electrum_off_proves_from_the_configured_server() {
         core.asset_meta_source(&id).await,
         Some(MetaSource::Verified)
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 /// No server configured (any Electrum state): the typed error — the GUI's
@@ -1804,11 +1809,13 @@ async fn resolve_asset_with_electrum_off_proves_from_the_configured_server() {
 #[tokio::test]
 async fn resolve_asset_without_a_configured_server_is_typed() {
     let _g = lock().await;
-    let core = Core::start(core_config(fresh_dir("fx024b-nosrv")))
-        .unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(
+        Core::start(core_config(fresh_dir("fx024b-nosrv")))
+            .unwrap_or_else(|e| panic!("Core::start: {e}")),
+    );
     let err = core.resolve_asset(&"ab".repeat(32)).unwrap_err();
     assert_eq!(err, CoreError::NoElectrumServers, "typed, not a string");
-    core.shutdown().await;
+    core.stop();
 }
 
 /// A cached `Verified` row answers with ZERO sockets (a repeat "Verify"
@@ -1832,7 +1839,7 @@ async fn resolve_asset_cached_verified_never_opens_a_socket() {
 
     let mut cfg = core_config(dir.clone());
     cfg.electrum_servers = vec![format!("127.0.0.1:{listener_port}")];
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
     core.create_wallet(CreateWallet {
         name: "w".into(),
         password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
@@ -1869,5 +1876,5 @@ async fn resolve_asset_cached_verified_never_opens_a_socket() {
         0,
         "no socket for a cached row"
     );
-    core.shutdown().await;
+    core.stop();
 }

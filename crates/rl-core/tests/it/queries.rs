@@ -28,6 +28,8 @@ use rl_primitives::tx::{AssetTransfer, FutureTx, OutPoint, RawTx, TxIn, TxOut, T
 use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
+use crate::core_guard::CoreOnly;
+
 /// Serializes every test here: one `Core` runtime per process. A tokio
 /// mutex, not std: the guard is held across `.await` for the whole test.
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -50,7 +52,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 }
 
 /// Start a Core on a fresh temp data dir and create the wallet (locked).
-async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+async fn start_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let cfg = CoreConfig {
         data_dir: dir.clone(),
@@ -69,11 +71,11 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    (core, dir)
+    (CoreOnly::new(core), dir)
 }
 
 /// A started Core WITHOUT a wallet (no `create_wallet`).
-async fn start_no_wallet(tag: &str) -> Core {
+async fn start_no_wallet(tag: &str) -> CoreOnly {
     let cfg = CoreConfig {
         data_dir: fresh_dir(tag),
         network: Chain::Regtest,
@@ -83,7 +85,7 @@ async fn start_no_wallet(tag: &str) -> Core {
         electrum_servers: vec![],
         paranoid: false,
     };
-    Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"))
+    CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")))
 }
 
 /// The wallet's ledger file (B1 layout: `<data>/<chain>/wallets/<name>.sqlite`).
@@ -417,7 +419,7 @@ async fn history_filters_and_newest_first_ordering() {
         .await;
     assert!(no_asset.is_empty(), "no asset entries: {no_asset:?}");
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// P4-G-F6: the base-RTM view (`asset_id: None`) lists every tx that moves
@@ -550,7 +552,7 @@ async fn history_base_view_lists_every_tx_that_moves_rtm() {
     assert_eq!(sum, total_rtm, "base rows sum ≠ wallet RTM balance");
     assert_eq!(total_rtm, 99_900, "funding spent, 99_900 change back");
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// Fable 020 item 1 (direction). The newest 200 rows are all receives; a few
@@ -632,7 +634,7 @@ async fn history_direction_sent_reaches_rows_beyond_first_page() {
         "received rows are positive"
     );
 
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -681,7 +683,7 @@ async fn history_label_is_case_insensitive_substring() {
     assert_eq!(bob.len(), 1, "bob finds Bob: {bob:?}");
     assert_eq!(bob[0].txid, f_b.txid());
 
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -745,7 +747,7 @@ async fn history_keyset_pages_equal_timestamp_rows_exactly_once() {
     }
     assert_eq!(seen.len(), 250, "all 250 rows exactly once");
 
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -902,7 +904,7 @@ async fn tx_detail_fee_math_from_known_inputs() {
     assert!(!g.inputs[1].is_ours);
     assert_eq!(g.miner_fee_sats, None, "unknown input value");
 
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -982,7 +984,7 @@ async fn futures_list_countdown_and_maturity_trigger() {
         "the single input IS the matured future outpoint"
     );
 
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -996,7 +998,7 @@ async fn assets_are_empty_in_v0() {
         core.assets().await.is_empty(),
         "v0: assets arrive with P4-B2"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,7 +1077,7 @@ async fn set_settings_round_trips_the_shared_table() {
             Some("0".into())
         );
     }
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -1104,5 +1106,5 @@ async fn queries_without_a_wallet_read_empty_and_write_typed() {
         Err(e) => assert!(matches!(e, rl_core::api::CoreError::NoWallet), "{e:?}"),
         Ok(()) => panic!("set_settings without a wallet must fail"),
     }
-    core.shutdown().await;
+    core.stop();
 }

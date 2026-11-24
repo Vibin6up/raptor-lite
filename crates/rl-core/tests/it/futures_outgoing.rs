@@ -27,6 +27,8 @@ use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{FutureTx, OutPoint, RawTx, TxIn, TxOut, Txid};
 use rusqlite::{Connection, params};
 
+use crate::core_guard::CoreOnly;
+
 /// Serializes every test here: one `Core` runtime per process. A tokio
 /// mutex, not std: the guard is held across `.await` for the whole test.
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -52,7 +54,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 }
 
 /// Start a Core on a fresh temp data dir and create the wallet "w".
-async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+async fn start_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let cfg = CoreConfig {
         data_dir: dir.clone(),
@@ -71,7 +73,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    (core, dir)
+    (CoreOnly::new(core), dir)
 }
 
 const RTM: u64 = 1_000_000_000;
@@ -244,7 +246,7 @@ async fn future_to_other_lists_one_outgoing_row() {
     assert_eq!(l.confirmed_height, Some(10));
     assert_eq!(l.confirmed_time, Some(1_700_000_000));
     assert!(!l.spendable, "an outgoing lock is never spendable by us");
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -284,7 +286,7 @@ async fn future_to_self_stays_one_incoming_row() {
     assert_eq!(l.txid, g);
     assert_eq!(l.amount_sats, RTM);
     assert_eq!(l.confirmed_height, Some(10));
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -303,7 +305,7 @@ async fn non_future_send_is_not_listed() {
         core.futures().await.is_empty(),
         "a plain send has no future lock rows"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 #[tokio::test]
@@ -322,5 +324,5 @@ async fn third_party_future_is_not_ours_to_list() {
         core.futures().await.is_empty(),
         "a third party's future (input not tracked) is not listed"
     );
-    core.shutdown().await;
+    core.stop();
 }

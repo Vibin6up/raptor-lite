@@ -1,0 +1,15 @@
+# P6-G31 (rl-core's live tests stop their Core when they fail — G30's item-5 list)
+crates/rl-core/tests/it/core_guard.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-core/tests/it/api_gui.rs
+crates/rl-core/tests/it/asset_meta.rs
+crates/rl-core/tests/it/live_scan.rs
+crates/rl-core/tests/it/wallet_status.rs
+crates/rl-core/tests/it/restore_coverage.rs
+crates/rl-core/tests/it/xpub_binding.rs
+crates/rl-core/tests/it/queries.rs
+crates/rl-core/tests/it/fee_ceiling.rs
+crates/rl-core/tests/it/futures_triggers.rs
+crates/rl-core/tests/it/futures_outgoing.rs
+.cards/P6-G31.*
+.cards/P6-G31.owns

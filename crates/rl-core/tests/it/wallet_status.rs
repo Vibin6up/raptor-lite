@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use rl_core::Chain;
 use rl_core::api::{Core, CoreConfig, CreateWallet, SecretString, WalletStatus};
 
+use crate::core_guard::CoreOnly;
+
 /// Serializes every test here: one `Core` runtime per process.
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
@@ -56,8 +58,9 @@ async fn wallet_status_lifecycle() {
     let cfg = regtest_cfg(dir.clone());
 
     // 1. A fresh dir: no wallet — neither flag set.
-    let core =
-        Core::start(cfg.clone()).unwrap_or_else(|e| panic!("Core::start on a fresh dir: {e}"));
+    let core = CoreOnly::new(
+        Core::start(cfg.clone()).unwrap_or_else(|e| panic!("Core::start on a fresh dir: {e}")),
+    );
     assert_eq!(
         core.wallet_status(),
         WalletStatus {
@@ -99,9 +102,11 @@ async fn wallet_status_lifecycle() {
     // 4. A new `Core::start` on the same dir: the wallet is reopened (exists)
     //    but starts locked — exactly the launch the GUI must open on the lock
     //    screen for.
-    core.shutdown().await;
-    let core = Core::start(cfg.clone())
-        .unwrap_or_else(|e| panic!("Core::start on the same dir again: {e}"));
+    core.stop();
+    let core = CoreOnly::new(
+        Core::start(cfg.clone())
+            .unwrap_or_else(|e| panic!("Core::start on the same dir again: {e}")),
+    );
     assert_eq!(
         core.wallet_status(),
         WalletStatus {
@@ -111,6 +116,6 @@ async fn wallet_status_lifecycle() {
         "a restart on the same dir: exists true, unlocked false"
     );
 
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

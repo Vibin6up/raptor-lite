@@ -26,6 +26,8 @@ use rl_primitives::hash::Hash256;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut};
 use rl_wallet::ledger::{Ledger, LedgerEvent};
 
+use crate::core_guard::CoreOnly;
+
 /// Serializes every test here: one `Core` runtime per process.
 static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
@@ -50,7 +52,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 }
 
 /// Start a Core on a fresh temp data dir and create the wallet (locked).
-async fn start_wallet(tag: &str) -> (Core, PathBuf) {
+async fn start_wallet(tag: &str) -> (CoreOnly, PathBuf) {
     let dir = fresh_dir(tag);
     let cfg = CoreConfig {
         data_dir: dir.clone(),
@@ -69,7 +71,7 @@ async fn start_wallet(tag: &str) -> (Core, PathBuf) {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    (core, dir)
+    (CoreOnly::new(core), dir)
 }
 
 /// Fund `addr` with one mined payment and advance the tip to cover it.
@@ -175,7 +177,7 @@ async fn draft_send_refuses_rate_above_the_ceiling() {
         "0 keeps its min-relay refusal: {e0}"
     );
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// Finding 005: `draft_send_max` runs the same ceiling — Max does not
@@ -201,7 +203,7 @@ async fn draft_send_max_refuses_rate_above_the_ceiling() {
         "Max honours the ceiling: {msg}"
     );
 
-    core.shutdown().await;
+    core.stop();
 }
 
 /// Finding 005: `set_settings` validates the stored rate with the same
@@ -254,5 +256,5 @@ async fn set_settings_validates_the_stored_rate() {
     let s = core.settings().await.unwrap();
     assert_eq!(s.fee_rate_sats_per_vb, Some(2));
 
-    core.shutdown().await;
+    core.stop();
 }

@@ -28,6 +28,8 @@ use rl_core::api::{
 use rl_core::{Chain, Params};
 use rl_primitives::address::wif_encode;
 use rl_store::WalletDb;
+
+use crate::core_guard::CoreOnly;
 use rl_wallet::keys::{Keychain, Mnemonic};
 
 /// The canonical BIP39 test vector (all-zero entropy). Test data: it stands
@@ -76,8 +78,8 @@ fn pw() -> SecretString {
     SecretString::new(PASSWORD.to_string())
 }
 
-fn start(dir: &Path) -> Core {
-    Core::start(cfg(dir)).unwrap_or_else(|e| panic!("Core::start: {e}"))
+fn start(dir: &Path) -> CoreOnly {
+    CoreOnly::new(Core::start(cfg(dir)).unwrap_or_else(|e| panic!("Core::start: {e}")))
 }
 
 fn wallet_path(dir: &Path) -> PathBuf {
@@ -154,7 +156,7 @@ fn vault_nonce(dir: &Path) -> Vec<u8> {
         .unwrap()
 }
 
-async fn create(core: &Core) -> String {
+async fn create(core: &CoreOnly) -> String {
     let info = core
         .create_wallet(CreateWallet {
             name: NAME.into(),
@@ -166,7 +168,7 @@ async fn create(core: &Core) -> String {
     info.xpub.expect("a created wallet has an account xpub")
 }
 
-async fn restore(core: &Core, source: RestoreSource) {
+async fn restore(core: &CoreOnly, source: RestoreSource) {
     core.restore_wallet(RestoreWallet {
         name: NAME.into(),
         password: pw(),
@@ -185,7 +187,7 @@ fn own_words() -> RestoreSource {
 }
 
 /// Every receive call must refuse with `WalletFileChanged`.
-async fn assert_no_receive(core: &Core, why: &str) {
+async fn assert_no_receive(core: &CoreOnly, why: &str) {
     for (name, res) in [
         ("current", core.current_receive_address().await),
         ("new", core.new_receive_address().await),
@@ -206,21 +208,21 @@ async fn create_and_restore_bind_the_xpub_into_the_vault() {
     let dir = fresh_dir("bind-create");
     let core = start(&dir);
     let xpub = create(&core).await;
-    core.shutdown().await;
+    core.stop();
     assert_eq!(bound_xpub(&dir).as_deref(), Some(xpub.as_str()));
     let _ = std::fs::remove_dir_all(&dir);
 
     let dir = fresh_dir("bind-words");
     let core = start(&dir);
     restore(&core, own_words()).await;
-    core.shutdown().await;
+    core.stop();
     assert_eq!(bound_xpub(&dir), Some(account_xpub(OWN_WORDS)));
     let _ = std::fs::remove_dir_all(&dir);
 
     let dir = fresh_dir("bind-xpub");
     let core = start(&dir);
     restore(&core, RestoreSource::Xpub(account_xpub(OWN_WORDS))).await;
-    core.shutdown().await;
+    core.stop();
     assert_eq!(bound_xpub(&dir), Some(account_xpub(OWN_WORDS)));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -266,7 +268,7 @@ async fn a_swapped_xpub_row_refuses_the_unlock() {
             .unwrap_err(),
         CoreError::WrongPassword
     );
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -279,7 +281,7 @@ async fn a_swapped_row_is_caught_after_a_restart() {
     let dir = fresh_dir("swap-restart");
     let core = start(&dir);
     create(&core).await;
-    core.shutdown().await;
+    core.stop();
 
     plant_xpub_row(&dir, &account_xpub(FOREIGN_WORDS));
     let foreign_addrs = external_addresses(FOREIGN_WORDS, 25);
@@ -309,7 +311,7 @@ async fn a_swapped_row_is_caught_after_a_restart() {
             Err(other) => panic!("expected WalletFileChanged, got {other:?}"),
         }
     }
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -335,14 +337,14 @@ async fn unlocked_receive_addresses_come_from_the_keychain() {
         assert_eq!(&shown, want, "it comes from the wallet's own keys");
         assert!(!foreign.contains(&shown));
     }
-    core.shutdown().await;
+    core.stop();
 
     let core = start(&dir);
     assert_eq!(
         core.unlock(pw()).await.unwrap_err(),
         CoreError::WalletFileChanged
     );
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -353,7 +355,7 @@ async fn a_deleted_xpub_row_refuses_the_unlock() {
     let dir = fresh_dir("deleted-row");
     let core = start(&dir);
     create(&core).await;
-    core.shutdown().await;
+    core.stop();
 
     let db = WalletDb::open(wallet_path(&dir)).unwrap();
     db.conn().execute("DELETE FROM keys", []).unwrap();
@@ -365,7 +367,7 @@ async fn a_deleted_xpub_row_refuses_the_unlock() {
         CoreError::WalletFileChanged
     );
     assert!(!core.wallet_status().unlocked);
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -382,7 +384,7 @@ async fn a_watch_only_wallet_detects_a_changed_row_at_the_next_unlock() {
     core.unlock(pw()).await.unwrap();
     let addr = core.current_receive_address().await.unwrap();
     assert_eq!(addr.display(&params()), external_addresses(OWN_WORDS, 1)[0]);
-    core.shutdown().await;
+    core.stop();
 
     plant_xpub_row(&dir, &account_xpub(FOREIGN_WORDS));
     let core = start(&dir);
@@ -391,7 +393,7 @@ async fn a_watch_only_wallet_detects_a_changed_row_at_the_next_unlock() {
         CoreError::WalletFileChanged
     );
     assert_no_receive(&core, "watch-only, after the refused unlock").await;
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -409,7 +411,7 @@ async fn a_planted_row_on_an_imported_key_wallet_is_refused() {
     core.lock().await;
     core.unlock(pw()).await.unwrap();
     core.current_receive_address().await.unwrap();
-    core.shutdown().await;
+    core.stop();
 
     let db = WalletDb::open(wallet_path(&dir)).unwrap();
     for chain in [0, 1] {
@@ -428,7 +430,7 @@ async fn a_planted_row_on_an_imported_key_wallet_is_refused() {
         CoreError::WalletFileChanged
     );
     assert_no_receive(&core, "imported-key wallet with a planted row").await;
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -441,7 +443,7 @@ async fn an_older_hd_vault_unlocks_unchanged_and_is_still_checked() {
     let dir = fresh_dir("legacy-hd");
     let core = start(&dir);
     restore(&core, own_words()).await;
-    core.shutdown().await;
+    core.stop();
     strip_binding(&dir);
     let nonce = vault_nonce(&dir);
 
@@ -450,7 +452,7 @@ async fn an_older_hd_vault_unlocks_unchanged_and_is_still_checked() {
     assert!(core.wallet_status().unlocked);
     let addr = core.current_receive_address().await.unwrap();
     assert_eq!(addr.display(&params()), external_addresses(OWN_WORDS, 1)[0]);
-    core.shutdown().await;
+    core.stop();
     assert_eq!(vault_nonce(&dir), nonce, "an HD unlock writes nothing");
 
     plant_xpub_row(&dir, &account_xpub(FOREIGN_WORDS));
@@ -459,7 +461,7 @@ async fn an_older_hd_vault_unlocks_unchanged_and_is_still_checked() {
         core.unlock(pw()).await.unwrap_err(),
         CoreError::WalletFileChanged
     );
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -473,14 +475,14 @@ async fn an_older_watch_only_vault_binds_once_at_its_first_unlock() {
     let core = start(&dir);
     let xpub = account_xpub(OWN_WORDS);
     restore(&core, RestoreSource::Xpub(xpub.clone())).await;
-    core.shutdown().await;
+    core.stop();
     strip_binding(&dir);
 
     // First unlock: it works and binds the row into the vault.
     let core = start(&dir);
     core.unlock(pw()).await.unwrap();
     assert!(core.wallet_status().unlocked);
-    core.shutdown().await;
+    core.stop();
     assert_eq!(bound_xpub(&dir).as_deref(), Some(xpub.as_str()));
     let nonce = vault_nonce(&dir);
 
@@ -489,7 +491,7 @@ async fn an_older_watch_only_vault_binds_once_at_its_first_unlock() {
     core.unlock(pw()).await.unwrap();
     core.lock().await;
     core.unlock(pw()).await.unwrap();
-    core.shutdown().await;
+    core.stop();
     assert_eq!(vault_nonce(&dir), nonce, "bound once, not on every unlock");
 
     // Now a changed row is refused.
@@ -499,6 +501,6 @@ async fn an_older_watch_only_vault_binds_once_at_its_first_unlock() {
         core.unlock(pw()).await.unwrap_err(),
         CoreError::WalletFileChanged
     );
-    core.shutdown().await;
+    core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
