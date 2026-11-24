@@ -285,10 +285,10 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   on (Send all already takes the fee out of the amount); a Future can't be made from a
   fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
-- **Fee** — four chips: **Economy**, **Normal**, **Priority** and **Custom**. **Normal** is
-  the default and uses the wallet's default fee rate. The line under the chips
-  names the rate, for example "Normal · 2 sat/vB (wallet default)". **Custom** opens
-  **Custom fee (sat/vB)**, 1–1000.
+- **Fee** — three chips: **Minimum**, **Priority** and **Custom**. **Minimum** (1 sat/vB, the
+  lowest rate the network relays) is the default and uses the wallet's default fee rate;
+  **Priority** is 2 sat/vB. The line under the chips names the rate, for example
+  "Minimum · 1 sat/vB (wallet default)". **Custom** opens **Custom fee (sat/vB)**, 1–1000.
 - **Label** — optional; tag the destination.
 
 ![Review](../reports/p5-shots/send-review-light-1024x700.png)
@@ -301,6 +301,13 @@ it, the payment appears in **Activity** (below). A send that no peer echoes with
 recorded as unconfirmed, and the app warns: "Sent — waiting for the network to confirm it" —
 check Activity before sending again.
 
+If the network refuses the send because its fee was too low, the app says so ("The network
+refused the send: its fee was too low") and the Send form offers one button,
+**Send again at Priority (2 sat/vB)**. It opens a new review for the same payment over the
+same coins at the Priority rate — only the fee and your change differ — so only one of the two
+can ever go through. Nothing is sent until you confirm it. If those coins are no longer all
+available, no button appears: check Activity before sending again.
+
 A sub-dust amount is refused before anything is drafted — you get an error, and nothing is
 broadcast. A wrong vault password likewise stops the send as a hard error; nothing is written.
 
@@ -308,8 +315,9 @@ From the command line:
 ```
 rl-cli send <ADDRESS> <AMOUNT_SATS> --password-file pw.txt --yes
 ```
-`<AMOUNT_SATS>` is in satoshi (0.5 RTM = `50000000`). `--fee-rate <SATS_PER_VB>` overrides the
-fee; without `--yes` the CLI prompts you to confirm.
+`<AMOUNT_SATS>` is in satoshi (0.5 RTM = `50000000`). The default fee is the Minimum preset,
+1 sat/vB (or the rate stored in your settings); `--fee-rate <SATS_PER_VB>` overrides it (1–1000;
+2 is the Priority preset). Without `--yes` the CLI prompts you to confirm.
 
 ### Futures
 

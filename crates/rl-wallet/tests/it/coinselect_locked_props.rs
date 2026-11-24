@@ -60,7 +60,7 @@ proptest! {
             .map(|(i, (amt, fl, st))| coin(i as u8, *amt as u64, statuses[*st as usize], *fl as u32))
             .collect();
 
-        match select(&coins, target, FeeRate::NORMAL, Some(7)) {
+        match select(&coins, target, FeeRate::PRIORITY, Some(7)) {
             Err(SelectError::InsufficientFunds { .. }) => {
                 // Nothing was selected; the invariant holds vacuously.
             }
@@ -100,7 +100,7 @@ proptest! {
             .map(|(i, (amt, fl, st))| coin(i as u8, *amt as u64, statuses[*st as usize], *fl as u32))
             .collect();
 
-        match select_fee_included(&coins, total, FeeRate::NORMAL, Some(7)) {
+        match select_fee_included(&coins, total, FeeRate::PRIORITY, Some(7)) {
             Err(SelectError::InsufficientFunds { required, available }) => {
                 // A shortfall report: spendable coins only, and at least
                 // the typed total is required (a change send needs
@@ -134,7 +134,7 @@ proptest! {
                 // separately refuses recipient shares below dust).
                 prop_assert_eq!(
                     sel.fee_sat,
-                    fee_for_size(FeeRate::NORMAL, sel.size_bytes)
+                    fee_for_size(FeeRate::PRIORITY, sel.size_bytes)
                 );
                 prop_assert!(sel.fee_sat <= total, "fee {} > total {total}", sel.fee_sat);
             }

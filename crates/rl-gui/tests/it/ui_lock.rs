@@ -166,6 +166,7 @@ fn lock_flow_wrong_then_right_password_and_auto_lock() {
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
     assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
 
     // 3. Manual lock: the lock screen shows and the VM points window focus at
@@ -232,7 +233,7 @@ fn lock_flow_wrong_then_right_password_and_auto_lock() {
     std::thread::sleep(Duration::from_millis(200));
     {
         let mut v = vm.lock().expect("vm lock");
-        v.on_auto_lock_tick();
+        steady_tick(&mut v);
     }
     pump_until(&vm, |v| v.route() == Screen::Lock);
     assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
@@ -309,6 +310,7 @@ fn unlocked_wallet(
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
 
     // Unlock through the VM — a genuine user action (it may reset the
     // clock; the callers start their idle clocks after this returns).
@@ -342,7 +344,7 @@ fn warning_flushes_do_not_postpone_auto_lock() {
             warnings: vec![CoreWarning::Message("watch out".to_owned())],
             ..Default::default()
         });
-        v.on_auto_lock_tick();
+        steady_tick(&mut v);
         let locked = v.route() == Screen::Lock;
         drop(v);
         if locked {
@@ -483,7 +485,7 @@ fn typing_in_send_amount_postpones_auto_lock() {
     while Instant::now() < recheck {
         let requests = {
             let mut v = vm.lock().expect("vm lock");
-            v.on_auto_lock_tick();
+            steady_tick(&mut v);
             v.core_lock_requests()
         };
         // P6-V34: the request count, not only the screen — the lock screen
@@ -507,7 +509,7 @@ fn typing_in_send_amount_postpones_auto_lock() {
     while Instant::now() < lock_by {
         {
             let mut v = vm.lock().expect("vm lock");
-            v.on_auto_lock_tick();
+            steady_tick(&mut v);
         }
         slint::platform::update_timers_and_animations();
         if app.get_route_mirror() == Screen::Lock.discriminant() {
@@ -525,6 +527,39 @@ fn typing_in_send_amount_postpones_auto_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-W26: a wall clock that moves only with the monotonic clock. On 11-24
+/// WSL's monotonic clock ran ~6.5% slow (dmesg: "Adjusting tsc more than
+/// 11%") and the kernel stepped the wall clock forward to keep up. The idle
+/// check locks when EITHER clock reaches the limit (P6-F006 item 5: the wall
+/// clock catches a suspend), so a step inside a 1-3 s window locked early and
+/// these tests failed for a reason that is not theirs. They time the idle
+/// limit; the suspend path has its own chosen-instant tests through
+/// `on_auto_lock_tick_at`, so here both clocks advance together. A forward
+/// step between the base and an activity stamp only makes the wall reading
+/// smaller, so the monotonic reading decides.
+fn steady_wall() -> SystemTime {
+    thread_local! {
+        static BASE: (Instant, SystemTime) = (Instant::now(), SystemTime::now());
+    }
+    BASE.with(|&(m0, w0)| w0 + Instant::now().saturating_duration_since(m0))
+}
+
+/// P6-W26: one idle tick at the steady clock pair (see [`steady_wall`]).
+fn steady_tick(v: &mut AppVm) {
+    v.on_auto_lock_tick_at(Instant::now(), steady_wall());
+}
+
+/// P6-W26: the window's own auto-lock timer (`AutoLock.tick`, every
+/// `Theme.m-normal`) ticks at the steady clock pair too: this replaces the
+/// handler `vm::wire` installed, which reads the real wall clock.
+fn steady_autolock(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>) {
+    let v = vm.clone();
+    app.global::<rl_gui::AutoLock>().on_tick(move || {
+        let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
+        steady_tick(&mut guard);
+    });
+}
+
 /// P6-V34: tick the idle clock (and the UI timers) until `until`; true as
 /// soon as the auto-lock fired. It reads the VM's `Core::lock` request count
 /// (bumped the moment the idle limit is reached), not the lock screen, which
@@ -534,7 +569,7 @@ fn typing_in_send_amount_postpones_auto_lock() {
 fn idle_until(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, until: Instant) -> bool {
     loop {
         let mut v = vm.lock().expect("vm lock");
-        v.on_auto_lock_tick();
+        steady_tick(&mut v);
         let fired = v.core_lock_requests() > 0;
         drop(v);
         slint::platform::update_timers_and_animations();
@@ -729,6 +764,7 @@ fn success_toast_replaces_sticky_toast() {
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
 
     // A sticky toast (an Electrum/P2P disagreement) holds the screen.
     {
@@ -794,6 +830,7 @@ fn identical_warnings_collapse_to_one_toast() {
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
 
     for _ in 0..10 {
         let mut v = vm.lock().expect("vm lock");
@@ -842,6 +879,7 @@ fn lock_clears_every_secret_global() {
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
 
     // Seed the four secret-bearing globals the lock must clear.
     // 1. The onboarding-create words model (a real create result on a BIP39
@@ -989,6 +1027,7 @@ fn lock_box_is_empty_after_a_typed_unlock_then_lock() {
         v.start();
     }
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
 
     // Lock, then unlock by TYPING the password and clicking Unlock.
     {
@@ -1189,6 +1228,7 @@ fn lock_screen_app(handle: &CoreHandle) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
     )));
     vm.lock().expect("vm lock").start();
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
     vm.lock().expect("vm lock").show_lock();
     assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
     (app, vm)
@@ -1487,6 +1527,7 @@ fn the_two_step_lock_screen_fits_480x360_and_1024x700() {
     )));
     vm.lock().expect("vm lock").start();
     vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
     vm.lock().expect("vm lock").show_lock();
     let notice = rl_core::api::CoreError::WalletFileChanged.to_string();
     let lock = app.global::<rl_gui::Lock>();

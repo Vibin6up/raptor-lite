@@ -1241,7 +1241,7 @@ fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, Cor
 
 /// Persist wallet settings (api.rs row 574). The fee rate lands on
 /// [`FEE_RATE_KEY`] — `None` clears it (an empty value is read back as
-/// "no setting" by `draft_send`'s `settings_fee`, so the NORMAL preset
+/// "no setting" by `draft_send`'s `settings_fee`, so the MINIMUM preset
 /// applies again); the `paranoid` flag lands on [`PARANOID_KEY`] (read by
 /// the PoW policy, P3-A). The outbound-service settings (P4-B4-1 contract
 /// change) land on the five `settings/services/*` keys — one per

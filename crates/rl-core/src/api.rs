@@ -47,13 +47,31 @@ pub use crate::second_factor::SecondFactorSetup;
 /// `rl_wallet::ledger::FINALITY_DEPTH` (6).
 pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;
 
-/// Fee presets in sat/vB — economy, normal, priority (PLAN §6.5),
-/// `FeeRate`'s sat/kB presets divided by 1,000.
-pub const FEE_PRESETS_SAT_PER_VB: [u32; 3] = [
-    (rl_wallet::coinselect::FeeRate::ECONOMY.sat_per_kb() / 1_000) as u32,
-    (rl_wallet::coinselect::FeeRate::NORMAL.sat_per_kb() / 1_000) as u32,
+/// Fee presets in sat/vB — Minimum (the default) and Priority (PLAN §6.5;
+/// P6-V06, finding 004, Michael 11-22), `FeeRate`'s sat/kB presets
+/// divided by 1,000: `[1, 2]`.
+pub const FEE_PRESETS_SAT_PER_VB: [u32; 2] = [
+    (rl_wallet::coinselect::FeeRate::MINIMUM.sat_per_kb() / 1_000) as u32,
     (rl_wallet::coinselect::FeeRate::PRIORITY.sat_per_kb() / 1_000) as u32,
 ];
+
+/// The lowest fee rate a send may ask for, in sat/vB (1, the min relay
+/// floor) — re-export of `rl_wallet::coinselect::FeeRate::MIN_SAT_PER_VB`,
+/// the one definition (P6-V06, finding 068 item 2). The GUI's Custom field
+/// and rl-cli's `--fee-rate` check read it; neither holds a copy.
+pub const FEE_RATE_MIN_SAT_PER_VB: u32 = rl_wallet::coinselect::FeeRate::MIN_SAT_PER_VB;
+
+/// The highest fee rate a send may ask for, in sat/vB (1,000; P6-F005's
+/// hard ceiling) — re-export of
+/// `rl_wallet::coinselect::FeeRate::MAX_SAT_PER_VB`, the one definition
+/// (P6-V06, finding 068 item 2).
+pub const FEE_RATE_MAX_SAT_PER_VB: u32 = rl_wallet::coinselect::FeeRate::MAX_SAT_PER_VB;
+
+/// The P2PKH dust threshold in satoshi (546) — re-export of
+/// `rl_wallet::coinselect::DUST_P2PKH`, the one definition (P6-V06,
+/// finding 068 item 2): an output below it is refused, change below it
+/// goes to the miner.
+pub const DUST_SATS: u64 = rl_wallet::coinselect::DUST_P2PKH;
 
 // ---------------------------------------------------------------------------
 // configuration and errors
@@ -1709,8 +1727,8 @@ impl Core {
     /// Build an RTM spend (optionally wrapped in a future).
     ///
     /// Row 553 (P3-B3-2; P4-B1-2): B2's selection + B3-1's builder; the fee
-    /// rate is the request's, else the wallet setting, else the NORMAL
-    /// preset. A future wrapper (P4-B1-2) is built through `build_future`:
+    /// rate is the request's, else the wallet setting, else the MINIMUM
+    /// preset (1 sat/vB; P6-V06). A future wrapper (P4-B1-2) is built through `build_future`:
     /// the special fee comes from spork 22 in the SPV chain store (`Draft.
     /// special_fee_sats = fee × COIN`, with a warning naming it); refused
     /// with a typed error when spork 22 is unknown (no sync yet), when both
@@ -1781,8 +1799,11 @@ impl Core {
         let sent = b.broadcast(&tx).await;
         // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
         // change index across the broadcast; release them now it returned.
-        // A runtime that is gone has nothing left to release.
+        // A runtime that is gone has nothing left to release. P6-V06: a
+        // refusal for the fee is remembered first (the entry still names
+        // the inputs) for one `redraft_at_priority`.
         let _ = crate::core::with_runtime(|rt| {
+            crate::send::note_refusal(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
             Ok(())
         });
@@ -1808,12 +1829,34 @@ impl Core {
         let sent = b.broadcast(&tx).await;
         // P6-V33 (addition G), as in `confirm`: release the hold
         // `prepare_confirm` left across the broadcast (P6-V24a: the V17/V33
-        // merge missed this path).
+        // merge missed this path). P6-V06: remember a fee refusal first.
         let _ = crate::core::with_runtime(|rt| {
+            crate::send::note_refusal(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
             Ok(())
         });
         sent
+    }
+
+    /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael
+    /// 11-22; additive contract change): after [`Self::confirm`] or
+    /// [`Self::confirm_unlocked`] of `refused` failed with
+    /// `BroadcastRejected` for its fee
+    /// ([`crate::broadcast::is_fee_too_low`]), build a NEW draft for
+    /// review that spends EXACTLY the refused transaction's inputs, in the
+    /// same order, to the same recipient for the same amount at the
+    /// Priority preset — only the fee and the change move, so at most one
+    /// of the two can ever confirm. Nothing is signed or sent: the draft is
+    /// confirmed like any other, after the user's review.
+    ///
+    /// Single use (the remembered refusal is taken). Refused when there is
+    /// no such refusal (`UnknownDraft` — also for a Max, fee-included,
+    /// future or asset send, which keep no request to repeat), when the
+    /// refused send already paid Priority or more, or when any input is no
+    /// longer available (spent, held by a send in flight or an input
+    /// consolidation). No hold is released for it.
+    pub async fn redraft_at_priority(&self, refused: DraftId) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::redraft_at_priority(rt, refused))
     }
 
     /// The lock state for the lock screen, the review sheet and the lock
@@ -1871,7 +1914,7 @@ impl Core {
     /// shows it and confirms with [`Core::confirm`] (the CLI needs `--yes`).
     /// `to_internal` targets the internal (change) chain; otherwise a
     /// fresh external (receive) address. The miner fee is the wallet
-    /// setting's rate (else the NORMAL preset) at the exact one-payment
+    /// setting's rate (else the MINIMUM preset) at the exact one-payment
     /// size; a sub-dust result or insufficient funds refuse before any
     /// state is touched.
     ///
@@ -1991,7 +2034,7 @@ impl Core {
     ///
     /// Row 574 (P3-B4-1): the fee rate lands on the shared
     /// `settings/fee_rate` key `draft_send` reads (`None` clears it, so the
-    /// NORMAL preset applies again); `paranoid` on `settings/paranoid`.
+    /// MINIMUM preset applies again); `paranoid` on `settings/paranoid`.
     pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| crate::queries::set_settings(rt, &s))
     }
