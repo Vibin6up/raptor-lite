@@ -3929,6 +3929,9 @@ impl AppVm {
         let a = self.app.global::<AboutGlobal>();
         let about = &self.about;
         a.set_version(about.version().into());
+        // The one publisher (P6-G19): the maker line, the logo's label and
+        // the copyright caption all read it.
+        a.set_publisher(about::AboutVm::publisher().into());
         a.set_update_tag(about.update_tag().into());
         a.set_release_notes_url(about.release_notes_url().into());
         a.set_update_newer(about.update_newer());

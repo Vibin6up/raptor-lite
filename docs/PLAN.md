@@ -1375,7 +1375,7 @@ file may `include!()` code); clippy `disallowed-types`/`disallowed-methods`
 (bitcoin tx/block/address types, `std::process::exit` in libs, `unwrap`/`expect` in lib code via
 `clippy::unwrap_used = deny`); `deps-allowlist.toml`; owned-files check; vectors LOCK; ignore/todo diff
 check; `cargo deny`; secret scan.
-rl-gui's build.rs compiles the Slint UI and, for Windows targets only, embeds packaging/windows/raptor-lite.ico with mingw windres (Michael 11-22); nothing else.
+rl-gui's build.rs compiles the Slint UI and, for Windows targets only, embeds packaging/windows/raptor-lite.ico with mingw windres (Michael 11-22); nothing else. The same `.rc` also carries the exe's VERSIONINFO resource (P6-G19: the workspace version and the ONE publisher "6up Labs" from CARGO_PKG_VERSION*/CARGO_PKG_AUTHORS — the company name the code-signing certificate matches).
 
 ---
 

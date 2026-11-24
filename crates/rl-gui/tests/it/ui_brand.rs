@@ -307,7 +307,8 @@ fn title_bar_mark_follows_dark_and_light() {
 }
 
 /// About, in Michael's order (11-22), top to bottom: the version, the "Check for updates"
-/// button, the Raptor Lite block (the mark beside "Raptor Lite" and the maker line), the
+/// button, the Raptor Lite block (the mark beside "Raptor Lite", the maker line, and the
+/// copyright caption under it — P6-G19), the
 /// 6up Labs logo (its label kept; on-dark art in dark mode, on-light in light mode, no
 /// "Brought to you by" line), the licenses, then the Slint badge at the column's left
 /// edge. The gaps follow the spacing rule: 8 from a label to its control, 16 inside a
@@ -322,6 +323,9 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
             let mark = by_id(app, "AboutScreen::mark");
             let name = labelled(app, "AboutScreen::name-t", "Raptor Lite");
             let maker = labelled(app, "AboutScreen::maker-t", "RTM wallet by 6up Labs");
+            // P6-G19: the copyright caption under the maker line, the same
+            // one publisher.
+            let copyright = labelled(app, "AboutScreen::copyright-t", "copyright");
             let logo = by_label(app, "6up Labs", AccessibleRole::Image);
             let licenses = labelled(app, "AboutScreen::licenses-t", "licenses");
             let badge = by_id(app, "AboutScreen::slint-badge");
@@ -335,6 +339,7 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
                     px_rect(&mark),
                     px_rect(&name),
                     px_rect(&maker),
+                    px_rect(&copyright),
                     px_rect(&logo),
                     px_rect(&licenses),
                     px_rect(&badge),
@@ -343,7 +348,17 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
                 ElementHandle::find_by_accessible_label(app, "Brought to you by").count(),
             )
         });
-        let [version, button, mark, name, maker, logo, licenses, badge] = layout;
+        let [
+            version,
+            button,
+            mark,
+            name,
+            maker,
+            copyright,
+            logo,
+            licenses,
+            badge,
+        ] = layout;
         assert!(
             ink >= MIN_LOGO_INK,
             "{case:?}: the 6up Labs logo draws {ink} pixels of its theme's ink \
@@ -357,7 +372,9 @@ fn about_credits_6up_labs_with_the_theme_variant_of_its_logo() {
         assert_eq!(brought, 0, "{case:?}: no \"Brought to you by\" line");
 
         // The order, each one wholly above the next, with the rule's gaps.
-        let block_bottom = mark.3.max(maker.3);
+        // P6-G19: the block now holds the copyright caption under the maker
+        // line, so the block's bottom is that line's.
+        let block_bottom = mark.3.max(maker.3.max(copyright.3));
         let steps = [
             ("version -> button", version.3, button.1, 8),
             ("button -> Raptor Lite block", button.3, mark.1, 24),

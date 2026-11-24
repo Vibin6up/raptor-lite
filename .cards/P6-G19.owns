@@ -1,0 +1,15 @@
+# P6-G19 (one publisher constant "6up Labs": installer, exe version info, About)
+xtask/src/dist.rs
+xtask/src/checks.rs
+Cargo.toml
+crates/rl-gui/Cargo.toml
+crates/rl-gui/build.rs
+crates/rl-gui/src/vm/about.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/about.slint
+crates/rl-gui/tests/it/ui_brand.rs
+crates/rl-gui/tests/ui_settings.rs
+packaging/windows/installer.nsi
+docs/PLAN.md
+.cards/P6-G19.*
+.cards/P6-G19.owns

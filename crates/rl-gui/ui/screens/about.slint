@@ -27,6 +27,10 @@ export global About {
     in property<bool> update-newer: false;
     /// An update check is in flight (the button stays disabled).
     in property<bool> checking: false;
+    /// The publisher ("6up Labs"): the ONE constant (finding 051 split 3,
+    /// P6-G19) — the maker line, the logo's label and the copyright caption
+    /// all read it; the VM syncs it from `CARGO_PKG_AUTHORS`.
+    in property<string> publisher: "";
 
     // Fired from the UI (the VM's wire() in src/vm/mod.rs receives it).
     callback check-updates-requested;
@@ -184,11 +188,21 @@ export component AboutScreen inherits Rectangle {
                         }
 
                         maker-t := Text {
-                            text: "RTM wallet by 6up Labs";
+                            text: "RTM wallet by \{About.publisher}";
                             color: Theme.muted;
                             font-size: Theme.t-body;
                             accessible-role: AccessibleRole.text;
-                            accessible-label: "RTM wallet by 6up Labs";
+                            accessible-label: "RTM wallet by \{About.publisher}";
+                        }
+
+                        // P6-G19 (finding 051 split 3): the copyright caption under
+                        // the maker line, the same one publisher as everywhere else.
+                        copyright-t := Text {
+                            text: "© 2026 \{About.publisher}";
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "copyright";
                         }
                     }
                 }
@@ -206,7 +220,7 @@ export component AboutScreen inherits Rectangle {
                             : @image-url("../assets/brand/6up-labs-logo-on-light.svg");
                         image-fit: contain;
                         accessible-role: AccessibleRole.image;
-                        accessible-label: "6up Labs";
+                        accessible-label: About.publisher;
                     }
                 }
 
