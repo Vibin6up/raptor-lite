@@ -12,7 +12,7 @@ names the PLAN section or the code it rests on.
 | Seed (BIP39 words) and derived keys | Whoever has them controls every account derived from the seed | Encrypted vault blob in `wallet.sqlite` (PLAN §6.2; `crates/rl-store/src/vault/`); in process memory only while unlocked (§5.5 below) |
 | Vault password | Unlocks the vault — and thus the seed | Never stored; a key is derived from it with Argon2id and the per-store salt (m = 64 MiB, t = 3, p = 1; ADR-0005, `crates/rl-store/src/vault/kdf.rs`), after NFC normalisation for vaults written since P6-V09. A new password must meet the PLAN §6.2 rule (12+ characters, upper, lower, number, special; not common, not the wallet's name — `crates/rl-core/src/password_rule.rs`) |
 | Balance correctness | A hostile peer could turn a fabricated payment Confirmed/Final, or hide a real one | Ledger in `crates/rl-wallet/src/ledger/`; status rules in PLAN §5.13 |
-| Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8). Every peer also learns the app and its version from the P2P user agent (`raptor-lite/<version>`): normal for a wallet, and it names the software, not you |
+| Privacy | An observer learns which of your addresses are active, their amounts, and when you use the wallet | The watch set inside the BIP37 filter (PLAN §3.11, §5.8). Every peer also learns the app and its version from the P2P user agent (`raptor-lite/<version>`): normal for a wallet, and it names the software, not you. Input consolidation (Tools) writes a link onto the chain itself: combining coins proves to anyone who reads the chain that their addresses have one owner. An unused destination address keeps the combined coin apart from the addresses you have already shared; the review sheet says so before anything is signed (finding 039, PLAN §6.5) |
 
 ## 2. Adversaries (PLAN §8.1)
 
@@ -197,6 +197,26 @@ GUI process "until the field is cleared" (freed, not wiped). Every password
 box is cleared right after its call and when its screen is left or the lock
 screen shows, and a password box exposes no readable copy of its text
 (P6-V01; Fable 001/009).
+
+### 5.6 A backup file is private, even though it is encrypted
+
+The wallet backup (`Core::backup_wallet`, finding 065 A; PLAN §4.7) is a copy
+of `wallet.sqlite` in a checksummed envelope. The vault inside stays encrypted
+under the wallet password, so no key can be read from the file without it. But
+the file also holds **plain wallet data**: every address, the labels and the
+address book, the transaction history and the account xpub. The xpub alone
+lists every past and future address of the account (finding 047). So whoever
+gets a copy learns the whole wallet's balance and history, and can try
+passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep the
+file as private as the words. On Unix it is created `0600`; on Windows it
+takes the permissions of the folder the user picks. Making it asks for the
+password, and the code when two-step unlock is on, every time. The file holds
+the two-step secret inside the vault, and the code is still asked at the
+restored wallet's unlock. But that rule protects this app on this computer
+(PLAN §4.7): someone with the file and the password can still open the
+wallet. A restore checks the envelope and the password before it places
+anything, and the restored wallet still meets the xpub check at its first
+unlock (§2, finding 047).
 
 ## 6. Independent review
 

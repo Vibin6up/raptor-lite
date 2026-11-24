@@ -690,6 +690,41 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   (`Completed`, `Stopped`, `Partial`, `Failed`) and `fee_too_low`. `ConsolidationStatus` adds each transaction
   (round, txid, inputs, fee, state `Queued` / `Sent` / `Confirmed` / `TimedOut` / `NotAccepted` / `NotSent`) and
   the last refusal text.
+- `TxSummary.consolidation: bool` (P6-V27; additive) marks a history row with an input consolidation's shape:
+  type 0, at least two inputs, every one a coin of this wallet, and exactly one output, paying this wallet (a
+  tracked coin: a derived or an imported address). The queries read it from the transaction itself, so it
+  survives restarts and restores, and it also marks a sweep or a hand-made self-combine, which is accurate. A
+  1-input self-send is not one. Activity and Home title such a row "Input consolidation", over its label.
+
+**Encrypted wallet-file backup and its restore (P6-V23, finding 065 A; Michael 11-22 and 11-24; additive contract
+change).** Two calls, one result type and four `CoreError` variants, each with a plain-words message:
+`BackupFileExists`, `BackupDamaged`, `BackupTooNew`, `WalletAlreadyHere` ("This wallet is already on this
+computer.").
+
+```rust
+impl Core {
+    pub async fn backup_wallet(&self, dest: PathBuf, password: SecretString, code: Option<SecretString>)
+        -> Result<BackupInfo, CoreError>;                       // BackupInfo { bytes, wallet_name }
+    pub async fn restore_backup(&self, src: PathBuf, name: String, password: SecretString)
+        -> Result<WalletInfo, CoreError>;
+}
+```
+
+- `backup_wallet` asks the password, and the code when two-step unlock is on, every time (also while unlocked
+  and inside an open spending window), through `CoreRuntime::authorize`, with the errors of
+  `export_words_with_code`. A `dest` that exists is `BackupFileExists`, checked first, so it costs no password
+  check and no code. The file is the store's backup envelope (§6.2, ADR-0005). It is written new, never over a
+  file: a temporary file in the same folder (owner-only `0600` on Unix from creation; on Windows it takes the
+  folder's permissions), flushed, then moved in without replacing anything. On any error nothing stays at `dest`
+  and no temporary file is left. A watch-only wallet can be backed up. No path goes into an error, a log line or
+  an event.
+- `restore_backup` checks, in order: the envelope (`BackupDamaged`; a newer format is `BackupTooNew`) before any
+  byte is written; the name; the wallet schema (newer than this build: `BackupTooNew`); the password opens the
+  backup's vault (`WrongPassword`; the code is not asked); the same account xpub as the wallet already here
+  (`WalletAlreadyHere`); a taken name, and the one-wallet-per-folder rule. Then the wallet is placed as
+  `wallets/<name>.sqlite` (the store's WAL-sidecar rule), opened with its migrations, and comes up **locked**: the
+  normal unlock follows, with the code when two-step unlock is on. It syncs from its stored scan height, so the
+  first scan covers only the blocks after the backup was made. On any refusal no wallet is left behind.
 
 ---
 

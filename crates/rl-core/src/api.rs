@@ -188,6 +188,20 @@ pub enum CoreError {
     /// The stored receive xpub no longer matches the vault (finding 047,
     /// v1): the wallet file was changed outside Raptor Lite.
     WalletFileChanged,
+    /// [`Core::backup_wallet`] never writes over a file: one with the
+    /// chosen name is already there (finding 065 A, P6-V23).
+    BackupFileExists,
+    /// [`Core::restore_backup`]: the file is not a Raptor Lite backup, or
+    /// it is damaged (its envelope or its wallet data failed a check).
+    /// Nothing was written (finding 065 A, P6-V23).
+    BackupDamaged,
+    /// [`Core::restore_backup`]: the backup was made by a newer version of
+    /// Raptor Lite (a newer file format or wallet schema). Nothing was
+    /// written (finding 065 A, P6-V23).
+    BackupTooNew,
+    /// [`Core::restore_backup`]: the backup holds a wallet this data
+    /// folder already has (the same account xpub) (finding 065 A, P6-V23).
+    WalletAlreadyHere,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -326,6 +340,20 @@ impl std::fmt::Display for CoreError {
                 f,
                 "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
             ),
+            // P6-V23 (finding 065 A): plain words the GUI shows as they are; never a path.
+            CoreError::BackupFileExists => write!(
+                f,
+                "A file with this name is already there. Choose another name or folder."
+            ),
+            CoreError::BackupDamaged => write!(
+                f,
+                "This file is not a Raptor Lite backup, or it is damaged."
+            ),
+            CoreError::BackupTooNew => write!(
+                f,
+                "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+            ),
+            CoreError::WalletAlreadyHere => write!(f, "This wallet is already on this computer."),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -687,6 +715,14 @@ pub struct TxSummary {
     /// Activity shows "Confirmed" from its first block (PLAN §6.3) — from
     /// an unlocked one.
     pub instant_locked: bool,
+    /// The transaction has an input consolidation's shape (P6-V27,
+    /// consolidation spec §3.4): type 0, at least two inputs, every one a
+    /// coin of this wallet, and exactly one output, paying this wallet.
+    /// Read from the transaction itself, so it survives restarts and
+    /// restores; it also names a sweep or a hand-made self-combine, which
+    /// is accurate. A 1-input self-send is not one. Activity titles such a
+    /// row "Input consolidation".
+    pub consolidation: bool,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -2164,6 +2200,81 @@ impl Core {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P6-V23 (finding 065 part A; Michael 11-22 and 11-24): the encrypted
+// wallet-file backup and its restore. Additive contract change.
+
+/// What [`Core::backup_wallet`] wrote. No path (finding 065: paths stay
+/// out of logs, events and errors; the caller knows where it asked).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupInfo {
+    /// Bytes written to the backup file (the whole file).
+    pub bytes: u64,
+    /// The name of the wallet that was backed up.
+    pub wallet_name: String,
+}
+
+impl Core {
+    /// Back up the open wallet to a new file at `dest` (finding 065 A).
+    ///
+    /// Asks the password, and the code when two-step unlock is on, every
+    /// time — also while the wallet is unlocked and inside an open
+    /// spending window — in the order and with the errors of
+    /// [`Self::export_words_with_code`]. Before that, a `dest` that already
+    /// exists is `BackupFileExists` (no password is judged and no code is
+    /// used up for a file that cannot be written).
+    ///
+    /// The file is the store's backup envelope (magic, version, length,
+    /// the checkpointed wallet database, SHA-256; ADR-0005): the vault in
+    /// it stays encrypted under the wallet password, but the addresses,
+    /// labels, history and the account xpub in it are plain, so the file
+    /// is private. It is written new, never over an existing file: a
+    /// temporary file in the same folder, owner-only (0600) on Unix from
+    /// creation, flushed, then moved to `dest` without replacing anything.
+    /// On any error nothing is left at `dest` and no temporary file stays.
+    /// A watch-only wallet can be backed up too (its file holds no key).
+    pub async fn backup_wallet(
+        &self,
+        dest: PathBuf,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<BackupInfo, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.backup_wallet(&dest, &pw, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
+    /// Restore a backup file made by [`Self::backup_wallet`] as the new
+    /// wallet `name` (finding 065 A; Michael 11-24).
+    ///
+    /// In order: the envelope is verified (magic, version, length,
+    /// checksum) before any byte is written — a damaged file is
+    /// `BackupDamaged`, a newer file format `BackupTooNew`; `name` must be
+    /// a valid wallet name; a wallet schema newer than this build is
+    /// `BackupTooNew`; the password must open the backup's vault
+    /// (`WrongPassword` otherwise; the code is not asked here); a wallet
+    /// this data folder already has is `WalletAlreadyHere`; a taken name,
+    /// or any other wallet already in the folder (one wallet per data
+    /// folder), is refused. Only then is the wallet placed under
+    /// `wallets/` (the WAL-sidecar rule applied) and opened with its
+    /// migrations. On any refusal no wallet is left behind.
+    ///
+    /// The wallet comes up **locked**: the normal unlock follows, and asks
+    /// the code when two-step unlock is on in the backup. It then syncs
+    /// from its stored scan height like any wallet that was already here:
+    /// the first scan covers only the blocks after the backup was made.
+    pub async fn restore_backup(
+        &self,
+        src: PathBuf,
+        name: String,
+        password: SecretString,
+    ) -> Result<WalletInfo, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.restore_backup(&src, &name, &pw))
+    }
+}
+
 #[cfg(test)]
 // P6-G07: the tests hold the crate-wide test guard across awaits on purpose
 // (one runtime per process, so they run one at a time).
@@ -3191,6 +3302,7 @@ mod tests {
                 net_sats: 0,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

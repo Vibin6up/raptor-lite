@@ -32,6 +32,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         net_sats: net,
         label: None,
         instant_locked: false,
+        consolidation: false,
     }
 }
 
@@ -251,6 +252,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 net_sats: 250_000_000,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             },
         ],
         ..Default::default()
