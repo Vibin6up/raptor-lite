@@ -47,7 +47,10 @@
 //!   `RL_BENCH_LIMIT_GUI_COLD_START_MS`, `RL_BENCH_LIMIT_GUI_RSS_BYTES`,
 //!   `RL_BENCH_LIMIT_GUI_MAX_FRAME_MS`
 //!   to a u64. A present-but-malformed value is a hard error (fail closed).
+//!   The phase gate refuses to run with any of them (or the print hook) set
+//!   and measures against the defaults only (P6-V38, `check_for_gate`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -125,6 +128,40 @@ pub struct Limits {
     pub gui_rss_bytes: u64,
     /// GUI: longest frame while scrolling 5,000 rows (ms).
     pub gui_max_frame_ms: u64,
+}
+
+/// The documented §2.3 defaults, no override applied: what the phase gate
+/// measures against (P6-V38).
+pub const DEFAULT_LIMITS: Limits = Limits {
+    cold_start_ms: COLD_START_LIMIT_MS,
+    first_address_ms: FIRST_ADDRESS_LIMIT_MS,
+    peak_rss_bytes: PEAK_RSS_LIMIT_BYTES,
+    data_dir_bytes: DATA_DIR_LIMIT_BYTES,
+    gui_cold_start_ms: GUI_COLD_START_LIMIT_MS,
+    gui_rss_bytes: GUI_RSS_LIMIT_BYTES,
+    gui_max_frame_ms: GUI_MAX_FRAME_LIMIT_MS,
+};
+
+/// P6-V38 (finding 070 item 3): an env var that changes what `bench
+/// --check` measures or how it judges: any `RL_BENCH_LIMIT_*` (the seven
+/// test-only overrides, and any added later) or the print-only hook.
+pub fn is_override_var(name: &str) -> bool {
+    name.starts_with("RL_BENCH_LIMIT_") || name == ENV_PRINT_LIMITS
+}
+
+/// Every limit on one line, for the phase report's bench row.
+pub fn limits_summary(l: &Limits) -> String {
+    format!(
+        "cold_start_ms={}, first_address_ms={}, peak_rss_bytes={}, data_dir_bytes={}, \
+         gui_cold_start_ms={}, gui_rss_bytes={}, gui_max_frame_ms={}",
+        l.cold_start_ms,
+        l.first_address_ms,
+        l.peak_rss_bytes,
+        l.data_dir_bytes,
+        l.gui_cold_start_ms,
+        l.gui_rss_bytes,
+        l.gui_max_frame_ms
+    )
 }
 
 /// The documented defaults with the test-only env overrides applied.
@@ -243,6 +280,33 @@ pub fn check() -> Result<(), String> {
         );
         return Ok(());
     }
+    measure_and_judge(limits)
+}
+
+/// The phase gate's bench run (P6-V38, finding 070 item 3): it measures
+/// against the §2.3 defaults only and returns them for the report. With any
+/// override var in the gate's environment it errors instead: never the
+/// print-only hook's success without measuring, never a raised limit.
+pub fn check_for_gate(env: &BTreeMap<String, String>) -> Result<Limits, String> {
+    let set: Vec<&str> = env
+        .keys()
+        .map(String::as_str)
+        .filter(|k| is_override_var(k))
+        .collect();
+    if !set.is_empty() {
+        return Err(format!(
+            "bench: the phase gate measures against the §2.3 defaults only; \
+             refusing with {} set (test-only)",
+            set.join(", ")
+        ));
+    }
+    measure_and_judge(DEFAULT_LIMITS)?;
+    Ok(DEFAULT_LIMITS)
+}
+
+/// Measure every budget against `limits`, print one JSON line per budget,
+/// and fail if any hard line misses.
+fn measure_and_judge(limits: Limits) -> Result<(), String> {
     let root = paths::repo_root()?;
     let work = target_dir(&root)?.join("bench-p2-bench");
     let lines = measure(&root, &work, limits)?;
@@ -872,6 +936,36 @@ mod tests {
             out.contains("\"gui_max_frame_ms\":42"),
             "override missing: {out}"
         );
+    }
+
+    /// P6-V38 (finding 070 item 3): the gate's bench entry never takes the
+    /// print-only hook's success without measuring.
+    #[test]
+    fn gate_bench_refuses_the_print_only_hook() {
+        let env = BTreeMap::from([(ENV_PRINT_LIMITS.to_string(), "1".to_string())]);
+        let err = check_for_gate(&env).expect_err("the print hook must not pass the gate");
+        assert!(err.contains(ENV_PRINT_LIMITS), "names the var: {err}");
+    }
+
+    /// P6-V38 (finding 070 item 3): nor a raised limit; both refusals come
+    /// before any build or measurement.
+    #[test]
+    fn gate_bench_refuses_a_raised_limit() {
+        let env = BTreeMap::from([(ENV_RSS_BYTES.to_string(), "999999999999".to_string())]);
+        let err = check_for_gate(&env).expect_err("a raised limit must not pass the gate");
+        assert!(err.contains(ENV_RSS_BYTES), "names the var: {err}");
+        for v in [
+            ENV_COLD_START_MS,
+            ENV_FIRST_ADDRESS_MS,
+            ENV_DATA_DIR_BYTES,
+            ENV_GUI_COLD_START_MS,
+            ENV_GUI_RSS_BYTES,
+            ENV_GUI_MAX_FRAME_MS,
+            ENV_PRINT_LIMITS,
+        ] {
+            assert!(is_override_var(v), "{v} is an override");
+        }
+        assert!(!is_override_var("RL_BENCH_LIMITS_NOTE"));
     }
 
     /// Informational lines (the restore's peak RSS, PLAN §2.3) are reported
