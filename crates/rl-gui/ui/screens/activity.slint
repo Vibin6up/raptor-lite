@@ -12,6 +12,7 @@
 // dismiss chip). Kit components + Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -258,6 +259,8 @@ export component ActivityScreen inherits Rectangle {
                 (-self.content-y + self.visible-height) >= self.content-height - self.visible-height / 2;
 
             scrolled() => {
+                // P6-V34 (finding 063): the user's wheel or drag scroll is input.
+                AutoLock.activity();
                 if self.near-end && !Activity.loading-more {
                     Activity.load-more-requested();
                 }
