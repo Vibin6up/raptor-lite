@@ -61,11 +61,14 @@ pub enum Screen {
     /// Onboarding — welcome: the Create / Restore / Import choice
     /// (P5-FX-002a, Fable 002 D9 item 1). A wallet-less start lands here.
     OnboardingWelcome = 20,
+    /// Tools (P6-V26, finding 039): the rail's seventh row, above Settings —
+    /// the Input consolidation card.
+    Tools = 21,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 21] = [
+    pub const ALL: [Screen; 22] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -87,6 +90,7 @@ impl Screen {
         Screen::SettingsSecurity,
         Screen::About,
         Screen::OnboardingWelcome,
+        Screen::Tools,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -120,6 +124,7 @@ impl Screen {
             Screen::SettingsSecurity => "Security",
             Screen::About => "About",
             Screen::OnboardingWelcome => "Welcome",
+            Screen::Tools => "Tools",
         }
     }
 

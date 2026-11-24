@@ -210,6 +210,11 @@ pub struct SendVm {
     book_sel: usize,
     /// The picker's rows changed and [`sync`] must push them once.
     push_book: bool,
+    /// P6-V26 (finding 026 part b): Core refused this form's send as too
+    /// many small coins for one transaction (`TxTooLarge`); stamped with
+    /// the inputs it was refused for, so the "Open Input Consolidation"
+    /// offer goes away as soon as the form changes.
+    too_many_coins: Option<(SweepInputs, bool, String)>,
 }
 
 /// P6-M10: the picker shows this many rows at once; a longer book gets the
@@ -279,7 +284,27 @@ impl SendVm {
             book_query: String::new(),
             book_sel: 0,
             push_book: true,
+            too_many_coins: None,
         }
+    }
+
+    /// P6-V26 (finding 026 part b): Core refused the form's send (Send all
+    /// or a typed amount) because it needs too many small coins for one
+    /// transaction. The form offers "Open Input Consolidation" until any of
+    /// its inputs change.
+    pub fn set_too_many_coins(&mut self) {
+        self.too_many_coins = Some((self.sweep_inputs(), self.max, self.amount.clone()));
+    }
+
+    /// The form shows the too-many-coins refusal and its "Open Input
+    /// Consolidation" button: the refusal still matches the form.
+    #[must_use]
+    pub fn offer_consolidation(&self) -> bool {
+        self.too_many_coins
+            .as_ref()
+            .is_some_and(|(inputs, max, amount)| {
+                *inputs == self.sweep_inputs() && *max == self.max && *amount == self.amount
+            })
     }
 
     // ------------------------------------------------------------------
@@ -959,6 +984,18 @@ impl SendVm {
         }
     }
 
+    /// A preview draft was refused: as [`Self::sweep_preview_failed`], and
+    /// P6-V26 (finding 026 part b) — a Send all that Core refuses as too
+    /// many small coins for one transaction (`TxTooLarge`), built for the
+    /// form as it still is, offers "Open Input Consolidation".
+    pub fn sweep_preview_refused(&mut self, e: &CoreError) {
+        let current = self.in_flight_inputs.as_ref() == Some(&self.sweep_inputs());
+        self.sweep_preview_failed();
+        if current && self.max && matches!(e, CoreError::TxTooLarge { .. }) {
+            self.set_too_many_coins();
+        }
+    }
+
     /// The over-balance error offers "Send all instead": the typed
     /// amount exceeds the balance, Send all is off, and a fresh sweep
     /// would still pay the recipient ABOVE dust (Core's own sub-dust
@@ -1276,6 +1313,8 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // P6-M4a: the over-balance error's offer; P6-V05 (Fable 002): the
     // Fee and Total rows under the box (shown while Send all is on).
     g.set_offer_send_all(vm.offer_send_all());
+    // P6-V26 (finding 026 part b): the too-many-coins refusal's offer.
+    g.set_offer_consolidation(vm.offer_consolidation());
     g.set_sweep_fee(vm.sweep_fee_text().into());
     g.set_sweep_total(vm.sweep_total_text().into());
     // While Send all is on the (disabled, read-only) box shows what the
@@ -3602,7 +3641,7 @@ fn fire_sweep_preview(app: &Rc<App>, send_vm: &Arc<Mutex<SendVm>>, door: &Arc<dy
                         // error surfaces when the user presses Next).
                         None => guard.sweep_preview_failed(),
                     },
-                    Err(_) => guard.sweep_preview_failed(),
+                    Err(e) => guard.sweep_preview_refused(&e),
                 }
                 sync(&app, &mut guard);
             });
@@ -3690,6 +3729,12 @@ pub fn start_review(
                 Err(e) => {
                     if let Some(tx) = &stx {
                         let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                        // P6-V26 (finding 026 part b): too many small coins
+                        // for one transaction — the form offers "Open Input
+                        // Consolidation".
+                        if matches!(e, CoreError::TxTooLarge { .. }) {
+                            let _ = tx.send(super::VmResult::SendTooManyCoins);
+                        }
                     }
                 }
             }
