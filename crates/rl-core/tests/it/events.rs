@@ -225,6 +225,7 @@ enum Kind {
     Tx(Txid, TxStatus, Option<u32>),
     Peers(u32),
     Warning,
+    Consolidation,
 }
 
 fn kind(e: &Event) -> Kind {
@@ -239,6 +240,7 @@ fn kind(e: &Event) -> Kind {
         Event::TxChanged(s) => Kind::Tx(s.txid, s.status, s.height),
         Event::PeersChanged(p) => Kind::Peers(p.connected),
         Event::Warning(_) => Kind::Warning,
+        Event::Consolidation(_) => Kind::Consolidation,
     }
 }
 
