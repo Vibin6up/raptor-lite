@@ -673,6 +673,11 @@ pub(super) fn spawn(rt: &mut CoreRuntime, run: RunId) {
     let started = std::thread::Builder::new()
         .name(format!("rl-consolidate-{}", run.0))
         .spawn(move || {
+            // The own-broadcast write checks this (`spv_register_own`): a
+            // broadcast that returns after a restart writes nothing into the
+            // next Core's wallet. A restart before this line ends the
+            // thread at its first turn (`this_run`), before any broadcast.
+            crate::spv::set_thread_generation();
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

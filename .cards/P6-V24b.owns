@@ -1,6 +1,7 @@
 # P6-V24b (finding 039 C4, consolidation spec §3 + §4's V24b row: the input consolidation round runner; stacked on swarm/p6-v24a-consolidate) — Claude build, 11-23. Union with V24a's owns.
 .cards/P6-V24b.*
 crates/rl-core/src/consolidate/run.rs
+crates/rl-core/src/spv.rs
 crates/rl-core/src/consolidate/mod.rs
 crates/rl-core/tests/consolidate.rs
 # P6-V24a (finding 039 C3, consolidation spec §2: input consolidation plan + confirm Core API; stacked on swarm/p6-v17-lock + swarm/p6-v33-change) — Claude build, 11-23. Union with both bases' owns.

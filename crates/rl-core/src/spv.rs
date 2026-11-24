@@ -5594,7 +5594,8 @@ thread_local! {
 }
 
 /// Record the current Core generation as this thread's (the driver's
-/// `spv-startup` / `spv-pump` threads call it as their first act).
+/// `spv-startup` / `spv-pump` threads and the consolidation runner's
+/// thread call it as their first act).
 pub(crate) fn set_thread_generation() {
     THREAD_GEN.with(|g| g.set(Some(crate::core::generation())));
 }
@@ -6357,6 +6358,14 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
 /// row is what the next `sync`'s startup reload re-registers.
 pub fn spv_register_own(tx: &RawTx) {
     if let Err(e) = crate::core::with_runtime(|rt| {
+        // P6-V24b: a broadcast begun under an earlier Core (on a thread that
+        // recorded its generation: the driver's, the consolidation runner's)
+        // that returns after a restart writes nothing into the next Core's
+        // wallet. Checked under the slot lock, like `store_spv`, so a
+        // restart cannot slip in between.
+        if stale_driver_thread() {
+            return Ok(());
+        }
         if rt.spv_side.is_some() {
             // Fable 013 (P6-W4): the runtime is checked out (a driver holds it
             // out of the slot for a network sequence). Do NOT build a second

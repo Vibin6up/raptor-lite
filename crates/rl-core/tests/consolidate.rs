@@ -113,6 +113,56 @@ impl Broadcaster for Held {
     }
 }
 
+/// The production wrapper around a [`Held`] (P6-V24b): the
+/// `RecordingBroadcaster` writes the ledger's own-broadcast row (the hold)
+/// before it returns. `done` counts the returns, so a test knows that row
+/// was written, or skipped.
+struct Recorded {
+    inner: rl_core::RecordingBroadcaster,
+    done: std::sync::Mutex<usize>,
+}
+
+impl Recorded {
+    /// Wire `held`, wrapped, as the running Core's broadcaster.
+    fn wire(held: &Arc<Held>) -> Arc<Recorded> {
+        let r = Arc::new(Recorded {
+            inner: rl_core::RecordingBroadcaster::new(held.clone()),
+            done: std::sync::Mutex::default(),
+        });
+        rl_core::set_broadcaster(r.clone()).unwrap();
+        r
+    }
+
+    fn done(&self) -> usize {
+        *self.done.lock().unwrap()
+    }
+}
+
+impl Broadcaster for Recorded {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let r = self.inner.broadcast(tx).await;
+            *self.done.lock().unwrap() += 1;
+            r
+        })
+    }
+}
+
+/// Poll `done` every 20 ms, for up to 30 s.
+async fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// A broadcaster that reports success only once released, so a confirm
 /// stays in flight (P6-V33's hold) while the test looks around.
 #[derive(Default)]
@@ -1305,4 +1355,114 @@ async fn a_coin_frozen_after_the_plan_signs_nothing() {
     );
     assert!(fx.core().consolidation_signed_txs().await.is_empty());
     assert_eq!(fx.plan(THRESHOLD, None).await.coins, 2);
+}
+
+/// P6-V24b (the V24a review's note 1): a wallet switch ends the run. The
+/// run lives in the closed wallet's Core, so the next wallet starts with
+/// none; and a broadcast in flight across the switch writes nothing into
+/// the next wallet when it returns (the runner thread's generation, checked
+/// by the own-broadcast write under the slot lock).
+#[tokio::test]
+async fn a_wallet_switch_ends_the_run_and_the_next_wallet_gets_none_of_it() {
+    let mut fx = Fx::hd("switch-a").await;
+    let a_rec = Recorded::wire(&fx.bc);
+    let a = fx.addr().await;
+    fx.fund(&a, &[RTM, RTM, RTM]);
+    let id = fx.plan(THRESHOLD, None).await.id.unwrap();
+    fx.confirm(id).await.unwrap();
+    fx.until("the broadcast in flight", |_| fx.bc.entered().len() == 1)
+        .await;
+    let a_tx = fx.bc.entered()[0].txid();
+    // Close wallet A with its broadcast still waiting (`Drop` closes the
+    // stand-in), then open wallet B in another data folder.
+    let a_bc = std::mem::replace(&mut fx.bc, Held::new());
+    let mut fx = Fx::hd_after(fx, "switch-b").await;
+    assert!(
+        fx.core().consolidation_status().await.is_none(),
+        "wallet B starts with no run"
+    );
+    let b = fx.addr().await;
+    fx.fund(&b, &[RTM, RTM]);
+    assert_eq!(
+        fx.plan(THRESHOLD, None).await.coins,
+        2,
+        "wallet B plans: nothing is running"
+    );
+    // A's broadcast returns now, with B's Core in the slot.
+    a_bc.permits.add_permits(1);
+    wait_for("A's broadcast to return", || a_rec.done() == 1).await;
+    assert_eq!(a_bc.sent().len(), 1);
+    assert!(
+        fx.ledger().status_of(&a_tx).unwrap().is_none(),
+        "A's transaction is not in B's ledger"
+    );
+    assert!(fx.core().consolidation_status().await.is_none());
+    assert!(
+        fx.bc.entered().is_empty(),
+        "B's broadcaster saw nothing of A's"
+    );
+    a_bc.permits.close();
+}
+
+/// P6-V24b (the V24a review's note 2): from Queued to Sent a run's coin is
+/// never free for a draft. While its transaction is queued or in flight it
+/// is reserved; the RecordingBroadcaster writes the ledger's own-broadcast
+/// row (the hold) before it returns, and only then is the transaction Sent
+/// and its coins out of the reserved set.
+#[tokio::test]
+async fn a_coin_is_reserved_until_sent_and_held_by_the_ledger_after() {
+    let mut fx = Fx::hd("queued-to-sent").await;
+    let rec = Recorded::wire(&fx.bc);
+    let a = fx.addr().await;
+    fx.fund(&a, &[RTM, RTM, RTM]);
+    fx.fund(&a, &[THRESHOLD]);
+    let send_all = SendRequest {
+        to: foreign(),
+        amount: SendAmount::Max,
+        label: None,
+        fee_rate_sats_per_vb: RATE,
+        future: None,
+    };
+    let id = fx.plan(THRESHOLD, None).await.id.unwrap();
+    fx.confirm(id).await.unwrap();
+
+    // In flight: still Queued, so reserved; the ledger knows nothing yet.
+    fx.until("the broadcast in flight", |_| fx.bc.entered().len() == 1)
+        .await;
+    let txid = fx.bc.entered()[0].txid();
+    let s = fx.core().consolidation_status().await.unwrap();
+    assert_eq!(s.txs[0].state, ConsolidationTxState::Queued);
+    assert!(fx.ledger().status_of(&txid).unwrap().is_none());
+    let d = fx.core().draft_send(send_all.clone()).await.unwrap();
+    assert_eq!(
+        d.inputs
+            .iter()
+            .filter(|v| v.value_sats == Some(RTM))
+            .count(),
+        0,
+        "a coin in flight is reserved"
+    );
+
+    // Sent: out of the reserved set, and the ledger's row is already there.
+    fx.bc.permits.add_permits(1);
+    fx.until("Sent", |s| s.txs[0].state == ConsolidationTxState::Sent)
+        .await;
+    assert!(
+        fx.ledger().status_of(&txid).unwrap().is_some(),
+        "the own-broadcast row is written before the transaction is Sent"
+    );
+    assert_eq!(rec.done(), 1);
+    let d = fx.core().draft_send(send_all).await.unwrap();
+    assert_eq!(
+        d.inputs
+            .iter()
+            .filter(|v| v.value_sats == Some(RTM))
+            .count(),
+        0,
+        "a Sent coin is held by the ledger"
+    );
+    assert!(
+        d.inputs.iter().any(|v| v.value_sats == Some(THRESHOLD)),
+        "the free coin is still spendable"
+    );
 }
