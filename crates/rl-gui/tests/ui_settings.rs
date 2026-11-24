@@ -573,7 +573,9 @@ fn show_peers_switch_changes_home_without_a_restart() {
 
     switch().mock_single_click(PointerEventButton::Left);
     pump();
-    assert!(home().get_peers_visible(), "Home follows at once");
+    // P6-W25: since P6-V41b, Home's global is written only while Home is
+    // shown (in the pass that enters it), so Home is checked after the
+    // Home click below, the way a user sees it.
     assert!(GuiConfig::load(&dir).expect("reload").show_peers_on_home);
     assert!(
         vm.lock().expect("vm lock").restart_config().is_none(),
@@ -585,6 +587,10 @@ fn show_peers_switch_changes_home_without_a_restart() {
         .mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(
+        home().get_peers_visible(),
+        "Home follows at once, no restart"
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Connecting to peers")
             .next()
