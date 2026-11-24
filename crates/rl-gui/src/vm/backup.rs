@@ -592,9 +592,12 @@ mod tests {
         let p = suggested_path(Some(PathBuf::from("/home/u")), "alpha", 1_795_478_400, utc);
         assert_eq!(p, PathBuf::from("/home/u/alpha-2026-11-24.rlbackup"));
         // P6-V30b: the LOCAL date — still the 23rd at UTC−5.
-        let p = suggested_path(Some(PathBuf::from("/home/u")), "alpha", 1_795_478_400, |_| {
-            Some(-18_000)
-        });
+        let p = suggested_path(
+            Some(PathBuf::from("/home/u")),
+            "alpha",
+            1_795_478_400,
+            |_| Some(-18_000),
+        );
         assert_eq!(p, PathBuf::from("/home/u/alpha-2026-11-23.rlbackup"));
         let bare = suggested_path(None, DEFAULT_STEM, 0, utc);
         assert_eq!(

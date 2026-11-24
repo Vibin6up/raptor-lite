@@ -1873,7 +1873,12 @@ pub fn lock_line(
         (None, None) => return String::new(),
     };
     let about = est
-        .map(|s| format!(" (about {} if confirmed now)", about_date(now_secs, s, &zone)))
+        .map(|s| {
+            format!(
+                " (about {} if confirmed now)",
+                about_date(now_secs, s, &zone)
+            )
+        })
         .unwrap_or_default();
     format!("Locked until {when} after the transaction confirms{about}. Can't be spent before.")
 }

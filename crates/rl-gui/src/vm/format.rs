@@ -747,7 +747,11 @@ mod tests {
         };
         let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
         assert_eq!(absolute_time_in(july, new_york), "Jul 4, 2026, 12:00");
-        assert_eq!(asked.get(), july, "the zone is asked about the tx's instant");
+        assert_eq!(
+            asked.get(),
+            july,
+            "the zone is asked about the tx's instant"
+        );
         let nov = 1_795_360_800; // Nov 22, 2026, 15:20 UTC (after the change back)
         assert_eq!(absolute_time_in(nov, new_york), "Nov 22, 2026, 10:20");
         assert_eq!(absolute_time_in(nov, |_| None), "Nov 22, 2026, 15:20 UTC");
