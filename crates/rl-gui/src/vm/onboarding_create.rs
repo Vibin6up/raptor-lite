@@ -25,6 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use rl_core::api::{CoreError, SecretString, WalletInfo};
 
+use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
 
 /// The verify slots (decision 1: verify 3 words).
@@ -116,15 +117,12 @@ pub fn name_error_for(name: &str) -> Option<&'static str> {
     rl_core::wallet_name_error(name).map(|e| e.message())
 }
 
-/// The user-facing message for a failed `Core::create_wallet` (the Core
-/// messages are already user-safe — e.g. "a wallet already exists…"; the
-/// password is never in them and never echoed here — PLAN §8).
+/// The user-facing message for a failed `Core::create_wallet`: one plain
+/// sentence per error kind from `vm::messages` (P6-V29a); the log gets the
+/// kind only, and the password is never in either (PLAN §8).
 #[must_use]
 pub fn create_error_message(e: &CoreError) -> String {
-    match e {
-        CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
-        other => format!("Create failed: {other}"),
-    }
+    messages::wallet_setup_failed(WalletSetup::Create, e)
 }
 
 /// Pick 3 distinct word positions out of `word_count` (decision 1: "picked at
@@ -753,7 +751,7 @@ mod tests {
         assert_eq!(vm.step(), Step::NamePassword);
         assert!(!vm.created());
         assert!(!vm.create_in_flight());
-        assert!(vm.error().contains("a wallet already exists"));
+        assert_eq!(vm.error(), messages::WALLET_EXISTS);
         assert_eq!(vm.password.as_str(), "", "cleared once the call returns");
     }
 
@@ -879,7 +877,7 @@ mod tests {
         }
         assert_eq!(
             create_error_message(&CoreError::NotStarted),
-            "The wallet runtime is not available"
+            messages::SERVICE_NOT_RUNNING
         );
     }
 

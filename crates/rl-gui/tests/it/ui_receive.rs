@@ -459,8 +459,8 @@ fn an_invalid_amount_keeps_the_bare_address_qr_with_an_error_line_and_no_toast()
         .on_receive_amount_edited("1.2.3".to_string());
     assert_eq!(
         receive().get_amount_error().as_str(),
-        "'1.2.3' is not a plain decimal number",
-        "the validation line comes from the VM"
+        "Enter a number like 1.5",
+        "the validation line comes from the VM (P6-V29a wording)"
     );
     assert_eq!(
         receive().get_qr().to_rgba8().map(|b| b.as_slice().to_vec()),

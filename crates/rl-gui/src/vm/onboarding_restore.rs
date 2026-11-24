@@ -29,6 +29,7 @@
 //! "Scan paused — Resume" banner, Michael D5); before that it returns to
 //! the form — the words + passphrase fields clear with it (P5-FX-014).
 
+use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
 use rl_core::api::{
     CoreError, RestoreSource, RestoreWallet, SecretString, SyncPhase, SyncProgress, WalletInfo,
@@ -915,7 +916,8 @@ impl OnboardingRestoreVm {
             Err(e) => {
                 self.step = Step::Form;
                 self.clear_progress_lines();
-                self.error = format!("restore failed: {e}");
+                // Kind-only log: a restore error must never carry the words.
+                self.error = messages::wallet_setup_failed(WalletSetup::Restore, &e);
                 RestoreOutcome::None
             }
         }
@@ -1317,7 +1319,7 @@ mod tests {
         );
         assert!(!vm.created());
         assert_eq!(vm.step(), Step::Form);
-        assert!(vm.error().contains("restore failed"));
+        assert_eq!(vm.error(), messages::SERVICE_NOT_RUNNING);
     }
 
     #[test]
@@ -1433,7 +1435,7 @@ mod tests {
             RestoreOutcome::None
         );
         assert_eq!(vm.step(), Step::Form);
-        assert!(vm.error().contains("restore failed"));
+        assert_eq!(vm.error(), messages::SERVICE_NOT_RUNNING);
         assert!(vm.words_ok(), "the words must survive a failed restore");
     }
 

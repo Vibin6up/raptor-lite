@@ -57,14 +57,17 @@ fn unknown_required_params_and_repeated_amounts_are_rejected() {
     // BIP-21: an unknown `req-…` param invalidates the URI…
     let e = parse(&format!("raptoreum:{REGTEST_ADDR}?req-foo=1"), &regtest())
         .expect_err("unknown required param");
-    assert!(e.contains("required"), "{e}");
+    assert_eq!(
+        e,
+        "This payment link asks for something this wallet doesn't support"
+    );
     // …and a repeated amount is ambiguous between wallets.
     let e = parse(
         &format!("raptoreum:{REGTEST_ADDR}?amount=1&amount=100"),
         &regtest(),
     )
     .expect_err("repeated amount");
-    assert!(e.contains("repeated"), "{e}");
+    assert_eq!(e, "This payment link has more than one amount");
 }
 
 #[test]
@@ -95,9 +98,9 @@ fn extra_params_are_ignored() {
 
 #[test]
 fn the_address_must_match_the_chain() {
-    // A mainnet address on a regtest wallet: invalid prefix.
+    // A mainnet address on a regtest wallet: the other network's prefix.
     let e = parse(&format!("raptoreum:{MAINNET_ADDR}"), &regtest()).expect_err("wrong chain");
-    assert!(e.contains("Invalid address"), "{e}");
+    assert_eq!(e, "This payment link is for a different Raptoreum network");
     // And the same string is fine on mainnet.
     let ok = parse(&format!("raptoreum:{MAINNET_ADDR}"), &Params::MAINNET).expect("mainnet");
     assert_eq!(ok.address, MAINNET_ADDR);

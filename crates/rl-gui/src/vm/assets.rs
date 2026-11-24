@@ -42,6 +42,7 @@ use rl_core::{Address, AssetMeta, Chain, MetaSource, Params};
 use crate::core_handle::CoreHandle;
 use crate::vm::AppVm;
 use crate::vm::format;
+use crate::vm::messages::{self, AmountProblem};
 use crate::vm::router::Screen;
 use crate::vm::send;
 use crate::{
@@ -126,7 +127,7 @@ pub struct AssetDetailView {
 /// bound, never written back); only the VM-side state is synced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AssetFormView {
-    /// The address field's error ("Invalid address: …"), empty when ok.
+    /// The address field's error (a `vm::messages` sentence), empty when ok.
     pub address_error: String,
     /// The amount field's error (parse / positive / balance), empty when ok.
     pub amount_error: String,
@@ -154,8 +155,8 @@ struct PreviewState {
     kind: PreviewKind,
     /// The consent sheet's gateway (the configured `ipfs_gateway`).
     gateway: String,
-    /// The failed state's text (the `Service` message — too large, not an
-    /// image, network errors).
+    /// The failed state's text (one `vm::messages` sentence; the raw error
+    /// goes to the log).
     message: String,
     /// The decoded RGBA8 pixels (only in the image state; a GIF shows its
     /// first frame).
@@ -180,7 +181,7 @@ enum PreviewKind {
     Image,
     /// The creating tx's `referenceHash` is not a CID: "No preview".
     NotACid,
-    /// The fetch/decode failed: the `Service` text.
+    /// The fetch/decode failed: the `vm::messages` sentence.
     Failed,
 }
 
@@ -612,9 +613,7 @@ impl AssetsVm {
                     self.verify = VerifyState::default();
                 } else {
                     self.verify.state = "failed".into();
-                    self.verify.error = format!(
-                        "The server could not verify this asset (it is now {source}). Sending stays disabled until the metadata is verified."
-                    );
+                    self.verify.error = messages::asset_not_verified(source).to_owned();
                 }
             }
             ResolveOutcome::Failed { message } => {
@@ -664,10 +663,9 @@ impl AssetsVm {
             self.address_error = String::new();
             return;
         }
-        self.address_error = match Address::parse(&self.address, &self.params()) {
-            Ok(_) => String::new(),
-            Err(e) => format!("Invalid address: {e}"),
-        };
+        self.address_error = messages::address_error(&self.address, &self.params())
+            .unwrap_or_default()
+            .to_owned();
     }
 
     /// The fungible amount field's text changed: store it and re-validate
@@ -963,17 +961,18 @@ pub fn parse_asset_amount_to_base(s: &str, decimals: u8) -> Result<i64, String> 
     // "", ".", "abc", "-5" or "1.2.3" (the second dot lands in `frac_part`)
     // — anything that is not `digits? . digits?`.
     if !digits(int_part) || !frac_part.is_empty() && !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
+        return Err(if s.is_empty() {
+            AmountProblem::Empty.message()
+        } else {
+            AmountProblem::NotANumber.message()
+        });
     }
-    let d = decimals as usize;
-    if frac_part.len() > d {
-        return Err(format!(
-            "'{s}' has more than {d} decimal place(s) (this asset uses {d})"
-        ));
+    if frac_part.len() > decimals as usize {
+        return Err(AmountProblem::TooManyDecimals(decimals).message());
     }
     let int: u128 = int_part
         .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
+        .map_err(|_| AmountProblem::TooLarge.message())?;
     let frac: u128 = if frac_part.is_empty() {
         0
     } else {
@@ -982,8 +981,8 @@ pub fn parse_asset_amount_to_base(s: &str, decimals: u8) -> Result<i64, String> 
     let base = int
         .checked_mul(10u128.pow(8))
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))?;
-    i64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+        .ok_or_else(|| AmountProblem::TooLarge.message())?;
+    i64::try_from(base).map_err(|_| AmountProblem::TooLarge.message())
 }
 
 /// One token of the unique-ID selection: `"5"` (one id) or `"7-9"` (the run
@@ -991,17 +990,17 @@ pub fn parse_asset_amount_to_base(s: &str, decimals: u8) -> Result<i64, String> 
 fn unique_token(tok: &str) -> Result<(u64, u64), String> {
     let digits64 = |t: &str| {
         if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!("'{tok}' is not a unique id or range"));
+            return Err(messages::UNIQUE_ID_FORMAT.to_owned());
         }
         t.parse::<u64>()
-            .map_err(|_| format!("'{tok}' is out of range"))
+            .map_err(|_| messages::UNIQUE_ID_TOO_LARGE.to_owned())
     };
     match tok.split_once('-') {
         Some((a, b)) => {
             let lo = digits64(a)?;
             let hi = digits64(b)?;
             if lo > hi {
-                return Err(format!("'{tok}': the start id is past the end id"));
+                return Err(messages::UNIQUE_RANGE_ORDER.to_owned());
             }
             Ok((lo, hi))
         }
@@ -1397,8 +1396,8 @@ pub enum PreviewOutcome {
     },
     /// The creating tx's `referenceHash` is not a CID: "No preview".
     NotACid,
-    /// The fetch/decode failed: the `Service` text (too large, not an image,
-    /// network errors — or the command thread died).
+    /// The fetch/decode failed: one `vm::messages` sentence (the raw error
+    /// goes to the log).
     Failed { message: String },
 }
 
@@ -1418,7 +1417,7 @@ pub enum ResolveOutcome {
         /// selected balance so a Verified resolve flips Send on.
         meta: Option<AssetMeta>,
     },
-    /// The resolve failed: the `Service`-ready text for the sheet.
+    /// The resolve failed: one `vm::messages` sentence for the sheet.
     Failed { message: String },
 }
 
@@ -1505,7 +1504,7 @@ impl PreviewDoor for AssetCoreDoor {
                 on_done(match res {
                     Ok(outcome) => outcome,
                     Err(e) => PreviewOutcome::Failed {
-                        message: e.to_string(),
+                        message: messages::preview_failed(&e).to_owned(),
                     },
                 })
             },
@@ -1528,11 +1527,8 @@ impl PreviewDoor for AssetCoreDoor {
                         source: meta.source,
                         meta: meta.meta(),
                     },
-                    Ok(Err(e)) => ResolveOutcome::Failed {
-                        message: e.to_string(),
-                    },
-                    Err(e) => ResolveOutcome::Failed {
-                        message: e.to_string(),
+                    Ok(Err(e)) | Err(e) => ResolveOutcome::Failed {
+                        message: messages::asset_verify_failed(&e).to_owned(),
                     },
                 })
             },
@@ -1555,7 +1551,7 @@ pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> Previe
             // leaves the sheet showing a placeholder, not a crash).
             let gateway = match rt.block_on(core.settings()) {
                 Ok(s) => s.services.ipfs_gateway,
-                Err(e) => format!("gateway unknown ({e})"),
+                Err(e) => messages::gateway_unknown(&e),
             };
             PreviewOutcome::NeedsConsent { gateway }
         }
@@ -1569,7 +1565,7 @@ pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> Previe
         },
         Err(CoreError::NotACid(_)) => PreviewOutcome::NotACid,
         Err(e) => PreviewOutcome::Failed {
-            message: e.to_string(),
+            message: messages::preview_failed(&e).to_owned(),
         },
     }
 }
@@ -1579,7 +1575,7 @@ pub fn run_preview_pipeline(core: &Core, rt: &Runtime, asset_id: &str) -> Previe
 /// and a GIF yields its first frame (`to_rgba8`). Runs on the Core runtime
 /// thread — never the Slint thread (pattern 18).
 fn decode_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let decoded = image::load_from_memory(bytes).map_err(|e| format!("preview decode: {e}"))?;
+    let decoded = image::load_from_memory(bytes).map_err(|e| messages::preview_not_an_image(&e))?;
     let rgba = decoded.to_rgba8();
     Ok((rgba.width(), rgba.height(), rgba.into_raw()))
 }
@@ -1641,7 +1637,7 @@ pub fn wire_asset_preview(
                 let _ = tx.send(super::VmResult::AssetPreview {
                     asset_id: id,
                     outcome: PreviewOutcome::Failed {
-                        message: e.to_string(),
+                        message: messages::previews_not_turned_on(&e).to_owned(),
                     },
                 });
             }
@@ -2201,7 +2197,7 @@ mod tests {
     #[test]
     fn decode_preview_garbage_is_a_typed_error() {
         let err = decode_preview(b"definitely not an image").expect_err("garbage fails");
-        assert!(err.contains("decode"), "{err}");
+        assert_eq!(err, "This preview isn't an image the wallet can show");
     }
 
     /// A new asset fetches; an image is kept (no re-fetch on every tap); a

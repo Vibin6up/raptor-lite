@@ -25,10 +25,10 @@
 //! Values are percent-decoded (`%20` → space). Building re-encodes the
 //! label; the amount is a plain decimal and passes through unchanged.
 
-use rl_core::Address;
 use rl_core::Params;
 
 use super::parse_rtm_to_sats;
+use crate::vm::messages;
 
 /// The parsed pieces of a `raptoreum:` URI (address always present and
 /// valid; amount/label only when the URI carried them).
@@ -51,10 +51,10 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
     // Case-insensitive scheme match (RFC 3986 / uppercase QR codes); the
     // tail keeps the address's original case.
     let Some(prefix) = uri.get(..SCHEME.len()) else {
-        return Err("Not a raptoreum: URI".to_owned());
+        return Err(messages::LINK_NOT_A_LINK.to_owned());
     };
     if !prefix.eq_ignore_ascii_case(SCHEME) {
-        return Err("Not a raptoreum: URI".to_owned());
+        return Err(messages::LINK_NOT_A_LINK.to_owned());
     }
     let tail = &uri[SCHEME.len()..];
     let (addr_part, query) = match tail.split_once('?') {
@@ -63,10 +63,11 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
     };
     let address = addr_part.trim();
     if address.is_empty() {
-        return Err("The URI has no address".to_owned());
+        return Err(messages::LINK_NO_ADDRESS.to_owned());
     }
-    let addr =
-        Address::parse(address, params).map_err(|e| format!("Invalid address in URI: {e}"))?;
+    if let Some(m) = messages::link_address_error(address, params) {
+        return Err(m.to_owned());
+    }
     let mut amount: Option<String> = None;
     let mut label: Option<String> = None;
     if let Some(q) = query {
@@ -78,7 +79,7 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
                 // A bare flag (no `=`): an unknown required param is still
                 // invalid; any other bare flag is ignored.
                 if kv.starts_with("req-") {
-                    return Err(format!("Unknown required parameter: {kv}"));
+                    return Err(messages::link_unknown_requirement(kv).to_owned());
                 }
                 continue;
             };
@@ -86,7 +87,7 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
             // the URI invalid — a condition of the payment we do not
             // understand. Unknown optional params are ignored.
             if k.starts_with("req-") {
-                return Err(format!("Unknown required parameter: {k}"));
+                return Err(messages::link_unknown_requirement(k).to_owned());
             }
             let v = percent_decode(v);
             match k {
@@ -94,15 +95,16 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
                     if amount.is_some() {
                         // A repeated amount is ambiguous between wallets —
                         // reject it rather than silently taking one.
-                        return Err("The amount parameter is repeated".to_owned());
+                        return Err(messages::LINK_AMOUNT_REPEATED.to_owned());
                     }
                     let v = v.trim();
                     if v.is_empty() {
                         continue;
                     }
-                    let sats = parse_rtm_to_sats(v).map_err(|e| format!("Bad URI amount: {e}"))?;
+                    let sats = parse_rtm_to_sats(v)
+                        .map_err(|_| messages::LINK_AMOUNT_INVALID.to_owned())?;
                     if sats == 0 {
-                        return Err("Bad URI amount: must be more than zero".to_owned());
+                        return Err(messages::LINK_AMOUNT_ZERO.to_owned());
                     }
                     amount = Some(v.to_owned());
                 }
@@ -114,7 +116,6 @@ pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
             }
         }
     }
-    let _ = addr; // validated above; the string form is what the form wants
     Ok(UriParts {
         address: address.to_owned(),
         amount,
@@ -258,7 +259,7 @@ mod tests {
                 &params(Chain::Regtest),
             )
             .expect_err(&format!("{q} must fail"));
-            assert!(e.contains("required"), "{q}: {e}");
+            assert_eq!(e, messages::LINK_UNKNOWN_REQUIREMENT, "{q}");
         }
         // The required marker is the LITERAL `req-` prefix: `reqConf`
         // (no dash) is just an unknown OPTIONAL param — ignored, like any
@@ -282,7 +283,7 @@ mod tests {
             &params(Chain::Regtest),
         )
         .expect_err("repeated amount");
-        assert!(e.contains("repeated"), "{e}");
+        assert_eq!(e, messages::LINK_AMOUNT_REPEATED);
         // One amount is fine.
         assert!(
             parse(
@@ -359,12 +360,12 @@ mod tests {
 
     #[test]
     fn address_must_match_the_chain() {
-        // Mainnet address in a regtest URI: invalid prefix.
+        // Mainnet address in a regtest URI: the other network's prefix.
         let e = parse(
             &format!("raptoreum:{MAINNET_ADDR}"),
             &params(Chain::Regtest),
         )
         .expect_err("wrong chain");
-        assert!(e.contains("Invalid address"), "{e}");
+        assert_eq!(e, messages::LINK_ADDRESS_OTHER_NETWORK);
     }
 }

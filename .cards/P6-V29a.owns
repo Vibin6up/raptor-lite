@@ -1,0 +1,16 @@
+# P6-V29a (finding 044, the code half: one plain sentence per error kind in vm/messages.rs)
+.cards/P6-V29a.owns
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/src/vm/onboarding_create.rs
+crates/rl-gui/src/vm/onboarding_restore.rs
+crates/rl-gui/src/vm/onboarding_import.rs
+crates/rl-gui/src/vm/onboarding_services.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_messages.rs
+crates/rl-gui/tests/it/uri.rs
+crates/rl-gui/tests/it/ui_receive.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
