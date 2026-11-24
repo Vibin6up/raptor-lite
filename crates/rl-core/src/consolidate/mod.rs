@@ -623,6 +623,9 @@ fn store_plan(
 }
 
 #[cfg(test)]
+// P6-G07: the tests hold the crate-wide test guard across awaits on purpose
+// (one runtime per process, so they run one at a time).
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 
