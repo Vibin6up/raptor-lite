@@ -107,7 +107,7 @@ pub(crate) fn test_reset() {
 }
 
 /// The TTL in force right now (the test override, else the constant).
-fn draft_ttl_secs() -> i64 {
+pub(crate) fn draft_ttl_secs() -> i64 {
     match DRAFT_TTL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
         t if t >= 0 => t,
         _ => DRAFT_TTL_SECS,
@@ -115,7 +115,7 @@ fn draft_ttl_secs() -> i64 {
 }
 
 /// Unix seconds now (clock skew → 0; a timestamp, never a secret).
-fn now_unix_secs() -> i64 {
+pub(crate) fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -440,13 +440,13 @@ fn check_change(
 // part of what a caller sees, and it differs between the paths.
 
 /// The open wallet database, or the typed `NoWallet`.
-fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
+pub(crate) fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
     rt.db.as_ref().ok_or(CoreError::NoWallet)
 }
 
 /// Locked means NEITHER key source is loaded (Fable F11, P4-B5-1): a
 /// WIF-only wallet unlocks with no keychain but a loaded imported account.
-fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
+pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
     if rt.keychain.is_none() && rt.imported.is_none() {
         return Err(CoreError::WalletLocked);
     }
@@ -457,7 +457,7 @@ fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 /// handle is dropped before any write path). `Ledger::selectable_utxos`
 /// already excludes spent coins and the untrusted unconfirmed (P3-H6,
 /// Fable F17); the coin flags are left to `Coin::is_spendable`.
-fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
+pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
     let ledger = Ledger::open(db.path(), params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
     ledger
@@ -478,13 +478,33 @@ pub(crate) struct DraftContext {
 
 impl DraftContext {
     /// Read the ledger rows, then the key forms.
+    ///
+    /// P6-V24a (finding 039, consolidation spec §3.4): a coin an input
+    /// consolidation holds — the round-1 inputs while it signs, the inputs
+    /// of every signed transaction not sent yet — is left out, so no draft
+    /// path can select a coin a signed round needs.
     pub(crate) fn load(rt: &CoreRuntime, db: &WalletDb) -> Result<Self, CoreError> {
-        let views = selectable_views(db, rt.params)?;
+        let mut views = selectable_views(db, rt.params)?;
+        let reserved = rt.consolidation.reserved();
+        if !reserved.is_empty() {
+            views.retain(|v| {
+                !reserved.contains(&OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                })
+            });
+        }
         let uncompressed = uncompressed_addresses(rt)?;
         Ok(Self {
             views,
             uncompressed,
         })
+    }
+
+    /// The address belongs to an uncompressed imported key: a coin there
+    /// is a 180-byte input (finding 025).
+    pub(crate) fn is_uncompressed(&self, address: &str) -> bool {
+        self.uncompressed.contains(address)
     }
 
     /// One ledger row as a selection [`Coin`] with its REAL input size
@@ -513,7 +533,7 @@ impl DraftContext {
 /// the preset default. The floor and the ceiling both live in
 /// [`fee_rate_from_sats_per_vb`] (P6-F005). A request rate is used without
 /// reading the setting.
-fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
+pub(crate) fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
     let sat_vb = match requested {
         Some(v) => Some(v),
         None => settings_fee(db)?,
@@ -1934,13 +1954,13 @@ fn map_select(e: coinselect::SelectError) -> CoreError {
 }
 
 /// B3-1 build error → frozen `CoreError` (no key material crosses, rule 8).
-fn map_build(e: BuildError) -> CoreError {
+pub(crate) fn map_build(e: BuildError) -> CoreError {
     CoreError::Other(e.to_string())
 }
 
 /// The P2PKH `scriptPubKey` for an address (25 bytes). v0 builds P2PKH
 /// payments only (RTM is No-SegWit, ADR-0004).
-fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
+pub(crate) fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
     match addr {
         Address::P2pkh(h) => {
             let h = h.as_bytes();
@@ -1963,7 +1983,7 @@ fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
 /// keys' addresses (Fable F11, P4-B5-1) when the imported account is
 /// loaded. A WIF-only wallet therefore gets a map of its imported
 /// addresses alone.
-fn keymap(
+pub(crate) fn keymap(
     keychain: Option<&Keychain>,
     rt: &CoreRuntime,
 ) -> Result<HashMap<String, KeySource>, CoreError> {
@@ -2275,6 +2295,12 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         return Err(CoreError::Other(
             "draft is stale: an input is held by another send".into(),
         ));
+    }
+    // P6-V24a (consolidation spec §3.4): a coin an input consolidation
+    // holds is stale for a draft made before the consolidation took it.
+    let reserved = rt.consolidation.reserved();
+    if stored.inputs.iter().any(|i| reserved.contains(&i.outpoint)) {
+        return Err(CoreError::Other("draft is stale: inputs changed".into()));
     }
     // Fable F13 staleness re-check, BEFORE signing: re-read the ledger on
     // the same WAL file (read-only open; the handle is dropped before any

@@ -12,6 +12,11 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 rl-electrum = { path = ".." }
 serde_json = "1.0.154"
+# P6-V40a: the target drives `VerifiedHistory::prove_many` against a
+# scripted loopback server (headers + hashes from rl-primitives; the
+# workspace's tokio pin, runtime + TCP only).
+rl-primitives = { path = "../../rl-primitives" }
+tokio = { version = "1.54", features = ["rt", "net", "io-util", "time"] }
 
 # This crate is not part of the workspace (see the empty [workspace] table):
 # it only builds under `cargo +nightly fuzz` run from crates/rl-electrum.
