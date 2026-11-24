@@ -13,6 +13,7 @@
 // three formats — the typed Core error is the oracle (malformed input →
 // the error line, the form comes back with everything kept).
 import { Theme } from "../theme.slint";
+import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
 
 /// The import screen's view state (the VM writes; the form reads).
@@ -23,6 +24,10 @@ export global OnboardingImport {
     in-out property<string> confirm-password: "";
     in property<string> name-error: "";
     in property<string> password-error: "";
+    // P6-V20: the live password checklist (rl-core's rule, every edit of the
+    // password or the name); the submit button is enabled only when
+    // `checks.ok`.
+    in property<PasswordChecks> checks;
     in property<string> confirm-error: "";
     in property<int> source-sel: 0; // 0 = dump file, 1 = WIF, 2 = xpub
     in-out property<string> dump-path: "";
@@ -44,6 +49,7 @@ export global OnboardingImport {
     callback source-selected(n: int);
     callback import-requested;
     callback cancel-requested;
+    callback password-edited(t: string, name: string); // P6-V20
 }
 
 export component OnboardingImportScreen inherits FocusScope {
@@ -129,6 +135,10 @@ export component OnboardingImportScreen inherits FocusScope {
                             error: OnboardingImport.name-error;
                             placeholder: "e.g. main";
                             width: parent.width;
+                            // P6-V20: the name matters to the rule.
+                            changed value => {
+                                OnboardingImport.password-edited(OnboardingImport.password, self.value);
+                            }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -144,6 +154,11 @@ export component OnboardingImportScreen inherits FocusScope {
                                 error: OnboardingImport.password-error;
                                 placeholder: "Choose a strong password";
                                 width: (parent.width - Theme.s2) / 2;
+                                reveal-toggle: true;
+                                // P6-V20: the live checklist.
+                                changed value => {
+                                    OnboardingImport.password-edited(self.value, OnboardingImport.name);
+                                }
                             }
 
                             cf-field := KitField {
@@ -154,6 +169,23 @@ export component OnboardingImportScreen inherits FocusScope {
                                 placeholder: "Type it again";
                                 width: (parent.width - Theme.s2) / 2;
                             }
+                        }
+
+                        checklist := KitPasswordChecklist {
+                            checks: OnboardingImport.checks;
+                            width: parent.width;
+                        }
+
+                        // P6-V20 (finding 064 item 8): an imported wallet has no
+                        // recovery words — the password is the only way back in.
+                        no-words-t := Text {
+                            text: "This wallet has no recovery words. If you forget this password, the keys in it cannot be recovered. Keep your original key or file.";
+                            color: Theme.text;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            width: parent.width;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: self.text;
                         }
 
                         // Which source the keys come from (decision 1): three
@@ -272,7 +304,8 @@ export component OnboardingImportScreen inherits FocusScope {
 
                         import-btn := KitButton {
                             text: "Import wallet";
-                            disabled: OnboardingImport.import-in-flight;
+                            // P6-V20: enabled only when Core's rule passes.
+                            disabled: OnboardingImport.import-in-flight || !OnboardingImport.checks.ok;
                             clicked => {
                                 OnboardingImport.import-requested();
                             }
