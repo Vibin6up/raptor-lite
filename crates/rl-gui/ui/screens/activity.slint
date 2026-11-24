@@ -15,6 +15,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
+import { KitChipRow, KitRowNav } from "../components/kit.slint"; // P6-V28
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
 /// the badge (TxStatus → BadgeStatus; for `confirmed` the label IS the count,
@@ -69,6 +70,20 @@ export global Activity {
 }
 
 export component ActivityScreen inherits Rectangle {
+    // P6-V28 (finding 032): a screen change gives the row list the focus — when it has
+    // rows (App.focus-current reads `has-rows`: focusing an empty, disabled list dropped
+    // the focus, and Escape with it).
+    forward-focus: list-nav;
+    out property<bool> has-rows: Activity.rows.length > 0;
+    // P6-V28 (finding 032): the status legend gives the focus back to its opener, the
+    // info button, however it closes — its Close button, a tap outside, or Escape (the
+    // VM closes it). The overlay is destroyed on close, which dropped the focus.
+    property<bool> legend-seen: Activity.legend-open;
+    changed legend-seen => {
+        if (!self.legend-seen && root.visible) {
+            info-btn.focus();
+        }
+    }
     background: Theme.bg;
 
     pure function chip-text-of(i: int) -> string {
@@ -154,46 +169,20 @@ export component ActivityScreen inherits Rectangle {
         // the same height `s6`, radius `r-md`, label `t-body` 500, 16 px each
         // side, never narrower than `control-min-w`) instead of the old second
         // chip style (24 px pill, caption label, left-padded).
-        HorizontalLayout {
-            spacing: Theme.s3;
-            alignment: start;
-
-            for i in [0, 1, 2, 3, 4] : chip := Rectangle {
-                width: max(chip-label-t.width + Theme.s6, Theme.control-min-w);
-                height: Theme.s6;
-                border-radius: Theme.r-md;
-                background: Activity.selected-filter == i ? Theme.accent : Theme.surface;
-                border-color: Activity.selected-filter == i ? transparent : Theme.border;
-                border-width: Theme.s1 / 2;
-                // P6-V35 (Fable 062 item 7): a search covers every
-                // transaction, so the chips do not apply while one is active
-                // — they dim and take no tap until the box is cleared.
-                opacity: Activity.label-active ? 0.5 : 1.0;
-
-                chip-label-t := Text {
-                    accessible-role: none;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    text: chip-text-of(i);
-                    color: Activity.selected-filter == i ? Theme.on-accent : Theme.text;
-                    font-size: Theme.t-body;
-                    font-weight: 500;
-                }
-
-                chip-touch := TouchArea {
-                    width: parent.width;
-                    height: parent.height;
-                    accessible-role: button;
-                    // KitChip contract: the touch area reports as a live
-                    // button (a raw TouchArea reads as disabled otherwise) —
-                    // disabled only while a search is active (P6-V35).
-                    enabled: !Activity.label-active;
-                    accessible-enabled: !Activity.label-active;
-                    accessible-label: chip-text-of(i) + " filter";
-                    clicked => {
-                        Activity.filter-selected(i);
-                    }
-                }
+        // P6-V28 (finding 031): the kit's KitChipRow — one tab stop, the arrow keys move
+        // the filter, Space/Return re-fire it, a click selects (it was a hand-made row no
+        // key could reach). Each chip keeps its accessible name ("All filter").
+        chip-row := KitChipRow {
+            options: [chip-text-of(0), chip-text-of(1), chip-text-of(2), chip-text-of(3), chip-text-of(4)];
+            selected-index: Activity.selected-filter;
+            label-suffix: " filter";
+            // P6-V35 (Fable 062 item 7): a search covers every transaction, so the
+            // chips do not apply while one is active — they dim and take no tap or
+            // key until the box is cleared.
+            disabled: Activity.label-active;
+            opacity: Activity.label-active ? 0.5 : 1.0;
+            changed(i) => {
+                Activity.filter-selected(i);
             }
         }
 
@@ -234,6 +223,28 @@ export component ActivityScreen inherits Rectangle {
             horizontal-stretch: 1;
             vertical-stretch: 1;
 
+            // P6-V28 (findings 031 / 032): the rows are one keyboard list — Tab
+            // reaches it, Up/Down move the current row (scrolled into view; near the
+            // end it asks for the next page, as a scroll does), Return/Space open it.
+            // The screen's focus target: a screen change lands here.
+            list-nav := KitRowNav {
+                width: parent.width;
+                height: parent.height;
+                count: Activity.rows.length;
+                activate(i) => {
+                    Activity.row-clicked(Activity.rows[i].txid);
+                }
+                moved(i) => {
+                    if (i * Theme.s8 < -list.content-y) {
+                        list.content-y = -i * Theme.s8;
+                    } else if ((i + 1) * Theme.s8 > -list.content-y + list.visible-height) {
+                        list.content-y = list.visible-height - (i + 1) * Theme.s8;
+                    }
+                    if (i >= self.count - 5 && !Activity.loading-more) {
+                        Activity.load-more-requested();
+                    }
+                }
+
             list := ListView {
                 width: parent.width;
                 height: parent.height;
@@ -242,7 +253,8 @@ export component ActivityScreen inherits Rectangle {
             // component) — the amount at its natural width, right-aligned to
             // the row's padding, never cut off; the label elides instead.
             // The row tap opens the tx detail (P5-B1-3).
-            for item in Activity.rows : cell := KitHistoryRow {
+            for item[idx] in Activity.rows : cell := KitHistoryRow {
+                focused-row: list-nav.ring-shown && list-nav.current == idx;
                 badge-status: item.badge-status;
                 // The VM's full status word ("Unconfirmed n/6" / "Confirmed").
                 badge-label: item.badge-label;
@@ -253,6 +265,7 @@ export component ActivityScreen inherits Rectangle {
                 trailing: item.trailing;
                 tappable: true;
                 clicked => {
+                    list-nav.pick(idx);
                     Activity.row-clicked(item.txid);
                 }
             }
@@ -270,6 +283,7 @@ export component ActivityScreen inherits Rectangle {
                 }
             }
         }
+            }
         }
     }
 

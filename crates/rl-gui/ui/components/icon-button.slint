@@ -18,6 +18,7 @@
 import { Theme } from "../theme.slint";
 import { KitIcon } from "icons.slint";
 import { KitTooltip } from "tooltip.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitIconButton inherits FocusScope {
     // The KitIcon key; a key without a shape draws nothing (see icons.slint).
@@ -63,16 +64,11 @@ export component KitIconButton inherits FocusScope {
     }
 
     // P6-V10: the keyboard focus ring, outside the button's box.
-    ring := Rectangle {
-        visible: root.has-focus && root.keyboard-focus;
-        x: -Theme.s1;
-        y: -Theme.s1;
-        width: root.width + 2 * Theme.s1;
-        height: root.height + 2 * Theme.s1;
-        border-radius: Theme.r-md + Theme.s1;
-        border-color: Theme.accent-text;
-        border-width: Theme.s1 / 2;
-        background: transparent;
+    // P6-V28: the kit's shared indicator (focus.slint), the same geometry.
+    ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
     }
 
     background := Rectangle {

@@ -16,6 +16,7 @@
 // Layout + bindings only (PLAN §7): theme tokens, no literals beyond the
 // 1 px edge hairline (the same one every card draws).
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 
 /// The nav state shared by the rail and the narrow-window menu panel (the
 /// panel's open/close is display state — a pick or a scrim tap closes it
@@ -51,6 +52,15 @@ component NavRow inherits FocusScope {
     height: Theme.s6 + Theme.s2; // 40 px row
     enabled: true;
 
+    // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
     key-pressed(event) => {
         if (event.text == Key.Space || event.text == Key.Return) {
             Nav.open = false;
@@ -65,6 +75,13 @@ component NavRow inherits FocusScope {
         height: parent.height;
         border-radius: Theme.r-md;
         background: root.selected ? Theme.accent : transparent;
+    }
+
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+        gap: 0px;
     }
 
     label-t := Text {
@@ -84,6 +101,11 @@ component NavRow inherits FocusScope {
         accessible-checkable: true;
         accessible-checked: root.selected;
         accessible-label: root.label;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             Nav.open = false;
             Nav.item-selected(root.route);
@@ -191,6 +213,15 @@ export component KitMenuButton inherits FocusScope {
     height: Theme.s6;
     enabled: !root.disabled;
 
+    // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
     key-pressed(event) => {
         if (root.disabled) {
             return reject;
@@ -213,6 +244,12 @@ export component KitMenuButton inherits FocusScope {
 
     // Three bars centred: total width Theme.s5 (24 px), 2 px thick (s1/2),
     // Theme.s2 from top and bottom edges.
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
     bar-top := Rectangle {
         x: (root.width - Theme.s5) / 2;
         y: Theme.s2;
@@ -242,6 +279,11 @@ export component KitMenuButton inherits FocusScope {
         accessible-role: button;
         accessible-label: "Menu";
         accessible-enabled: !root.disabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             root.clicked();
         }

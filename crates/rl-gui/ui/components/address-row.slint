@@ -11,6 +11,7 @@
 // accent outline (the address Receive is showing).
 
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitAddressRow inherits Rectangle {
     in property<string> title: "";
@@ -30,13 +31,46 @@ export component KitAddressRow inherits Rectangle {
     border-color: root.selected ? Theme.accent : transparent;
     border-width: Theme.s1 / 2;
 
-    if root.selectable: body := TouchArea {
+    // P6-V28 (finding 031): a selectable row is a tab stop — Space/Return pick it, and
+    // it draws the kit's focus ring (on its edge) while it holds keyboard focus.
+    if root.selectable: select-fs := FocusScope {
         width: parent.width;
         height: parent.height;
-        accessible-role: button;
-        accessible-label: root.select-accessible;
-        clicked => {
-            root.clicked();
+        property<bool> keyboard-focus: false;
+        focus-gained(reason) => {
+            self.keyboard-focus = reason != FocusReason.pointer-click;
+        }
+        focus-lost(reason) => {
+            self.keyboard-focus = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+
+        focus-ring := KitFocusRing {
+            shown: select-fs.has-focus && select-fs.keyboard-focus;
+            gap: 0px;
+            target-width: parent.width;
+            target-height: parent.height;
+        }
+
+        body := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: button;
+            accessible-label: root.select-accessible;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    select-fs.keyboard-focus = false;
+                }
+            }
+            clicked => {
+                root.clicked();
+            }
         }
     }
 

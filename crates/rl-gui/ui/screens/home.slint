@@ -13,6 +13,7 @@ import { Theme } from "../theme.slint";
 import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
+import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
 /// the badge (TxStatus → BadgeStatus), the counterparty title, the relative
@@ -24,6 +25,8 @@ export struct ActivityRow {
     title: string,
     subtitle: string,
     trailing: string,
+    // P6-V28: the row opens this transaction (display hex), as an Activity row does.
+    txid: string,
 }
 
 /// The home screen's view state (the VM writes; Send/Receive fire the callbacks).
@@ -70,6 +73,8 @@ export global Home {
     // Fired by the "See all" link next to "Recent activity" (P5-FX-002a
     // item 3 — forward navigation to the full Activity screen).
     callback see-all-requested;
+    // P6-V28 (finding 031): a recent-activity row opens the transaction (display hex).
+    callback row-clicked(string);
     // Fired by the "Resume" button on the scan-paused banner (P5-FX-004b):
     // the VM queues `LiveDriver::resume_scan` on the command thread (it
     // never takes the slot locks `restart` holds — requirement 4).
@@ -447,32 +452,13 @@ export component HomeScreen inherits Rectangle {
                         height: Theme.s1;
                     }
 
-                    see-all := Rectangle {
-                        width: see-all-t.preferred-width;
-                        height: see-all-t.preferred-height;
+                    // P6-V28 (finding 031): the kit's KitTextButton — a tab stop that
+                    // Space/Return press (it was a bare TouchArea no key could reach).
+                    see-all := KitTextButton {
+                        text: "See all";
                         visible: Home.rows.length > 0;
-
-                        see-all-t := Text {
-                            x: 0;
-                            y: (parent.height - self.height) / 2;
-                            text: "See all";
-                            color: Theme.accent-text;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
-                            accessible-role: none;
-                        }
-
-                        see-all-touch := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            accessible-role: button;
-                            accessible-label: "See all";
-                            // 1.18.1: a raw TouchArea reports itself disabled
-                            // unless told — the kit's chip sets the same (chip.slint).
-                            accessible-enabled: true;
-                            clicked => {
-                                Home.see-all-requested();
-                            }
+                        clicked => {
+                            Home.see-all-requested();
                         }
                     }
                 }
@@ -494,8 +480,29 @@ export component HomeScreen inherits Rectangle {
                     accessible-label: "No activity yet";
                 }
 
-                rows-flick := Flickable {
+                // P6-V28 (finding 031): the rows are one keyboard list (Up/Down move,
+                // Return/Space open the transaction), and a click opens it too.
+                rows-nav := KitRowNav {
                     vertical-stretch: 1;
+                    // The list's own height, as the Flickable alone had it: the rows' full
+                    // height (a FocusScope has no size of its own in the column).
+                    min-height: 0px;
+                    preferred-height: rows-col.height;
+                    count: Home.rows.length;
+                    activate(i) => {
+                        Home.row-clicked(Home.rows[i].txid);
+                    }
+                    moved(i) => {
+                        if (i * (Theme.s8 + Theme.s3) < -rows-flick.content-y) {
+                            rows-flick.content-y = -i * (Theme.s8 + Theme.s3);
+                        } else if (i * (Theme.s8 + Theme.s3) + Theme.s8 > -rows-flick.content-y + rows-flick.height) {
+                            rows-flick.content-y = rows-flick.height - i * (Theme.s8 + Theme.s3) - Theme.s8;
+                        }
+                    }
+
+                rows-flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
 
                     rows-col := VerticalLayout {
                         width: parent.width;
@@ -507,10 +514,17 @@ export component HomeScreen inherits Rectangle {
 
                         // The five newest rows (the VM keeps them sorted and
                         // capped — decision 3).
-                        for row in Home.rows: KitHistoryRow {
+                        for row[idx] in Home.rows: KitHistoryRow {
                             // P6-V35 (Fable 036): the shared history row —
                             // Activity uses the same component, so the two
-                            // can no longer drift (no tap here).
+                            // can no longer drift. P6-V28: it opens the
+                            // transaction, as Activity's rows do.
+                            tappable: true;
+                            focused-row: rows-nav.ring-shown && rows-nav.current == idx;
+                            clicked => {
+                                rows-nav.pick(idx);
+                                Home.row-clicked(row.txid);
+                            }
                             badge-status: row.badge-status;
                             badge-label: row.badge-label;
                             instant-locked: row.instant-locked;
@@ -523,6 +537,7 @@ export component HomeScreen inherits Rectangle {
                             narrow: page-col.width - 2 * Theme.s4 < 560px;
                         }
                     }
+                }
                 }
             }
         }

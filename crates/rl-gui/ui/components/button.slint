@@ -8,6 +8,7 @@
 // (widgets/material/components.slint, StateLayer).
 
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitButton inherits FocusScope {
     in property<string> text: "Button";
@@ -26,12 +27,23 @@ export component KitButton inherits FocusScope {
     // P6-THEMES: a disabled primary is the accent at reduced opacity, not a new colour.
     out property<float> fill-opacity: background.opacity;
     out property<bool> pressed-state: touch.pressed;
+    // P6-V28: the keyboard focus ring is on screen.
+    out property<bool> focus-ring-shown: focus-ring.visible;
 
     // P6-UI1: 16 px on each side of a centred label (it sat 16 left / 32 right), never
     // narrower than `control-min-w`; `control-h` high.
     width: max(label.width + Theme.s6, Theme.control-min-w);
     height: Theme.control-h;
     enabled: !root.disabled;
+
+    // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
 
     states [
         pressed when touch.pressed && !root.disabled: {
@@ -51,6 +63,12 @@ export component KitButton inherits FocusScope {
             return accept;
         }
         return reject;
+    }
+
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
     }
 
     background := Rectangle {
@@ -85,6 +103,11 @@ export component KitButton inherits FocusScope {
         accessible-role: button;
         accessible-label: root.text;
         accessible-enabled: !root.disabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             root.clicked();
         }
