@@ -12,3 +12,12 @@ crates/rl-core/src/live.rs
 crates/rl-core/src/spv.rs
 docs/PLAN.md
 .cards/P6-V43.*
+# carried from P6-W18 (merged until W18 is in main; union rule)
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
