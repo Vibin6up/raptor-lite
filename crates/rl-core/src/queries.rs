@@ -16,9 +16,9 @@
 //! PLAN §5.13. [`map_status`] is the single ledger → api mapping — the
 //! ledger's `Pending` is the api's `Unconfirmed`.
 
-use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +29,8 @@ use rl_primitives::hash::Hash160;
 use rl_primitives::script::Script;
 use rl_primitives::tx::{FutureTx, RawTx, Txid};
 use rl_wallet::ledger::{
-    FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus, change_counter,
+    FLAG_FUTURE_LOCKED, Ledger, LedgerError, TxStatus as LedgerStatus, blob_list_json,
+    change_counter,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -146,15 +147,27 @@ fn load_labels(conn: &Connection) -> Result<HashMap<String, String>, CoreError> 
     Ok(rows.into_iter().collect())
 }
 
+/// One row through the connection's statement cache (P6-V41c, finding 069
+/// item 5): the per-output, per-input and per-coin lookups below run in
+/// loops, so SQLite parses each statement once instead of on every call.
+fn cached_row<T, P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    f: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.prepare_cached(sql)?.query_row(params, f)
+}
+
 /// True when `addr` is a derived address of this wallet (`addresses` table).
 fn is_known_address(conn: &Connection, addr: &str) -> Result<bool, CoreError> {
-    let known: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
-            params![addr],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
+    let known: bool = cached_row(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM addresses WHERE address = ?1)",
+        params![addr],
+        |r| r.get(0),
+    )
+    .map_err(db_err)?;
     Ok(known)
 }
 
@@ -228,25 +241,24 @@ fn amounts_for(
     tx: Option<&RawTx>,
 ) -> Result<(u64, u64), CoreError> {
     let received: i64 = conn
-        .query_row(
-            "SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE txid = ?1",
-            params![txid_bytes.to_vec()],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE txid = ?1")
+        .and_then(|mut stmt| stmt.query_row(params![txid_bytes.to_vec()], |r| r.get(0)))
         .map_err(db_err)?;
     let mut spent = 0u64;
     if let Some(tx) = tx {
         for inp in &tx.inputs {
             let amt: Option<i64> = conn
-                .query_row(
-                    "SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2",
-                    params![
-                        inp.prev_out.txid.as_bytes().to_vec(),
-                        inp.prev_out.vout as i64
-                    ],
-                    |r| r.get(0),
-                )
-                .optional()
+                .prepare_cached("SELECT amount_sat FROM utxos WHERE txid = ?1 AND vout = ?2")
+                .and_then(|mut stmt| {
+                    stmt.query_row(
+                        params![
+                            inp.prev_out.txid.as_bytes().to_vec(),
+                            inp.prev_out.vout as i64
+                        ],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                })
                 .map_err(db_err)?;
             if let Some(a) = amt {
                 spent = spent.saturating_add(a as u64);
@@ -832,14 +844,14 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
     let mut inputs = Vec::with_capacity(raw_tx.inputs.len());
     for inp in &raw_tx.inputs {
         let prev = &inp.prev_out;
-        let coin: Option<(i64, String)> = conn
-            .query_row(
-                "SELECT amount_sat, address FROM utxos WHERE txid = ?1 AND vout = ?2",
-                params![prev.txid.as_bytes().to_vec(), prev.vout as i64],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
+        let coin: Option<(i64, String)> = cached_row(
+            conn,
+            "SELECT amount_sat, address FROM utxos WHERE txid = ?1 AND vout = ?2",
+            params![prev.txid.as_bytes().to_vec(), prev.vout as i64],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
         match coin {
             Some((amt, addr)) => {
                 sum_in = sum_in.saturating_add(amt as u64);
@@ -920,14 +932,14 @@ fn prev_script(
     prev: &rl_primitives::tx::OutPoint,
     addr: Option<&Address>,
 ) -> Result<Vec<u8>, CoreError> {
-    let raw: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT raw FROM transactions WHERE txid = ?1",
-            params![prev.txid.as_bytes().to_vec()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
+    let raw: Option<Vec<u8>> = cached_row(
+        conn,
+        "SELECT raw FROM transactions WHERE txid = ?1",
+        params![prev.txid.as_bytes().to_vec()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)?;
     if let Some(bytes) = raw
         && let Ok(tx) = RawTx::decode(&mut Decoder::new(&bytes))
         && let Some(out) = tx.outputs.get(prev.vout as usize)
@@ -1105,16 +1117,16 @@ fn outgoing_futures(
 /// and after a restore that re-booked the inputs.
 fn spends_tracked_utxo(conn: &Connection, tx: &RawTx) -> Result<bool, CoreError> {
     for inp in &tx.inputs {
-        let exists: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
-                params![
-                    inp.prev_out.txid.as_bytes().to_vec(),
-                    inp.prev_out.vout as i64
-                ],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
+        let exists: bool = cached_row(
+            conn,
+            "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
+            params![
+                inp.prev_out.txid.as_bytes().to_vec(),
+                inp.prev_out.vout as i64
+            ],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
         if exists {
             return Ok(true);
         }
@@ -1142,14 +1154,14 @@ impl FutureTriggers {
 
 /// `(maturity, lock_time)` for a coin's creating tx.
 fn future_triggers(conn: &Connection, txid: &Txid) -> Result<FutureTriggers, CoreError> {
-    let raw: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT raw FROM transactions WHERE txid = ?1",
-            params![txid.as_bytes().to_vec()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
+    let raw: Option<Vec<u8>> = cached_row(
+        conn,
+        "SELECT raw FROM transactions WHERE txid = ?1",
+        params![txid.as_bytes().to_vec()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)?;
     let Some(bytes) = raw else {
         return Ok(FutureTriggers::DISABLED);
     };
@@ -1369,18 +1381,190 @@ fn merge_unique_ranges(mut rs: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 // ---------------------------------------------------------------------------
 // P3-B4-3 — event payloads (row 492 `TxChanged`)
 
-/// The `transactions` row shape behind [`summary_for`] (clippy keeps the
-/// tuple out of the signature, cf. [`RawTxRow`]).
-type TxSummaryRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64, i64);
+/// The `transactions` row shape behind [`summaries_for`] (clippy keeps the
+/// tuple out of the signature, cf. [`RawTxRow`]): txid, raw, height, time,
+/// instant_locked, status.
+type TxSummaryRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64, i64, String);
+
+/// [`summaries_for`]' row read: the listed txids' `transactions` rows (a
+/// primary-key search per id).
+const SUMMARY_TX_SQL: &str = "SELECT txid, raw, height, time, instant_locked, status \
+     FROM transactions WHERE txid IN (SELECT unhex(value) FROM json_each(?1))";
+/// [`summaries_for`]' coin read: every tracked coin (spent ones included)
+/// of the listed txids — the ones they pay us and the ones their inputs
+/// spend.
+const SUMMARY_COINS_SQL: &str = "SELECT txid, vout, amount_sat FROM utxos \
+     WHERE txid IN (SELECT unhex(value) FROM json_each(?1))";
+
+#[cfg(test)]
+thread_local! {
+    /// P6-V41c test probe: SQL statements the summary read issued on this
+    /// thread.
+    static SUMMARY_STMTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one summary-read statement for the P6-V41c query-count test.
+fn count_summary_stmt() {
+    #[cfg(test)]
+    SUMMARY_STMTS.with(|c| c.set(c.get() + 1));
+}
+
+pub(crate) fn vanished(txid: &Txid) -> CoreError {
+    CoreError::Other(format!(
+        "tx vanished between apply and summary read: {txid}"
+    ))
+}
 
 /// The full [`TxSummary`] for a known txid, read from the ledger: the
 /// `Event::TxChanged` payload. Callers run it *after* the ledger apply so
 /// the fields reflect the new state (a rolled-back tx comes back with
-/// `height: None` and `Unconfirmed`).
+/// `height: None` and `Unconfirmed`). One id of [`summaries_for`].
 pub(crate) fn summary_for(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreError> {
+    summaries_for(ledger, std::slice::from_ref(txid))?
+        .pop()
+        .flatten()
+        .unwrap_or_else(|| Err(vanished(txid)))
+}
+
+/// The [`TxSummary`] of each listed txid (P6-V41c, finding 069 item 4) in
+/// three statements however many ids there are — the address book once,
+/// the listed `transactions` rows in one `IN` list, and the coins those txs
+/// pay us or spend in one more — where the per-id read ran four plus one per
+/// input for each id. One slot per listed id, in order: `None` when the id
+/// has no row (never created, or gone since the apply), else its summary or
+/// its own corrupt-status / undecodable-raw error, as the per-id read gave.
+pub(crate) fn summaries_for(
+    ledger: &Ledger,
+    txids: &[Txid],
+) -> Result<Vec<Option<Result<TxSummary, CoreError>>>, CoreError> {
+    if txids.is_empty() {
+        return Ok(Vec::new());
+    }
     let conn = ledger.db().conn();
     let labels = load_labels(conn)?;
-    let row: Option<TxSummaryRow> = conn
+    count_summary_stmt();
+    let list = blob_list_json(txids.iter().map(|t| t.as_bytes().as_slice()));
+    let rows: HashMap<Vec<u8>, TxSummaryRow> = conn
+        .prepare_cached(SUMMARY_TX_SQL)
+        .map_err(db_err)?
+        .query_map(params![list], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .map_err(db_err)?
+        .map(|row| row.map(|row: TxSummaryRow| (row.0.clone(), row)))
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    count_summary_stmt();
+    // Decode each row once; collect the txids whose coins the amounts need
+    // (the listed txs' own outputs plus every input's previous tx).
+    let decoded: HashMap<&[u8], Result<Option<RawTx>, CoreError>> = txids
+        .iter()
+        .filter_map(|id| {
+            let row = rows.get(id.as_bytes().as_slice())?;
+            Some((row.0.as_slice(), decode_raw(&row.1, id)))
+        })
+        .collect();
+    let mut coin_txids: BTreeSet<&[u8]> = decoded.keys().copied().collect();
+    for tx in decoded
+        .values()
+        .filter_map(|d| d.as_ref().ok().and_then(Option::as_ref))
+    {
+        coin_txids.extend(
+            tx.inputs
+                .iter()
+                .map(|i| i.prev_out.txid.as_bytes().as_slice()),
+        );
+    }
+    let mut coins: HashMap<(Vec<u8>, i64), i64> = HashMap::new();
+    let mut received: HashMap<Vec<u8>, i64> = HashMap::new();
+    if !coin_txids.is_empty() {
+        let mut stmt = conn.prepare_cached(SUMMARY_COINS_SQL).map_err(db_err)?;
+        let found = stmt
+            .query_map(params![blob_list_json(coin_txids)], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for coin in found {
+            let (txid, vout, amount) = coin.map_err(db_err)?;
+            let sum = received.entry(txid.clone()).or_insert(0);
+            *sum = sum.saturating_add(amount);
+            coins.insert((txid, vout), amount);
+        }
+        count_summary_stmt();
+    }
+    let params = ledger.params();
+    // One slot's summary, checks in the per-id read's order: the status
+    // string, then the raw body, then the amounts and label.
+    let summarize = |txid: &Txid, row: &TxSummaryRow| -> Result<TxSummary, CoreError> {
+        let (txid_bytes, raw, height, time, instant_locked, status) = row;
+        let status = LedgerStatus::parse(status).ok_or_else(|| {
+            map_ledger(LedgerError::Corrupt(format!(
+                "transactions.status {status:?}"
+            )))
+        })?;
+        let raw_tx = match decoded.get(txid_bytes.as_slice()) {
+            Some(Ok(tx)) => tx.as_ref(),
+            // The decode error, built afresh for this slot (a listed id may
+            // repeat; the error is not `Clone`).
+            _ => return decode_raw(raw, txid).and(Err(vanished(txid))),
+        };
+        // `(received, spent)` as the per-id `amounts_for` gave it: received
+        // = the coins this tx pays us, spent = the value of the tracked
+        // coins its inputs consume.
+        let received = received.get(txid_bytes).copied().unwrap_or(0) as u64;
+        let spent = raw_tx.map_or(0u64, |tx| {
+            tx.inputs.iter().fold(0u64, |acc, inp| {
+                let key = (
+                    inp.prev_out.txid.as_bytes().to_vec(),
+                    inp.prev_out.vout as i64,
+                );
+                coins
+                    .get(&key)
+                    .map_or(acc, |a| acc.saturating_add(*a as u64))
+            })
+        });
+        let label = raw_tx.and_then(|t| first_labeled_output(t, &params, &labels));
+        Ok(TxSummary {
+            txid: *txid,
+            height: height.map(|h| h as u32),
+            timestamp: *time,
+            status: map_status(status),
+            net_sats: received as i64 - spent as i64,
+            label,
+            instant_locked: *instant_locked != 0,
+        })
+    };
+    Ok(txids
+        .iter()
+        .map(|txid| {
+            rows.get(txid.as_bytes().as_slice())
+                .map(|row| summarize(txid, row))
+        })
+        .collect())
+}
+
+/// The `transactions` row shape behind [`summary_for_oracle`].
+#[cfg(test)]
+type OracleRow = (Vec<u8>, Option<Vec<u8>>, Option<i64>, i64, i64);
+
+/// The pre-P6-V41c per-id summary read (four statements plus one per
+/// input), test-only: [`summaries_for`] must equal it slot for slot.
+#[cfg(test)]
+fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreError> {
+    let conn = ledger.db().conn();
+    let labels = load_labels(conn)?;
+    let row: Option<OracleRow> = conn
         .prepare(
             "SELECT txid, raw, height, time, instant_locked \
              FROM transactions WHERE txid = ?1",
@@ -1391,11 +1575,7 @@ pub(crate) fn summary_for(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, Cor
         })
         .optional()
         .map_err(db_err)?;
-    let (txid_bytes, raw, height, time, instant_locked) = row.ok_or_else(|| {
-        CoreError::Other(format!(
-            "tx vanished between apply and summary read: {txid}"
-        ))
-    })?;
+    let (txid_bytes, raw, height, time, instant_locked) = row.ok_or_else(|| vanished(txid))?;
     let status = ledger
         .status_of(txid)
         .map_err(map_ledger)?
@@ -2376,5 +2556,99 @@ mod tests {
     #[test]
     fn an_empty_script_sig_has_no_address() {
         assert_eq!(p2pkh_spender(&[]), None);
+    }
+
+    // ── P6-V41c (finding 069 item 4): one batched read per flush ─────────
+
+    /// Every txid of a generated ledger, in txid order.
+    fn all_txids(ledger: &Ledger) -> Vec<Txid> {
+        let conn = ledger.db().conn();
+        let mut stmt = conn
+            .prepare("SELECT txid FROM transactions ORDER BY txid")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .expect("query")
+            .map(|b| txid_from_bytes(&b.expect("row")).expect("txid"))
+            .collect()
+    }
+
+    /// Item 4: the flush's summary read issues the same number of SQL
+    /// statements for 1 row as for 200 (the address book once, the tx rows
+    /// in one `IN (…)` read, the coins they create and spend in another) —
+    /// not 4 + one per input for each row.
+    #[test]
+    fn summaries_for_reads_a_constant_number_of_statements() {
+        let dir = fresh_dir("v41c-sum-count");
+        let mut ledger = Ledger::create(dir.join("w.sqlite"), Params::REGTEST).expect("ledger");
+        generate(&mut ledger, 400);
+        let ids = all_txids(&ledger);
+        assert!(ids.len() >= 200, "{} txs", ids.len());
+        let stmts = |ids: &[Txid]| {
+            SUMMARY_STMTS.with(|c| c.set(0));
+            let out = summaries_for(&ledger, ids).expect("summaries");
+            assert_eq!(out.len(), ids.len(), "one slot per txid");
+            SUMMARY_STMTS.with(|c| c.get())
+        };
+        let one = stmts(&ids[..1]);
+        let many = stmts(&ids[..200]);
+        assert_eq!(one, many, "statements for 1 row vs 200 rows");
+        assert!(many <= 3, "{many} statements per flush");
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Item 4: the batched read equals the per-id read slot for slot — a
+    /// missing id, repeated ids, an undecodable raw body and (when the
+    /// schema lets a test write one) a corrupt status included.
+    #[test]
+    fn summaries_for_equals_the_per_id_read() {
+        let dir = fresh_dir("v41c-sum-eq");
+        let mut ledger = Ledger::create(dir.join("w.sqlite"), Params::REGTEST).expect("ledger");
+        generate(&mut ledger, 400);
+        let ids = all_txids(&ledger);
+        {
+            let conn = ledger.db().conn();
+            conn.execute(
+                "UPDATE transactions SET raw = x'0102' WHERE txid = ?1",
+                params![ids[0].as_bytes()],
+            )
+            .expect("corrupt raw");
+            let _ = conn.execute(
+                "UPDATE transactions SET status = 'Bogus' WHERE txid = ?1",
+                params![ids[1].as_bytes()],
+            );
+        }
+        let mut list = ids.clone();
+        list.push(Txid::from_stored([0xEE; 32]));
+        list.extend_from_slice(&ids[..5]);
+        let slots = summaries_for(&ledger, &list).expect("summaries");
+        assert_eq!(slots.len(), list.len());
+        let mut spends = 0;
+        for (id, slot) in list.iter().zip(&slots) {
+            match (slot, summary_for_oracle(&ledger, id)) {
+                (None, Err(e)) => assert_eq!(e.to_string(), vanished(id).to_string()),
+                (Some(Ok(a)), Ok(b)) => {
+                    assert_eq!(a, &b, "{id}");
+                    spends += usize::from(a.net_sats < 0);
+                }
+                (Some(Err(a)), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{id}"),
+                (a, b) => panic!("{id}: batched {a:?} vs per-id {b:?}"),
+            }
+            match (summary_for(&ledger, id), summary_for_oracle(&ledger, id)) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b),
+                (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+                (a, b) => panic!("{id}: summary_for {a:?} vs per-id {b:?}"),
+            }
+        }
+        assert!(
+            spends > 0,
+            "the fixture's spends exercise the input amounts"
+        );
+        assert!(
+            matches!(slots[0], Some(Err(_))),
+            "the undecodable body errs"
+        );
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
