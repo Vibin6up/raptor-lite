@@ -45,7 +45,7 @@ use rl_core::api::{
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1823,7 +1823,12 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             rtm_display(*required_sats),
             rtm_display(*available_sats)
         ),
-        CoreError::BroadcastRejected(d) => format!("The network rejected the send: {d}"),
+        // P6-V40b (finding 040): a reject does not prove the tx is dead —
+        // another peer may have relayed it — so say so before a retry.
+        CoreError::BroadcastRejected(d) => format!(
+            "The network rejected the send: {d}. {}",
+            rl_core::broadcast::MAY_STILL_GO_THROUGH
+        ),
         CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
         CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
@@ -2830,6 +2835,30 @@ impl ReviewDoor for CoreDoor {
     }
 }
 
+/// Bring the row model `held` (a global's current model) to `rows` in place
+/// (P6-V41b, finding 069 item 7): same length → only the changed rows are
+/// set; another length → the whole list is swapped inside the same model.
+/// Returns a new model to install only when `held` is not a `VecModel`
+/// (the global's default before the first sync).
+fn rows_in_place<T: Clone + PartialEq + 'static>(
+    held: &ModelRc<T>,
+    rows: Vec<T>,
+) -> Option<ModelRc<T>> {
+    let Some(model) = held.as_any().downcast_ref::<VecModel<T>>() else {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    };
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return None;
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    None
+}
+
 /// Push every sheet state the screen renders onto the `SendReview` global
 /// (the rows, the fees, the warnings, the expander, the confirm state).
 pub fn sync_review(app: &App, vm: &mut ReviewVm) {
@@ -2856,7 +2885,12 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
             }
         })
         .collect();
-    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
+    // P6-V41b (finding 069 item 7): every expander key runs this sync — the
+    // row models update in place (a changed row only) instead of being
+    // replaced, which made Slint re-create every row per key.
+    if let Some(m) = rows_in_place(&g.get_output_rows(), rows) {
+        g.set_output_rows(m);
+    }
     g.set_miner_fee(SharedString::from(vm.miner_fee_text()));
     g.set_special_fee(
         vm.special_fee_text()
@@ -2873,7 +2907,9 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         .iter()
         .map(|w| SharedString::from(w.as_str()))
         .collect();
-    g.set_warnings(ModelRc::new(VecModel::from(warns)));
+    if let Some(m) = rows_in_place(&g.get_warnings(), warns) {
+        g.set_warnings(m);
+    }
     // The expander. P6-V01 (Fable 001/006): the field texts are written
     // only when the VM means to replace them (a new draft, a cancel) —
     // with the two-way kit binding a write lands under the cursor, so the

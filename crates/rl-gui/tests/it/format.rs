@@ -270,3 +270,56 @@ fn countdown_already_mature_is_the_flag() {
     let l2 = lock(Some(10), Some(7200), Some(100), Some(1_700_000_000), false);
     assert_eq!(countdown(&l2, Some(200), 1_800_000_000), "in 0 blocks");
 }
+
+// ── P6-V15 (finding 024): Home's peers pill ──────────────────────────────────────
+
+fn peers(connected: u32, limit: u32, groups: u32) -> Option<rl_core::api::PeerSummary> {
+    Some(rl_core::api::PeerSummary {
+        connected,
+        limit,
+        distinct_subnets: groups,
+    })
+}
+
+#[test]
+fn peers_pill_text_and_tone_for_limit_8() {
+    use rl_gui::StatusTone::{Bad, Good, Off, Warn};
+    use rl_gui::vm::format::peers_pill;
+    // Michael's bands with the limit 8: 6-8 green, 3-5 yellow, 1-2 red, 0 grey.
+    for (n, groups, tone) in [
+        (1, 1, Bad),
+        (2, 2, Bad),
+        (3, 2, Warn),
+        (5, 3, Warn),
+        (6, 4, Good),
+        (8, 5, Good),
+    ] {
+        let (text, t, _) = peers_pill(peers(n, 8, groups));
+        assert_eq!(t, tone, "{n} of 8");
+        let pw = if n == 1 { "peer" } else { "peers" };
+        let gw = if groups == 1 { "group" } else { "groups" };
+        assert_eq!(text, format!("{n} {pw} · {groups} {gw}"));
+    }
+    let (text, tone, label) = peers_pill(peers(8, 8, 5));
+    assert_eq!(text, "8 peers · 5 groups");
+    assert_eq!(tone, Good);
+    assert_eq!(label, "8 of 8 peers connected, 5 network groups");
+    // Zero: "No peers", grey — never "0 peers · 0 groups".
+    let (text, tone, label) = peers_pill(peers(0, 8, 0));
+    assert_eq!((text.as_str(), tone), ("No peers", Off));
+    assert_eq!(label, "No peers connected");
+    // Before the first pass: "Connecting…", grey — never a red "0 peers".
+    let (text, tone, label) = peers_pill(None);
+    assert_eq!((text.as_str(), tone), ("Connecting…", Off));
+    assert_eq!(label, "Connecting to peers");
+}
+
+#[test]
+fn peers_pill_bands_follow_the_limit() {
+    use rl_gui::StatusTone::{Bad, Good, Off, Warn};
+    use rl_gui::vm::format::peers_pill;
+    // limit 4: ≥ 75 % (3-4) green, ≥ 37 % (2) yellow, 1 red, 0 grey.
+    for (n, tone) in [(0, Off), (1, Bad), (2, Warn), (3, Good), (4, Good)] {
+        assert_eq!(peers_pill(peers(n, 4, 1)).1, tone, "{n} of 4");
+    }
+}

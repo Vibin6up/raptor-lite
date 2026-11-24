@@ -1,17 +1,20 @@
-//! P6-M6 (FINDINGS M6): the Windows GUI's diagnostics log.
+//! P6-M6 (FINDINGS M6): the GUI's diagnostics log; P6-V41b: Linux too.
 //!
 //! A release Windows build of `rl-gui` is a GUI-subsystem exe (the
 //! `windows_subsystem` attribute in `main.rs`), so Windows opens no console
 //! window beside the app. Such a process has no stderr either, so every
 //! `eprintln!` diagnostic — rl-gui's own and rl-core's, such as the normal
-//! "connect timed out" lines of offline peers — would be lost. This module
-//! sends them to `<data dir>/logs/rl-gui.log` instead, capped at two files of
-//! 5 MiB (`rl-gui.log` and the previous part, `rl-gui.log.1`).
+//! "connect timed out" lines of offline peers — would be lost. A Linux
+//! release build started from a desktop launcher loses them the same way.
+//! This module sends them to `<data dir>/logs/rl-gui.log` instead, capped at
+//! two files of 5 MiB (`rl-gui.log` and the previous part, `rl-gui.log.1`).
+//! On Linux the data dir is `$RL_DATA_DIR`, else
+//! `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`.
 //!
 //! How, with no new FFI (rl-gui forbids it; FFI stays in rl-ghostrider,
 //! PLAN §9.6): pointing the running process's own stderr at a file needs the
-//! Win32 `SetStdHandle` call, so the GUI-subsystem start re-launches the same
-//! exe as a child instead — stderr opened on the log file through
+//! Win32 `SetStdHandle` call (`dup2` on Linux), so a release start
+//! re-launches the same exe as a child instead — stderr opened on the log file through
 //! `Command::stderr` (std's safe handle passing), `CREATE_NO_WINDOW`, the
 //! arguments passed through, and the [`CHILD_MARKER`] variable set so the
 //! child runs the app instead of re-launching again. The parent waits, keeps
@@ -20,8 +23,8 @@
 //!
 //! Fail-open: when the data dir cannot be resolved, the log cannot be opened
 //! or the child cannot be spawned, the app runs in the first process as
-//! before — without a log, but it still starts. Linux (and Windows debug
-//! builds, which keep their console) never re-launch: stderr as today.
+//! before — without a log, but it still starts. Debug builds (Windows keeps
+//! its console, Linux its terminal) never re-launch: stderr as before.
 //!
 //! The logic here is platform-neutral (only the `CREATE_NO_WINDOW` flag is
 //! Windows-only), so the unit tests run on the Linux gate.
@@ -75,10 +78,18 @@ pub fn rotated_path(log: &Path) -> PathBuf {
     log.with_file_name(ROTATED_FILE)
 }
 
-/// Re-launch only in a GUI-subsystem build (no console, no stderr) and only
-/// in the first process — the child carries the marker.
-pub fn wants_relaunch(gui_subsystem: bool, marker: Option<&OsStr>) -> bool {
-    gui_subsystem && marker.is_none()
+/// Which builds send their diagnostics to the rotating log file: every
+/// release build — the Windows GUI-subsystem exe (P6-M6) and, since P6-V41b,
+/// Linux too (a desktop launcher drops stderr). Debug builds keep their
+/// console / terminal stderr.
+pub const fn logs_to_file(debug_build: bool) -> bool {
+    !debug_build
+}
+
+/// Re-launch only in a build that logs to the file ([`logs_to_file`]) and
+/// only in the first process — the child carries the marker.
+pub fn wants_relaunch(logs_to_file: bool, marker: Option<&OsStr>) -> bool {
+    logs_to_file && marker.is_none()
 }
 
 /// File options that create the file readable by the user only where the
@@ -302,7 +313,7 @@ mod tests {
         );
         assert!(
             !wants_relaunch(false, None),
-            "Linux and Windows debug builds keep stderr"
+            "debug builds keep stderr (P6-V41b: Linux releases log too)"
         );
     }
 
@@ -424,6 +435,62 @@ mod tests {
             lines.contains(&"--- raptor-lite exited with code 7 (0x00000007)"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V41b (finding 069): a Linux release build writes the same rotating
+    /// log as Windows, under the XDG data dir the app already uses
+    /// (`$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`): the
+    /// file is created there user-only, and it rotates at the cap into
+    /// `rl-gui.log.1` (two files at most).
+    #[cfg(unix)]
+    #[test]
+    fn linux_release_logs_to_the_xdg_data_dir_and_rotates_at_the_cap() {
+        assert!(logs_to_file(false), "a release build logs to the file");
+        assert!(!logs_to_file(true), "a debug build keeps stderr");
+        assert!(wants_relaunch(logs_to_file(false), None));
+
+        let posix = rl_core::data_dir::Platform::Posix;
+        let home = |k: &str| (k == "HOME").then(|| "/home/u".to_string());
+        let data = rl_core::data_dir::resolve_data_dir_with(&home, posix).expect("home");
+        assert_eq!(
+            log_path(&data),
+            Path::new("/home/u/.local/share/raptorlite/logs/rl-gui.log")
+        );
+
+        let dir = temp_dir("xdg");
+        let xdg = dir.join("xdg-data");
+        let xdg_s = xdg.to_string_lossy().into_owned();
+        let env = |k: &str| (k == "XDG_DATA_HOME").then(|| xdg_s.clone());
+        let data = rl_core::data_dir::resolve_data_dir_with(&env, posix).expect("xdg");
+        let log = log_path(&data);
+        assert_eq!(log, xdg.join("raptorlite").join("logs").join("rl-gui.log"));
+
+        // The app's stderr lands in the (new) file: 40 lines, past a 256 B cap.
+        let script = "i=0; while [ $i -lt 40 ]; do echo \"peer line $i\" >&2; i=$((i+1)); done";
+        let cmd = child_command(Path::new("/bin/sh"), ["-c", script].map(OsString::from));
+        let policy = Policy {
+            max_bytes: 256,
+            every: Duration::from_secs(3600),
+        };
+        assert!(matches!(run_child(cmd, &log, policy), Relaunch::Exited(0)));
+        let text = std::fs::read_to_string(&log).expect("log created");
+        assert!(text.contains("peer line 39"), "{text}");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode(&log), 0o600, "log is user-only");
+            assert_eq!(
+                mode(log.parent().expect("dir")),
+                0o700,
+                "logs/ is user-only"
+            );
+        }
+        // The waiting parent's cap check: over 256 B, it rotates.
+        assert!(rotate_if_over(&log, policy.max_bytes).expect("rotate"));
+        let old = std::fs::read_to_string(rotated_path(&log)).expect(".1");
+        assert!(old.contains("peer line 39"), "the full part moved to .1");
+        assert_eq!(std::fs::read(&log).expect("log").len(), 0, "emptied");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -530,10 +530,33 @@ fn this_run(
     slot.run.as_mut().filter(|r| r.id == run)
 }
 
+/// The text a run keeps when its thread panicked.
+const THREAD_PANICKED: &str = "sending stopped after an internal error";
+
+/// Run the loop ([`drive_loop`]). If it panics (the broadcaster, the
+/// ledger read), the run ends here: nothing more is sent, so nothing stays
+/// `Queued` and no coin stays reserved (P6-V24b-R). Without this the slot
+/// would read "already running" until the Core restarts.
+pub(super) fn drive(world: &mut impl World, run: RunId, generation: u64) {
+    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drive_loop(world, run, generation);
+    }));
+    if looped.is_err() {
+        world.locked(|h| {
+            if let Some(r) = this_run(h.generation, h.slot, generation, run) {
+                r.give_up(THREAD_PANICKED.into());
+                if let Some(p) = r.take_change() {
+                    (h.emit)(p);
+                }
+            }
+        });
+    }
+}
+
 /// The loop: lock, step, unlock; broadcast; lock, record, emit. It ends
 /// when the run ends, the runtime is gone, or the Core's generation is no
 /// longer `generation` (silently: a stale thread touches nothing).
-pub(super) fn drive(world: &mut impl World, run: RunId, generation: u64) {
+fn drive_loop(world: &mut impl World, run: RunId, generation: u64) {
     loop {
         let now = world.now();
         let turn = world.locked(|h| {
@@ -953,6 +976,23 @@ mod tests {
         assert_eq!(r.progress().end, Some(ConsolidationEnd::Partial));
     }
 
+    /// Rule 3 (P6-V24b-R): a sent parent the ledger calls Conflicted (or
+    /// Dropped) will never confirm, so its dependant is dropped at once,
+    /// not after the 30 minutes. Only its dependant: the other chain goes on.
+    #[test]
+    fn a_conflicted_parent_drops_only_its_dependants() {
+        let mut r = build(2, &[&[0], &[1]]);
+        assert_eq!(flush(&mut r, T0, &none), (vec![0, 1], Step::Wait));
+        let m = HashMap::from([
+            (r.txs[0].txid, LedgerStatus::Conflicted),
+            (r.txs[1].txid, LedgerStatus::Confirmed),
+        ]);
+        assert_eq!(flush(&mut r, T0 + 120, &by(&m)), (vec![3], Step::Done));
+        assert_eq!(states(&r), [S::Sent, S::Confirmed, S::NotSent, S::Sent]);
+        assert_eq!(r.progress().end, Some(ConsolidationEnd::Partial));
+        assert_eq!(r.reserved().count(), 0);
+    }
+
     /// Spec §3.3: Stop between rounds drops the unsent round and ends the
     /// run; sent ones stay sent. A Stop during a broadcast lets it finish.
     #[test]
@@ -1180,6 +1220,30 @@ mod tests {
         assert!(
             w.emitted.iter().any(|p| p.next_block_eta_unix.is_some()),
             "a block wait shows its estimate"
+        );
+    }
+
+    /// P6-V24b-R: a panic in the thread (here: inside a broadcast) ends the
+    /// run. Nothing stays `Queued`, no coin stays reserved, and the slot
+    /// is free for the next plan.
+    #[test]
+    fn a_panic_in_the_thread_ends_the_run_and_frees_its_coins() {
+        let mut w = Script::new(build(2, &[&[0, 1]]));
+        w.after_send = Some(Box::new(|_: &mut Script| {
+            panic!("a broadcaster panic (expected by this test)")
+        }));
+        drive(&mut w, RunId(1), 7);
+        assert_eq!(w.sent.len(), 1, "nothing is sent after the panic");
+        assert!(!w.slot.in_progress(), "the slot is free");
+        assert_eq!(w.slot.reserved().len(), 0, "no coin stays reserved");
+        let r = w.slot.run.as_ref().unwrap();
+        assert_eq!(states(r), [S::NotSent, S::NotSent, S::NotSent]);
+        assert_eq!(r.end, Some(ConsolidationEnd::Failed));
+        assert_eq!(r.status().last_reason.as_deref(), Some(THREAD_PANICKED));
+        assert_eq!(
+            w.emitted.last().unwrap().end,
+            Some(ConsolidationEnd::Failed),
+            "the end is emitted"
         );
     }
 

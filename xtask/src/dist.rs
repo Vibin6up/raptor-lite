@@ -9,8 +9,21 @@
 //!                       raptor-lite_<version>_amd64.deb
 //! windows (P6-B1b)  raptor-lite-<version>-windows-x86_64.zip
 //!                       raptor-lite-<version>-setup.exe
-//! both              SHA256SUMS (P6-B2c: sha256sum-format over every artifact)
+//! linux / windows   SHA256SUMS-linux / SHA256SUMS-windows (P6-G13: sha256sum
+//!                       format over the platform's artifacts), plus `.minisig`
+//!                       signatures when the release is signed here
 //! ```
+//!
+//! Signing (P6-G13, finding 051): minisign is required for a release, and its
+//! secret key stays off this box (D4). With `RL_MINISIGN_KEY` (the secret key
+//! file, where the key is) dist signs every artifact and then the checksum
+//! file, and `tools/verify-release.sh` must pass on the result; without it dist
+//! prints "minisign: skipped" and the exact commands to run on the key's box.
+//! Authenticode is optional: `RL_AUTHENTICODE_PFX` + `RL_AUTHENTICODE_PASS_FILE`
+//! (+ `RL_AUTHENTICODE_TIMESTAMP`) sign both exes before the zip and the
+//! installer, then the installer; unset, "authenticode: skipped". No password
+//! is ever passed on a command line or printed: minisign asks on the inherited
+//! terminal, osslsigncode reads the password file itself.
 //!
 //! Licensing (P6-B2c, PLAN §7.6): before packaging, the committed
 //! `THIRD_PARTY_LICENSES.html` is regenerated with `cargo about` and the run
@@ -33,10 +46,17 @@
 //! host fails the build.
 //!
 //! The smoke checks run inside the command and fail it on failure:
-//! the AppImage's `rl-cli --version` runs; the GUI starts on a display
-//! (WSLg) and stays up 10 s with no error on stderr (`timeout`);
-//! `dpkg-deb --info` and `--contents` look right. The deb is never installed
-//! system-wide. For Windows, the zip is unpacked into a scratch dir under the
+//! the AppImage's `rl-cli --version` runs; the GUI starts on a display and
+//! stays up 10 s with no error on stderr (`timeout`) and must boot: it runs
+//! on a fresh throw-away `RL_DATA_DIR` (never the builder's wallet dir;
+//! removed afterwards) and must write its chain folder there — a 124 kill
+//! alone is no pass (P6-G15). Run dist under `xvfb-run`, or with no
+//! `DISPLAY` (the GUI check is then skipped), so no window opens on a
+//! desktop. `dpkg-deb --info` and `--contents` look right: both binaries,
+//! the licences, the desktop entry and the icon. The deb's control
+//! `Version:` is the Debian form (`1.0.0-rc.1` → `1.0.0~rc1`, so an rc
+//! sorts below the final); the .deb file name keeps the workspace version.
+//! The deb is never installed system-wide. For Windows, the zip is unpacked into a scratch dir under the
 //! Windows user temp (via WSL interop) and `rl-cli.exe --version` runs from
 //! there; the scratch dir is removed afterwards. The GUI is never launched
 //! and the installer is never run here — Michael's hands-on check comes at
@@ -75,7 +95,8 @@ fn linux() -> Result<(), String> {
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    check_licenses(&root, &out)?;
+    check_licenses(&root, &target)?;
+    signing_preflight(false)?;
 
     // 1. Build both binaries with the dist profile. Only the two product
     //    bins — not rl-gui's ui_shots/gui_bench — so the packaging build
@@ -145,18 +166,23 @@ fn linux() -> Result<(), String> {
     // 8. Licences landed inside the produced artifacts (P6-B2c).
     check_appimage_licenses(&appimage)?;
 
-    // 9. SHA256SUMS over every artifact this run produced (P6-B2c).
-    let sums = write_sha256sums(&out, &[&appimage, &deb])?;
+    // 9. SHA256SUMS-linux over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&appimage, &deb], "linux")?;
     println!(
         "dist: wrote {} ({} entries)",
         sums.display(),
         artifacts_count(&sums)?
     );
 
+    // 10. minisign: the artifacts, then the checksum file (P6-G13).
+    let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums])?;
+
     println!("dist: done");
     println!("  {}", appimage.display());
     println!("  {}", deb.display());
     println!("  {}", sums.display());
+    println!("  {minisign}");
+    println!("  authenticode: n/a (linux)");
     Ok(())
 }
 
@@ -313,7 +339,8 @@ const ABOUT_SCREEN: &str = "crates/rl-gui/ui/screens/about.slint";
 /// Name of the folder every release artifact ships with the licence list.
 const LICENSES_DIR: &str = "LICENSES";
 
-/// sha256sum-format file over the artifacts one dist run produced.
+/// sha256sum-format file over the artifacts one dist run produced; the
+/// platform goes after a dash (`SHA256SUMS-linux`, `SHA256SUMS-windows`).
 const SHA256SUMS: &str = "SHA256SUMS";
 
 /// Does the About screen source carry the `AboutSlint` widget the royalty-free
@@ -332,8 +359,9 @@ fn royalty_free_text_present(html: &str) -> bool {
 /// `AboutSlint` badge, `THIRD_PARTY_LICENSES.html` is committed, a fresh
 /// `cargo about` regeneration is byte-identical to it (a changed dependency
 /// licence set must be regenerated and committed, not shipped stale), and the
-/// royalty-free text is present in it.
-fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
+/// royalty-free text is present in it. The regeneration goes to `scratch` (the
+/// build dir, never `dist/`: dist holds only release files).
+fn check_licenses(root: &Path, scratch: &Path) -> Result<(), String> {
     let screen = std::fs::read_to_string(root.join(ABOUT_SCREEN))
         .map_err(|e| format!("read {ABOUT_SCREEN}: {e}"))?;
     if !about_slint_present(&screen) {
@@ -351,7 +379,7 @@ fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
         ));
     }
 
-    let fresh = out.join("third-party-licenses.fresh.html");
+    let fresh = scratch.join("third-party-licenses.fresh.html");
     let st = Command::new("cargo")
         .args([
             "about",
@@ -421,9 +449,9 @@ fn stage_licenses(root: &Path, dir: &Path) -> Result<(), String> {
     copy_file(&src, &dir.join(LICENSES_DIR).join(THIRD_PARTY_LICENSES))
 }
 
-/// Write `<out>/SHA256SUMS` (sha256sum format, `<hex>  <name>` per line) over
-/// the artifacts this dist run produced.
-fn write_sha256sums(out: &Path, artifacts: &[&Path]) -> Result<PathBuf, String> {
+/// Write `<out>/SHA256SUMS-<platform>` (sha256sum format, `<hex>  <name>` per
+/// line) over the artifacts this dist run produced.
+fn write_sha256sums(out: &Path, artifacts: &[&Path], platform: &str) -> Result<PathBuf, String> {
     let mut text = String::new();
     for p in artifacts {
         let data =
@@ -434,9 +462,302 @@ fn write_sha256sums(out: &Path, artifacts: &[&Path]) -> Result<PathBuf, String> 
             p.file_name().unwrap_or_default().to_string_lossy()
         ));
     }
-    let sums = out.join(SHA256SUMS);
+    let sums = out.join(format!("{SHA256SUMS}-{platform}"));
     std::fs::write(&sums, text).map_err(|e| format!("write {}: {e}", sums.display()))?;
     Ok(sums)
+}
+
+// ---------------------------------------------------------------------------
+// release signing (P6-G13, finding 051 — see the module doc)
+
+const ENV_MINISIGN_KEY: &str = "RL_MINISIGN_KEY";
+const ENV_PFX: &str = "RL_AUTHENTICODE_PFX";
+const ENV_PASS_FILE: &str = "RL_AUTHENTICODE_PASS_FILE";
+const ENV_TIMESTAMP: &str = "RL_AUTHENTICODE_TIMESTAMP";
+
+/// minisign's default secret key path: the key the off-box commands name.
+const MINISIGN_DEFAULT_KEY: &str = "~/.minisign/minisign.key";
+
+/// The program description Authenticode shows (`osslsigncode -n`).
+const AUTHENTICODE_NAME: &str = "Raptor Lite";
+
+/// An env lookup, so the planners need no process environment in tests.
+type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The process environment; an empty value counts as unset.
+fn process_env(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+/// One signing command over one file. `argv[0]` is the program; no argument
+/// is ever a password.
+#[derive(Debug, PartialEq)]
+struct SignStep {
+    file: PathBuf,
+    argv: Vec<String>,
+    /// Authenticode writes a signed copy here; on success it replaces `file`.
+    signed_copy: Option<PathBuf>,
+}
+
+/// One signing method's plan.
+#[derive(Debug, PartialEq)]
+enum Signing {
+    /// Not configured: reported "skipped".
+    Skipped,
+    Steps(Vec<SignStep>),
+}
+
+fn env_set(env: Env, k: &str) -> Option<String> {
+    env(k).filter(|v| !v.trim().is_empty())
+}
+
+fn named_file(var: &str, p: &str) -> Result<(), String> {
+    match Path::new(p).is_file() {
+        true => Ok(()),
+        false => Err(format!("{var}: no such file: {p}")),
+    }
+}
+
+fn minisign_argv(key: &str, file: &str) -> Vec<String> {
+    ["minisign", "-S", "-s", key, "-m", file]
+        .map(String::from)
+        .to_vec()
+}
+
+/// minisign: `minisign -S -s <key> -m <file>` per file, in the order given
+/// (the artifacts, then the checksum file). Skipped without `RL_MINISIGN_KEY`.
+fn minisign_steps(env: Env, files: &[&Path]) -> Result<Signing, String> {
+    let Some(key) = env_set(env, ENV_MINISIGN_KEY) else {
+        return Ok(Signing::Skipped);
+    };
+    named_file(ENV_MINISIGN_KEY, &key)?;
+    Ok(Signing::Steps(
+        files
+            .iter()
+            .map(|f| SignStep {
+                file: f.to_path_buf(),
+                argv: minisign_argv(&key, &f.display().to_string()),
+                signed_copy: None,
+            })
+            .collect(),
+    ))
+}
+
+/// Authenticode: `osslsigncode sign -pkcs12 <pfx> -readpass <file> -n "Raptor
+/// Lite" [-t <ts>] -in <exe> -out <exe>.signing` per `.exe` in `files`.
+/// Skipped when neither `RL_AUTHENTICODE_PFX` nor `RL_AUTHENTICODE_PASS_FILE`
+/// is set; one without the other, or a named file that is missing, fails.
+fn authenticode_steps(env: Env, files: &[&Path]) -> Result<Signing, String> {
+    let (pfx, pass) = match (env_set(env, ENV_PFX), env_set(env, ENV_PASS_FILE)) {
+        (None, None) => return Ok(Signing::Skipped),
+        (Some(pfx), Some(pass)) => (pfx, pass),
+        (Some(_), None) => return Err(format!("{ENV_PFX} is set but {ENV_PASS_FILE} is not")),
+        (None, Some(_)) => return Err(format!("{ENV_PASS_FILE} is set but {ENV_PFX} is not")),
+    };
+    named_file(ENV_PFX, &pfx)?;
+    named_file(ENV_PASS_FILE, &pass)?;
+    let ts = env_set(env, ENV_TIMESTAMP);
+    let mut steps = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "exe"))
+    {
+        let mut copy = f.as_os_str().to_owned();
+        copy.push(".signing");
+        let copy = PathBuf::from(copy);
+        let mut argv: Vec<String> = [
+            "osslsigncode",
+            "sign",
+            "-pkcs12",
+            pfx.as_str(),
+            "-readpass",
+            pass.as_str(),
+        ]
+        .map(String::from)
+        .to_vec();
+        argv.extend(["-n".into(), AUTHENTICODE_NAME.into()]);
+        if let Some(ts) = &ts {
+            argv.extend(["-t".into(), ts.clone()]);
+        }
+        argv.extend([
+            "-in".into(),
+            f.display().to_string(),
+            "-out".into(),
+            copy.display().to_string(),
+        ]);
+        steps.push(SignStep {
+            file: f.to_path_buf(),
+            argv,
+            signed_copy: Some(copy),
+        });
+    }
+    Ok(Signing::Steps(steps))
+}
+
+/// Both plans over the same files: (minisign, Authenticode).
+fn signing_steps(env: Env, files: &[&Path]) -> Result<(Signing, Signing), String> {
+    Ok((minisign_steps(env, files)?, authenticode_steps(env, files)?))
+}
+
+/// Fail before the build on a signing config that would fail after it: a
+/// half-set Authenticode pair, a named file that is missing, or a configured
+/// signing tool that is not on PATH (osslsigncode only for `windows`).
+fn signing_preflight(windows: bool) -> Result<(), String> {
+    let (minisign, authenticode) = signing_steps(&process_env, &[])?;
+    if minisign != Signing::Skipped {
+        need_tool("minisign")?;
+    }
+    if windows && authenticode != Signing::Skipped {
+        need_tool("osslsigncode")?;
+    }
+    Ok(())
+}
+
+fn need_tool(name: &str) -> Result<(), String> {
+    let found = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
+    match found {
+        true => Ok(()),
+        false => Err(format!(
+            "{name} not found on PATH (the configured signing step needs it)"
+        )),
+    }
+}
+
+/// Run signing steps with the terminal inherited (minisign asks for the key
+/// password there). A failed step removes its partial signed copy.
+fn run_sign_steps(steps: &[SignStep]) -> Result<(), String> {
+    for s in steps {
+        let prog = &s.argv[0];
+        let name = s.file.file_name().unwrap_or_default().to_string_lossy();
+        println!("dist: {prog} signs {name}");
+        let ok = match Command::new(prog).args(&s.argv[1..]).status() {
+            Ok(st) => st.success(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("{prog} not found on PATH"));
+            }
+            Err(e) => return Err(format!("run {prog}: {e}")),
+        };
+        match (&s.signed_copy, ok) {
+            (Some(copy), true) => std::fs::rename(copy, &s.file)
+                .map_err(|e| format!("replace {} with its signed copy: {e}", s.file.display()))?,
+            (Some(copy), false) => {
+                let _ = std::fs::remove_file(copy);
+                return Err(format!("{prog} failed to sign {name}"));
+            }
+            (None, true) => {}
+            (None, false) => return Err(format!("{prog} failed to sign {name}")),
+        }
+    }
+    Ok(())
+}
+
+/// Authenticode over `exes` (optional — never blocks a release). Returns the
+/// status line for the "dist: done" summary.
+fn authenticode_sign(exes: &[&Path]) -> Result<String, String> {
+    match authenticode_steps(&process_env, exes)? {
+        Signing::Skipped => {
+            let line = "authenticode: skipped (no certificate configured)";
+            println!("dist: {line}");
+            Ok(line.into())
+        }
+        Signing::Steps(steps) => {
+            run_sign_steps(&steps)?;
+            Ok("authenticode: signed".into())
+        }
+    }
+}
+
+fn minisig_path(f: &Path) -> PathBuf {
+    let mut s = f.as_os_str().to_owned();
+    s.push(".minisig");
+    PathBuf::from(s)
+}
+
+/// The commands to run on the box that holds the minisign key.
+fn offbox_minisign_text(files: &[&Path]) -> String {
+    let mut t = String::from("  1. copy these files into an empty folder there:\n");
+    for f in files {
+        t.push_str(&format!("       {}\n", f.display()));
+    }
+    t.push_str("  2. in that folder (minisign asks for the key password each time):\n");
+    for f in files {
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        t.push_str(&format!(
+            "       {}\n",
+            minisign_argv(MINISIGN_DEFAULT_KEY, &name).join(" ")
+        ));
+    }
+    t.push_str("  3. check that folder (must exit 0), then publish its files:\n");
+    t.push_str("       tools/verify-release.sh <that folder> packaging/minisign.pub\n");
+    t
+}
+
+/// minisign over the release `files` (the artifacts, then the checksum file),
+/// then `tools/verify-release.sh` must pass; without `RL_MINISIGN_KEY`, print
+/// the off-box commands instead. Returns the status line for the summary.
+fn minisign_release(
+    root: &Path,
+    target: &Path,
+    platform: &str,
+    files: &[&Path],
+) -> Result<String, String> {
+    // This run rebuilt the files: a signature left beside one no longer matches.
+    for f in files {
+        let _ = std::fs::remove_file(minisig_path(f));
+    }
+    match minisign_steps(&process_env, files)? {
+        Signing::Skipped => {
+            let line = format!("minisign: skipped ({ENV_MINISIGN_KEY} not set)");
+            println!("dist: {line}. Sign on the box that holds the key:");
+            print!("{}", offbox_minisign_text(files));
+            Ok(line)
+        }
+        Signing::Steps(steps) => {
+            run_sign_steps(&steps)?;
+            verify_signed(root, target, platform, files)?;
+            Ok("minisign: signed, verify-release ok".into())
+        }
+    }
+}
+
+/// `tools/verify-release.sh <dir> packaging/minisign.pub` must exit 0, run on
+/// a folder beside dist/ holding exactly these files and their `.minisig`:
+/// dist/ also holds cargo's dist-profile output (rl-gui, rl-cli), which the
+/// script fails as unlisted files.
+fn verify_signed(
+    root: &Path,
+    target: &Path,
+    platform: &str,
+    files: &[&Path],
+) -> Result<(), String> {
+    let dir = target.join(format!("dist-verify-{platform}"));
+    remove_dir(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    for f in files {
+        for src in [f.to_path_buf(), minisig_path(f)] {
+            let dst = dir.join(src.file_name().unwrap_or_default());
+            if std::fs::hard_link(&src, &dst).is_err() {
+                copy_file(&src, &dst)?;
+            }
+        }
+    }
+    let st = Command::new("bash")
+        .arg(root.join("tools/verify-release.sh"))
+        .arg(&dir)
+        .arg(root.join("packaging/minisign.pub"))
+        .current_dir(root)
+        .status();
+    remove_dir(&dir);
+    match st {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!(
+            "tools/verify-release.sh failed on the signed release (exit {}; 2 = \
+             packaging/minisign.pub is not a valid key — commit the release public key)",
+            s.code().unwrap_or(-1)
+        )),
+        Err(e) => Err(format!("run tools/verify-release.sh: {e}")),
+    }
 }
 
 /// Extract the AppImage and require the `LICENSES/` folder inside it (the
@@ -663,8 +984,28 @@ fn dep_packages(bin: &Path) -> Result<Vec<String>, String> {
     Ok(pkgs)
 }
 
-/// Stage the deb tree under `<out>/deb/` (DEBIAN/control + usr/bin) and build
-/// it with `dpkg-deb`. Never installed.
+/// Where the .deb installs the desktop entry and the 512x512 icon (finding
+/// 053): after `apt install` the app is in the desktop menu.
+const DEB_DESKTOP: &str = "usr/share/applications/raptor-lite.desktop";
+const DEB_ICON: &str = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
+
+/// The Debian form of the workspace version (finding 053). Debian reads the
+/// text after the last `-` as the package revision, so `1.0.0-rc.1` would
+/// sort ABOVE `1.0.0` and the final release would look like a downgrade;
+/// `~` sorts below everything. After the first `-` the dots go and a `~`
+/// joins: `1.0.0-rc.1` → `1.0.0~rc1`. No `-` → unchanged. Only the control
+/// `Version:` uses it: the .deb FILE name keeps the workspace version
+/// (GitHub mangles `~` in asset names, and SHA256SUMS must match).
+fn deb_version(v: &str) -> String {
+    match v.split_once('-') {
+        Some((base, pre)) => format!("{base}~{}", pre.replace('.', "")),
+        None => v.to_string(),
+    }
+}
+
+/// Stage the deb tree under `<out>/deb/` (DEBIAN/control, usr/bin, the
+/// desktop entry and the icon) and build it with `dpkg-deb`. The control
+/// `Version:` is `deb_version` of the workspace version. Never installed.
 fn build_deb(
     root: &Path,
     out: &Path,
@@ -676,6 +1017,9 @@ fn build_deb(
     std::fs::create_dir_all(stage.join("DEBIAN")).map_err(|e| e.to_string())?;
     copy_file(gui_bin, &stage.join("usr/bin/rl-gui"))?;
     copy_file(cli_bin, &stage.join("usr/bin/rl-cli"))?;
+    let pkg = root.join("packaging/linux");
+    copy_file(&pkg.join("raptor-lite.desktop"), &stage.join(DEB_DESKTOP))?;
+    copy_file(&pkg.join("raptor-lite.png"), &stage.join(DEB_ICON))?;
     stage_licenses(root, &stage)?;
 
     let pkgs = dep_packages(&stage.join("usr/bin/rl-gui"))?;
@@ -684,7 +1028,7 @@ fn build_deb(
     let control = std::fs::read_to_string(root.join("packaging/linux/deb/control"))
         .map_err(|e| format!("read deb control template: {e}"))?;
     let control = control
-        .replace("@VERSION@", version)
+        .replace("@VERSION@", &deb_version(version))
         .replace("@INSTALLED_SIZE@", &installed_size.to_string())
         .replace("@DEPENDS@", &pkgs.join(", "));
     std::fs::write(stage.join("DEBIAN/control"), control)
@@ -693,8 +1037,9 @@ fn build_deb(
     let deb = out.join(format!("raptor-lite_{version}_amd64.deb"));
     let tool = dpkg_deb()?;
     println!(
-        "dist: dpkg-deb → {} (Depends: {})",
+        "dist: dpkg-deb → {} (Version: {}, Depends: {})",
         deb.file_name().unwrap_or_default().to_string_lossy(),
+        deb_version(version),
         pkgs.join(", ")
     );
     let st = Command::new(&tool)
@@ -748,7 +1093,8 @@ fn windows() -> Result<(), String> {
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    check_licenses(&root, &out)?;
+    check_licenses(&root, &target)?;
+    signing_preflight(true)?;
 
     // 1. Cross-build both binaries with the dist profile. As on linux, only
     //    the two product bins — not rl-gui's ui_shots/gui_bench. `--locked`
@@ -818,6 +1164,10 @@ fn windows() -> Result<(), String> {
     let icon = root.join("packaging/windows/raptor-lite.ico");
     copy_file(&icon, &stage.join("raptor-lite.ico"))?;
 
+    // 3b. Authenticode (optional, P6-G13): the staged exes, before they go
+    //     into the zip and the installer.
+    let authenticode = authenticode_sign(&[&stage.join("rl-gui.exe"), &stage.join("rl-cli.exe")])?;
+
     // 4. The mingw runtime DLLs the exes import (nothing, when the CRT is
     //    linked statically).
     let dlls = collect_runtime_dlls(&[gui_bin.clone(), cli_bin.clone()])?;
@@ -833,6 +1183,8 @@ fn windows() -> Result<(), String> {
 
     // 6. The NSIS installer.
     let setup = build_setup(&root, &stage, &version)?;
+    // 6b. Authenticode: the installer itself.
+    authenticode_sign(&[&setup])?;
 
     // 7. Smoke: unpack the zip into a scratch dir under the Windows user
     //    temp and run rl-cli.exe --version through WSL interop.
@@ -849,18 +1201,23 @@ fn windows() -> Result<(), String> {
         }
     }
 
-    // 8. SHA256SUMS over every artifact this run produced (P6-B2c).
-    let sums = write_sha256sums(&out, &[&zip, &setup])?;
+    // 8. SHA256SUMS-windows over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&zip, &setup], "windows")?;
     println!(
         "dist: wrote {} ({} entries)",
         sums.display(),
         artifacts_count(&sums)?
     );
 
+    // 9. minisign: the artifacts, then the checksum file (P6-G13).
+    let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums])?;
+
     println!("dist: done");
     println!("  {}", zip.display());
     println!("  {}", setup.display());
     println!("  {}", sums.display());
+    println!("  {minisign}");
+    println!("  {authenticode}");
     Ok(())
 }
 
@@ -1413,7 +1770,16 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 }
 
 /// Start the GUI from the AppImage and require it to stay up 10 s with no
-/// error on stderr (a `timeout` kill at 10 s is the pass).
+/// error on stderr and to have booted (`smoke_gui_verdict` decides).
+///
+/// Isolation (P6-G15, finding 053): each attempt runs on a fresh, empty
+/// `<out>/smoke-data-<pid>` as `RL_DATA_DIR` — never the builder's own data
+/// dir, where it could open a real wallet — and the dir is removed after the
+/// attempt (also when the run errors). A `timeout` kill at 10 s (124) alone
+/// is no proof: the app must have written its chain folder into that dir
+/// (`smoke_data_booted`), else the smoke fails "the GUI never booted".
+/// `WAYLAND_DISPLAY` is dropped so the GUI uses the X `display` named here
+/// (run dist under `xvfb-run` to keep the window off a desktop).
 ///
 /// Two P6-G-F2 refinements, both keeping the 10 s and the scan intact:
 /// - A dead mainnet seed in the committed seed list prints a per-peer
@@ -1430,6 +1796,8 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 ///   still fails (with both attempts' stderr).
 fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
     let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
+    let data = std::path::absolute(cwd.join(format!("smoke-data-{}", std::process::id())))
+        .map_err(|e| format!("smoke data dir: {e}"))?;
     let mut early_stderr: Option<String> = None;
     for attempt in 1..=2 {
         if attempt == 2 {
@@ -1438,41 +1806,97 @@ fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
                  (clean exit, no error on stderr); rerunning the 10 s check"
             );
         }
-        let mut cmd = Command::new("timeout");
-        cmd.arg("10")
-            .arg(appimage)
-            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
-            .env("DISPLAY", display)
-            .current_dir(cwd);
-        let (code, _stdout, stderr) = run_capture(&mut cmd)?;
+        // Fresh and empty for every attempt; removed before any `?` below.
+        remove_dir(&data);
+        let run = std::fs::create_dir_all(&data)
+            .map_err(|e| format!("mkdir {}: {e}", data.display()))
+            .and_then(|()| {
+                let mut cmd = Command::new("timeout");
+                cmd.arg("10")
+                    .arg(appimage)
+                    .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+                    .env("DISPLAY", display)
+                    .env_remove("WAYLAND_DISPLAY")
+                    .env("RL_DATA_DIR", &data)
+                    .current_dir(cwd);
+                run_capture(&mut cmd)
+            });
         remove_dir(cwd.join("squashfs-root"));
+        let booted = smoke_data_booted(&data);
+        remove_dir(&data);
+        let (code, _stdout, stderr) = run?;
         let errors = smoke_bad_lines(&stderr);
-        if code == 124 {
-            if !errors.is_empty() {
-                return Err(format!(
-                    "smoke: GUI stderr reported errors:\n{}",
-                    errors.join("\n")
-                ));
+        match smoke_gui_verdict(code, &errors, booted, attempt) {
+            GuiSmoke::Pass => {
+                println!(
+                    "dist: smoke ok — GUI booted (chain folder written to a fresh data dir) \
+                     and stayed up 10 s on {display}, no error on stderr"
+                );
+                return Ok(());
             }
-            println!("dist: smoke ok — GUI stayed up 10 s on {display}, no error on stderr");
-            return Ok(());
+            GuiSmoke::Retry => early_stderr = Some(stderr),
+            GuiSmoke::Fail(why) => {
+                let extra = early_stderr
+                    .as_deref()
+                    .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
+                    .unwrap_or_default();
+                return Err(format!("{why}\nGUI stderr:\n{stderr}{extra}"));
+            }
         }
-        // A code-0 early exit with no failing line is the only tolerated
-        // early exit (see the doc): the platform closed the window, so
-        // rerun the full 10 s check once.
-        if code == 0 && errors.is_empty() && attempt == 1 {
-            early_stderr = Some(stderr);
-            continue;
-        }
-        let extra = early_stderr
-            .as_deref()
-            .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
-            .unwrap_or_default();
-        return Err(format!(
-            "smoke: GUI exited with code {code} before the 10 s mark\n{stderr}{extra}"
-        ));
     }
     Err("smoke: no attempt produced a verdict (unreachable)".into())
+}
+
+/// One GUI smoke attempt's verdict (`smoke_gui_verdict`).
+#[derive(Debug, PartialEq, Eq)]
+enum GuiSmoke {
+    /// Killed by `timeout` at 10 s, booted, no failing stderr line.
+    Pass,
+    /// A clean code-0 early exit on attempt 1 (a closed window): rerun the
+    /// full 10 s check once.
+    Retry,
+    /// The smoke fails, with the reason.
+    Fail(String),
+}
+
+/// The GUI smoke's rules, pure (P6-G15). `code` is `timeout`'s exit code
+/// (124 = still running at 10 s), `bad_lines` the failing stderr lines
+/// (`smoke_bad_lines`), `booted` whether the app wrote its chain folder into
+/// the fresh data dir (`smoke_data_booted`), `attempt` 1 or 2. Today's rules
+/// stay (P6-G-F2): an error line fails, one clean code-0 early exit retries
+/// once, any other early exit fails. New (finding 053): 124 passes only
+/// when `booted` — an app hung before its Core starts is also killed at 10 s.
+fn smoke_gui_verdict(code: i32, bad_lines: &[&str], booted: bool, attempt: u32) -> GuiSmoke {
+    match code {
+        124 if !bad_lines.is_empty() => GuiSmoke::Fail(format!(
+            "smoke: GUI stderr reported errors:\n{}",
+            bad_lines.join("\n")
+        )),
+        124 if !booted => GuiSmoke::Fail(
+            "smoke: the GUI never booted — still running at 10 s, but it wrote no chain \
+             folder into its fresh data dir"
+                .into(),
+        ),
+        124 => GuiSmoke::Pass,
+        0 if bad_lines.is_empty() && attempt == 1 => GuiSmoke::Retry,
+        _ => GuiSmoke::Fail(format!(
+            "smoke: GUI exited with code {code} before the 10 s mark"
+        )),
+    }
+}
+
+/// Did the GUI boot in `data`? Its Core opens a chain folder there at start:
+/// a 10 s run on a fresh dir leaves `main/chain.sqlite` (64 KiB), with
+/// `headers.dat`, `.lock` and `wallets/` beside it (mainnet, the default
+/// with no gui.toml). Any chain folder holding a non-empty `chain.sqlite`
+/// counts; an empty or missing dir does not.
+fn smoke_data_booted(data: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(data) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        std::fs::metadata(e.path().join("chain.sqlite")).is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
 }
 
 /// The smoke scan (P6-G-F2): the lines of `stderr` that fail it.
@@ -1546,8 +1970,9 @@ fn endpoint_after(line: &str, head: &str) -> bool {
     !host.is_empty() && matches!(port.len(), 1..=5) && port.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `dpkg-deb --info` and `--contents`: both product binaries must be in the
-/// tree at their usr/bin paths.
+/// `dpkg-deb --info` and `--contents`: the tree must carry both product
+/// binaries, the licence list, the desktop entry and the icon
+/// (`deb_contents_verdict`).
 fn smoke_deb(deb: &Path) -> Result<(), String> {
     let tool = dpkg_deb()?;
     let mut info = Command::new(&tool);
@@ -1568,27 +1993,41 @@ fn smoke_deb(deb: &Path) -> Result<(), String> {
             "smoke: dpkg-deb --contents exited {code}\n{stdout}\n{stderr}"
         ));
     }
-    let has_gui = stdout
-        .lines()
-        .any(|l| l.trim_end().ends_with("/usr/bin/rl-gui"));
-    let has_cli = stdout
-        .lines()
-        .any(|l| l.trim_end().ends_with("/usr/bin/rl-cli"));
-    let has_lic = stdout.lines().any(|l| {
-        l.trim_end()
-            .ends_with(&format!("/{LICENSES_DIR}/{THIRD_PARTY_LICENSES}"))
-    });
-    if !has_gui || !has_cli || !has_lic {
-        return Err(format!(
-            "smoke: deb contents incomplete (gui={has_gui} cli={has_cli} \
-             {LICENSES_DIR}/{THIRD_PARTY_LICENSES}={has_lic})\n{stdout}"
-        ));
-    }
+    deb_contents_verdict(&stdout).map_err(|e| format!("{e}\n{stdout}"))?;
     println!(
-        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli and \
-         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}"
+        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli, \
+         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}, {DEB_DESKTOP} and {DEB_ICON}"
     );
     Ok(())
+}
+
+/// The `dpkg-deb --contents` check, pure (P6-G15): the listing must hold
+/// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list, the desktop entry
+/// (`DEB_DESKTOP`) and the icon (`DEB_ICON`). Err names every missing path.
+fn deb_contents_verdict(listing: &str) -> Result<(), String> {
+    let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    let wanted = [
+        "usr/bin/rl-gui",
+        "usr/bin/rl-cli",
+        lic.as_str(),
+        DEB_DESKTOP,
+        DEB_ICON,
+    ];
+    let missing: Vec<&str> = wanted
+        .into_iter()
+        .filter(|w| {
+            let tail = format!("/{w}");
+            !listing.lines().any(|l| l.trim_end().ends_with(&tail))
+        })
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "smoke: deb contents incomplete, missing: {}",
+            missing.join(", ")
+        ))
+    }
 }
 
 fn indent(s: &str) -> String {
@@ -1784,7 +2223,10 @@ mod tests {
         let b = dir.join("b.bin");
         std::fs::write(&a, b"hello").unwrap();
         std::fs::write(&b, b"world").unwrap();
-        let sums = write_sha256sums(&dir, &[&a, &b]).unwrap();
+        let sums = write_sha256sums(&dir, &[&a, &b], "linux").unwrap();
+        // P6-G13: one checksum file per platform, never the shared name.
+        assert_eq!(sums, dir.join("SHA256SUMS-linux"));
+        assert!(!dir.join("SHA256SUMS").exists());
         let text = std::fs::read_to_string(&sums).unwrap();
         let mut lines = text.lines();
         let l1 = lines.next().unwrap();
@@ -1812,6 +2254,131 @@ mod tests {
             assert!(h[..64].chars().all(|c| c.is_ascii_hexdigit()));
             assert!(!name.contains('/'));
         }
+        let win = write_sha256sums(&dir, &[&a], "windows").unwrap();
+        assert_eq!(win, dir.join("SHA256SUMS-windows"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P6-G13: no config → both signing steps skipped; configured → the exact
+    /// argv per file, and no argument carries the password.
+    #[test]
+    fn signing_steps_skip_unset_and_never_pass_the_password() {
+        let exe = Path::new("/r/raptor-lite-1.0.0-setup.exe");
+        let sums = Path::new("/r/SHA256SUMS-windows");
+        let files = [exe, sums];
+
+        let unset = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            signing_steps(&unset, &files).unwrap(),
+            (Signing::Skipped, Signing::Skipped)
+        );
+        let blank = |_: &str| Some(String::new());
+        assert_eq!(
+            signing_steps(&blank, &files).unwrap(),
+            (Signing::Skipped, Signing::Skipped)
+        );
+
+        // Throwaway files in a temp dir: no real key or certificate.
+        let dir = std::env::temp_dir().join(format!("rl-dist-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let password = "Kp4!zW9#mQ2x";
+        let key = dir.join("throwaway.key");
+        let pfx = dir.join("throwaway.pfx");
+        let pass = dir.join("pass.txt");
+        std::fs::write(&key, b"untrusted comment: throwaway, not a key\n").unwrap();
+        std::fs::write(&pfx, b"not a certificate").unwrap();
+        std::fs::write(&pass, password).unwrap();
+        let (key_s, pfx_s, pass_s) = (
+            key.display().to_string(),
+            pfx.display().to_string(),
+            pass.display().to_string(),
+        );
+        let lookup = |ts: Option<&str>| {
+            let (k, p, q) = (key_s.clone(), pfx_s.clone(), pass_s.clone());
+            let ts = ts.map(String::from);
+            move |var: &str| match var {
+                ENV_MINISIGN_KEY => Some(k.clone()),
+                ENV_PFX => Some(p.clone()),
+                ENV_PASS_FILE => Some(q.clone()),
+                ENV_TIMESTAMP => ts.clone(),
+                _ => None,
+            }
+        };
+        let argvs = |s: Signing| match s {
+            Signing::Steps(v) => v.into_iter().map(|s| s.argv).collect::<Vec<_>>(),
+            Signing::Skipped => panic!("configured step reported skipped"),
+        };
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let env = lookup(Some("http://ts.example"));
+        let (mini, auth) = signing_steps(&env, &files).unwrap();
+        let (mini, auth) = (argvs(mini), argvs(auth));
+        assert_eq!(
+            mini,
+            vec![
+                strs(&[
+                    "minisign",
+                    "-S",
+                    "-s",
+                    key_s.as_str(),
+                    "-m",
+                    "/r/raptor-lite-1.0.0-setup.exe"
+                ]),
+                strs(&[
+                    "minisign",
+                    "-S",
+                    "-s",
+                    key_s.as_str(),
+                    "-m",
+                    "/r/SHA256SUMS-windows"
+                ]),
+            ]
+        );
+        assert_eq!(
+            auth,
+            vec![strs(&[
+                "osslsigncode",
+                "sign",
+                "-pkcs12",
+                pfx_s.as_str(),
+                "-readpass",
+                pass_s.as_str(),
+                "-n",
+                "Raptor Lite",
+                "-t",
+                "http://ts.example",
+                "-in",
+                "/r/raptor-lite-1.0.0-setup.exe",
+                "-out",
+                "/r/raptor-lite-1.0.0-setup.exe.signing",
+            ])],
+            "Authenticode signs the .exe only"
+        );
+        for arg in mini.iter().chain(&auth).flatten() {
+            assert!(!arg.contains(password), "argv carries the password: {arg}");
+        }
+
+        // No timestamp configured → no -t (and no network).
+        let env = lookup(None);
+        let auth = argvs(authenticode_steps(&env, &files).unwrap());
+        assert!(!auth[0].iter().any(|a| a == "-t"));
+
+        // Half a certificate config, or a named file that is missing, fails.
+        let half = |var: &str| (var == ENV_PFX).then(|| pfx_s.clone());
+        assert!(authenticode_steps(&half, &files).is_err());
+        let gone = dir.join("gone.key").display().to_string();
+        let missing = |var: &str| (var == ENV_MINISIGN_KEY).then(|| gone.clone());
+        assert!(minisign_steps(&missing, &files).is_err());
+
+        // Unset: the off-box text names each file's exact minisign command.
+        let text = offbox_minisign_text(&files);
+        assert!(
+            text.contains(
+                "minisign -S -s ~/.minisign/minisign.key -m raptor-lite-1.0.0-setup.exe\n"
+            )
+        );
+        assert!(text.contains("minisign -S -s ~/.minisign/minisign.key -m SHA256SUMS-windows\n"));
+        assert!(!text.contains(password));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1881,6 +2448,119 @@ mod tests {
         let bad = smoke_bad_lines(stderr);
         assert_eq!(bad.len(), 1);
         assert!(bad[0].starts_with("raptor-lite:"));
+    }
+
+    #[test]
+    fn deb_version_maps_a_pre_release_below_the_final() {
+        assert_eq!(deb_version("1.0.0-rc.1"), "1.0.0~rc1");
+        assert_eq!(deb_version("1.2.3-beta.2"), "1.2.3~beta2");
+        assert_eq!(deb_version("1.0.0"), "1.0.0");
+    }
+
+    /// Debian's own ordering (`dpkg --compare-versions`): the mapped rc sorts
+    /// below the final; the raw workspace version would sort above it (why
+    /// the map exists). Skipped on a host without dpkg.
+    #[test]
+    fn deb_version_order_per_dpkg() {
+        let lt = |a: &str, b: &str| -> Option<bool> {
+            Command::new("dpkg")
+                .args(["--compare-versions", a, "lt", b])
+                .status()
+                .ok()
+                .map(|s| s.success())
+        };
+        let Some(mapped) = lt(&deb_version("1.0.0-rc.1"), &deb_version("1.0.0")) else {
+            eprintln!("skip: dpkg not on PATH");
+            return;
+        };
+        assert!(mapped, "1.0.0~rc1 must sort below 1.0.0");
+        assert_eq!(
+            lt("1.0.0-rc.1", "1.0.0"),
+            Some(false),
+            "the raw rc sorts above"
+        );
+    }
+
+    /// One `dpkg-deb --contents` line per path, in its real shape.
+    fn deb_listing(paths: &[&str]) -> String {
+        paths
+            .iter()
+            .map(|p| format!("-rw-r--r-- root/root      1234 2026-11-23 10:00 ./{p}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn deb_contents_need_the_launcher_and_icon() {
+        let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+        let today = ["usr/bin/rl-gui", "usr/bin/rl-cli", lic.as_str()];
+        let desktop = "usr/share/applications/raptor-lite.desktop";
+        let icon = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
+        let no_desktop = deb_listing(&[today[0], today[1], today[2], icon]);
+        assert!(
+            deb_contents_verdict(&no_desktop)
+                .unwrap_err()
+                .contains("raptor-lite.desktop")
+        );
+        let no_icon = deb_listing(&[today[0], today[1], today[2], desktop]);
+        assert!(
+            deb_contents_verdict(&no_icon)
+                .unwrap_err()
+                .contains("512x512")
+        );
+        let all = deb_listing(&[today[0], today[1], today[2], desktop, icon]);
+        assert_eq!(deb_contents_verdict(&all), Ok(()));
+        // Today's three are still required.
+        let no_cli = deb_listing(&[today[0], today[2], desktop, icon]);
+        assert!(
+            deb_contents_verdict(&no_cli)
+                .unwrap_err()
+                .contains("rl-cli")
+        );
+    }
+
+    #[test]
+    fn smoke_gui_verdict_needs_a_boot() {
+        let none: &[&str] = &[];
+        assert_eq!(smoke_gui_verdict(124, none, true, 1), GuiSmoke::Pass);
+        assert_eq!(smoke_gui_verdict(124, none, true, 2), GuiSmoke::Pass);
+        match smoke_gui_verdict(124, none, false, 1) {
+            GuiSmoke::Fail(m) => assert!(m.contains("never booted"), "{m}"),
+            other => panic!("124 with nothing written must fail, got {other:?}"),
+        }
+        let bad = &["raptor-lite: boot failed: error"][..];
+        match smoke_gui_verdict(124, bad, true, 1) {
+            GuiSmoke::Fail(m) => assert!(m.contains("boot failed"), "{m}"),
+            other => panic!("an error line must fail, got {other:?}"),
+        }
+        // One clean early exit (a closed window) retries once, never twice.
+        assert_eq!(smoke_gui_verdict(0, none, false, 1), GuiSmoke::Retry);
+        assert!(matches!(
+            smoke_gui_verdict(0, none, false, 2),
+            GuiSmoke::Fail(_)
+        ));
+        // Any other early exit fails at once.
+        assert!(matches!(
+            smoke_gui_verdict(0, bad, true, 1),
+            GuiSmoke::Fail(_)
+        ));
+        assert!(matches!(
+            smoke_gui_verdict(101, none, true, 1),
+            GuiSmoke::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn smoke_boot_marker_is_a_written_chain_folder() {
+        let dir = std::env::temp_dir().join(format!("xtask-smoke-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!smoke_data_booted(&dir), "missing dir");
+        std::fs::create_dir_all(dir.join("main/wallets")).unwrap();
+        assert!(!smoke_data_booted(&dir), "chain folder without its DB");
+        std::fs::write(dir.join("main/chain.sqlite"), b"").unwrap();
+        assert!(!smoke_data_booted(&dir), "empty chain.sqlite");
+        std::fs::write(dir.join("main/chain.sqlite"), [0u8; 64]).unwrap();
+        assert!(smoke_data_booted(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A minimal synthetic PE head (P6-M6): `MZ`, `e_lfanew` = 0x80, the PE

@@ -355,6 +355,13 @@ fn group_digits(n: u64) -> String {
     out
 }
 
+/// P6-V43 (finding 049): what the user reads when a payment stays
+/// `Unverified` because only one mempool peer can relay it (two peers: each
+/// watched item goes to one of them). It rides the existing
+/// `Warning(Message)` event (P6-F002's route; no contract change): the
+/// Activity row has no hint slot and `TxSummary` is frozen.
+pub const ONE_PEER_HINT: &str = "Unverified payment: seen by one peer; waiting for a block.";
+
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
 /// [`SpvRuntime::on_event`].
@@ -404,6 +411,14 @@ pub enum SpvEvent {
         /// Distinct peers that have delivered it so far (2+ ⇒ `Pending`).
         peers: u32,
     },
+    /// P6-V43 (finding 049): the mempool watcher found that no second relay
+    /// can count for `txid`. With exactly two mempool peers each watched
+    /// item goes to ONE of them (so no peer sees the whole watch set), and
+    /// with more peers every peer sharing the item may sit in the
+    /// deliverer's /16. The row stays `Unverified` until a block (or a
+    /// verified lock); while it does, the runtime says so once per tx:
+    /// [`ONE_PEER_HINT`]. Fed after the round's `Seen`s.
+    SeenByOnePeer { txid: Txid },
     /// A verified deterministic lock arrived for `txid`. Honoured only
     /// while the finality chain is up — while it is down (`finality_down`)
     /// an unverifiable lock isn't a lock, and the row keeps its current
@@ -879,6 +894,9 @@ pub struct SpvRuntime {
     own: OwnTxs,
     /// Mempool txs we hold full bytes for — the `Gone → Mined` mapping.
     mempool_txs: HashMap<Txid, RawTx>,
+    /// P6-V43: txs whose [`ONE_PEER_HINT`] this process already showed
+    /// (each mempool round re-reports a still-unverified payment).
+    one_peer_hinted: HashSet<Txid>,
     /// The wallet's ledger (`None` until a wallet exists; events still
     /// drive tip state without it).
     ledger: Option<Ledger>,
@@ -1000,6 +1018,15 @@ pub struct SpvRuntime {
     /// every exit of `apply_scan_batch`, including an error mid-batch
     /// (the partial batch is flushed best-effort first).
     scan_batch: Option<Vec<Txid>>,
+    /// P6-V41a (finding 057 item 2): `watch.hash160s` as a set, kept in
+    /// step by [`Self::set_watch`] — the membership tests on every scanned
+    /// output were `Vec::contains` scans of the whole window.
+    watch_members: HashSet<Hash160>,
+    /// P6-V41a (finding 057 item 3): a scan batch's one transaction is open
+    /// on the ledger's connection ([`Self::begin_batch_tx`]): its ledger
+    /// events and its resume marker commit together at
+    /// [`Self::commit_batch_tx`].
+    batch_tx_open: bool,
 }
 
 /// P4-B1-F5 decision 2 + P4-B1-F6 decision 2: one planned pass of the
@@ -1081,6 +1108,7 @@ impl SpvRuntime {
             watch: WatchSet::default(),
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
+            one_peer_hinted: HashSet::new(),
             ledger,
             wallet_db: None,
             chain_dir: None,
@@ -1108,6 +1136,8 @@ impl SpvRuntime {
             last_startup_peer_publish: None,
             peer_limit: 0,
             scan_batch: None,
+            watch_members: HashSet::new(),
+            batch_tx_open: false,
         }
     }
 
@@ -1221,8 +1251,15 @@ impl SpvRuntime {
     /// catch-up matching has something to match against.
     #[must_use]
     pub fn with_watch(mut self, watch: WatchSet) -> Self {
-        self.watch = watch;
+        self.set_watch(watch);
         self
+    }
+
+    /// P6-V41a (finding 057 item 2): adopt a watch set — the only writer of
+    /// `watch`, so the membership set never drifts from it.
+    fn set_watch(&mut self, watch: WatchSet) {
+        self.watch_members = watch.hash160s.iter().copied().collect();
+        self.watch = watch;
     }
 
     /// Emit one event: through the attached bus (cache + broadcast) or,
@@ -1499,7 +1536,7 @@ impl SpvRuntime {
                     self.publish_peers_startup();
                     self.emit_sync(SyncPhase::Scanning, 0, self.tip.height, None);
                     let mut watch = wallet.watch().map_err(Self::map_side)?;
-                    self.watch = watch.clone();
+                    self.set_watch(watch.clone());
                     if watch.is_empty() {
                         self.emit(Event::Warning(CoreWarning::Message(
                             "no watched addresses: scan and mempool phases skipped".into(),
@@ -1687,7 +1724,7 @@ impl SpvRuntime {
                         // events (its growth passes already marked the
                         // paid addresses and grew the watch set) and
                         // resume from the verified tip.
-                        self.watch = final_watch;
+                        self.set_watch(final_watch);
                         if resume < self.tip.height {
                             // P4F-6-F1 decision 2: the accepted server
                             // lagged us by 1-2 blocks — its history has
@@ -1717,6 +1754,7 @@ impl SpvRuntime {
                         scanned = resume;
                     } else {
                         for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                            bump(|c| c.passes += 1);
                             // P6-F011 (Fable 011, Michael 11-18): set when a batch's
                             // `mark_paid` grew the window MID-PASS (step 1 handed the
                             // new elements to the running session). At the pass end
@@ -1776,6 +1814,7 @@ impl SpvRuntime {
                                     }
                                     Err(e) => return Err(Self::map_side(e)),
                                 };
+                                bump(|c| c.batches += 1);
                                 scanned = sc.scanned;
                                 batch.extend(sc.withheld.iter().cloned());
                                 // P5-A0-F3: persist the batch's paid-address
@@ -1796,9 +1835,12 @@ impl SpvRuntime {
                                     if let SpvEvent::ScanTx { tx, .. } = ev {
                                         let mut seen: Vec<Hash160> = Vec::new();
                                         for out in &tx.outputs {
+                                            // P6-V41a (057 item 2): the set
+                                            // beside `self.watch` (the local
+                                            // `watch` is always its copy).
                                             if let Some(h) =
                                                 rl_spv::scan::scanner::p2pkh_hash160(&out.script)
-                                                && watch.hash160s.contains(&h)
+                                                && self.watch_members.contains(&h)
                                                 && !seen.contains(&h)
                                             {
                                                 seen.push(h);
@@ -1827,14 +1869,36 @@ impl SpvRuntime {
                                              the rescan pass re-covers it"
                                         );
                                     }
-                                    self.watch = grown_batch;
+                                    self.set_watch(grown_batch);
                                     watch = self.watch.clone();
                                     grew_between_batches = true;
                                 }
+                                // Persist the batch's resume point: the
+                                // batch's highest fully-scanned height,
+                                // capped below the lowest UNRESOLVED
+                                // withheld height this pass has seen
+                                // (P3-H7's cap — a withheld payment stays
+                                // re-asked; P6-F015: the mid-pass
+                                // resolution below drops the served false
+                                // positives, so they stop capping).
+                                let resume_of = |batch: &[(Hash256, u64)]| match batch
+                                    .iter()
+                                    .map(|(_, h)| *h)
+                                    .min()
+                                {
+                                    Some(h) => sc.scanned.min(h.saturating_sub(1)),
+                                    None => sc.scanned,
+                                };
+                                let resume = resume_of(&batch);
                                 // P6-A2g: one balance computation per batch
                                 // (fable 022 item 2) — the per-tx emissions
-                                // ride the batch's close.
-                                self.apply_scan_batch(&sc.events)?;
+                                // ride the batch's close. P6-V41a (finding
+                                // 057 item 3, 056 b): the batch's events
+                                // and its resume point commit in ONE
+                                // transaction — a crash mid-batch leaves
+                                // neither, and the next scan resumes at
+                                // the last committed point.
+                                self.apply_scan_batch_with_marker(&sc.events, Some(resume))?;
                                 // P6-F015 (Fable 015, Michael 11-18): resolve
                                 // the withheld entries the frontier has
                                 // outrun — a false positive otherwise caps
@@ -1854,21 +1918,15 @@ impl SpvRuntime {
                                 {
                                     last_resolved_min = Some(low);
                                     self.resolve_withheld(wallet, &mut batch)?;
+                                    // The resolution only drops entries
+                                    // (a served false positive) or keeps
+                                    // them — the point can only rise:
+                                    // re-persist the raised one.
+                                    let raised = resume_of(&batch);
+                                    if raised != resume {
+                                        self.persist_scanned_height(raised);
+                                    }
                                 }
-                                // Persist the batch's resume point: the
-                                // batch's highest fully-scanned height,
-                                // capped below the lowest UNRESOLVED
-                                // withheld height this pass has seen
-                                // (P3-H7's cap — a withheld payment stays
-                                // re-asked; P6-F015: the mid-pass
-                                // resolution above has already dropped the
-                                // served false positives, so they stop
-                                // capping).
-                                let resume = match batch.iter().map(|(_, h)| *h).min() {
-                                    Some(h) => sc.scanned.min(h.saturating_sub(1)),
-                                    None => sc.scanned,
-                                };
-                                self.persist_scanned_height(resume);
                                 // P5-FX-020c (Fable 020 item 5): this
                                 // batch's progress — its highest
                                 // fully-scanned height against the
@@ -1925,7 +1983,7 @@ impl SpvRuntime {
                                              progress kept, the next sync resumes from the last scanned batch"
                                         ),
                                     })?;
-                                    self.watch = grown;
+                                    self.set_watch(grown);
                                     break;
                                 }
                                 // Below the cap: the batches just persisted
@@ -1933,11 +1991,11 @@ impl SpvRuntime {
                                 // the resume point back to pre-scan — an
                                 // interruption mid-rescan then re-covers them.
                                 self.persist_scanned_height(start.saturating_sub(1));
-                                self.watch = grown.clone();
+                                self.set_watch(grown.clone());
                                 watch = grown;
                                 continue; // rescan the same range, wider window
                             }
-                            self.watch = grown;
+                            self.set_watch(grown);
                             break;
                         }
                     }
@@ -2167,22 +2225,28 @@ impl SpvRuntime {
     /// checkpoint.
     fn scan_start(&self) -> u64 {
         if let Some(db_path) = self.wallet_db.as_deref() {
-            match WalletDb::open(db_path) {
-                Ok(db) => {
-                    let get = |key: &str| db.settings_get(key).ok().flatten();
-                    if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+            // P6-V41a: the three keys in one visit (the ledger's connection
+            // when it is this file); a failed key read is unset, as before.
+            let read = self.with_settings(db_path, |c| {
+                let get = |key: &str| settings_get_on(c, key).ok().flatten();
+                Ok([get("scanned_height"), get("birthday"), get("scan_from")])
+            });
+            match read {
+                Ok([scanned, birthday, scan_from]) => {
+                    let num = |v: Option<String>| v.and_then(|s| s.parse::<u64>().ok());
+                    if let Some(h) = num(scanned) {
                         return h + 1;
                     }
                     // A birthday resolves to the newest stored header
                     // with time ≤ birthday; a birthday older than
                     // everything cached (or no headers to resolve
                     // against) falls through to `scan_from`.
-                    if let Some(birthday) = get("birthday").and_then(|s| s.parse::<u64>().ok())
+                    if let Some(birthday) = num(birthday)
                         && let Some(h) = self.birthday_height(birthday)
                     {
                         return h.max(1);
                     }
-                    if let Some(f) = get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+                    if let Some(f) = num(scan_from) {
                         return f.max(1);
                     }
                     return 1;
@@ -2227,19 +2291,25 @@ impl SpvRuntime {
     ///    side's own cold base.
     fn cover_height(&self) -> Option<u64> {
         let db_path = self.wallet_db.as_deref()?;
-        let db = WalletDb::open(db_path).ok()?;
-        let get = |key: &str| db.settings_get(key).ok().flatten();
+        // P6-V41a: one visit, the ledger's connection when it is this file.
+        let [scanned, birthday, scan_from] = self
+            .with_settings(db_path, |c| {
+                let get = |key: &str| settings_get_on(c, key).ok().flatten();
+                Ok([get("scanned_height"), get("birthday"), get("scan_from")])
+            })
+            .ok()?;
+        let num = |v: Option<String>| v.and_then(|s| s.parse::<u64>().ok());
         // 1. Resume: cover the resume point itself.
-        if let Some(h) = get("scanned_height").and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(h) = num(scanned) {
             return Some(h + 1);
         }
         // 2. Birthday restore: the checkpoint at or below B − 1 day.
-        if let Some(b) = get("birthday").and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(b) = num(birthday) {
             return rl_spv::live::checkpoint_at_or_below(self.chain, b.saturating_sub(86_400));
         }
         // 3. `scan_from`: a created wallet covers its own base; a
         //    full-history restore (`1`) covers genesis.
-        match get("scan_from").and_then(|s| s.parse::<u64>().ok()) {
+        match num(scan_from) {
             Some(f) if f > 1 => Some(f),
             _ => Some(0),
         }
@@ -2403,22 +2473,23 @@ impl SpvRuntime {
         let Some(path) = self.wallet_db.as_deref() else {
             return;
         };
-        if let Err(e) = WalletDb::open(path).and_then(|db| {
-            let cur = db
-                .settings_get("scanned_height")
+        let in_tx = self.settings_in_batch_tx(path);
+        match self.with_settings(path, |c| {
+            let cur = settings_get_on(c, "scanned_height")
                 .ok()
                 .flatten()
                 .and_then(|s| s.parse::<u64>().ok());
             if cur.map(|c| c > fork).unwrap_or(false) {
-                db.settings_set("scanned_height", &fork.to_string())
-                    .map(|_| ())
+                settings_set_on(c, "scanned_height", &fork.to_string()).map(|_| true)
             } else {
-                Ok(())
+                Ok(false)
             }
         }) {
-            eprintln!(
+            Ok(true) if !in_tx => bump(|c| c.txs_committed += 1),
+            Ok(_) => {}
+            Err(e) => eprintln!(
                 "spv: capping scanned_height at the fork failed: {e} (older resume = safe rescan)"
-            );
+            ),
         }
     }
 
@@ -2430,10 +2501,122 @@ impl SpvRuntime {
         let Some(path) = self.wallet_db.as_deref() else {
             return;
         };
-        if let Err(e) = WalletDb::open(path)
-            .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
-        {
+        if let Err(e) = self.write_setting(path, "scanned_height", &height.to_string()) {
             eprintln!("spv: persisting scanned_height failed: {e} (older resume = safe rescan)");
+        }
+    }
+
+    /// P6-V41a (finding 057 item 3): run `f` on the settings of the wallet
+    /// db at `path` — through the ledger's long-lived connection when it is
+    /// that same file (no open, cached statements, and inside the batch
+    /// transaction while one is open), else through a fresh (counted) open
+    /// as before.
+    fn with_settings<T>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        if let Some(l) = self.ledger.as_ref().filter(|l| l.db().path() == path) {
+            return f(l.db().conn()).map_err(|e| e.to_string());
+        }
+        let db = open_wallet_db(path).map_err(|e| e.to_string())?;
+        let out = f(db.conn()).map_err(|e| e.to_string());
+        forget_prepared(db.conn());
+        out
+    }
+
+    /// Whether a settings write at `path` lands in the open batch
+    /// transaction (it commits with the batch) or commits on its own.
+    fn settings_in_batch_tx(&self, path: &Path) -> bool {
+        self.batch_tx_open && self.ledger.as_ref().is_some_and(|l| l.db().path() == path)
+    }
+
+    /// One settings write (see [`Self::with_settings`]).
+    fn write_setting(&self, path: &Path, key: &str, value: &str) -> Result<(), String> {
+        let in_tx = self.settings_in_batch_tx(path);
+        self.with_settings(path, |c| settings_set_on(c, key, value))?;
+        if !in_tx {
+            bump(|c| c.txs_committed += 1);
+        }
+        Ok(())
+    }
+
+    /// One settings read (see [`Self::with_settings`]); a failed read is
+    /// unset.
+    fn read_setting(&self, path: &Path, key: &str) -> Option<String> {
+        self.with_settings(path, |c| settings_get_on(c, key))
+            .ok()
+            .flatten()
+    }
+
+    /// P6-V41a (finding 057 item 3): open the scan batch's one transaction
+    /// on the ledger's connection. `BEGIN IMMEDIATE` takes the write lock up
+    /// front (waiting out the busy timeout like any writer), so the batch
+    /// never fails half-way on a stale read snapshot. Opened only after the
+    /// batch's `mark_paid` rows (written on the Core runtime's connection)
+    /// committed, and nothing inside the batch writes through another
+    /// connection. Best-effort: when it cannot open, the batch applies
+    /// event by event as before (each event its own transaction).
+    fn begin_batch_tx(&mut self) {
+        if self.batch_tx_open {
+            return;
+        }
+        let Some(l) = self.ledger.as_ref() else {
+            return;
+        };
+        let conn = l.db().conn();
+        if !conn.is_autocommit() {
+            return;
+        }
+        match cached(conn, "BEGIN IMMEDIATE").and_then(|mut s| s.execute([])) {
+            Ok(_) => self.batch_tx_open = true,
+            Err(e) => {
+                eprintln!(
+                    "spv: opening the scan batch transaction failed ({e}); applying per event"
+                )
+            }
+        }
+    }
+
+    /// Commit the open batch transaction (a no-op without one). On failure
+    /// nothing of the batch is stored — neither its rows nor its marker —
+    /// so the deferred emissions are dropped and the error stops the scan:
+    /// the next scan re-covers the batch from the last committed marker.
+    /// Continuing would let a later batch commit a marker past rows that
+    /// were never stored.
+    fn commit_batch_tx(&mut self) -> Result<(), CoreError> {
+        if !std::mem::take(&mut self.batch_tx_open) {
+            return Ok(());
+        }
+        let Some(l) = self.ledger.as_ref() else {
+            return Ok(());
+        };
+        let conn = l.db().conn();
+        // A statement inside the batch rolled the whole transaction back
+        // (`RAISE(ROLLBACK)`, a full disk, an I/O error): it is gone.
+        let gone = conn.is_autocommit();
+        let failed = if gone {
+            Some("the transaction was rolled back".to_owned())
+        } else {
+            cached(conn, "COMMIT")
+                .and_then(|mut s| s.execute([]))
+                .err()
+                .map(|e| {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    e.to_string()
+                })
+        };
+        match failed {
+            None => {
+                bump(|c| c.txs_committed += 1);
+                Ok(())
+            }
+            Some(why) => {
+                self.scan_batch = None;
+                Err(CoreError::Other(format!(
+                    "spv: a scan batch was not stored ({why}); the next scan re-covers it from the last stored resume point"
+                )))
+            }
         }
     }
 
@@ -2473,7 +2656,7 @@ impl SpvRuntime {
             self.wallet_db = Some(path.clone());
         }
         if self.ledger.is_none() {
-            let ledger = Ledger::open(&path, params).map_err(|e| {
+            let ledger = open_ledger(&path, params).map_err(|e| {
                 CoreError::Other(format!("spv: attach appeared-wallet ledger: {e}"))
             })?;
             self.ledger = Some(ledger);
@@ -2498,10 +2681,7 @@ impl SpvRuntime {
     /// leaves it set). Absent or unparseable = unset.
     fn catchup_unchecked_from(&self) -> Option<u64> {
         let path = self.catchup_db_path()?;
-        WalletDb::open(path)
-            .ok()?
-            .settings_get("catchup_unchecked_from")
-            .ok()?
+        self.read_setting(path, "catchup_unchecked_from")
             .and_then(|value| value.parse::<u64>().ok())
     }
 
@@ -2531,9 +2711,7 @@ impl SpvRuntime {
         let value = unchecked
             .map(|height| height.to_string())
             .unwrap_or_default();
-        if let Err(e) =
-            WalletDb::open(path).and_then(|db| db.settings_set("catchup_unchecked_from", &value))
-        {
+        if let Err(e) = self.write_setting(path, "catchup_unchecked_from", &value) {
             eprintln!(
                 "spv: persisting catchup_unchecked_from failed: {e} (the tail re-fetches next session = safe)"
             );
@@ -2601,9 +2779,7 @@ impl SpvRuntime {
         let Some(path) = self.wallet_db.as_deref() else {
             return false;
         };
-        WalletDb::open(path)
-            .ok()
-            .and_then(|db| db.settings_get("scanned_height").ok().flatten())
+        self.read_setting(path, "scanned_height")
             .and_then(|s| s.parse::<u64>().ok())
             .is_some()
     }
@@ -2954,11 +3130,14 @@ impl SpvRuntime {
             // Grow the window like the P2P path (spec 13): mark every
             // paid own address, then re-read the watch set.
             let mut paid = HashSet::new();
+            // P6-V41a (finding 057 item 2): one set per pass for the
+            // membership tests below (was a `Vec::contains` per output).
+            let members: HashSet<Hash160> = watch.hash160s.iter().copied().collect();
             for ev in &events {
                 if let SpvEvent::ScanTx { tx, .. } = ev {
                     for out in &tx.outputs {
                         if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
-                            && watch.hash160s.contains(&h)
+                            && members.contains(&h)
                         {
                             paid.insert(h);
                         }
@@ -3350,7 +3529,7 @@ impl SpvRuntime {
         else {
             return 0;
         };
-        let db = match WalletDb::open(&db_path) {
+        let db = match open_wallet_db(&db_path) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("spv: asset resolve: wallet db open failed ({e})");
@@ -3656,7 +3835,7 @@ impl SpvRuntime {
                 // the bloom from the wallet's stable partition key —
                 // that rebuild IS the bloom reload (extend_watch).
                 self.side.extend_watch(&grown).map_err(Self::map_side)?;
-                self.watch = grown.clone();
+                self.set_watch(grown.clone());
                 // The side's step-2 batches this round ran with the
                 // narrow window: roll the resume point back to the
                 // round's floor so an interruption mid-rescan re-covers
@@ -3665,6 +3844,7 @@ impl SpvRuntime {
                 let mut grown = grown;
                 let mut paused = false;
                 for pass in 0..SCAN_GROWTH_MAX_PASSES {
+                    bump(|c| c.passes += 1);
                     // P5-FX-004a: the appeared-wallet rescan streams in
                     // height BATCHES like the startup scan (Fable 004
                     // item c): every batch is applied — payees marked,
@@ -3708,6 +3888,7 @@ impl SpvRuntime {
                             }
                             Err(e) => return Err(Self::map_side(e)),
                         };
+                        bump(|c| c.batches += 1);
                         // P5-A0-F3: mark this batch's payees BEFORE
                         // booking its events (the startup batch loop's
                         // order). For a wallet that appeared mid-run
@@ -3741,14 +3922,10 @@ impl SpvRuntime {
                                      the rescan pass re-covers it"
                                 );
                             }
-                            self.watch = grown_batch;
+                            self.set_watch(grown_batch);
                             grown = self.watch.clone();
                             grew_between_batches = true;
                         }
-                        // P6-A2g: one balance computation per batch
-                        // (fable 022 item 2) — the per-tx emissions ride
-                        // the batch's close.
-                        self.apply_scan_batch(&sc.events)?;
                         // The same resume persistence as the side's scan
                         // step: the batch's highest fully-scanned height,
                         // capped below the lowest withheld height seen so
@@ -3758,7 +3935,12 @@ impl SpvRuntime {
                             Some(h) => sc.scanned.min(h.saturating_sub(1)),
                             None => sc.scanned,
                         };
-                        self.persist_scanned_height(resume);
+                        // P6-A2g: one balance computation per batch
+                        // (fable 022 item 2) — the per-tx emissions ride
+                        // the batch's close. P6-V41a (finding 057 item 3,
+                        // 056 b): the events and the resume point commit
+                        // in ONE transaction.
+                        self.apply_scan_batch_with_marker(&sc.events, Some(resume))?;
                         // P5-FX-020c (Fable 020 item 5): this batch's
                         // progress — the rescan covers `[start ..= tip]`
                         // for a wallet that appeared mid-run or a
@@ -3799,7 +3981,7 @@ impl SpvRuntime {
                                      progress kept, the next round resumes from the last scanned batch"
                                 ),
                             })?;
-                            self.watch = wider;
+                            self.set_watch(wider);
                             break;
                         }
                         // Still growing: hand the wider set to the side and
@@ -3812,10 +3994,10 @@ impl SpvRuntime {
                         if wider.len() > grown.len() {
                             self.side.extend_watch(&wider).map_err(Self::map_side)?;
                         }
-                        self.watch = wider.clone();
+                        self.set_watch(wider.clone());
                         grown = wider;
                     } else {
-                        self.watch = wider;
+                        self.set_watch(wider);
                         break; // the window stopped growing
                     }
                 }
@@ -3837,10 +4019,10 @@ impl SpvRuntime {
             SpvEvent::ScanTx { tx, .. } | SpvEvent::Seen { tx, .. } => tx,
             _ => return,
         };
-        let watch = self.watch();
+        // P6-V41a (finding 057 item 2): the set beside `self.watch`.
         for out in &tx.outputs {
             if let Some(h) = rl_spv::scan::scanner::p2pkh_hash160(&out.script)
-                && watch.hash160s.contains(&h)
+                && self.watch_members.contains(&h)
                 && !paid.contains(&h)
             {
                 paid.push(h);
@@ -4092,9 +4274,8 @@ impl SpvRuntime {
         let Some(db_path) = self.wallet_db.as_deref() else {
             return win;
         };
-        let Some(birthday) = WalletDb::open(db_path)
-            .ok()
-            .and_then(|db| db.settings_get("birthday").ok().flatten())
+        let Some(birthday) = self
+            .read_setting(db_path, "birthday")
             .and_then(|s| s.parse::<u64>().ok())
         else {
             return win;
@@ -4192,7 +4373,7 @@ impl SpvRuntime {
     fn watches(&self, tx: &RawTx) -> bool {
         for out in &tx.outputs {
             if let Some(h) = Self::payout_hash160(&out.script)
-                && self.watch.hash160s.contains(&h)
+                && self.watch_members.contains(&h)
             {
                 return true;
             }
@@ -4587,7 +4768,7 @@ impl SpvRuntime {
                 let mut seen: Vec<Hash160> = Vec::new();
                 for out in &tx.outputs {
                     if let Some(hh) = Self::payout_hash160(&out.script)
-                        && self.watch.hash160s.contains(&hh)
+                        && self.watch_members.contains(&hh)
                         && !seen.contains(&hh)
                     {
                         seen.push(hh);
@@ -4636,7 +4817,7 @@ impl SpvRuntime {
         let before = self.watch.clone();
         let after = wallet.watch().map_err(Self::map_side)?;
         let added = diff_watch(&before, &after);
-        self.watch = after;
+        self.set_watch(after);
         if !added.is_empty() {
             self.side
                 .extend_watch(&self.watch)
@@ -4788,6 +4969,25 @@ impl SpvRuntime {
                     self.hidden_start.entry(id).or_insert(self.tip.height);
                 }
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
+            }
+            SpvEvent::SeenByOnePeer { txid } => {
+                // P6-V43 (finding 049): say why the row stays Unverified,
+                // once per tx and only while it does (a lock or a second
+                // relay may have moved it on; a false positive has no row).
+                if self.one_peer_hinted.contains(&txid) {
+                    return Ok(());
+                }
+                let status = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.status_of(&txid).map_err(map_ledger))
+                    .transpose()?;
+                if matches!(status, Some(Some(TxStatus::Unverified))) {
+                    self.one_peer_hinted.insert(txid);
+                    self.emit(Event::Warning(CoreWarning::Message(
+                        ONE_PEER_HINT.to_string(),
+                    )));
+                }
             }
             SpvEvent::Locked { txid } => {
                 // P5-FX-017b (Fable 017 D2): while the finality chain is
@@ -4959,12 +5159,19 @@ impl SpvRuntime {
         if header.hash() != expected {
             return Ok(());
         }
+        let in_tx = self.batch_tx_open;
         let Some(ledger) = self.ledger.as_mut() else {
             return Ok(());
         };
         ledger
             .note_header_times(std::slice::from_ref(&(height, header.time as i64)))
-            .map_err(map_ledger)
+            .map_err(map_ledger)?;
+        // P6-V41a: autocommit outside a batch (its save and its counter
+        // bump), part of the batch transaction inside one.
+        if !in_tx {
+            bump(|c| c.txs_committed += 2);
+        }
+        Ok(())
     }
 
     /// Apply one ledger event and emit its events (P3-B4-3):
@@ -5001,6 +5208,11 @@ impl SpvRuntime {
             None
         };
         l.apply(ev).map_err(map_ledger)?;
+        // P6-V41a: inside the batch transaction the apply is a savepoint
+        // that commits with the batch; on its own it is one transaction.
+        if !self.batch_tx_open {
+            bump(|c| c.txs_committed += 1);
+        }
         // P6-A2g (Fable 022 item 2): inside an open scan batch the ledger
         // apply still runs per event, but the balance computation and every
         // emission defer to the batch's close — one `BalanceChanged` per
@@ -5072,29 +5284,66 @@ impl SpvRuntime {
     /// before the error propagates, so no batch is ever left open and
     /// the next event keeps emitting normally.
     pub(crate) fn apply_scan_batch(&mut self, events: &[SpvEvent]) -> Result<(), CoreError> {
+        self.apply_scan_batch_with_marker(events, None)
+    }
+
+    /// P6-V41a (finding 057 item 3; finding 056 b): [`Self::apply_scan_batch`]
+    /// in ONE database transaction that also writes the batch's resume
+    /// marker (`scanned_height = marker`). A crash mid-batch leaves
+    /// neither: the next scan resumes at the last committed marker and
+    /// re-covers the whole batch (the ledger upserts by txid — no
+    /// double-apply). The emissions follow the commit, so no event ever
+    /// describes an uncommitted row.
+    ///
+    /// When an event fails to book, the events before it commit WITHOUT
+    /// the marker (each was its own transaction before V41a — the same
+    /// stored state) and the error propagates. When the marker cannot share
+    /// the transaction (no ledger, or the settings live in another file) it
+    /// is written after the commit — still never before the events.
+    pub(crate) fn apply_scan_batch_with_marker(
+        &mut self,
+        events: &[SpvEvent],
+        marker: Option<u64>,
+    ) -> Result<(), CoreError> {
         // A nested call is a programming error; flush the outer batch
         // first so this one still ends with its single balance event.
         if self.scan_batch.is_some() {
             self.flush_scan_batch()?;
         }
+        self.begin_batch_tx();
         self.scan_batch = Some(Vec::new());
         for ev in events {
             if let Err(e) = self.on_event(ev.clone()) {
-                // Best-effort: emit whatever the partial batch applied
-                // before the error propagates (a flush failure loses at
-                // most events for a batch whose apply already failed).
+                // Best-effort: commit and emit whatever the partial batch
+                // applied before the error propagates (a flush failure
+                // loses at most events for a batch whose apply already
+                // failed).
                 let _ = self.flush_scan_batch();
                 return Err(e);
             }
         }
-        self.flush_scan_batch()
+        let in_tx = self
+            .wallet_db
+            .as_deref()
+            .is_some_and(|p| self.settings_in_batch_tx(p));
+        if let (true, Some(h)) = (in_tx, marker) {
+            self.persist_scanned_height(h);
+        }
+        self.flush_scan_batch()?;
+        if let (false, Some(h)) = (in_tx, marker) {
+            self.persist_scanned_height(h);
+        }
+        Ok(())
     }
 
     /// Close an open scan batch (P6-A2g): the deferred emissions land
     /// here — the batch's one `BalanceChanged`, then one `TxChanged` per
     /// booked tx. An empty batch (no `ScanTx` delivered) emits nothing:
     /// the per-event path would not have computed a balance either.
+    /// P6-V41a: the batch transaction commits first; a batch that was not
+    /// stored emits nothing and fails.
     fn flush_scan_batch(&mut self) -> Result<(), CoreError> {
+        self.commit_batch_tx()?;
         let Some(txids) = self.scan_batch.take() else {
             return Ok(());
         };
@@ -5297,14 +5546,18 @@ pub enum WatchElement {
 
 /// Elements present in `after` but not in `before`.
 fn diff_watch(before: &WatchSet, after: &WatchSet) -> Vec<WatchElement> {
+    // P6-V41a (finding 057 item 2): set lookups (was `Vec::contains` per
+    // element — quadratic in the window).
+    let had_hashes: HashSet<&Hash160> = before.hash160s.iter().collect();
+    let had_outpoints: HashSet<&OutPoint> = before.outpoints.iter().collect();
     let mut out = Vec::new();
     for h in &after.hash160s {
-        if !before.hash160s.contains(h) {
+        if !had_hashes.contains(h) {
             out.push(WatchElement::Hash160(*h));
         }
     }
     for o in &after.outpoints {
-        if !before.outpoints.contains(o) {
+        if !had_outpoints.contains(o) {
             out.push(WatchElement::OutPoint(*o));
         }
     }
@@ -5395,7 +5648,7 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
         .ok_or_else(|| CoreError::Other("no spv side wired (call rl_core::set_spv_side)".into()))?;
     let ledger = match rt.db.as_ref() {
         Some(db) => Some(
-            Ledger::open(db.path(), rt.params)
+            open_ledger(db.path(), rt.params)
                 .map_err(|e| CoreError::Other(format!("spv runtime ledger open: {e}")))?,
         ),
         None => None,
@@ -5451,6 +5704,233 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
     Ok(())
 }
 
+// -- P6-V41a: sync driver work counters (finding 057 items 1-3) ------------
+
+/// What the sync driver did, counted per thread (the driver runs on one
+/// thread; libtest runs every test on its own, so tests never see each
+/// other's counts). The counts are cheap `Cell` adds on paths that already
+/// do SQL. The guard test asserts the per-batch work is O(passes), not
+/// O(batches).
+///
+/// - `passes`, `batches`: the scan loops' pass and batch iterations.
+/// - `watch_builds`: fresh [`watch_set`] builds (a cache hit is not one).
+/// - `db_opens`: wallet connections opened (`WalletDb::open`,
+///   `Ledger::open` — each runs the pragmas, the migrations check and a WAL
+///   checkpoint).
+/// - `stmts_prepared`: statements compiled at this module's call sites — a
+///   one-off prepare/execute counts every time, a `prepare_cached`
+///   statement once per connection. The statements an open or a `Ledger`
+///   method compiles internally are not counted, so the pre-V41a numbers
+///   are a lower bound.
+/// - `txs_committed`: SQLite transactions committed by the driver — one
+///   per autocommit settings write or ledger apply, one per batch
+///   transaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SyncCounters {
+    pub(crate) passes: u64,
+    pub(crate) batches: u64,
+    pub(crate) watch_builds: u64,
+    pub(crate) db_opens: u64,
+    pub(crate) stmts_prepared: u64,
+    pub(crate) txs_committed: u64,
+}
+
+const NO_SYNC_WORK: SyncCounters = SyncCounters {
+    passes: 0,
+    batches: 0,
+    watch_builds: 0,
+    db_opens: 0,
+    stmts_prepared: 0,
+    txs_committed: 0,
+};
+
+thread_local! {
+    static SYNC_COUNTERS: std::cell::Cell<SyncCounters> = const { std::cell::Cell::new(NO_SYNC_WORK) };
+    /// `(connection address, sql)` pairs already compiled through
+    /// [`cached`] on this thread.
+    static PREPARED_ON: std::cell::RefCell<HashSet<(usize, &'static str)>> =
+        std::cell::RefCell::new(HashSet::new());
+}
+
+#[cfg(test)]
+/// This thread's counts since the last [`reset_sync_counters`].
+pub(crate) fn sync_counters() -> SyncCounters {
+    SYNC_COUNTERS.with(|c| c.get())
+}
+
+#[cfg(test)]
+/// Zero this thread's counts (and forget which statements it compiled).
+pub(crate) fn reset_sync_counters() {
+    SYNC_COUNTERS.with(|c| c.set(NO_SYNC_WORK));
+    PREPARED_ON.with(|p| p.borrow_mut().clear());
+}
+
+fn bump(f: impl FnOnce(&mut SyncCounters)) {
+    SYNC_COUNTERS.with(|c| {
+        let mut v = c.get();
+        f(&mut v);
+        c.set(v);
+    });
+}
+
+/// A counted `WalletDb::open` (every open in this module goes through it).
+fn open_wallet_db(path: impl AsRef<Path>) -> Result<WalletDb, rl_store::StoreError> {
+    bump(|c| c.db_opens += 1);
+    WalletDb::open(path)
+}
+
+/// A counted `Ledger::open`.
+fn open_ledger(
+    path: impl AsRef<Path>,
+    params: Params,
+) -> Result<Ledger, rl_wallet::ledger::LedgerError> {
+    bump(|c| c.db_opens += 1);
+    Ledger::open(path, params)
+}
+
+/// A one-off statement (compiled, run, finalized): counted every time.
+fn count_prepare() {
+    bump(|c| c.stmts_prepared += 1);
+}
+
+/// A statement compiled once per connection (`prepare_cached`): counted
+/// the first time this thread asks for it on `conn`.
+fn cached<'c>(
+    conn: &'c rusqlite::Connection,
+    sql: &'static str,
+) -> rusqlite::Result<rusqlite::CachedStatement<'c>> {
+    let key = (conn as *const rusqlite::Connection as usize, sql);
+    if PREPARED_ON.with(|p| p.borrow_mut().insert(key)) {
+        count_prepare();
+    }
+    conn.prepare_cached(sql)
+}
+
+/// Forget a closing connection's compiled statements (its statement cache
+/// closes with it; a later connection at the same address compiles anew).
+fn forget_prepared(conn: &rusqlite::Connection) {
+    let at = conn as *const rusqlite::Connection as usize;
+    PREPARED_ON.with(|p| p.borrow_mut().retain(|(c, _)| *c != at));
+}
+
+/// [`WalletDb::settings_get`]'s statement, cached on `conn` (P6-V41a).
+fn settings_get_on(conn: &rusqlite::Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    cached(conn, "SELECT value FROM settings WHERE key = ?1")?
+        .query_row([key], |row| row.get(0))
+        .optional()
+}
+
+/// [`WalletDb::settings_set`]'s statement, cached on `conn` (P6-V41a).
+fn settings_set_on(conn: &rusqlite::Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    cached(
+        conn,
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                 value      = excluded.value,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')",
+    )?
+    .execute(params![key, value])
+    .map(|_| ())
+}
+
+/// P6-V41a (finding 057 item 1): everything [`watch_set`] reads, reduced to
+/// values that move whenever its result can:
+/// - `rev`: [`CoreRuntime::watch_changed`] — a new or dropped xpub, the
+///   imported keys, the wallet db (unlock, lock, create/restore);
+/// - `db`: which wallet file the rows come from;
+/// - `derived`: the shared index's extent — the derived part lists every
+///   hash as far as extended, so a grown gap window (a payment marked used)
+///   or any other extension grows a length, and another xpub changes the
+///   first hash;
+/// - `imported_keys`: the unlocked imported keys;
+/// - `imported_rows`: the imported `addresses` rows (an import);
+/// - `ledger_changes`: the ledger change counter (P6-A2f), bumped in the
+///   same transaction as every committed ledger mutation — a received
+///   coin, a spend, a status change (Final drops a spent outpoint), a
+///   reorg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchKey {
+    rev: u64,
+    db: Option<PathBuf>,
+    derived: Option<(usize, usize, Option<Hash160>)>,
+    imported_keys: usize,
+    imported_rows: i64,
+    ledger_changes: Option<String>,
+}
+
+/// P6-V41a: the last watch set built and the key it was built under (kept
+/// on the [`CoreRuntime`], next to what it is built from).
+#[derive(Debug, Clone)]
+pub(crate) struct WatchCache {
+    key: WatchKey,
+    set: WatchSet,
+}
+
+/// The change counter and the imported row count in one cached read.
+const WATCH_KEY_SQL: &str = "SELECT (SELECT value FROM settings WHERE key = ?1), \
+     (SELECT COUNT(*) FROM addresses WHERE account = ?2)";
+
+/// The imported keys' rows (P4-B5-F1).
+const IMPORTED_ROWS_SQL: &str = "SELECT address FROM addresses WHERE account = ?1";
+
+/// Read [`WatchKey`] off the runtime: one cached statement on its open
+/// wallet connection, no build.
+fn watch_key(rt: &CoreRuntime) -> Result<WatchKey, SpvError> {
+    let derived = match &rt.watch_only {
+        Some(wo) => {
+            // The same extension `watch_set` does first (a no-op when the
+            // index already covers the windows), so the extent read here
+            // is the one a build would list.
+            for internal in [false, true] {
+                wo.extend_window(internal, rt.gap.window(internal).end)
+                    .map_err(|e| SpvError::Watch(e.to_string()))?;
+            }
+            Some(wo.index_extent())
+        }
+        None => None,
+    };
+    let (ledger_changes, imported_rows) = match rt.db.as_ref() {
+        Some(db) => cached(db.conn(), WATCH_KEY_SQL)
+            .and_then(|mut stmt| {
+                stmt.query_row(
+                    params![
+                        rl_wallet::ledger::CHANGE_COUNTER_KEY,
+                        IMPORTED_ACCOUNT as i64
+                    ],
+                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+                )
+            })
+            .map_err(|e| SpvError::Watch(e.to_string()))?,
+        None => (None, 0),
+    };
+    Ok(WatchKey {
+        rev: rt.watch_rev,
+        db: rt.db.as_ref().map(|d| d.path().to_path_buf()),
+        derived,
+        imported_keys: rt.imported.as_ref().map_or(0, |acc| acc.len()),
+        imported_rows,
+        ledger_changes,
+    })
+}
+
+/// P6-V41a (finding 057 item 1): the watch set the sync driver asks for at
+/// every batch boundary — the cached set while its [`WatchKey`] is
+/// unchanged, a fresh [`watch_set`] build (and a new cache entry) when any
+/// key part moved. The key is read BEFORE the build, so a change that lands
+/// between the two only makes the next call rebuild once more.
+pub(crate) fn cached_watch_set(rt: &mut CoreRuntime) -> Result<WatchSet, SpvError> {
+    let key = watch_key(rt)?;
+    if let Some(hit) = rt.watch_cache.as_ref().filter(|c| c.key == key) {
+        return Ok(hit.set.clone());
+    }
+    let set = watch_set(rt)?;
+    rt.watch_cache = Some(WatchCache {
+        key,
+        set: set.clone(),
+    });
+    Ok(set)
+}
+
 /// The production wallet-watch source: gap window (both chains) over the
 /// xpub's derived addresses, the imported keys' `addresses` rows (P4-B5-F1
 /// — written at restore and re-written by every unlock, so the set is the
@@ -5463,9 +5943,14 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
 /// derivation, no base58 round-trips, O(1) de-dup (the pre-P6-F016 path
 /// derived every address from scratch and de-duplicated with
 /// `Vec::contains`).
+///
+/// P6-V41a: this is the FRESH build (counted as `watch_builds`); the sync
+/// driver asks [`cached_watch_set`], which rebuilds only when a key part
+/// moved.
 pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
     use rl_primitives::address::Address;
 
+    bump(|c| c.watch_builds += 1);
     let mut ws = WatchSet::default();
     let mut seen: HashSet<Hash160> = HashSet::new();
     let mut push = |h: Hash160| {
@@ -5521,10 +6006,8 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
         // them whether the vault is locked or not (the in-memory
         // `rt.imported` above exists only while unlocked), so a locked
         // wallet watches the same imported hash160s.
-        let mut stmt = db
-            .conn()
-            .prepare("SELECT address FROM addresses WHERE account = ?1")
-            .map_err(|e| SpvError::Watch(e.to_string()))?;
+        let mut stmt =
+            cached(db.conn(), IMPORTED_ROWS_SQL).map_err(|e| SpvError::Watch(e.to_string()))?;
         let rows = stmt
             .query_map([IMPORTED_ACCOUNT as i64], |r| r.get::<_, String>(0))
             .map_err(|e| SpvError::Watch(e.to_string()))?;
@@ -5532,40 +6015,39 @@ pub(crate) fn watch_set(rt: &CoreRuntime) -> Result<WatchSet, SpvError> {
             let s = row.map_err(|e| SpvError::Watch(e.to_string()))?;
             push_addr(&s)?;
         }
-        match Ledger::open(db.path(), rt.params) {
-            Ok(l) => {
-                let utxos = l.utxos().map_err(|e| SpvError::Watch(e.to_string()))?;
-                // P6-M5 (Michael's 11-21 Windows test): a spent coin stays
-                // watched until the tx that spends it is Final. A send with
-                // no change pays none of our addresses, so its input's
-                // outpoint is the only element a peer's filter can match it
-                // by. Our own broadcast marks the coin spent at once (Fable
-                // F7); dropping the outpoint then meant the send's block was
-                // never delivered and the send stayed Pending for good. Kept
-                // until Final, a reorg that un-mines the send is seen too.
-                let unfinal = l
-                    .unfinal_txids()
-                    .map_err(|e| SpvError::Watch(e.to_string()))?;
-                // P6-F016: O(1) outpoint de-dup (the old `Vec::contains`
-                // was quadratic in the unspent count).
-                let mut seen_ops: HashSet<OutPoint> = HashSet::new();
-                for u in utxos {
-                    let watched = match u.spent_by {
-                        None => true,
-                        Some((spender, _)) => unfinal.contains(&spender),
-                    };
-                    if watched {
-                        let op = OutPoint {
-                            txid: u.txid,
-                            vout: u.vout,
-                        };
-                        if seen_ops.insert(op) {
-                            ws.outpoints.push(op);
-                        }
-                    }
+        // P6-V41a (finding 057 item 3): the ledger rows through the
+        // runtime's open connection — no second `Ledger` (a fresh
+        // connection, the migrations check, a WAL checkpoint) per build.
+        // The two reads compile one statement each.
+        bump(|c| c.stmts_prepared += 2);
+        let utxos = Ledger::utxos_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
+        // P6-M5 (Michael's 11-21 Windows test): a spent coin stays
+        // watched until the tx that spends it is Final. A send with
+        // no change pays none of our addresses, so its input's
+        // outpoint is the only element a peer's filter can match it
+        // by. Our own broadcast marks the coin spent at once (Fable
+        // F7); dropping the outpoint then meant the send's block was
+        // never delivered and the send stayed Pending for good. Kept
+        // until Final, a reorg that un-mines the send is seen too.
+        let unfinal =
+            Ledger::unfinal_txids_on(db.conn()).map_err(|e| SpvError::Watch(e.to_string()))?;
+        // P6-F016: O(1) outpoint de-dup (the old `Vec::contains`
+        // was quadratic in the unspent count).
+        let mut seen_ops: HashSet<OutPoint> = HashSet::new();
+        for u in utxos {
+            let watched = match u.spent_by {
+                None => true,
+                Some((spender, _)) => unfinal.contains(&spender),
+            };
+            if watched {
+                let op = OutPoint {
+                    txid: u.txid,
+                    vout: u.vout,
+                };
+                if seen_ops.insert(op) {
+                    ws.outpoints.push(op);
                 }
             }
-            Err(e) => return Err(SpvError::Watch(e.to_string())),
         }
     }
     Ok(ws)
@@ -5796,7 +6278,7 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
             rt.cfg.network,
         ))
     })?;
-    let db = match WalletDb::open(&db_path) {
+    let db = match open_wallet_db(&db_path) {
         Ok(d) => d,
         Err(e) => return Err(CoreError::Io(format!("wallet db open: {e}"))),
     };
@@ -5970,8 +6452,9 @@ fn drain_pending_facts() {
         for (internal, index) in &useds {
             rt.gap.mark_used(*internal, *index);
         }
-        // The grown watch set (immutable borrow of `rt`).
-        let after = watch_set(rt).map_err(|e| CoreError::Other(e.to_string()))?;
+        // The grown watch set (P6-V41a: through the runtime's cache — the
+        // gap marks above moved its key, so this rebuilds).
+        let after = cached_watch_set(rt).map_err(|e| CoreError::Other(e.to_string()))?;
         // Now touch the stored runtime: record the delta, update its watch,
         // and capture the side Arc + set for the network call outside the lock.
         let spv = rt
@@ -5980,7 +6463,7 @@ fn drain_pending_facts() {
             .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
         let before = spv.watch.clone();
         let added = diff_watch(&before, &after);
-        spv.watch = after.clone();
+        spv.set_watch(after.clone());
         let side = spv.side.clone();
         Ok((side, after, !added.is_empty()))
     }) {
@@ -6377,7 +6860,7 @@ pub fn spv_register_own(tx: &RawTx) {
             if rt.spv_out {
                 rt.pending_own.push(tx.clone());
                 if let Some(db) = rt.db.as_ref() {
-                    let mut ledger = Ledger::open(db.path(), rt.params)
+                    let mut ledger = open_ledger(db.path(), rt.params)
                         .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
                     ledger
                         .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
@@ -6396,7 +6879,7 @@ pub fn spv_register_own(tx: &RawTx) {
         let Some(db) = rt.db.as_ref() else {
             return Ok(()); // no wallet: nothing to record
         };
-        let mut ledger = Ledger::open(db.path(), rt.params)
+        let mut ledger = open_ledger(db.path(), rt.params)
             .map_err(|e| CoreError::Other(format!("own broadcast ledger open: {e}")))?;
         ledger
             .apply(&LedgerEvent::OwnBroadcast { tx: tx.clone() })
@@ -6407,21 +6890,25 @@ pub fn spv_register_own(tx: &RawTx) {
     }
 }
 
-/// P6-F002: surface "Sent — waiting for the network to confirm it" for an
-/// Unconfirmed send — the tx was written to at least one peer but no echo or
-/// matching lock arrived within the budget. It rides the existing
-/// warning-style event (`CoreWarning::Message`), which the GUI toast pump and
-/// the CLI surface verbatim; no new event variant is introduced. Soft-fails
-/// like [`spv_register_own`] when the SPV side is unwired (offline send).
-fn emit_broadcast_unconfirmed_warning() {
-    let ev = Event::Warning(CoreWarning::Message(
-        "Sent — waiting for the network to confirm it".to_string(),
-    ));
+/// P6-F002 / P6-V40b: surface a sent tx's warnings
+/// ([`crate::broadcast::send_warnings`]) — "Sent — waiting for the network
+/// to confirm it" for an Unconfirmed send (with a peer's reject reason and
+/// "this payment may still go through" when one rejected it), and "Sent to
+/// one peer only". They ride the existing warning-style event
+/// (`CoreWarning::Message`), which the GUI toast pump and the CLI surface
+/// verbatim; no new event variant is introduced. Soft-fails like
+/// [`spv_register_own`] when the SPV side is unwired (offline send).
+fn emit_broadcast_warnings(warnings: Vec<CoreWarning>) {
+    if warnings.is_empty() {
+        return;
+    }
     let _ = crate::core::with_runtime(|rt| {
         let Some(spv) = rt.spv.as_ref() else {
             return Ok(()); // No SPV wiring (offline side): no bus to warn on.
         };
-        send_ev(spv.bus.as_ref(), &spv.events, ev);
+        for w in warnings {
+            send_ev(spv.bus.as_ref(), &spv.events, Event::Warning(w));
+        }
         Ok(())
     });
 }
@@ -6432,10 +6919,70 @@ fn emit_broadcast_unconfirmed_warning() {
 /// wallet's scan can record the coin afterwards.
 pub struct RuntimeWatch;
 
+/// [`RuntimeWatch::mark_paid`]'s body on a runtime the caller holds
+/// (P6-V41a: the driver tests run it on their own `CoreRuntime`).
+///
+/// Resolve the paid hash160 to (chain, index) within the current gap
+/// window and mark it used — that is what grows the window. Imported
+/// addresses are outside the gap policy: nothing to grow. P6-F016: one
+/// lookup on the shared derived-address index — the pre-P6-F016 path
+/// derived every window address from scratch until one matched (once per
+/// watched output of every scanned transaction). The index is extended to
+/// the current windows first, so coverage is identical.
+pub(crate) fn mark_paid_in(rt: &mut CoreRuntime, hash: &Hash160) -> Result<(), CoreError> {
+    let Some(wo) = rt.watch_only.as_ref() else {
+        return Ok(());
+    };
+    for internal in [false, true] {
+        let win = rt.gap.window(internal);
+        wo.extend_window(internal, win.end)
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+    }
+    let Some((internal, idx)) = wo.lookup(hash) else {
+        return Ok(());
+    };
+    rt.gap.mark_used(internal, idx);
+    let addr = wo
+        .address(internal, idx, &rt.params)
+        .map_err(|e| CoreError::Other(e.to_string()))?;
+    // P3-B4-11 item 4: a restored wallet discovers a paid address only
+    // through this callback — but `upsert_mined_utxos` records a coin only
+    // for an `addresses` row it has. Persist the row (idempotent under
+    // `UNIQUE(address)`) before returning, so the scan pass that follows
+    // can keep the coin.
+    if let Some(db) = rt.db.as_ref() {
+        let chain = if internal {
+            crate::wallet_runtime::CHAIN_INTERNAL
+        } else {
+            crate::wallet_runtime::CHAIN_EXTERNAL
+        };
+        // P6-V41a: cached on the runtime's connection (once per watched
+        // output of every scanned tx).
+        cached(
+            db.conn(),
+            "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(rusqlite::params![
+                crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
+                chain,
+                idx as i64,
+                addr
+            ])
+        })
+        .map_err(|e| CoreError::Other(format!("persist paid address: {e}")))?;
+    }
+    Ok(())
+}
+
 impl WalletWatch for RuntimeWatch {
     fn watch(&self) -> Result<WatchSet, SpvError> {
-        crate::core::with_runtime(|rt| watch_set(rt).map_err(|e| CoreError::Other(e.to_string())))
-            .map_err(|e| SpvError::Watch(e.to_string()))
+        // P6-V41a (finding 057 item 1): asked at every batch boundary —
+        // rebuilt only when a key part moved.
+        crate::core::with_runtime(|rt| {
+            cached_watch_set(rt).map_err(|e| CoreError::Other(e.to_string()))
+        })
+        .map_err(|e| SpvError::Watch(e.to_string()))
     }
 
     fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
@@ -6447,59 +6994,8 @@ impl WalletWatch for RuntimeWatch {
     }
 
     fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
-        // Resolve the paid hash160 to (chain, index) within the current
-        // gap window and mark it used — that is what grows the window.
-        // Imported addresses are outside the gap policy: nothing to grow.
-        // P6-F016: one lookup on the shared derived-address index — the
-        // pre-P6-F016 path derived every window address from scratch
-        // until one matched (once per watched output of every scanned
-        // transaction). The index is extended to the current windows
-        // first, so coverage is identical.
-        crate::core::with_runtime(|rt| {
-            let Some(wo) = rt.watch_only.as_ref() else {
-                return Ok(());
-            };
-            for internal in [false, true] {
-                let win = rt.gap.window(internal);
-                wo.extend_window(internal, win.end)
-                    .map_err(|e| CoreError::Other(e.to_string()))?;
-            }
-            let Some((internal, idx)) = wo.lookup(hash) else {
-                return Ok(());
-            };
-            rt.gap.mark_used(internal, idx);
-            let addr = wo
-                .address(internal, idx, &rt.params)
-                .map_err(|e| CoreError::Other(e.to_string()))?;
-            // P3-B4-11 item 4: a restored wallet discovers a paid
-            // address only through this callback — but
-            // `upsert_mined_utxos` records a coin only for an
-            // `addresses` row it has. Persist the row (idempotent
-            // under `UNIQUE(address)`) before returning, so the
-            // scan pass that follows can keep the coin.
-            if let Some(db) = rt.db.as_ref() {
-                let chain = if internal {
-                    crate::wallet_runtime::CHAIN_INTERNAL
-                } else {
-                    crate::wallet_runtime::CHAIN_EXTERNAL
-                };
-                db.conn()
-                    .execute(
-                        "INSERT OR IGNORE INTO addresses\n                 (account, chain, derivation_index, address)\n                 VALUES (?1, ?2, ?3, ?4)",
-                        rusqlite::params![
-                            crate::wallet_runtime::DEFAULT_ACCOUNT as i64,
-                            chain,
-                            idx as i64,
-                            addr
-                        ],
-                    )
-                    .map_err(|e| {
-                        CoreError::Other(format!("persist paid address: {e}"))
-                    })?;
-            }
-            Ok(())
-        })
-        .map_err(|e| SpvError::Watch(e.to_string()))
+        crate::core::with_runtime(|rt| mark_paid_in(rt, hash))
+            .map_err(|e| SpvError::Watch(e.to_string()))
     }
 
     fn min_tx_height(&self) -> Option<u64> {
@@ -6568,19 +7064,18 @@ impl Broadcaster for RecordingBroadcaster {
         Box::pin(async move {
             let id = self.inner.broadcast(tx).await?;
             // P6-F002: a send that reached a peer but was never echoed within
-            // the budget is Unconfirmed — not "failed". The flag rides a
-            // side channel (the frozen seam flattens the outcome to
-            // `Result<Txid, CoreError>`), so read it here, exactly once.
-            let unconfirmed = rl_spv::broadcast::take_unconfirmed(id);
+            // the budget is Unconfirmed — not "failed". The notes (that, a
+            // one-peer write, a reject reason: P6-V40b) ride a side channel
+            // (the frozen seam flattens the outcome to
+            // `Result<Txid, CoreError>`), so read them here, exactly once.
+            let notes = rl_spv::broadcast::take_send_notes(id);
             // Own broadcast fact + rebroadcast registry (soft-fail: the
             // broadcast itself already succeeded). Recorded for BOTH the
             // Accepted and the Unconfirmed outcome — a sent-but-unechoed tx
             // joins the registry like success (its inputs stay held; the 48 h
             // drop releases them if it never appears).
             spv_register_own(tx);
-            if unconfirmed {
-                emit_broadcast_unconfirmed_warning();
-            }
+            emit_broadcast_warnings(crate::broadcast::send_warnings(&notes));
             Ok(id)
         })
     }
@@ -7354,6 +7849,119 @@ pub(crate) mod tests {
                 .expect("status read"),
             Some(TxStatus::Unverified)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V43 (finding 049): a payment only one mempool peer can relay (the
+    /// two-peer split) stays `Unverified`, and the runtime says why — the
+    /// [`ONE_PEER_HINT`] warning, once per tx, only while the row is
+    /// `Unverified` (not for a row a second relay made Pending, not for a tx
+    /// with no row).
+    #[test]
+    fn seen_by_one_peer_says_why_once_while_unverified() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-onepeer-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+        let (sender, mut receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+        fn hints(rx: &mut broadcast::Receiver<Event>) -> usize {
+            let mut n = 0;
+            while let Ok(ev) = rx.try_recv() {
+                if matches!(&ev, Event::Warning(CoreWarning::Message(m)) if m == ONE_PEER_HINT) {
+                    n += 1;
+                }
+            }
+            n
+        }
+
+        // The round's one relay, then the watcher's one-peer reason.
+        let one = paying_tx(5000);
+        rt.on_event(SpvEvent::Seen {
+            tx: one.clone(),
+            peers: 1,
+        })
+        .expect("seen applies");
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
+            .expect("one-peer reason applies");
+        assert_eq!(
+            hints(&mut receiver),
+            1,
+            "the row says why it stays Unverified"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&one.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "one relay never makes it Pending"
+        );
+        // The next round re-reports it: no second hint for the same tx.
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
+            .expect("repeat applies");
+        assert_eq!(hints(&mut receiver), 0, "once per tx");
+
+        // A row a second relay made Pending: nothing to explain.
+        let two = paying_tx(6000);
+        rt.on_event(SpvEvent::Seen {
+            tx: two.clone(),
+            peers: 2,
+        })
+        .expect("pending seen applies");
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: two.txid() })
+            .expect("stale reason applies");
+        assert_eq!(hints(&mut receiver), 0, "a Pending row gets no hint");
+
+        // No row at all (a bloom false positive): nothing to explain.
+        rt.on_event(SpvEvent::SeenByOnePeer {
+            txid: minimal_tx().txid(),
+        })
+        .expect("no-row reason applies");
+        assert_eq!(hints(&mut receiver), 0, "no row, no hint");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8487,5 +9095,518 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+}
+
+/// P6-V41a (finding 057 items 1-3): the sync driver's per-batch work —
+/// watch-set builds, wallet connections, compiled statements, committed
+/// transactions — is O(passes), not O(batches); the cached watch set equals
+/// a fresh build at every batch boundary; and a crash mid-batch resumes at
+/// the last committed marker with no gap and no double-apply.
+#[cfg(test)]
+mod v41a_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// A `0x76 0xa9 0x14 <h> 0x88 0xac` output script.
+    fn p2pkh(h: &Hash160) -> Vec<u8> {
+        let mut s = vec![0x76, 0xa9, 0x14];
+        s.extend_from_slice(h.as_bytes());
+        s.extend_from_slice(&[0x88, 0xac]);
+        s
+    }
+
+    /// A tx paying `outs`, spending `ins`; `tag` keeps the txids distinct.
+    fn tx(ins: &[OutPoint], outs: &[(Hash160, u64)], tag: u32) -> RawTx {
+        RawTx {
+            version: 2,
+            tx_type: 0,
+            inputs: ins
+                .iter()
+                .map(|op| rl_primitives::tx::TxIn {
+                    prev_out: *op,
+                    script_sig: Vec::new(),
+                    sequence: 0xffff_ffff,
+                })
+                .collect(),
+            outputs: outs
+                .iter()
+                .map(|(h, v)| rl_primitives::tx::TxOut {
+                    script: p2pkh(h),
+                    value: *v,
+                })
+                .collect(),
+            nlocktime: tag,
+            extra_payload: Vec::new(),
+        }
+    }
+
+    type Hook = Box<dyn FnMut(u64) + Send>;
+
+    /// The scripted scan side: every phase a no-op at `tip`; the scan
+    /// streams `step`-block batches and delivers the scripted txs of each
+    /// batch's range (the ledger drops what is not ours, like a bloom
+    /// false positive). `hook` runs with each batch's start height before
+    /// the batch is served (an import landing mid-scan).
+    struct ScriptSide {
+        tip: u64,
+        step: u64,
+        txs: BTreeMap<u64, Vec<RawTx>>,
+        hook: Mutex<Option<Hook>>,
+    }
+
+    impl ScriptSide {
+        fn new(tip: u64, step: u64, txs: BTreeMap<u64, Vec<RawTx>>) -> Self {
+            Self {
+                tip,
+                step,
+                txs,
+                hook: Mutex::new(None),
+            }
+        }
+    }
+
+    impl SpvSide for ScriptSide {
+        fn headers(&self) -> Result<HeaderPhase, SpvError> {
+            Ok(HeaderPhase {
+                tip: self.tip,
+                hash: Hash256::of(&[7u8; 32]),
+                pow_verified_through: self.tip,
+                forked_at: None,
+                peers: 0,
+                agreed: true,
+            })
+        }
+
+        fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+            Ok(tip)
+        }
+
+        fn sporks(&self) -> Result<(), SpvError> {
+            Ok(())
+        }
+
+        fn chainlock(&self, _tip: u64) -> Result<ClPhase, SpvError> {
+            Ok(ClPhase {
+                chainlocked_height: Some(self.tip),
+                live: true,
+            })
+        }
+
+        fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+            Ok(ScanPhase {
+                scanned: self.tip,
+                events: Vec::new(),
+                withheld: Vec::new(),
+            })
+        }
+
+        fn scan_batch(&self, _watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+            if let Some(hook) = self.hook.lock().expect("hook lock").as_mut() {
+                hook(start);
+            }
+            let end = (start + self.step - 1).min(self.tip);
+            let mut events = Vec::new();
+            for (height, txs) in self.txs.range(start..=end) {
+                for t in txs {
+                    events.push(SpvEvent::ScanTx {
+                        tx: t.clone(),
+                        height: *height,
+                        block_hash: Hash256::of(&height.to_le_bytes()),
+                    });
+                }
+            }
+            Ok(ScanBatch {
+                scanned: end,
+                events,
+                withheld: Vec::new(),
+                done: end >= self.tip,
+            })
+        }
+
+        fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+            Ok(MempoolPhase { events: Vec::new() })
+        }
+
+        fn pump(&self) -> Vec<SpvEvent> {
+            Vec::new()
+        }
+
+        fn extend_watch(&self, _watch: &WatchSet) -> Result<(), SpvError> {
+            Ok(())
+        }
+    }
+
+    /// The driver's wallet: the production `cached_watch_set` /
+    /// `mark_paid_in` on a test-held `CoreRuntime`. With `check` on, every
+    /// `watch()` (each batch boundary, each pass start and end) also builds
+    /// the set fresh — outside the counters — and records any difference.
+    struct RtWatch {
+        rt: Arc<Mutex<CoreRuntime>>,
+        check: bool,
+        checks: Mutex<u32>,
+        mismatches: Mutex<Vec<String>>,
+    }
+
+    impl RtWatch {
+        fn new(rt: Arc<Mutex<CoreRuntime>>, check: bool) -> Self {
+            Self {
+                rt,
+                check,
+                checks: Mutex::new(0),
+                mismatches: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl WalletWatch for RtWatch {
+        fn watch(&self) -> Result<WatchSet, SpvError> {
+            let mut rt = self.rt.lock().expect("runtime lock");
+            let got = cached_watch_set(&mut rt)?;
+            if self.check {
+                // The check's own fresh build is not the driver's work.
+                let counted = sync_counters();
+                let fresh = watch_set(&rt)?;
+                SYNC_COUNTERS.with(|c| c.set(counted));
+                let mut n = self.checks.lock().expect("checks lock");
+                *n += 1;
+                if got.hash160s != fresh.hash160s || got.outpoints != fresh.outpoints {
+                    self.mismatches.lock().expect("mismatch lock").push(format!(
+                        "boundary {}: cached {} hashes / {} outpoints, fresh {} / {}",
+                        *n,
+                        got.hash160s.len(),
+                        got.outpoints.len(),
+                        fresh.hash160s.len(),
+                        fresh.outpoints.len()
+                    ));
+                }
+            }
+            Ok(got)
+        }
+
+        fn mark_used(&self, internal: bool, index: u32) -> Result<(), SpvError> {
+            self.rt
+                .lock()
+                .expect("runtime lock")
+                .gap
+                .mark_used(internal, index);
+            Ok(())
+        }
+
+        fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+            let mut rt = self.rt.lock().expect("runtime lock");
+            mark_paid_in(&mut rt, hash).map_err(|e| SpvError::Watch(e.to_string()))
+        }
+    }
+
+    /// A created wallet db (no `scan_from`: the scan starts at 1) and the
+    /// Core runtime on it, watching seed 0's account-0 xpub.
+    struct Fixture {
+        dir: PathBuf,
+        path: PathBuf,
+        rt: Arc<Mutex<CoreRuntime>>,
+    }
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "p6v41a-{tag}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let wallets_dir = dir.join("wallets");
+            std::fs::create_dir_all(&wallets_dir).expect("test dir");
+            let path = wallets_dir.join("w.sqlite");
+            drop(Ledger::create(&path, Params::REGTEST).expect("ledger creates"));
+            let cfg = crate::api::CoreConfig {
+                data_dir: dir.clone(),
+                network: Chain::Regtest,
+                peer_limit: 8,
+                socks5: None,
+                electrum_enabled: false,
+                electrum_servers: Vec::new(),
+                paranoid: false,
+            };
+            let db = WalletDb::open(&path).expect("wallet db opens");
+            let mut rt = CoreRuntime::new(
+                cfg,
+                Params::REGTEST,
+                dir.clone(),
+                wallets_dir,
+                Some(db),
+                Some("w".to_owned()),
+                Arc::new(EventBus::new(64)),
+            )
+            .expect("runtime assembles");
+            let kc = rl_wallet::keys::Keychain::from_seed(&[0u8; 64], &Params::REGTEST)
+                .expect("keychain");
+            let wo = rl_wallet::keys::WatchOnly::from_xpub(
+                &kc.xpub_for_account(0).expect("xpub").to_string(),
+                0,
+                &Params::REGTEST,
+            )
+            .expect("xpub imports");
+            for internal in [false, true] {
+                wo.extend_window(internal, 50).expect("index extends");
+            }
+            rt.watch_only = Some(wo);
+            Self {
+                dir,
+                path,
+                rt: Arc::new(Mutex::new(rt)),
+            }
+        }
+
+        /// The derived hash at `{chain}/{index}` (index < 50).
+        fn hash(&self, internal: bool, index: usize) -> Hash160 {
+            let rt = self.rt.lock().expect("runtime lock");
+            rt.watch_only
+                .as_ref()
+                .expect("watch-only xpub")
+                .window_hashes(internal)[index]
+        }
+
+        /// A sync runtime on the fixture's wallet: its own ledger
+        /// connection, the same file as the resume marker's db.
+        fn spv(&self, side: Arc<dyn SpvSide>) -> SpvRuntime {
+            let (tx, _rx) = broadcast::channel::<Event>(1024);
+            let ledger = Ledger::open(&self.path, Params::REGTEST).expect("ledger opens");
+            SpvRuntime::new(
+                Chain::Regtest,
+                side,
+                None,
+                tx,
+                Box::new(|| 1_000_000),
+                Some(ledger),
+            )
+            .with_wallet_db(Some(self.path.clone()))
+        }
+
+        fn db(&self) -> WalletDb {
+            WalletDb::open(&self.path).expect("wallet db opens")
+        }
+
+        fn scanned_height(&self) -> Option<u64> {
+            self.db()
+                .settings_get("scanned_height")
+                .expect("settings read")
+                .and_then(|s| s.parse().ok())
+        }
+
+        fn count(&self, sql: &str) -> i64 {
+            self.db()
+                .conn()
+                .query_row(sql, [], |r| r.get(0))
+                .expect("count query")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The guard (finding 057 items 1-3): 20,000 empty blocks in 200
+    /// batches. Pre-V41a every batch rebuilt the watch set (a `Ledger`
+    /// open + three statements) and opened the wallet db again for its
+    /// resume marker — ~200 builds, ~400 opens, ~800 statements. Now the
+    /// set is rebuilt only when a key part moves, the marker rides the
+    /// ledger's long-lived connection with cached statements, and each
+    /// batch is one transaction.
+    #[test]
+    fn p6_v41a_guard_empty_scan_work_is_per_pass_not_per_batch() {
+        let fx = Fixture::new("guard");
+        let side: Arc<dyn SpvSide> = Arc::new(ScriptSide::new(20_000, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side);
+        reset_sync_counters();
+        spv.startup(&watch).expect("the startup sequence completes");
+        let c = sync_counters();
+        eprintln!("P6-V41a guard, 20,000 empty blocks: {c:?}");
+        assert_eq!(c.batches, 200, "200 batches of 100 blocks");
+        assert_eq!(c.passes, 1, "nothing paid: one pass");
+        assert_eq!(
+            fx.scanned_height(),
+            Some(20_000),
+            "the marker reached the tip"
+        );
+        assert!(
+            c.watch_builds <= 2 * c.passes,
+            "watch-set builds are per pass, not per batch: {c:?}"
+        );
+        assert!(
+            c.db_opens <= c.passes,
+            "no wallet connection per batch: {c:?}"
+        );
+        assert!(
+            c.stmts_prepared <= 12,
+            "statements compile once per connection, not per batch: {c:?}"
+        );
+        // One per batch (its marker included), plus the per-pass and
+        // per-session writes: a growth pass's rollback, the final marker,
+        // the catch-up tail key.
+        assert!(
+            c.txs_committed <= c.batches + 2 * c.passes + 2,
+            "one transaction per batch (its marker included): {c:?}"
+        );
+    }
+
+    /// Must-not-change 1: the filter's contents at every batch boundary.
+    /// A run that grows the gap window (a payment to external 45 → a
+    /// second pass), imports a key mid-scan (an imported `addresses` row
+    /// and a coin to it) and spends the first coin (change to internal 0):
+    /// at every `watch()` the cached set equals a fresh build. Also: one
+    /// transaction per batch while the run books txs (pre-V41a: one per
+    /// ledger event plus one per marker).
+    #[test]
+    fn p6_v41a_cached_watch_equals_fresh_at_every_boundary() {
+        let fx = Fixture::new("boundary");
+        let ext45 = fx.hash(false, 45);
+        let int0 = fx.hash(true, 0);
+        let imported = Hash160::of(&[5u8; 20]);
+        let elsewhere = Hash160::of(&[4u8; 20]);
+        let pay = tx(&[], &[(ext45, 500_000)], 1);
+        let to_import = tx(&[], &[(imported, 70_000)], 2);
+        let spend = tx(
+            &[OutPoint {
+                txid: pay.txid(),
+                vout: 0,
+            }],
+            &[(int0, 300_000), (elsewhere, 199_000)],
+            3,
+        );
+        let mut txs = BTreeMap::new();
+        txs.insert(150, vec![pay]);
+        txs.insert(470, vec![to_import]);
+        txs.insert(650, vec![spend]);
+        let side = Arc::new(ScriptSide::new(1_000, 100, txs));
+        let rt = fx.rt.clone();
+        let addr = rl_primitives::address::Address::p2pkh(imported).display(&Params::REGTEST);
+        *side.hook.lock().expect("hook lock") = Some(Box::new(move |start| {
+            if start == 401 {
+                let rt = rt.lock().expect("runtime lock");
+                let db = rt.db.as_ref().expect("wallet db");
+                db.conn()
+                    .execute(
+                        "INSERT OR IGNORE INTO addresses (account, chain, derivation_index, address)
+                         VALUES (?1, 0, 0, ?2)",
+                        params![IMPORTED_ACCOUNT as i64, addr],
+                    )
+                    .expect("imported row inserts");
+            }
+        }));
+        let watch = RtWatch::new(fx.rt.clone(), true);
+        let side: Arc<dyn SpvSide> = side;
+        let mut spv = fx.spv(side);
+        reset_sync_counters();
+        spv.startup(&watch).expect("the startup sequence completes");
+        let c = sync_counters();
+        eprintln!("P6-V41a boundary run: {c:?}");
+        let mismatches = watch.mismatches.lock().expect("mismatch lock").clone();
+        let checks = *watch.checks.lock().expect("checks lock");
+        assert!(mismatches.is_empty(), "cached != fresh: {mismatches:?}");
+        assert!(
+            u64::from(checks) >= c.batches,
+            "every batch boundary was checked ({checks} checks, {} batches)",
+            c.batches
+        );
+        assert_eq!(
+            c.passes, 2,
+            "the payment to external 45 grew the window once"
+        );
+        assert_eq!(fx.count("SELECT COUNT(*) FROM transactions"), 3);
+        assert_eq!(
+            fx.count("SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL"),
+            370_000,
+            "change + the imported coin are unspent"
+        );
+        assert_eq!(fx.scanned_height(), Some(1_000));
+        assert!(
+            c.txs_committed <= c.batches + 2 * c.passes + 2,
+            "one transaction per batch while booking (plus the per-pass and \
+             per-session writes): {c:?}"
+        );
+    }
+
+    /// Must-not-change 2: the resume semantics. Batches 1-100 / 101-200 /
+    /// 201-300; txs at 50, 150 and 160; the booking of the tx at 160 fails
+    /// (a trigger — `RAISE(ROLLBACK)` kills the whole open transaction,
+    /// `RAISE(ABORT)` only the statement). The run stops with the marker at
+    /// the last committed batch (100); the restart books every tx exactly
+    /// once and reaches the tip.
+    #[test]
+    fn p6_v41a_crash_mid_batch_resumes_at_last_committed_marker() {
+        for mode in ["ROLLBACK", "ABORT"] {
+            let fx = Fixture::new(&format!("resume-{mode}"));
+            let a = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+            let b = tx(&[], &[(fx.hash(false, 1), 200_000)], 2);
+            let c = tx(&[], &[(fx.hash(false, 2), 300_000)], 3);
+            let hex: String = c
+                .txid()
+                .as_bytes()
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect();
+            let mut txs = BTreeMap::new();
+            txs.insert(50, vec![a]);
+            txs.insert(150, vec![b]);
+            txs.insert(160, vec![c]);
+            let side: Arc<dyn SpvSide> = Arc::new(ScriptSide::new(300, 100, txs));
+            fx.db()
+                .conn()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER boom BEFORE INSERT ON transactions
+                     WHEN NEW.txid = X'{hex}'
+                     BEGIN SELECT RAISE({mode}, 'injected'); END;"
+                ))
+                .expect("trigger installs");
+            let watch = RtWatch::new(fx.rt.clone(), false);
+            {
+                let mut spv = fx.spv(side.clone());
+                assert!(
+                    spv.startup(&watch).is_err(),
+                    "{mode}: the failed booking stops the scan"
+                );
+            }
+            assert_eq!(
+                fx.scanned_height(),
+                Some(100),
+                "{mode}: the marker stays at the last committed batch"
+            );
+            fx.db()
+                .conn()
+                .execute_batch("DROP TRIGGER boom;")
+                .expect("trigger drops");
+            // The restart: a fresh sync runtime (its own connection) on the
+            // same files.
+            let mut spv = fx.spv(side);
+            spv.startup(&watch).expect("the restart completes");
+            assert_eq!(
+                fx.scanned_height(),
+                Some(300),
+                "{mode}: the restart reaches the tip"
+            );
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                3,
+                "{mode}: no gap — every tx is booked"
+            );
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM utxos"),
+                3,
+                "{mode}: no double-apply"
+            );
+            assert_eq!(
+                fx.count(
+                    "SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL"
+                ),
+                600_000,
+                "{mode}: the balance is the three coins once"
+            );
+        }
     }
 }

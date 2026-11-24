@@ -736,6 +736,28 @@ fn exact_output(
     Ok((fee, value))
 }
 
+/// Addendum-1 F (P6-V37): Send all and the sweep leave out the coins worth
+/// no more than the fee of their own input at `rate` — each one would
+/// lower the amount that arrives — by the rule the input consolidation
+/// uses ([`coinselect::consolidate::is_economic`]). Returns the draft note
+/// "N coins too small to move were left", or `None` when none was. When
+/// every coin is that small none is left out, so the usual refusal (the
+/// fee is more than the total) names the shortfall.
+fn leave_too_small(coins: &mut Vec<Coin>, rate: FeeRate) -> Option<String> {
+    let economic =
+        |c: &Coin| coinselect::consolidate::is_economic(c.amount_sat, c.input_size, rate);
+    let small = coins.iter().filter(|c| !economic(c)).count();
+    if small == 0 || small == coins.len() {
+        return None;
+    }
+    coins.retain(economic);
+    Some(if small == 1 {
+        "1 coin too small to move was left".to_string()
+    } else {
+        format!("{small} coins too small to move were left")
+    })
+}
+
 /// Block (d): store the draft under the next id (monotonic within the
 /// process), stamped with the time it was made (Fable F13 expiry).
 fn store_draft(
@@ -989,6 +1011,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         "selected coin missing from the ledger",
         &|a| keymap.get(a).copied(),
     )?;
+    // Finding 029 item 4 (P6-V37): the number is what the miner gets
+    // beyond the quoted one-output fee (`actual_fee − fee_sat`, so it
+    // includes the suppressed change output's own fee), shown whenever it
+    // is above zero.
     if sel.dropped_change_sat > 0 {
         warnings.push(format!(
             "sub-dust change {} sats absorbed into the fee",
@@ -1135,7 +1161,9 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
 /// immature, frozen and asset rows are left in place, each named in the
 /// draft's warnings with the same note [`sweep_imported`] uses
 /// (finding 029), and the "no spendable coins" refusal looks at the
-/// filtered list.
+/// filtered list. Addendum-1 F (P6-V37): a coin worth no more than the fee
+/// of its own input is left too, and a note says how many
+/// (`leave_too_small`).
 ///
 /// Refusals, before any state is touched:
 /// - a future wrapper (v0: pass a fixed amount);
@@ -1188,8 +1216,10 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     }
 
     // 2. Fee rate (sat/vB): request > settings > the preset default — the
-    //    same ladder as `draft_send` (`resolve_rate`).
+    //    same ladder as `draft_send` (`resolve_rate`). Addendum-1 F: the
+    //    coins worth no more than their own input fee are left, counted.
     let rate = resolve_rate(db, req.fee_rate_sats_per_vb)?;
+    let too_small = leave_too_small(&mut coins, rate);
 
     // 3. Size: every (spendable) coin into one output, each input at its
     //    real size (P4F-4 / finding 025: an uncompressed imported key
@@ -1251,8 +1281,9 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        // Finding 001: the non-spendable coins left in place, each named.
-        warnings: skipped,
+        // Finding 001: the non-spendable coins left in place, each named;
+        // Addendum-1 F: then how many were too small to move.
+        warnings: skipped.into_iter().chain(too_small).collect(),
         // Max spends everything into the one payment output — no change.
         change_index: None,
         asset_change_index: None,
@@ -1418,6 +1449,16 @@ pub(crate) fn draft_asset_send(
     } else {
         select_unique_by_ids(&asset_coins, &req.asset_id, &named_ids)?
     };
+    // P6-V36 (finding 027): the selection carries exactly the requested
+    // amount, on both branches, so request and selection stay in step for
+    // good (a named-id send once drafted only the ids it found; a corrupt
+    // fractional unique coin would spend more than its output).
+    if sel.inputs_amount.checked_sub(sel.change_amount) != Some(req.amount) {
+        return Err(CoreError::Other(format!(
+            "asset {}: the selected coins ({} base units, change {}) are out of step with the {} base units requested; nothing was drafted",
+            req.asset_id, sel.inputs_amount, sel.change_amount, req.amount
+        )));
+    }
 
     // 6. Key-path map for the scan window (unlocked keychain derivation).
     let keymap = keymap(Some(keychain), rt)?;
@@ -1797,6 +1838,12 @@ fn map_select_asset(e: coinselect::SelectError) -> CoreError {
 /// not named — raptor-lite spends unique coins WHOLE: a coin's range is
 /// never split (Core's `sendasset` splits ranges wallet-side; the SPV
 /// wallet keeps the stricter, simpler rule).
+///
+/// P6-V36 (finding 027): every named id must be held. When some are and
+/// some are not, the refusal names each missing id
+/// ([`CoreError::UniqueIdsNotHeld`]); it used to send the ids it found.
+/// When no coin covers any named id, the older message stays (V08's
+/// golden `asset_unique_by_ids` records it).
 fn select_unique_by_ids(
     coins: &[AssetCoin],
     asset_id: &str,
@@ -1814,16 +1861,25 @@ fn select_unique_by_ids(
         )));
     }
     let mut chosen: Vec<AssetCoin> = Vec::new();
+    let mut missing: BTreeSet<u64> = ids.clone();
     for c in &mine {
         let start = c.unique_id.unwrap_or(0);
-        let end = start + c.unique_count() as u64;
-        if (start..end).any(|id| ids.contains(&id)) {
+        let end = start.saturating_add(u64::try_from(c.unique_count()).unwrap_or(0));
+        // The named ids inside the coin's range: a range query, so the work
+        // is the named ids, never the size of the coin's range.
+        let named = ids.range(start..end).count() as u64;
+        if named > 0 {
             // Whole-coin rule: EVERY id the coin holds must be named,
             // or the request would split the coin's range.
-            if !(start..end).all(|id| ids.contains(&id)) {
+            if named != end - start {
                 return Err(CoreError::Other(format!(
                     "unique ids refused for {asset_id}: the coin holding {start}-{end} includes ids not named — raptor-lite spends unique coins whole (a range is never split)"
                 )));
+            }
+            // Every id of this coin is named (above), so this walks named
+            // ids only.
+            for id in start..end {
+                missing.remove(&id);
             }
             chosen.push((**c).clone());
         }
@@ -1832,6 +1888,11 @@ fn select_unique_by_ids(
         return Err(CoreError::Other(format!(
             "no coin holdings cover the named unique ids for {asset_id} (held ranges never overlap them)"
         )));
+    }
+    if !missing.is_empty() {
+        return Err(CoreError::UniqueIdsNotHeld {
+            ids: missing.into_iter().collect(),
+        });
     }
     chosen.sort_by_key(|c| c.unique_id.unwrap_or(0));
     let inputs_amount: i64 = chosen.iter().map(|c| c.amount).sum();
@@ -2519,7 +2580,9 @@ fn persist_derived_target(
 /// rules, so an asset / immature / frozen coin on an imported address
 /// would otherwise be built as a plain P2PKH input and the whole sweep
 /// rejected AFTER `prepare_confirm` persisted the target index. Such coins
-/// are left in place and named in the draft's warnings.
+/// are left in place and named in the draft's warnings. Addendum-1 F
+/// (P6-V37): so is a coin worth no more than the fee of its own input,
+/// counted in one note (`leave_too_small`).
 pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<Draft, CoreError> {
     // Fable F13: release the target indexes held by expired drafts
     // before reserving a fresh one (an expired draft never signs, so its
@@ -2589,7 +2652,10 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
 
     // 3. Fee rate (sat/vB): settings > the preset default (no request
     //    here); the ceiling applies to a stored rate too (P6-F005).
+    //    Addendum-1 F: the coins worth no more than their own input fee
+    //    are left, counted.
     let rate = resolve_rate(db, None)?;
+    let too_small = leave_too_small(&mut coins, rate);
 
     // 4. Size/fee/target: one payment output, no change, each input at its
     //    real size (P4F-4). P6-V03 (finding 026): refused over the standard
@@ -2665,8 +2731,10 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         size_bytes: size as u32,
         warnings: {
             // Finding 029: name the imported coins the sweep deliberately
-            // left in place (exclusion flags), alongside the move note.
+            // left in place (exclusion flags), alongside the move note;
+            // Addendum-1 F: and how many were too small to move.
             let mut warnings = skipped;
+            warnings.extend(too_small);
             warnings.push(format!(
                 "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
                 coins.len(),
@@ -3250,7 +3318,7 @@ mod tests {
         use rl_store::VaultSecrets;
         use rl_store::vault::KdfParams;
         use rl_wallet::coinselect::ASSET_COIN;
-        use rl_wallet::ledger::{FLAG_ASSET, TxStatus};
+        use rl_wallet::ledger::{FLAG_ASSET, FLAG_FUTURE_LOCKED, TxStatus};
         use std::collections::BTreeSet;
         use std::path::Path;
 
@@ -3479,6 +3547,37 @@ mod tests {
             let ids: BTreeSet<u64> = [5].iter().copied().collect();
             let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
             assert!(e.to_string().contains("no coin holdings cover"), "{e}");
+        }
+
+        /// P6-V36 (finding 027): named ids the wallet does not hold are
+        /// refused, and the error names every one of them. The old
+        /// selection dropped them and sent the ids it found.
+        #[test]
+        fn unique_by_ids_names_every_id_not_held() {
+            let coins = vec![coin(1, UNIQUE_ID, true, Some(42), ASSET_COIN)]; // [42,43)
+            let ids: BTreeSet<u64> = [42, 99].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            let ids: BTreeSet<u64> = [7, 42, 99, 100].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[7, 99, 100]),
+                "{e:?}"
+            );
+            // Only the held id: one coin, exactly id 42.
+            let ids: BTreeSet<u64> = [42].into_iter().collect();
+            let sel = select_unique_by_ids(&coins, UNIQUE_ID, &ids)
+                .unwrap_or_else(|e| panic!("select: {e}"));
+            assert_eq!(sel.coins.len(), 1, "{sel:?}");
+            assert_eq!(sel.coins[0].unique_id, Some(42), "{sel:?}");
+            assert_eq!(sel.inputs_amount, ASSET_COIN, "{sel:?}");
+            // Addendum D: a future-locked coin holding 42 is not offered.
+            let mut locked = coins[0].clone();
+            locked.flags |= FLAG_FUTURE_LOCKED;
+            assert!(select_unique_by_ids(&[locked], UNIQUE_ID, &ids).is_err());
         }
 
         // — through the api (verified gate + build) —
@@ -3849,6 +3948,75 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.to_string().contains("never split"), "{e}");
+            core.shutdown().await;
+        }
+
+        /// P6-V36 (finding 027) through the api: ids {42, 99} with only 42
+        /// held is refused and names 99 (the old draft sent 42 alone); {42}
+        /// builds one asset output for exactly id 42.
+        #[tokio::test]
+        async fn unique_named_ids_not_held_are_named() {
+            let (core, dir) = start_unlocked("notheld").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(42),
+                amount: ASSET_COIN,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            let e = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, 2 * ASSET_COIN, vec![42, 99]))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            assert_eq!(e.to_string(), "This wallet does not hold unique id #99.");
+            let d = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, vec![42]))
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            let sent: Vec<AssetTransfer> =
+                d.outputs.iter().filter_map(|o| o.asset.clone()).collect();
+            assert_eq!(sent.len(), 1, "{d:?}");
+            assert!(
+                sent[0].is_unique && sent[0].unique_id == Some(42) && sent[0].amount == ASSET_COIN,
+                "{sent:?}"
+            );
+            core.shutdown().await;
+        }
+
+        /// P6-V36 (finding 027, second half): after selection, on both
+        /// branches, the selected amount minus the change must equal the
+        /// request. A unique coin whose amount is not a whole number of ids
+        /// (1.5, corrupt data) matches one id; the old code drafted a send
+        /// that spends 1.5 for an output of 1 (and the count branch tripped
+        /// a debug assertion). Now a typed refusal.
+        #[tokio::test]
+        async fn asset_selection_out_of_step_with_the_request_is_refused() {
+            let (core, dir) = start_unlocked("outofstep").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(7),
+                amount: ASSET_COIN + ASSET_COIN / 2,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            for ids in [vec![7], vec![]] {
+                let e = core
+                    .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, ids.clone()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("out of step")),
+                    "ids {ids:?}: {e:?}"
+                );
+            }
             core.shutdown().await;
         }
     }

@@ -1,0 +1,7 @@
+# P6-V41a (sync driver per-batch work, finding 057 items 1-3)
+
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/src/keys/watch_only.rs
+.cards/P6-V41a.owns

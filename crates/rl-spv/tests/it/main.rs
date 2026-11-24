@@ -31,6 +31,7 @@ mod isdlock;
 mod mempool_bad_lock;
 mod mempool_forged;
 mod mempool_rescan;
+mod mempool_two_peers;
 mod peer_limits;
 mod peer_order;
 mod peers_persist;
