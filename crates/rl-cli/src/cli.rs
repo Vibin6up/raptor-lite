@@ -1189,8 +1189,9 @@ fn parse_electrum_server(raw: &str) -> Result<String, String> {
 }
 
 /// The curated Electrum servers behind `restore --fast` (P4-A1-3 decision
-/// 4): Raptoreum's two ElectrumX hosts on the TLS port.
-const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
+/// 4): Raptoreum's two ElectrumX hosts on the TLS port. P6-V15 (finding
+/// 023): the one list lives in rl-core, shared with the GUI's prefilled box.
+use rl_core::CURATED_ELECTRUM_SERVERS;
 
 /// Start a `Core` for `data_dir`/`network` (frozen `Core::start(cfg)`) and,
 /// where the chain can carry a live side, its [`LiveDriver`] (P5-A0-2):

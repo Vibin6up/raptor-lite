@@ -174,12 +174,19 @@ fn change_above_dust_kept_with_caller_index() {
 #[test]
 fn sub_dust_change_is_dropped_into_the_fee() {
     // 1 input @ NORMAL with a change output: req = 100_000 + fee(226 B)
-    // = 100_452. Coin 100_472 → surplus 20 < 546 → dropped into the fee.
+    // = 100_452. Coin 100_472 → change 20 < 546 → dropped into the fee.
+    // P6-V37 (finding 029 item 4): the number is what the miner gets
+    // beyond the quoted one-output fee — the 20 plus the suppressed
+    // output's 68 sat.
     let c = coin(1, 100_472, TxStatus::Confirmed, 0);
     let sel = select(&[c], 100_000, FeeRate::NORMAL, Some(7)).unwrap();
     assert_eq!(sel.change_sat, 0);
     assert_eq!(sel.change_index, None);
-    assert_eq!(sel.dropped_change_sat, 20);
+    assert_eq!(sel.dropped_change_sat, 88);
+    assert_eq!(
+        sel.dropped_change_sat,
+        sel.actual_fee(100_000) - sel.fee_sat
+    );
     assert_eq!(sel.fee_sat, 384); // the 1-output estimate the tx gets
     assert_eq!(sel.size_bytes, 192);
     // The tx actually pays the estimate plus the suppressed output slot
@@ -542,7 +549,9 @@ proptest! {
     }
 
     // Property 4: branch-and-bound finds an exact match whenever one exists
-    // among ≤ 20 coins.
+    // among ≤ 20 coins. Change disabled: with change allowed a cheaper
+    // largest-first pick with change now wins over a costlier exact match
+    // (P6-V37, Addendum-1 A rule 2; `coinselect_edges` covers that side).
     #[test]
     fn exact_match_found_among_at_most_20_coins(
         specs in prop::collection::vec((100_000u64..1_000_000u64, any::<bool>()), 1..=20),
@@ -561,7 +570,7 @@ proptest! {
             .sum();
         let target = picked_sum - fee_for_size(rate, p2pkh_tx_size(k, 1));
 
-        let sel = select(&coins, target, rate, Some(3))
+        let sel = select(&coins, target, rate, None)
             .unwrap_or_else(|e| panic!("an exact match exists; got {e:?}"));
         // An exact match was found: no change, nothing dropped, inputs hit
         // target + fee exactly.
@@ -847,7 +856,8 @@ mod v03 {
     proptest! {
         // Property 4 with mixed input sizes: branch-and-bound still finds
         // an exact match whenever one exists among ≤ 16 coins (its prune
-        // bound uses the largest input size present).
+        // bound uses the largest input size present). Change disabled, as
+        // in property 4 (P6-V37).
         #[test]
         fn exact_match_found_with_mixed_input_sizes(
             specs in prop::collection::vec(
@@ -871,7 +881,7 @@ mod v03 {
             let picked_sum: u64 = picked.iter().map(|c| c.amount_sat).sum();
             let target = picked_sum - fee_for_size(rate, coins_tx_size(&picked, 1));
 
-            let sel = select(&coins, target, rate, Some(3))
+            let sel = select(&coins, target, rate, None)
                 .unwrap_or_else(|e| panic!("an exact match exists; got {e:?}"));
             prop_assert_eq!(sel.change_sat, 0);
             prop_assert_eq!(sel.dropped_change_sat, 0);
