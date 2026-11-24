@@ -33,6 +33,7 @@ crates/rl-gui/tests/it/ui_send_review.rs
 crates/rl-gui/tests/ui_send_live.rs
 crates/rl-cli/src/cli.rs
 crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-cli/tests/it/consolidate.rs
 docs/PLAN.md
 docs/USER-GUIDE.md
 docs/slint-cookbook.md

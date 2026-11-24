@@ -665,9 +665,9 @@ pub struct ConsolidateArgs {
     /// unused one) instead of the first address.
     #[arg(long)]
     pub unused: bool,
-    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
-    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
-    /// the NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1000; presets: Minimum 1, the
+    /// default, and Priority 2); default: the wallet's setting or the
+    /// Minimum preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
     /// Allow a plan whose miner fees (every round together) exceed the
