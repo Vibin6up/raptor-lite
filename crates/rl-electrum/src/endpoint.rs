@@ -5,13 +5,16 @@
 pub enum TransportKind {
     /// Plain TCP (an ElectrumX port without TLS, e.g. 50001).
     Tcp,
-    /// TLS (e.g. 50002). The server certificate is accepted untrusted —
-    /// every fact is proven (A1-2) — and its SHA-256 fingerprint is
-    /// recorded in [`crate::ServerInfo::cert_fingerprint`].
+    /// TLS (e.g. 50002). No public CA is consulted — every fact is proven
+    /// (A1-2) — but the leaf's key is pinned per server when the caller
+    /// passes a [`crate::TlsPins`] policy (P6-V31, trust on first use); the
+    /// whole certificate's SHA-256 is recorded in
+    /// [`crate::ServerInfo::cert_fingerprint`].
     Tls,
     /// Plain TCP through a SOCKS5 proxy (DNS resolves on the proxy side).
+    /// Carries no certificate, so nothing is pinned (as plain [`Self::Tcp`]).
     Socks5Tcp,
-    /// TLS through a SOCKS5 proxy.
+    /// TLS through a SOCKS5 proxy (pinned like [`Self::Tls`]).
     Socks5Tls,
 }
 

@@ -3,10 +3,11 @@
 //!
 //! `rl-electrum` is the wallet's optional fast path: a newline-delimited
 //! JSON-RPC client for one ElectrumX server, over plain TCP (the 50001
-//! family), TLS (the 50002 family — the server certificate is accepted
-//! untrusted and its SHA-256 fingerprint is recorded in
-//! [`ServerInfo`]) or through a SOCKS5 proxy (the target hostname is
-//! passed to the proxy, so DNS resolves there — same rule as `rl-p2p`).
+//! family), TLS (the 50002 family — no public CA is consulted; the leaf's
+//! key is pinned per server, trust on first use, through a [`TlsPins`]
+//! policy passed to [`ElectrumClient::connect_pinned`], P6-V31) or through
+//! a SOCKS5 proxy (the target hostname is passed to the proxy, so DNS
+//! resolves there — same rule as `rl-p2p`).
 //!
 //! **Layering (PLAN §4.3):** this crate depends on `rl-primitives` (hash
 //! types, the scripthash definition) and later on `rl-spv` for the proof
@@ -46,6 +47,7 @@
 mod client;
 mod endpoint;
 mod error;
+mod pin;
 mod proof;
 mod scripthash;
 mod transport;
@@ -58,6 +60,7 @@ pub use client::{
 };
 pub use endpoint::{Endpoint, ProxyAddr, TransportKind};
 pub use error::ElectrumError;
+pub use pin::{CertRefused, TlsPins, spki_fingerprint};
 pub use proof::{
     CheckpointAnchor, HeldHeaders, Unproven, UnprovenKind, VerifiedEntry, VerifiedHistory,
     fold_branch, raw_tx_id, verify_checkpoint_header, verify_raw_tx_id, verify_tx_merkle,

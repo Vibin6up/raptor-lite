@@ -2417,6 +2417,11 @@ fn drive_to_steady(
             if let rl_core::api::Event::Tip { agreed, .. } = &ev {
                 tip_agreed = Some(*agreed);
             }
+            // P6-V31: a refused Electrum server says so; the run has
+            // already moved on (next server or the P2P scan).
+            if let Some(line) = cert_refusal_line(&ev) {
+                eprintln!("{line}");
+            }
         }
         let snap = match guard.run(|c, _rt| c.snapshot()) {
             Ok(s) => s,
@@ -2610,6 +2615,11 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
             if let rl_core::api::Event::Tip { agreed, .. } = &ev {
                 tip_agreed = Some(*agreed);
             }
+            // P6-V31: a refused Electrum server says so; the run has
+            // already moved on (next server or the P2P scan).
+            if let Some(line) = cert_refusal_line(&ev) {
+                eprintln!("{line}");
+            }
         }
         // P4F-5 decision 3: the steady round re-ran the resolver — report
         // newly verified assets as they arrive (cumulative; a per-asset
@@ -2641,6 +2651,11 @@ fn drive_follow(guard: &CoreGuard, json: bool, follow_secs: Option<u64>) -> i32 
     while let Ok(ev) = events.try_recv() {
         if let rl_core::api::Event::Tip { agreed, .. } = &ev {
             tip_agreed = Some(*agreed);
+        }
+        // P6-V31: a refused Electrum server says so; the run has
+        // already moved on (next server or the P2P scan).
+        if let Some(line) = cert_refusal_line(&ev) {
+            eprintln!("{line}");
         }
     }
     let snap = guard.run(|c, _rt| c.snapshot()).ok();
@@ -3291,6 +3306,22 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
 /// keychain, send.rs), so a missing one is a usage error. A spend is never
 /// confirmed by silence: a prompt answered with anything but y/yes (or
 /// EOF) leaves the draft unbroadcast and exits 0.
+/// P6-V31: the plain sentence of a refused Electrum server (its TLS key no
+/// longer matches the pin; rl-core's `electrum_pins::refusal_sentence`, the
+/// same words Settings → Network shows), when `ev` carries one. `restore
+/// --fast` and `sync --electrum` print it on stderr as it arrives; the
+/// refused server was handled like an unreachable one, so the run goes on.
+fn cert_refusal_line(ev: &rl_core::api::Event) -> Option<&str> {
+    match ev {
+        rl_core::api::Event::Warning(rl_core::api::CoreWarning::Message(m))
+            if rl_core::electrum_pins::is_refusal_message(m) =>
+        {
+            Some(m)
+        }
+        _ => None,
+    }
+}
+
 /// P6-F002-F1: the user-facing warning texts (`CoreWarning::Message`) on
 /// the bus since `events` subscribed. An Unconfirmed broadcast (written to
 /// a peer, never echoed within the budget) still returns `Ok`, and its
@@ -5840,6 +5871,30 @@ mod tests {
         assert_eq!(
             lock_countdown(&timed, 12, 1_700_000_700),
             json!({"seconds_left": 0})
+        );
+    }
+
+    /// P6-V31: only a refusal sentence is printed from the event stream;
+    /// other warning texts keep their own paths.
+    #[test]
+    fn cert_refusal_line_picks_the_refusal_sentence() {
+        use rl_core::api::{CoreWarning, Event};
+        let refused = rl_core::electrum_pins::CertRefused::Changed {
+            server: "x1.raptoreum.com:50002".to_string(),
+            pinned: "a".repeat(64),
+            seen: "b".repeat(64),
+        };
+        let sentence = rl_core::electrum_pins::refusal_sentence(&refused);
+        let ev = Event::Warning(CoreWarning::Message(sentence.clone()));
+        assert_eq!(cert_refusal_line(&ev), Some(sentence.as_str()));
+        assert!(sentence.starts_with("The certificate of x1.raptoreum.com:50002 changed"));
+        let other = Event::Warning(CoreWarning::Message(
+            "electrum fast restore: completeness not cross-checked".to_string(),
+        ));
+        assert_eq!(cert_refusal_line(&other), None);
+        assert_eq!(
+            cert_refusal_line(&Event::Warning(CoreWarning::LowPeers(1))),
+            None
         );
     }
 

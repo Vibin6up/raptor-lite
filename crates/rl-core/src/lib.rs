@@ -14,6 +14,9 @@ mod consolidate;
 mod core;
 pub mod data_dir;
 pub mod driver;
+// Electrum TLS pin store, trust on first use per server (P6-V31, Michael
+// 11-22): `<data_dir>/electrum-pins.txt`. Additive.
+pub mod electrum_pins;
 pub mod events;
 pub mod live;
 mod lock_state;
@@ -81,6 +84,26 @@ pub use crate::live::validate_socks5_url;
 /// prefilled "Electrum servers" box (an empty box with Electrum on means
 /// this list). Electrum stays off by default either way.
 pub const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
+
+/// The shipped TLS key pins of [`CURATED_ELECTRUM_SERVERS`] (P6-V31): each
+/// server's leaf SubjectPublicKeyInfo SHA-256, lowercase hex. A shipped
+/// fingerprint acts as the server's pin until the user trusts a new one in
+/// Settings → Network ([`electrum_pins`]). Fetched 2026-11-24 with
+/// `openssl s_client -connect <server> | openssl x509 -pubkey -noout |
+/// openssl pkey -pubin -outform der | sha256sum`; both servers answered
+/// (Let's Encrypt ECDSA leaves, expiring 2027-01-13 and 2027-01-10), so
+/// there is no gap. A renewal that keeps the key still matches; one with a
+/// new key is refused until trusted (the restore falls back meanwhile).
+pub const CURATED_ELECTRUM_PINS: &[(&str, &str)] = &[
+    (
+        "x1.raptoreum.com:50002",
+        "f6876f9d12796b97f99cf2a45f9a4b460d8b3811757886496d2217d1c5f3bae8",
+    ),
+    (
+        "x2.raptoreum.com:50002",
+        "e1401f4bdb269695a14a94e2a7f9f8b3b32e3c1ab9c027529dd0e72750d5b3de",
+    ),
+];
 
 /// Built-in seed endpoints for `chain` (mainnet: the committed
 /// `seeds/mainnet.json`, 10226 entries only; other chains: none) — the
