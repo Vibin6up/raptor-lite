@@ -141,7 +141,7 @@ pub fn code_error_message(e: &CoreError) -> Option<String> {
         CoreError::SecondFactorRequired
         | CoreError::SecondFactorWrong
         | CoreError::SecondFactorWait { .. }
-        | CoreError::ClockOff => Some(e.to_string()),
+        | CoreError::ClockOff => Some(super::lock::unlock_error_message(e)),
         _ => None,
     }
 }

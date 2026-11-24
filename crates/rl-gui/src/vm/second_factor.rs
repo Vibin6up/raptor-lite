@@ -139,7 +139,9 @@ impl fmt::Debug for SfResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Begin { res: Ok(_), .. } => f.write_str("Begin(Ok(redacted))"),
-            Self::Begin { res: Err(e), .. } => write!(f, "Begin(Err({e:?}))"),
+            Self::Begin { res: Err(e), .. } => {
+                f.debug_tuple("Begin").field(&Err::<(), _>(e)).finish()
+            }
             Self::Confirm { res, .. } => write!(f, "Confirm({res:?})"),
             Self::Disable(res) => write!(f, "Disable({res:?})"),
             Self::Reset(res) => write!(f, "Reset({res:?})"),
