@@ -117,3 +117,5 @@ crates/rl-wallet/tests/it/future_build.rs
 .cards/P6-V03.*
 # merge fix (Claude 11-23): V04's single_instance test password meets V17's 12-character rule
 crates/rl-core/tests/it/single_instance.rs
+# the Fable reviewer (P6-V24b-R) fix commit ea2eb6a8 added its own owns file
+.cards/P6-V24b-R.*
