@@ -534,6 +534,8 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal and stops with an error otherwise. The CLI cannot turn two-step unlock on or off: use the app. |
+| `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
 Commands:
@@ -565,6 +567,6 @@ Commands:
 Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input) · `2` vault / wrong
-password · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
+password or two-step unlock code · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
 error (the restore/import source is malformed) · `5` sync timed out before reaching steady
 state.
