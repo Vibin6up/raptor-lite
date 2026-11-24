@@ -813,6 +813,11 @@ fn scenario_3_send(dir: &str, nodes: &[Node], endpoints: &str) {
         .expect("send json carries the txid: {v}")
         .to_string();
     let fee = v["draft"]["miner_fee_sats"].as_u64().unwrap_or(0);
+    // P6-V06 (finding 004, Michael 11-22): no --fee-rate and no stored
+    // setting → the Minimum preset, 1 sat/vB: the fee is the size in sats.
+    let size = v["draft"]["size_bytes"].as_u64().unwrap_or(0);
+    assert!(size > 0, "the draft carries its size: {v}");
+    assert_eq!(fee, size, "a default send pays size x 1 sat (Minimum): {v}");
 
     // Node-side: the broadcast reached the node mempool.
     let mempool = rpc(&nodes[0], "getrawmempool", json!([])).unwrap();

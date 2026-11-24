@@ -59,6 +59,8 @@ struct FakeDoor {
     asset_reqs: Arc<Mutex<Vec<AssetSendRequest>>>,
     confirm_ids: Arc<Mutex<Vec<DraftId>>>,
     confirm_pw_nonempty: Arc<Mutex<Vec<bool>>>,
+    /// P6-V06: the refused drafts the Priority re-draft was asked for.
+    redraft_ids: Arc<Mutex<Vec<DraftId>>>,
 }
 
 impl FakeDoor {
@@ -68,7 +70,11 @@ impl FakeDoor {
             asset_reqs: Arc::new(Mutex::new(Vec::new())),
             confirm_ids: Arc::new(Mutex::new(Vec::new())),
             confirm_pw_nonempty: Arc::new(Mutex::new(Vec::new())),
+            redraft_ids: Arc::new(Mutex::new(Vec::new())),
         })
+    }
+    fn redrafts(&self) -> Vec<DraftId> {
+        self.redraft_ids.lock().unwrap().clone()
     }
     fn drafts(&self) -> Vec<SendRequest> {
         self.draft_reqs.lock().unwrap().clone()
@@ -107,6 +113,13 @@ impl ReviewDoor for FakeDoor {
             .lock()
             .unwrap()
             .push(!password.is_empty());
+    }
+    fn redraft_at_priority(
+        &self,
+        refused: DraftId,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.redraft_ids.lock().unwrap().push(refused);
     }
 }
 
@@ -367,7 +380,10 @@ fn next_fires_the_draft_send_and_stays_guarded() {
         Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address")
     );
     assert_eq!(req.amount, SendAmount::Sats(200_000_000));
-    assert_eq!(req.fee_rate_sats_per_vb, None, "the Normal preset");
+    assert_eq!(
+        req.fee_rate_sats_per_vb, None,
+        "the Minimum preset (P6-V06)"
+    );
     assert!(send.lock().unwrap().draft_in_flight());
 
     // The result lands: the sheet opens on route 10 showing EXACTLY what
@@ -1353,6 +1369,148 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
         !send.lock().unwrap().draft_in_flight(),
         "the form un-busies"
     );
+}
+
+/// P6-V06: Core's Priority re-draft of `plain_draft` — a new id, the same
+/// recipient and amount, twice the 226-sat fee (the fake keeps the size).
+fn priority_draft() -> Draft {
+    Draft {
+        id: DraftId(8),
+        miner_fee_sats: 452,
+        ..fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new())
+    }
+}
+
+/// The toast after a fee refusal (P6-V06 text + V40b's may-still-go-through).
+const FEE_TOO_LOW_TOAST: &str = "The network refused the send: its fee was too low. This payment \
+     may still go through; check Activity before sending again";
+
+/// P6-V06 (finding 004, Michael 11-22): the network refuses a plain send
+/// for its fee → the sheet closes with the fee-too-low text, the form asks
+/// Core for the Priority re-draft of THAT draft, and once it lands ONE
+/// button "Send again at Priority (2 sat/vB)" shows; pressing it opens the
+/// review on the re-draft — nothing is sent. Driven through the real
+/// Confirm button and the real Priority button; the door's results arrive
+/// through the functions the event-loop bodies run (the confirm closure's
+/// `priority_retry_request` + `request_priority_redraft`, then
+/// `apply_priority_redraft`).
+#[test]
+fn a_fee_refusal_offers_send_again_at_priority() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.confirms().0, [DraftId(7)]);
+
+    // Core's refusal (rl-spv's "{message}: {reason}" for REJECT_INSUFFICIENTFEE).
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+        "tx: min relay fee not met".to_owned(),
+    ));
+    let request = send::priority_retry_request(&review.lock().unwrap(), &res)
+        .expect("a fee refusal of a plain send asks for the re-draft");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    if let Err(e) = &res {
+        let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(e)));
+    }
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    send::request_priority_redraft(&app, &send, &door_dyn, DraftId(7), request.clone());
+    assert_eq!(
+        door.redrafts(),
+        [DraftId(7)],
+        "the refused draft's re-draft"
+    );
+    assert!(app_vm.lock().unwrap().pump_results(), "the markers pumped");
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert_eq!(app.get_toast_message().to_string(), FEE_TOO_LOW_TOAST);
+    absent(&app, "Send again at Priority (2 sat/vB)");
+
+    // Core's re-draft lands: the offer line and its ONE button.
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(&app, &mut sg, request, Ok(priority_draft()));
+    }
+    flush();
+    assert!(
+        find(
+            &app,
+            "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+        )
+        .is_valid()
+    );
+    find(&app, "Send again at Priority (2 sat/vB)").mock_single_click(PointerEventButton::Left);
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the sheet-open marker"
+    );
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the review opens");
+    {
+        let rg = review.lock().unwrap();
+        assert_eq!(rg.draft_id(), Some(DraftId(8)), "on Core's re-draft");
+        let req = rg.request().expect("the base request");
+        assert_eq!(req.fee_rate_sats_per_vb, Some(2), "at Priority");
+        assert_eq!(req.amount, SendAmount::Sats(200_000_000), "the same amount");
+    }
+    assert!(find(&app, "Total leaving your wallet 2.00000452").is_valid());
+    assert_eq!(
+        door.confirms().0,
+        [DraftId(7)],
+        "nothing sent: review first"
+    );
+    assert_eq!(door.drafts().len(), 1, "no new coin selection (draft_send)");
+    assert!(!send.lock().unwrap().priority_offer_shown(), "single use");
+}
+
+/// P6-V06: no other confirm outcome asks for a re-draft (another refusal
+/// reason, a wrong password, a success), and a re-draft Core refuses (the
+/// coins are not all available any more) shows no button.
+#[test]
+fn no_priority_button_without_a_fee_refusal_and_a_landed_redraft() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    let request = {
+        let rg = review.lock().unwrap();
+        for res in [
+            Err(CoreError::BroadcastRejected(
+                "bad-txns-inputs-missingorspent".to_owned(),
+            )),
+            Err(CoreError::BroadcastRejected("insufficient fee".to_owned())),
+            Err(CoreError::WrongPassword),
+            Ok(Txid::of(&[7])),
+        ] {
+            assert!(
+                send::priority_retry_request(&rg, &res).is_none(),
+                "no re-draft for {res:?}"
+            );
+        }
+        let fee: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+            "tx: mempool min fee not met".to_owned(),
+        ));
+        send::priority_retry_request(&rg, &fee).expect("a fee refusal")
+    };
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(
+            &app,
+            &mut sg,
+            request,
+            Err(CoreError::Other("coins gone".to_owned())),
+        );
+        assert!(!sg.priority_offer_shown());
+    }
+    assert!(!app.global::<SendForm>().get_priority_offer());
+    assert!(door.redrafts().is_empty());
 }
 
 /// P5-FX-010: a DRAFT failure rides the app VM's toast queue — the sheet

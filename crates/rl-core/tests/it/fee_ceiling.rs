@@ -153,7 +153,7 @@ async fn draft_send_refuses_rate_above_the_ceiling() {
     let msg = format!("{e}");
     assert!(msg.contains("1001"), "the offending rate is named: {msg}");
     assert!(
-        msg.contains("1,000 sat/vB"),
+        msg.contains("1000 sat/vB"),
         "the limit and the unit are named: {msg}"
     );
 
@@ -197,7 +197,7 @@ async fn draft_send_max_refuses_rate_above_the_ceiling() {
         .unwrap_err();
     let msg = format!("{e}");
     assert!(
-        msg.contains("1,000 sat/vB"),
+        msg.contains("1000 sat/vB"),
         "Max honours the ceiling: {msg}"
     );
 
@@ -224,7 +224,7 @@ async fn set_settings_validates_the_stored_rate() {
         .unwrap_err();
     let msg = format!("{e}");
     assert!(
-        msg.contains("1,000 sat/vB"),
+        msg.contains("1000 sat/vB"),
         "the ceiling refuses the store: {msg}"
     );
 

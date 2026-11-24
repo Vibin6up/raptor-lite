@@ -38,6 +38,28 @@ pub const UNCONFIRMED_WARNING: &str = "Sent — waiting for the network to confi
 pub const MAY_STILL_GO_THROUGH: &str =
     "This payment may still go through; check Activity before sending again";
 
+/// What the user is told when the network refused the send for its fee
+/// (P6-V06, finding 004, Michael 11-22) — in plain words, ahead of
+/// [`MAY_STILL_GO_THROUGH`], which still follows it.
+pub const FEE_TOO_LOW: &str = "The network refused the send: its fee was too low";
+
+/// The reasons Core gives when it refuses a transaction for its fee
+/// (`REJECT_INSUFFICIENTFEE`, core-src `validation.cpp` @458a069: the
+/// relay floor, the mempool's raised floor, and a full mempool evicting
+/// it). rl-spv reports a peer's reject as `"{message}: {reason}"`.
+const FEE_REJECT_REASONS: [&str; 3] = [
+    "min relay fee not met",
+    "mempool min fee not met",
+    "mempool full",
+];
+
+/// The peer's reject reason says the fee was too low (P6-V06): one of
+/// Core's `REJECT_INSUFFICIENTFEE` reasons appears in it.
+#[must_use]
+pub fn is_fee_too_low(reason: &str) -> bool {
+    FEE_REJECT_REASONS.iter().any(|r| reason.contains(r))
+}
+
 /// The tx went out to one of the two senders only (P6-V40b).
 pub const ONE_PEER_WARNING: &str = "Sent to one peer only — the second peer did not take it";
 

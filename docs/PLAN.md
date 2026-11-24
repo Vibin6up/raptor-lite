@@ -575,7 +575,8 @@ pub enum Event {
 broadcast without `confirm`. The same API is what a future `uniffi` mobile binding wraps.
 `RestoreWallet` carries `birthday: Option<i64>` (Unix seconds; `None` = full history). `SendRequest.amount` is
 `SendAmount::{Sats(u64), Max}`; Core sizes Max. The constants `FINALITY_DEPTH` (6) and `FEE_PRESETS_SAT_PER_VB`
-([1, 2, 5]) are exported so the GUI copies no wallet numbers (P5-C1).
+([1, 2] — Minimum, Priority; P6-V06) are exported so the GUI copies no wallet numbers (P5-C1), with the fee
+limits `FEE_RATE_MIN_SAT_PER_VB` / `FEE_RATE_MAX_SAT_PER_VB` and `DUST_SATS` (P6-V06, finding 068 item 2).
 
 **v1 additions (Michael 11-22, fable-findings-v1).** Card P6-V00 adds every new v1 `CoreError` variant at once,
 each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `PasswordProblem` = `Empty`,
@@ -1035,8 +1036,14 @@ Conflicted and Dropped keep their words.
 
 - Branch-and-bound (exact match, no change) with a largest-first fallback; never selects `Asset`,
   `FutureLocked`, `Immature`, `Frozen` or `Unverified` coins.
-- Fee presets: Economy 1,000 / Normal 2,000 / Priority 5,000 sat/kB (Raptoreum has no fee market at
-  current volume; presets are revisited if mempool pressure appears). Custom fee allowed ≥ min relay.
+- Fee presets (Michael's decision 11-22, P6-V06): **Minimum** 1,000 sat/kB (1 sat/vB, the min relay
+  floor — the default) and **Priority** 2,000 sat/kB (2 sat/vB); Economy and Normal are gone
+  (Raptoreum has no fee market at current volume; presets are revisited if mempool pressure
+  appears). Custom fee 1–1000 sat/vB. The limits have one definition (rl-wallet `FeeRate`,
+  re-exported by `rl_core::api`). A send the network refuses for a fee too low offers ONE button,
+  "Send again at Priority (2 sat/vB)": a new draft over exactly the refused transaction's inputs
+  (same recipient and amount; only the fee and change move), shown for review; if those inputs
+  can't all be reused, no button.
   Hard ceiling (P6-F005): no rate above 1,000 sat/vB is accepted — every draft path (send, max,
   sweep, asset) and the stored rate via `set_settings` refuse it with a typed error; the CLI
   refuses an over-ceiling `--fee-rate` before Core starts, and separately refuses a draft whose

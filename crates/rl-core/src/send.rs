@@ -3,7 +3,7 @@
 //! [`draft_send`] runs B2 coin selection over the ledger's spendable coins
 //! and shapes the draft per the frozen `Draft` contract: fee from the
 //! request or the wallet settings (both sat/vB; default
-//! [`rl_wallet::coinselect::FeeRate::NORMAL`]), P2PKH payment (+ change),
+//! [`rl_wallet::coinselect::FeeRate::MINIMUM`]), P2PKH payment (+ change),
 //! and the builder's inputs with their key paths. A future request (P4-B1-2,
 //! PLAN §6.7) wraps the payment in a type-7 lock: the special fee comes from
 //! spork 22 in the SPV chain store (`select_future` sizes the miner fee on
@@ -205,6 +205,32 @@ pub(crate) struct StoredDraft {
     /// draft never confirms again (`UnknownDraft`), and the expiry purge
     /// still covers it (its clock restarts at the confirm).
     pub confirming: bool,
+    /// P6-V06 (finding 004): what the user asked for, kept so a send the
+    /// network refuses for its fee can be re-drafted at Priority over the
+    /// SAME inputs ([`redraft_at_priority`]). Set only on a plain RTM send
+    /// of a fixed amount — no future wrapper, not fee-included, not Max,
+    /// not an asset — where "same recipient, same amount" is well defined.
+    pub resend: Option<Resend>,
+}
+
+/// P6-V06 (finding 004, Michael 11-22): the request of a plain RTM send —
+/// recipient, amount, label and the rate it was drafted at. Never the
+/// coins: the re-draft takes those from the refused transaction itself.
+#[derive(Clone, Debug)]
+pub(crate) struct Resend {
+    pub to: Address,
+    pub amount_sat: u64,
+    pub label: Option<String>,
+    pub rate: FeeRate,
+}
+
+/// P6-V06: a send the network refused for its fee — the refused
+/// transaction's inputs (in spend order) and its [`Resend`]. Kept in
+/// `CoreRuntime::refused_for_fee` for the ONE re-draft it allows.
+#[derive(Clone, Debug)]
+pub(crate) struct Refused {
+    pub inputs: Vec<OutPoint>,
+    pub resend: Resend,
 }
 
 /// P6-V32 (finding 071): the parts of a [`Draft`] the user reviewed that
@@ -781,6 +807,7 @@ fn store_draft(
             asset,
             reviewed: None,
             confirming: false,
+            resend: None,
         },
     );
     id
@@ -822,6 +849,20 @@ fn long_lock_needed(maturity: i32, lock_time: i32) -> LongLockOverride {
 /// Build a spend draft (api.rs row 553). Requires an unlocked wallet (the
 /// key paths are derived from the keychain — see the module doc).
 pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draft, CoreError> {
+    draft_send_from(rt, req, None)
+}
+
+/// [`draft_send`], or — with `only` — the P6-V06 Priority re-draft: the
+/// selection is EXACTLY the coins `only` names, in that order
+/// ([`coinselect::select_all`]); a coin the ledger no longer offers
+/// (spent, gone, held by an input consolidation, no longer spendable) is a
+/// refusal, never a substitute. `only` is passed by
+/// [`redraft_at_priority`] alone, with a plain fixed-amount request.
+fn draft_send_from(
+    rt: &mut CoreRuntime,
+    req: &SendRequest,
+    only: Option<&[OutPoint]>,
+) -> Result<Draft, CoreError> {
     // P5-C1-2 decision 3: `Max` has its own builder — every spendable
     // RTM coin into one output, no change (`draft_send_max`). Fixed
     // amounts continue below. P6-M4b: `FeeIncluded` is a fixed total
@@ -942,7 +983,7 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     let ctx = DraftContext::load(rt, db)?;
     let coins = ctx.coins();
 
-    // 2. Fee rate (sat/vB): request > settings > NORMAL preset. The
+    // 2. Fee rate (sat/vB): request > settings > MINIMUM preset. The
     //    floor/ceiling both live in `fee_rate_from_sats_per_vb` (P6-F005).
     let rate = resolve_rate(db, req.fee_rate_sats_per_vb)?;
 
@@ -964,7 +1005,24 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
     // fee on the full tx incl. the 84-byte payload (P4-B1-1). P6-M4b: a
     // fee-included total is covered by `select_fee_included` — the fee is
     // sized for the final tx and taken out of the recipient output.
-    let sel = if let Some(sf) = special_fee_sats {
+    let sel = if let Some(only) = only {
+        // P6-V06 (money rule): the re-draft spends exactly the refused
+        // transaction's inputs, so at most one of the two can confirm.
+        if special_fee_sats.is_some() || fee_included {
+            return Err(CoreError::Other(
+                "a Priority re-draft is only made for a plain fixed-amount send".into(),
+            ));
+        }
+        let mut picked = Vec::with_capacity(only.len());
+        for op in only {
+            let coin = coins
+                .iter()
+                .find(|c| c.outpoint == *op)
+                .ok_or_else(|| CoreError::Other(REDRAFT_COINS_GONE.into()))?;
+            picked.push(coin.clone());
+        }
+        coinselect::select_all(&picked, amount, rate, Some(change_index))
+    } else if let Some(sf) = special_fee_sats {
         coinselect::select_future(
             &coins,
             amount.saturating_add(sf),
@@ -1107,8 +1165,20 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         ));
     }
 
-    // 7. Store the draft and shape the frozen `Draft`.
+    // 7. Store the draft and shape the frozen `Draft`. P6-V06: a plain
+    //    fixed-amount send keeps its request for a fee-refusal re-draft.
     let id = store_draft(rt, inputs, outputs, dest, future_params, None);
+    if special_fee_sats.is_none()
+        && !fee_included
+        && let Some(stored) = rt.drafts.get_mut(&id)
+    {
+        stored.resend = Some(Resend {
+            to: req.to.clone(),
+            amount_sat: amount,
+            label: req.label.clone(),
+            rate,
+        });
+    }
 
     // The MINER fee: `inputs − target − change`, where the future's
     // target includes the special fee (it is burned, not an output —
@@ -1432,7 +1502,7 @@ pub(crate) fn draft_asset_send(
         .filter(|c| c.is_spendable())
         .collect();
 
-    // 3. Fee rate (sat/vB): request > settings > NORMAL preset (same
+    // 3. Fee rate (sat/vB): request > settings > MINIMUM preset (same
     //    priority as `draft_send`; floor/ceiling in one helper, P6-F005).
     let rate = resolve_rate(db, req.fee_rate_sats_per_vb)?;
 
@@ -1958,30 +2028,36 @@ fn settings_fee(db: &WalletDb) -> Result<Option<u32>, CoreError> {
 /// P6-F005 (finding 005): the ceiling for a custom fee rate in sat/vB —
 /// the GUI form's limit (`rl-gui` caps a custom rate at 1..=1,000
 /// sat/vB). Core enforces it too: a request rate, the stored settings
-/// row and every frontend pay at most this rate. The presets (1 / 2 /
-/// 5 sat/vB) sit far below it.
-pub(crate) const MAX_FEE_RATE_SAT_PER_VB: u32 = 1_000;
+/// row and every frontend pay at most this rate. The presets (1 / 2
+/// sat/vB) sit far below it. P6-V06 (finding 068 item 2): the one
+/// definition is rl-wallet's `FeeRate::MAX_SAT_PER_VB`; this names it.
+pub(crate) const MAX_FEE_RATE_SAT_PER_VB: u32 = FeeRate::MAX_SAT_PER_VB;
 
 /// P6-F005 (finding 005): the ONE rate→[`FeeRate`] conversion on the send
 /// path — `draft_send`, `draft_send_max`, `draft_asset_send` and
 /// `sweep_imported` each used to repeat the same match verbatim. `0` is
 /// below the min relay (the pre-existing refusal), above
 /// [`MAX_FEE_RATE_SAT_PER_VB`] is a typed error naming the limit and the
-/// unit, `None` falls back to the NORMAL preset. The ×1,000
+/// unit, `None` falls back to the MINIMUM preset. The ×1,000
 /// sat/vB→sat/kB boundary happens here and only here. `set_settings`
 /// validates the stored rate through the same rule.
 pub(crate) fn fee_rate_from_sats_per_vb(sat_vb: Option<u32>) -> Result<FeeRate, CoreError> {
+    // P6-V06 (finding 068 item 2): every number in these texts comes from
+    // the one definition in rl-wallet — none is written here.
+    let [minimum, priority] = crate::api::FEE_PRESETS_SAT_PER_VB;
     match sat_vb {
-        Some(0) => Err(CoreError::Other(
-            "fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)".into(),
-        )),
+        Some(v) if v < FeeRate::MIN_SAT_PER_VB => Err(CoreError::Other(format!(
+            "fee rate {v} sat/vB is below the min relay ({} sat/vB = {} sat/kB)",
+            FeeRate::MIN_SAT_PER_VB,
+            FeeRate::MIN_RELAY
+        ))),
         Some(v) if v > MAX_FEE_RATE_SAT_PER_VB => Err(CoreError::Other(format!(
-            "fee rate {v} sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); \
-             the presets are economy 1, normal 2, priority 5 sat/vB"
+            "fee rate {v} sat/vB is above the max of {MAX_FEE_RATE_SAT_PER_VB} sat/vB (the GUI \
+             form's limit); the presets are minimum {minimum}, priority {priority} sat/vB"
         ))),
         Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
             .map_err(|e| CoreError::Other(e.to_string())),
-        None => Ok(FeeRate::NORMAL),
+        None => Ok(FeeRate::MINIMUM),
     }
 }
 
@@ -2505,6 +2581,89 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         },
     );
     Ok(signed.tx)
+}
+
+/// P6-V06: the refusal when a refused send's coins are not all still
+/// offered by the ledger — the re-draft never substitutes a coin.
+const REDRAFT_COINS_GONE: &str = "the refused send's coins are no longer all available, so it cannot be sent again over the same coins";
+
+/// P6-V06 (finding 004, Michael 11-22): the broadcast of `draft` returned.
+/// When the network refused it for its fee
+/// ([`crate::broadcast::is_fee_too_low`]) and it was a plain fixed-amount
+/// send, remember its inputs and request for ONE [`redraft_at_priority`];
+/// any other outcome clears the slot. Called by
+/// `Core::confirm`/`confirm_unlocked` BEFORE [`release_confirmed`], while
+/// the in-flight entry still holds the inputs. Releases nothing itself.
+pub(crate) fn note_refusal(
+    rt: &mut CoreRuntime,
+    draft: DraftId,
+    sent: &Result<rl_primitives::tx::Txid, CoreError>,
+) {
+    let refused = match sent {
+        Err(CoreError::BroadcastRejected(reason)) if crate::broadcast::is_fee_too_low(reason) => rt
+            .drafts
+            .get(&draft)
+            .filter(|d| d.confirming)
+            .and_then(|d| {
+                d.resend.clone().map(|resend| Refused {
+                    inputs: d.inputs.iter().map(|i| i.outpoint).collect(),
+                    resend,
+                })
+            }),
+        _ => None,
+    };
+    rt.refused_for_fee = refused.map(|r| (draft, r));
+}
+
+/// P6-V06 (finding 004, Michael 11-22): "Send again at Priority (2
+/// sat/vB)". Re-drafts the send the network refused for its fee
+/// (`refused`, remembered by [`note_refusal`]) at the Priority preset over
+/// EXACTLY the refused transaction's inputs, in the same order — same
+/// recipient, same amount, same label; only the fee and the change move.
+/// The result is an ordinary draft: nothing is signed or sent until the
+/// user reviews it and confirms (`prepare_confirm` re-checks every hold
+/// then).
+///
+/// Single use: the remembered refusal is taken whatever the outcome.
+/// Refused (`UnknownDraft` for no or another remembered refusal; a typed
+/// `Other` otherwise) when the refused send already paid Priority or more,
+/// when a send in flight holds any of its inputs (P6-V33's hold — never
+/// released here), or when any input is no longer offered by the ledger
+/// (spent, gone, held by an input consolidation). No hold is released or
+/// widened: the refused send's own in-flight hold was dropped by
+/// [`release_confirmed`] when its broadcast returned, as for every failed
+/// send.
+pub(crate) fn redraft_at_priority(
+    rt: &mut CoreRuntime,
+    refused: DraftId,
+) -> Result<Draft, CoreError> {
+    let Some((id, r)) = rt.refused_for_fee.take() else {
+        return Err(CoreError::UnknownDraft);
+    };
+    if id != refused {
+        return Err(CoreError::UnknownDraft);
+    }
+    if r.resend.rate >= FeeRate::PRIORITY {
+        return Err(CoreError::Other(
+            "the refused send already paid the Priority rate or more".into(),
+        ));
+    }
+    let held = rt
+        .drafts
+        .values()
+        .any(|d| d.confirming && d.inputs.iter().any(|i| r.inputs.contains(&i.outpoint)));
+    if held {
+        return Err(CoreError::Other(REDRAFT_COINS_GONE.into()));
+    }
+    let [_, priority] = crate::api::FEE_PRESETS_SAT_PER_VB;
+    let req = SendRequest {
+        to: r.resend.to,
+        amount: SendAmount::Sats(r.resend.amount_sat),
+        label: r.resend.label,
+        fee_rate_sats_per_vb: Some(priority),
+        future: None,
+    };
+    draft_send_from(rt, &req, Some(&r.inputs))
 }
 
 /// P6-V33 (addition G): the broadcast of `draft` returned (sent or failed):

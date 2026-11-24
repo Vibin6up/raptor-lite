@@ -19,6 +19,18 @@
 //!    confirm of the SAME draft while its broadcast is in flight is
 //!    `UnknownDraft`, and nothing is signed twice.
 //!
+//! 6. `a_fee_refusal_redrafts_at_priority_over_the_same_inputs` (P6-V06,
+//!    finding 004) — a send the network refuses for its fee ("min relay fee
+//!    not met") re-drafts at Priority over EXACTLY the refused
+//!    transaction's inputs, in order, same recipient and amount, fee = size
+//!    × 2; nothing goes out before the re-draft is confirmed; single use.
+//! 7. `no_priority_redraft_without_the_same_inputs` (P6-V06) — no re-draft
+//!    after a non-fee refusal, for a Max send, for a send already at
+//!    Priority, or while a send in flight holds an
+//!    input (V33's hold is never released for it); and
+//!    `no_priority_redraft_when_an_input_is_spent` — nor when an input of
+//!    the refused send was spent since (never a substitute coin).
+//!
 //! `Core` keeps one process-wide runtime slot: every test holds this file's
 //! slot for its whole body (send_change.rs pattern) and the gate runs the
 //! `it` binary single-threaded.
@@ -577,6 +589,252 @@ async fn a_confirm_in_flight_cannot_be_confirmed_again() {
         gate.calls.load(Ordering::SeqCst),
         1,
         "the draft is signed and broadcast once"
+    );
+    release(&mut guard).await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-V06 (finding 004, Michael 11-22): "Send again at Priority (2 sat/vB)".
+
+/// The peer reason Core sends when a fee is under the relay floor
+/// (`REJECT_INSUFFICIENTFEE`), as rl-spv reports it.
+const FEE_REASON: &str = "tx: min relay fee not met";
+
+/// A broadcaster that refuses every send with `reason` while it is set
+/// (`CoreError::BroadcastRejected`, the P2P broadcaster's error for a
+/// peer's reject) and accepts otherwise; it keeps every tx it saw.
+#[derive(Default)]
+struct Refuser {
+    reason: Mutex<Option<String>>,
+    seen: Mutex<Vec<RawTx>>,
+}
+
+impl Refuser {
+    fn refuse(&self, reason: Option<&str>) {
+        *self.reason.lock().unwrap() = reason.map(str::to_owned);
+    }
+
+    fn seen(&self) -> Vec<RawTx> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Broadcaster for Refuser {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        self.seen.lock().unwrap().push(tx.clone());
+        let reason = self.reason.lock().unwrap().clone();
+        let id = tx.txid();
+        Box::pin(async move {
+            match reason {
+                Some(r) => Err(CoreError::BroadcastRejected(r)),
+                None => Ok(id),
+            }
+        })
+    }
+}
+
+fn prev_outs(tx: &RawTx) -> Vec<OutPoint> {
+    tx.inputs.iter().map(|i| i.prev_out).collect()
+}
+
+/// A wallet with two coins a 1 RTM send needs both of (0.6 + 0.7 RTM).
+async fn two_coin_wallet(
+    tag: &str,
+) -> (
+    tokio::sync::MutexGuard<'static, Option<Core>>,
+    PathBuf,
+    Arc<Refuser>,
+) {
+    let (guard, dir, _words) = start_wallet(tag).await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 60_000_000, 0),
+        100,
+        Hash256::of(b"v06-1"),
+    );
+    feed_ledger(
+        &dir,
+        &funding(&addr, 70_000_000, 1),
+        101,
+        Hash256::of(b"v06-2"),
+    );
+    let refuser = Arc::new(Refuser::default());
+    refuser.refuse(Some(FEE_REASON));
+    // The production wrapper: a refusal records no own broadcast.
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(
+        refuser.clone(),
+    )))
+    .unwrap();
+    (guard, dir, refuser)
+}
+
+#[tokio::test]
+async fn a_fee_refusal_redrafts_at_priority_over_the_same_inputs() {
+    let (mut guard, _dir, refuser) = two_coin_wallet("v06-redraft").await;
+    let core = guard.as_ref().unwrap();
+
+    // The default (Minimum) send: fee = size × 1, both coins.
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("draft: {e}"));
+    assert_eq!(d.inputs.len(), 2, "{d:?}");
+    assert_eq!(d.miner_fee_sats, u64::from(d.size_bytes), "{d:?}");
+    let e = core.confirm(d.id, pw()).await.unwrap_err();
+    assert!(
+        matches!(&e, CoreError::BroadcastRejected(r) if r == FEE_REASON),
+        "{e:?}"
+    );
+    let refused = refuser.seen()[0].clone();
+
+    // The re-draft: a NEW draft for review — nothing is sent by it.
+    let r = core
+        .redraft_at_priority(d.id)
+        .await
+        .unwrap_or_else(|e| panic!("redraft_at_priority: {e}"));
+    assert_ne!(r.id, d.id);
+    assert_eq!(refuser.seen().len(), 1, "the re-draft sends nothing");
+    // Same recipient, same amount; only the fee and the change move.
+    assert_eq!(r.outputs[0].address, d.outputs[0].address);
+    assert_eq!(r.outputs[0].value_sats, Some(RTM));
+    assert_eq!(r.inputs, d.inputs, "the same coins, in the same order");
+    assert_eq!(r.size_bytes, d.size_bytes);
+    assert_eq!(r.miner_fee_sats, 2 * u64::from(r.size_bytes), "{r:?}");
+    let change = |x: &rl_core::api::Draft| x.outputs[x.change_index.unwrap()].value_sats.unwrap();
+    assert_eq!(change(&d) - change(&r), u64::from(d.size_bytes));
+    // Single use.
+    assert!(matches!(
+        core.redraft_at_priority(d.id).await,
+        Err(CoreError::UnknownDraft)
+    ));
+
+    // Reviewed and confirmed like any draft: the signed tx spends EXACTLY
+    // the refused transaction's inputs, in order, and pays the same output.
+    refuser.refuse(None);
+    core.confirm(r.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm the re-draft: {e}"));
+    let sent = refuser.seen()[1].clone();
+    assert_eq!(prev_outs(&sent), prev_outs(&refused));
+    assert_eq!(sent.outputs[0].value, refused.outputs[0].value);
+    assert_eq!(sent.outputs[0].script, refused.outputs[0].script);
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn no_priority_redraft_without_the_same_inputs() {
+    let (mut guard, _dir, refuser) = two_coin_wallet("v06-none").await;
+    let core = guard.as_ref().unwrap();
+
+    // A refusal that is not about the fee: no re-draft.
+    refuser.refuse(Some("tx: bad-txns-inputs-missingorspent"));
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    assert!(matches!(
+        core.redraft_at_priority(d.id).await,
+        Err(CoreError::UnknownDraft)
+    ));
+
+    // Max keeps no "same amount" to repeat: no re-draft.
+    refuser.refuse(Some(FEE_REASON));
+    let max = core
+        .draft_send(SendRequest {
+            amount: SendAmount::Max,
+            ..send_req(foreign_addr(), 0)
+        })
+        .await
+        .unwrap();
+    core.confirm(max.id, pw()).await.unwrap_err();
+    assert!(matches!(
+        core.redraft_at_priority(max.id).await,
+        Err(CoreError::UnknownDraft)
+    ));
+
+    // A send already at Priority: nothing higher to offer.
+    let p = core
+        .draft_send(SendRequest {
+            fee_rate_sats_per_vb: Some(2),
+            ..send_req(foreign_addr(), RTM)
+        })
+        .await
+        .unwrap();
+    core.confirm(p.id, pw()).await.unwrap_err();
+    assert!(core.redraft_at_priority(p.id).await.is_err());
+
+    // V33's hold: another send in flight holds one of the inputs — no
+    // re-draft, and the hold stays.
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    let other = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    assert_eq!(other.inputs, d.inputs);
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+    let (sent, held) = tokio::join!(core.confirm(other.id, pw()), async {
+        gate.in_flight().await;
+        let r = core.redraft_at_priority(d.id).await;
+        gate.open.notify_one();
+        r
+    });
+    sent.unwrap_or_else(|e| panic!("the other send goes out: {e}"));
+    let e = held.expect_err("a held input refuses the re-draft");
+    assert!(
+        matches!(&e, CoreError::Other(m) if m.contains("no longer all available")),
+        "{e:?}"
+    );
+
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn no_priority_redraft_when_an_input_is_spent() {
+    // The coins are gone (a refused send's input spent elsewhere): no
+    // re-draft, never a substitute coin.
+    let (mut guard, dir2, refuser) = two_coin_wallet("v06-gone").await;
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    let refused = refuser.seen()[0].clone();
+    let spend = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: refused.inputs[0].prev_out,
+            script_sig: vec![],
+            sequence: 0xFFFF_FFFF,
+        }],
+        outputs: vec![TxOut {
+            value: 1_000,
+            script: p2pkh_script(&foreign_addr()),
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    feed_ledger(&dir2, &spend, 102, Hash256::of(b"v06-3"));
+    let e = core
+        .redraft_at_priority(d.id)
+        .await
+        .expect_err("a spent input refuses the re-draft");
+    assert!(
+        matches!(&e, CoreError::Other(m) if m.contains("no longer all available")),
+        "{e:?}"
     );
     release(&mut guard).await;
 }

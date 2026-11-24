@@ -385,35 +385,30 @@ fn amount_within_balance_shows_no_error_or_offer() {
     absent(&app, "Send all instead");
 }
 
-/// Each preset's exact rate lands in the request (decision 3): economy 1,
-/// normal `None` (the wallet default), priority 5; custom is 1..=1000.
+/// Each preset's exact rate lands in the request (decision 3; P6-V06,
+/// finding 004): Minimum `None` (the wallet default, 1 sat/vB), Priority 2;
+/// custom is Core's 1..=1000.
 #[test]
 fn each_preset_carries_its_exact_rate() {
     let (app, vm) = setup(Chain::Regtest);
     fill_valid(&app);
 
-    let cases: [(&str, FeePreset, Option<u32>, &str, i32); 3] = [
-        (
-            "Economy",
-            FeePreset::Economy,
-            Some(1),
-            "Economy · 1 sat/vB",
-            0,
-        ),
-        // P6-UI2a: the caption names the rate; Normal tags the wallet default.
-        (
-            "Normal",
-            FeePreset::Normal,
-            None,
-            "Normal · 2 sat/vB (wallet default)",
-            1,
-        ),
+    let cases: [(&str, FeePreset, Option<u32>, &str, i32); 2] = [
         (
             "Priority",
             FeePreset::Priority,
-            Some(5),
-            "Priority · 5 sat/vB",
-            2,
+            Some(2),
+            "Priority · 2 sat/vB",
+            1,
+        ),
+        // P6-UI2a: the caption names the rate; Minimum tags the wallet
+        // default (P6-V06).
+        (
+            "Minimum",
+            FeePreset::Minimum,
+            None,
+            "Minimum · 1 sat/vB (wallet default)",
+            0,
         ),
     ];
     for (label, preset, rate, text, index) in cases {
@@ -440,12 +435,12 @@ fn each_preset_carries_its_exact_rate() {
     // and stays pressable — selection is a look, never disabled. Before
     // P5-FX-029 this asserted the opposite and pinned the bug.
     assert!(
-        find(&app, "Economy").accessible_enabled().unwrap_or(false),
-        "unselected Economy stays pressable (selection is a look)"
+        find(&app, "Priority").accessible_enabled().unwrap_or(false),
+        "unselected Priority stays pressable (selection is a look)"
     );
     assert!(
-        !find(&app, "Economy").accessible_checked().unwrap_or(true),
-        "unselected Economy is not the checked chip"
+        !find(&app, "Priority").accessible_checked().unwrap_or(true),
+        "unselected Priority is not the checked chip"
     );
 
     // Custom: clicking the chip makes the field appear; a valid rate goes
@@ -454,7 +449,7 @@ fn each_preset_carries_its_exact_rate() {
     // reaches the VM on its own — no manual callback fire.
     absent(&app, "Custom fee (sat/vB)");
     find(&app, "Custom").mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.global::<SendForm>().get_preset_index(), 3);
+    assert_eq!(app.global::<SendForm>().get_preset_index(), 2);
     let custom = find(&app, "Custom fee (sat/vB)");
     custom.set_accessible_value("7");
     // Scoped guards: the `set_accessible_value` below fires the wired
@@ -475,6 +470,47 @@ fn each_preset_carries_its_exact_rate() {
         assert_eq!(v.custom_error(), "Fee must be 1–1000 sat/vB");
         assert_eq!(v.request_fee_rate(), None, "invalid custom = no custom fee");
     }
+}
+
+/// P6-V06 (finding 004, Michael 11-22): the chip row is exactly Minimum
+/// (the default), Priority and Custom — Economy and Normal are gone.
+/// Minimum is selected on a fresh form and sends `None` (the wallet
+/// default, 1 sat/vB); Priority sends exactly 2 sat/vB; Custom is index 2.
+/// Driven through the real chips.
+#[test]
+fn the_fee_chips_are_minimum_priority_custom() {
+    let (app, vm) = setup(Chain::Regtest);
+    fill_valid(&app);
+    push(&app, &vm);
+
+    absent(&app, "Economy");
+    absent(&app, "Normal");
+    // The fresh form: Minimum is the checked chip, its line names 1 sat/vB.
+    assert!(find(&app, "Minimum").accessible_checked().unwrap_or(false));
+    assert!(!find(&app, "Priority").accessible_checked().unwrap_or(true));
+    assert!(!find(&app, "Custom").accessible_checked().unwrap_or(true));
+    assert_eq!(app.global::<SendForm>().get_preset_index(), 0);
+    assert!(find(&app, "Minimum · 1 sat/vB (wallet default)").is_valid());
+    assert_eq!(vm.lock().unwrap().request_fee_rate(), None);
+
+    let cases: [(&str, Option<u32>, &str, i32); 2] = [
+        ("Priority", Some(2), "Priority · 2 sat/vB", 1),
+        ("Minimum", None, "Minimum · 1 sat/vB (wallet default)", 0),
+    ];
+    for (label, rate, text, index) in cases {
+        find(&app, label).mock_single_click(PointerEventButton::Left);
+        assert!(find(&app, label).accessible_checked().unwrap_or(false));
+        assert_eq!(app.global::<SendForm>().get_preset_index(), index);
+        assert!(find(&app, text).is_valid(), "rate line {text:?}");
+        assert_eq!(vm.lock().unwrap().request_fee_rate(), rate, "{label}");
+    }
+
+    // Custom is the third chip (index 2); its field appears.
+    absent(&app, "Custom fee (sat/vB)");
+    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    assert_eq!(app.global::<SendForm>().get_preset_index(), 2);
+    find(&app, "Custom fee (sat/vB)").set_accessible_value("7");
+    assert_eq!(vm.lock().unwrap().request_fee_rate(), Some(7));
 }
 
 /// Fiat: the toggle is disabled without a price (and a refused toggle
@@ -581,7 +617,7 @@ fn next_fires_only_when_enabled() {
     assert_eq!(req.amount, SendAmount::Sats(100_000_000));
     assert_eq!(
         req.fee_rate_sats_per_vb, None,
-        "Normal preset → wallet default"
+        "Minimum preset → wallet default"
     );
 
     find(&app, "Next").mock_single_click(PointerEventButton::Left);
@@ -1340,7 +1376,7 @@ fn fee_and_total_rows_sit_between_the_box_and_the_switches() {
     type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
     click(app.as_ref(), &find(&app, "Send all"));
     vm.lock().unwrap().begin_sweep_preview();
-    vm.lock().unwrap().apply_sweep_preview(384, 99_999_999_616);
+    vm.lock().unwrap().apply_sweep_preview(192, 99_999_999_808);
     push(&app, &vm);
     for (w, h) in [(1024.0, 700.0), (480.0, 360.0)] {
         app.window()
@@ -1352,7 +1388,7 @@ fn fee_and_total_rows_sit_between_the_box_and_the_switches() {
             flush();
         }
         // The box (grouping-free: it is an input) and Available (grouped).
-        assert_eq!(shown(&app, "Amount (RTM)"), "999.99999616");
+        assert_eq!(shown(&app, "Amount (RTM)"), "999.99999808");
         assert!(find(&app, "available 1,000 RTM").is_valid());
         // P6-W17: under the permanent top strip (P6-V10, finding 016) the
         // switches sit below the fold at 480x360 and the testing backend
@@ -1362,7 +1398,7 @@ fn fee_and_total_rows_sit_between_the_box_and_the_switches() {
         // <= the switch, each asserted whenever both are in view at once.
         let labels = [
             "Amount (RTM)",
-            "Fee 0.00000384 RTM",
+            "Fee 0.00000192 RTM",
             "Total 1,000 RTM",
             "Send all",
         ];
@@ -1535,12 +1571,12 @@ fn production_wiring_send_all_off_drafts_the_typed_amount() {
     );
     {
         let mut s = send_vm.lock().unwrap();
-        s.apply_sweep_preview(384, 100_000_000_000 - 384);
+        s.apply_sweep_preview(192, 100_000_000_000 - 192);
         send::sync(&app, &mut s);
     }
     flush();
-    assert_eq!(shown(&app, "Amount (RTM)"), "999.99999616");
-    assert!(find(&app, "Fee 0.00000384 RTM").is_valid());
+    assert_eq!(shown(&app, "Amount (RTM)"), "999.99999808");
+    assert!(find(&app, "Fee 0.00000192 RTM").is_valid());
     assert!(find(&app, "Total 1,000 RTM").is_valid());
 
     click(app.as_ref(), &find(&app, "Send all"));

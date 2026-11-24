@@ -696,18 +696,76 @@ async fn gui_constants_track_rl_wallet() {
     assert_eq!(FINALITY_DEPTH, rl_wallet::ledger::FINALITY_DEPTH);
     assert_eq!(FINALITY_DEPTH, 6);
 
-    // The presets are FeeRate's sat/kB presets in sat/vB — economy,
-    // normal, priority — so a preset change lands here automatically.
+    // The presets are FeeRate's sat/kB presets in sat/vB — minimum,
+    // priority — so a preset change lands here automatically.
     assert_eq!(
         FEE_PRESETS_SAT_PER_VB,
         [
-            FeeRate::ECONOMY.sat_per_kb() / 1_000,
-            FeeRate::NORMAL.sat_per_kb() / 1_000,
+            FeeRate::MINIMUM.sat_per_kb() / 1_000,
             FeeRate::PRIORITY.sat_per_kb() / 1_000,
         ]
         .map(|v| v as u32)
     );
-    assert_eq!(FEE_PRESETS_SAT_PER_VB, [1, 2, 5]);
+    // P6-V06 (finding 068 item 2): the limits the GUI and the CLI read are
+    // rl-wallet's one definition.
+    assert_eq!(
+        rl_core::api::FEE_RATE_MIN_SAT_PER_VB,
+        FeeRate::MIN_SAT_PER_VB
+    );
+    assert_eq!(
+        rl_core::api::FEE_RATE_MAX_SAT_PER_VB,
+        FeeRate::MAX_SAT_PER_VB
+    );
+    assert_eq!(rl_core::api::DUST_SATS, rl_wallet::coinselect::DUST_P2PKH);
+    assert_eq!(
+        (
+            rl_core::api::FEE_RATE_MIN_SAT_PER_VB,
+            rl_core::api::FEE_RATE_MAX_SAT_PER_VB,
+            rl_core::api::DUST_SATS
+        ),
+        (1, 1_000, 546)
+    );
+    // P6-V06 (finding 004, Michael 11-22): Minimum 1 and Priority 2 sat/vB.
+    assert_eq!(FEE_PRESETS_SAT_PER_VB.as_slice(), [1, 2].as_slice());
+}
+
+/// P6-V06 (finding 004, Michael 11-22): a draft with no fee rate (the GUI's
+/// Minimum chip, the CLI without `--fee-rate`) and no stored setting pays
+/// the Minimum preset — exactly `size × 1` sat.
+#[tokio::test]
+async fn a_default_send_pays_size_times_one_sat() {
+    let _lock = lock().await;
+    let dir = fresh_dir("deffee");
+    let core = start_core_in(&dir);
+    restore_vector_wallet(&core).await;
+
+    let a1 = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &synthetic_funding(&a1, 1_000_000),
+        10,
+        Hash256::of(b"block-10"),
+    );
+
+    let draft = core
+        .draft_send(SendRequest {
+            to: Address::p2pkh(Hash160::of(&[0xCD_u8; 20])),
+            amount: SendAmount::Sats(400_000),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("draft_send: {e}"));
+
+    // One input, payment + change (226 B): the fee is the size at 1 sat/vB.
+    assert_eq!(draft.change_index, Some(1), "{draft:?}");
+    assert_eq!(
+        draft.miner_fee_sats,
+        u64::from(draft.size_bytes),
+        "{draft:?}"
+    );
+    core.shutdown().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -912,8 +970,8 @@ async fn max_send_refuses_insufficient_funds() {
     let core = start_core_in(&dir);
     restore_vector_wallet(&core).await;
 
-    // One 100-sat coin: the one-output miner fee (192 B × 2 sat/vB = 384)
-    // outstrips it.
+    // One 100-sat coin: the one-output miner fee (192 B × 1 sat/vB = 192,
+    // the Minimum default since P6-V06) outstrips it.
     let a1 = core.receive_address(None).await;
     feed_ledger(&dir, &synthetic_funding(&a1, 100), 10, Hash256::of(b"b10"));
 
@@ -947,11 +1005,12 @@ async fn max_send_refuses_sub_dust_result() {
     let core = start_core_in(&dir);
     restore_vector_wallet(&core).await;
 
-    // One 800-sat coin: the 384-sat fee leaves 416 sats — below the 546
-    // sat dust threshold, so Max refuses instead of drafting a rejected
-    // tx.
+    // One 700-sat coin: the 192-sat fee (192 B × 1 sat/vB, the Minimum
+    // default since P6-V06; was 800 sat at 2 sat/vB) leaves 508 sats —
+    // below the 546 sat dust threshold, so Max refuses instead of drafting
+    // a rejected tx.
     let a1 = core.receive_address(None).await;
-    feed_ledger(&dir, &synthetic_funding(&a1, 800), 10, Hash256::of(b"b10"));
+    feed_ledger(&dir, &synthetic_funding(&a1, 700), 10, Hash256::of(b"b10"));
 
     let to = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
     match core

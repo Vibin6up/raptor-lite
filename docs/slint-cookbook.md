@@ -1450,7 +1450,7 @@ export component LongTextExample inherits Window {
 
 ## Pattern 27 — a choice chip row: selection is a look, never `disabled`
 
-Use for every one-of-N picker: the send fee preset (Economy/Normal/Priority/Custom), the settings currency (10 chips), the theme (Light/Dark/System) and the IPFS preview policy (Ask first/Always on/Off). The anti-pattern this replaces: showing "selected" by making the other `KitButton`s `disabled` — a disabled button takes no click or key, so only the selected chip was pressable and every row was stuck on its first value (fee on Normal, currency on USD, theme on Light, IPFS on Ask first). Here **selected is a look** (accent fill + on-accent label); an unselected chip is fully enabled, clickable and focus-reachable.
+Use for every one-of-N picker: the send fee preset (Minimum/Priority/Custom, P6-V06), the settings currency (10 chips), the theme (Light/Dark/System) and the IPFS preview policy (Ask first/Always on/Off). The anti-pattern this replaces: showing "selected" by making the other `KitButton`s `disabled` — a disabled button takes no click or key, so only the selected chip was pressable and every row was stuck on its first value (fee on Normal, currency on USD, theme on Light, IPFS on Ask first). Here **selected is a look** (accent fill + on-accent label); an unselected chip is fully enabled, clickable and focus-reachable.
 
 **The two components** (`ui/components/chip.slint`, exported from `kit.slint`):
 
@@ -1462,7 +1462,7 @@ Use for every one-of-N picker: the send fee preset (Economy/Normal/Priority/Cust
 // The fee preset row (ui/screens/send.slint) — the VM stays untouched:
 // `SendForm.preset-changed(idx)` is the same callback the old buttons fired.
 fee-row := KitChipRow {
-    options: ["Economy", "Normal", "Priority", "Custom"];
+    options: ["Minimum", "Priority", "Custom"];
     selected-index: SendForm.preset-index;
     spacing: Theme.s2;
     changed(idx) => {
@@ -1476,7 +1476,7 @@ fee-row := KitChipRow {
 - A `Text` next to/below a control that reuses the same string makes `find_by_accessible_label(…).next()` hit the inert `Text` (declared first in traversal) — keep the chip's label `Text` at `accessible-role: none` and address the chip by its TouchArea label.
 - In a headless test the arrow keys are dispatched at the window (`window().dispatch_event(WindowEvent::KeyPressed { text: Key::RightArrow.into() })`) after focusing the row (the host's `focus-target()` → `row.focus()`); the test backend delivers pointer clicks on the chips because they are enabled.
 
-*Driven by: `crates/rl-gui/tests/ui_components.rs` — `kit_chip_selected_is_a_look_never_disabled` (solo chip render in both themes, the unselected-chip-is-enabled assertion, click moves the selection, arrow-key navigation clamped, a disabled row inert), exercised in the real screens by `tests/ui_send_form.rs` (click Economy → preset 0 + rate line; click Custom → the field appears) and `tests/ui_settings.rs` (click CAD/Dark/System/IPFS Off). The example window is `ChipHost` in `ui/components/hosts.slint`.*
+*Driven by: `crates/rl-gui/tests/ui_components.rs` — `kit_chip_selected_is_a_look_never_disabled` (solo chip render in both themes, the unselected-chip-is-enabled assertion, click moves the selection, arrow-key navigation clamped, a disabled row inert), exercised in the real screens by `tests/ui_send_form.rs` (click Priority → preset 1 + rate line, Minimum → preset 0; click Custom → the field appears) and `tests/ui_settings.rs` (click CAD/Dark/System/IPFS Off). The example window is `ChipHost` in `ui/components/hosts.slint`.*
 
 ---
 

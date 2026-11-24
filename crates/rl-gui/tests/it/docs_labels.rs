@@ -28,6 +28,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "×N inputs",
         "built from the count: vm/tx_detail.rs formats \"×{} inputs\" (\"×3 inputs\")",
     ),
+    (
+        "Send again at Priority (2 sat/vB)",
+        "P6-V06: vm/send.rs priority_again_text formats \"Send again at {} ({} sat/vB)\" from \
+         Core's Priority preset (no copy of the rate); ui_send_review asserts the exact text",
+    ),
 ];
 
 fn crate_dir() -> &'static Path {

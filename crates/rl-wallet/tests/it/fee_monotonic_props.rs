@@ -27,9 +27,9 @@ proptest! {
     ) {
         // The three presets plus a custom above the min-relay floor.
         let rates = [
-            FeeRate::ECONOMY,
-            FeeRate::NORMAL,
+            FeeRate::MINIMUM,
             FeeRate::PRIORITY,
+            FeeRate::custom(5_000).unwrap(),
             FeeRate::custom(7_777).expect("7 777 >= min relay"),
         ];
         let rate = rates[rate_ix];

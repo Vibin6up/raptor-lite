@@ -17,9 +17,14 @@
 //!   does coin or fee math. While it is on, the amount box is read-only
 //!   and shows what the recipient gets after the fee — from a preview
 //!   `draft_send` (nothing broadcast; P6-M4a, FINDINGS M4/M11).
-//! - **Fee** — presets from `rl_core::FEE_PRESETS_SAT_PER_VB` (economy 1,
-//!   normal 2, priority 5 sat/vB); **Normal sends `None`** so the wallet
-//!   default applies; custom is 1..=1000 sat/vB (decision 3).
+//! - **Fee** — presets from `rl_core::FEE_PRESETS_SAT_PER_VB` (Minimum 1,
+//!   Priority 2 sat/vB; P6-V06, finding 004, Michael 11-22); **Minimum
+//!   sends `None`** so the wallet default applies; custom is the range
+//!   `rl_core::api::FEE_RATE_MIN_SAT_PER_VB..=FEE_RATE_MAX_SAT_PER_VB`
+//!   (1..=1000 sat/vB, decision 3). A send the network refused for its
+//!   fee offers ONE button, "Send again at Priority (2 sat/vB)": a Core
+//!   re-draft over the refused transaction's exact inputs, opened for
+//!   review ([`request_priority_redraft`], [`start_priority_review`]).
 //! - **Next** — enabled only with a valid address AND a valid amount
 //!   (decision 4); `SendVm::build_request` produces the frozen
 //!   `SendRequest` P5-A3-2's sheet confirms via `Core::draft_send`.
@@ -56,19 +61,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[path = "uri.rs"]
 pub mod uri;
 
-/// The fee preset the form shows (decision 3).
+/// The fee preset the form shows (decision 3; P6-V06, finding 004,
+/// Michael 11-22: Minimum is the default, Priority is double it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum FeePreset {
-    /// 1 sat/vB (`FEE_PRESETS_SAT_PER_VB[0]`).
-    Economy,
-    /// 2 sat/vB (`FEE_PRESETS_SAT_PER_VB[1]`); sends `None` — the wallet
+    /// 1 sat/vB (`FEE_PRESETS_SAT_PER_VB[0]`); sends `None` — the wallet
     /// default fee applies.
     #[default]
-    Normal,
-    /// 5 sat/vB (`FEE_PRESETS_SAT_PER_VB[2]`).
+    Minimum,
+    /// 2 sat/vB (`FEE_PRESETS_SAT_PER_VB[1]`).
     Priority,
-    /// A user-typed rate, 1..=1000 sat/vB.
+    /// A user-typed rate in
+    /// `FEE_RATE_MIN_SAT_PER_VB..=FEE_RATE_MAX_SAT_PER_VB` (1..=1000 sat/vB).
     Custom,
 }
 
@@ -77,9 +82,8 @@ impl FeePreset {
     #[must_use]
     pub const fn rate(self) -> Option<u32> {
         match self {
-            FeePreset::Economy => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[0]),
-            FeePreset::Normal => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[1]),
-            FeePreset::Priority => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[2]),
+            FeePreset::Minimum => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[0]),
+            FeePreset::Priority => Some(rl_core::api::FEE_PRESETS_SAT_PER_VB[1]),
             FeePreset::Custom => None,
         }
     }
@@ -88,22 +92,21 @@ impl FeePreset {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            FeePreset::Economy => "Economy",
-            FeePreset::Normal => "Normal",
+            FeePreset::Minimum => "Minimum",
             FeePreset::Priority => "Priority",
             FeePreset::Custom => "Custom",
         }
     }
 
     /// The line shown under the preset row (P6-UI2a): the rate named, e.g.
-    /// `"Normal · 2 sat/vB (wallet default)"` — the preset's name, its
-    /// sat/vB rate, and the "(wallet default)" tag for Normal (it sends
+    /// `"Minimum · 1 sat/vB (wallet default)"` — the preset's name, its
+    /// sat/vB rate, and the "(wallet default)" tag for Minimum (it sends
     /// `None`, so the wallet's default fee is what actually applies).
     #[must_use]
     pub fn rate_text(self, custom_rate: u32) -> String {
         let rate = self.rate().unwrap_or(custom_rate);
         match self {
-            FeePreset::Normal => format!("Normal · {rate} sat/vB (wallet default)"),
+            FeePreset::Minimum => format!("Minimum · {rate} sat/vB (wallet default)"),
             p => format!("{} · {rate} sat/vB", p.name()),
         }
     }
@@ -209,6 +212,19 @@ pub struct SendVm {
     book_sel: usize,
     /// The picker's rows changed and [`sync`] must push them once.
     push_book: bool,
+    /// P6-V06 (finding 004): Core's Priority re-draft of the send the
+    /// network just refused for its fee — the "Send again at Priority"
+    /// button shows while it is set; single use.
+    priority_offer: Option<PriorityOffer>,
+}
+
+/// P6-V06 (finding 004, Michael 11-22): a landed Priority re-draft — the
+/// draft Core built over the refused transaction's exact inputs, and the
+/// request (the refused send's, at the Priority rate) the review keeps.
+#[derive(Clone, Debug)]
+struct PriorityOffer {
+    draft: Draft,
+    request: SendRequest,
 }
 
 /// P6-M10: the picker shows this many rows at once; a longer book gets the
@@ -278,6 +294,7 @@ impl SendVm {
             book_query: String::new(),
             book_sel: 0,
             push_book: true,
+            priority_offer: None,
         }
     }
 
@@ -793,9 +810,44 @@ impl SendVm {
     }
 
     /// A send was confirmed: Fee included is off for the next one
-    /// (P6-M4c — off for every new send).
+    /// (P6-M4c — off for every new send), and an old "Send again at
+    /// Priority" offer goes (P6-V06).
     pub fn send_confirmed(&mut self) {
         self.fee_included = false;
+        self.priority_offer = None;
+    }
+
+    // ------------------------------------------------------------------
+    // "Send again at Priority" (P6-V06, finding 004, Michael 11-22)
+
+    /// Land Core's Priority re-draft of a send the network refused for its
+    /// fee ([`request_priority_redraft`]): a draft (over EXACTLY the refused
+    /// transaction's inputs — Core's rule) becomes the offer, with
+    /// `request` (the refused send's) at the Priority rate as the review's
+    /// base request; a refusal (the coins are not all available any more,
+    /// a send in flight holds one, it was already at Priority, or it was
+    /// not a plain send) leaves no offer — the "may still go through" text
+    /// stands alone.
+    pub fn land_priority_redraft(&mut self, request: SendRequest, res: Result<Draft, CoreError>) {
+        self.priority_offer = res.ok().map(|draft| PriorityOffer {
+            draft,
+            request: SendRequest {
+                fee_rate_sats_per_vb: FeePreset::Priority.rate(),
+                ..request
+            },
+        });
+    }
+
+    /// The "Send again at Priority" button shows.
+    #[must_use]
+    pub fn priority_offer_shown(&self) -> bool {
+        self.priority_offer.is_some()
+    }
+
+    /// Take the offer (single use): the re-draft and the request the
+    /// review keeps for it.
+    pub fn take_priority_offer(&mut self) -> Option<(Draft, SendRequest)> {
+        self.priority_offer.take().map(|o| (o.draft, o.request))
     }
 
     // ------------------------------------------------------------------
@@ -810,11 +862,12 @@ impl SendVm {
     // "…"; while it is stale (its inputs moved) it goes back to "…".
 
     /// Below this, a sweep's payment output is sub-dust and Core refuses
-    /// it (`rl_wallet::coinselect::DUST_P2PKH` — 546 sat, P2PKH at the
-    /// 3,000 sat/kB dust relay rate). The offer must not suggest a sweep
-    /// Core would refuse; Core stays authoritative — its preview draft
-    /// makes the same refusal.
-    const SWEEP_DUST_SATS: u64 = 546;
+    /// it (`rl_core::api::DUST_SATS` — rl-wallet's `DUST_P2PKH`, 546 sat,
+    /// P2PKH at the 3,000 sat/kB dust relay rate; P6-V06, finding 068 item
+    /// 2: read, never copied). The offer must not suggest a sweep Core
+    /// would refuse; Core stays authoritative — its preview draft makes
+    /// the same refusal.
+    const SWEEP_DUST_SATS: u64 = rl_core::api::DUST_SATS;
 
     /// The inputs a Send-all preview depends on (see [`SweepInputs`]).
     fn sweep_inputs(&self) -> SweepInputs {
@@ -1018,15 +1071,17 @@ impl SendVm {
         }
     }
 
-    /// Set the custom rate text (parsed 1..=1000). Returns the error line.
+    /// Set the custom rate text (parsed in Core's range,
+    /// `FEE_RATE_MIN_SAT_PER_VB..=FEE_RATE_MAX_SAT_PER_VB` = 1..=1000;
+    /// P6-V06, finding 068 item 2). Returns the error line.
     pub fn set_custom_rate(&mut self, text: &str) -> &str {
         match text.trim().parse::<u32>() {
-            Ok(n) if (1..=1000).contains(&n) => {
+            Ok(n) if CUSTOM_RATE_RANGE.contains(&n) => {
                 self.custom_rate = n;
                 self.custom_error.clear();
             }
             _ => {
-                self.custom_error = "Fee must be 1–1000 sat/vB".into();
+                self.custom_error = format!("Fee must be {} sat/vB", custom_rate_span());
             }
         }
         &self.custom_error
@@ -1039,7 +1094,7 @@ impl SendVm {
     }
 
     /// The line under the preset row (P6-UI2a): the rate named, e.g.
-    /// `"Normal · 2 sat/vB (wallet default)"`. A custom rate that has not been
+    /// `"Minimum · 1 sat/vB (wallet default)"`. A custom rate that has not been
     /// validated (the field still holds an error) has no rate to name — its
     /// caption stays the plain `"<rate> sat/vB"` (today's line) so the screen
     /// never claims a rate the request won't use.
@@ -1053,13 +1108,13 @@ impl SendVm {
         }
     }
 
-    /// The `fee_rate_sats_per_vb` for [`Self::build_request`]: **Normal
+    /// The `fee_rate_sats_per_vb` for [`Self::build_request`]: **Minimum
     /// sends `None`** (the wallet default applies), the named presets their
     /// exact rates; custom only when its rate is valid (decision 3).
     #[must_use]
     pub fn request_fee_rate(&self) -> Option<u32> {
         match self.preset {
-            FeePreset::Normal => None,
+            FeePreset::Minimum => None,
             FeePreset::Custom => (self.custom_error.is_empty()).then_some(self.custom_rate),
             other => other.rate(),
         }
@@ -1161,26 +1216,55 @@ impl SendVm {
 /// — the review sheet replaces it with its own three rows (P6-M4c).
 const FEE_INCLUDED_WARNING_PREFIX: &str = "fee included: total ";
 
-/// The fee preset's index on the form (0 economy · 1 normal · 2 priority ·
-/// 3 custom — the order of `SendForm.preset-index` in ui/screens/send.slint).
+/// The fee preset's index on the form (0 minimum · 1 priority · 2 custom —
+/// the order of `SendForm.preset-index` in ui/screens/send.slint; P6-V06).
 fn preset_index(preset: FeePreset) -> i32 {
     match preset {
-        FeePreset::Economy => 0,
-        FeePreset::Normal => 1,
-        FeePreset::Priority => 2,
-        FeePreset::Custom => 3,
+        FeePreset::Minimum => 0,
+        FeePreset::Priority => 1,
+        FeePreset::Custom => 2,
     }
 }
 
 /// The preset a preset-row click selected (out of range = ignore).
 fn preset_from_index(index: i32) -> Option<FeePreset> {
     match index {
-        0 => Some(FeePreset::Economy),
-        1 => Some(FeePreset::Normal),
-        2 => Some(FeePreset::Priority),
-        3 => Some(FeePreset::Custom),
+        0 => Some(FeePreset::Minimum),
+        1 => Some(FeePreset::Priority),
+        2 => Some(FeePreset::Custom),
         _ => None,
     }
+}
+
+/// The offer line above the "Send again at Priority" button (P6-V06): why
+/// the button is safe — it spends the same coins.
+fn priority_offer_text() -> &'static str {
+    "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+}
+
+/// The button: "Send again at Priority (2 sat/vB)" — the rate read from
+/// Core's presets (P6-V06).
+fn priority_again_text() -> String {
+    format!(
+        "Send again at {} ({} sat/vB)",
+        FeePreset::Priority.name(),
+        FeePreset::Priority.rate().unwrap_or_default()
+    )
+}
+
+/// The custom fee range in sat/vB — Core's, read from `rl_core::api`
+/// (P6-V06, finding 068 item 2: the one definition lives in rl-wallet).
+const CUSTOM_RATE_RANGE: std::ops::RangeInclusive<u32> =
+    rl_core::api::FEE_RATE_MIN_SAT_PER_VB..=rl_core::api::FEE_RATE_MAX_SAT_PER_VB;
+
+/// The custom range as the form writes it: `"1–1000"` (the error line and
+/// the Custom field's placeholder).
+fn custom_rate_span() -> String {
+    format!(
+        "{}–{}",
+        rl_core::api::FEE_RATE_MIN_SAT_PER_VB,
+        rl_core::api::FEE_RATE_MAX_SAT_PER_VB
+    )
 }
 
 /// Push every VM state the screen renders onto the `SendForm` global
@@ -1258,6 +1342,11 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     g.set_preset_index(preset_index(vm.preset()));
     g.set_rate_text(vm.rate_text().into());
     g.set_custom_error(vm.custom_error().into());
+    g.set_custom_placeholder(custom_rate_span().into());
+    // P6-V06: the "Send again at Priority" offer (texts from the VM).
+    g.set_priority_offer(vm.priority_offer_shown());
+    g.set_priority_offer_text(priority_offer_text().into());
+    g.set_priority_again_text(priority_again_text().into());
     // The spendable line: fire `spendable-text-changed` only when the
     // text MOVED (the VM marks a preview fired for the old balance
     // stale; firing on every sync would churn drafts).
@@ -1822,6 +1911,13 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
             rtm_display(*required_sats),
             rtm_display(*available_sats)
+        ),
+        // P6-V06 (finding 004): a refusal for the fee says so in plain
+        // words; V40b's "may still go through" line still follows it.
+        CoreError::BroadcastRejected(d) if rl_core::broadcast::is_fee_too_low(d) => format!(
+            "{}. {}",
+            rl_core::broadcast::FEE_TOO_LOW,
+            rl_core::broadcast::MAY_STILL_GO_THROUGH
         ),
         // P6-V40b (finding 040): a reject does not prove the tx is dead —
         // another peer may have relayed it — so say so before a retry.
@@ -2743,6 +2839,18 @@ pub trait ReviewDoor: Send + Sync {
     /// label support simply ignores them. Fire-and-forget: the outcome does
     /// not change the confirm flow (the send succeeded either way).
     fn set_label(&self, _address: Address, _label: String) {}
+    /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004):
+    /// `Core::redraft_at_priority(refused)` — a NEW draft over exactly the
+    /// refused send's inputs, for review; the result arrives through
+    /// `on_done` (the GUI wraps it in `invoke_from_event_loop`). Default:
+    /// `UnknownDraft` — a door without it offers no button.
+    fn redraft_at_priority(
+        &self,
+        _refused: DraftId,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        on_done(Err(CoreError::UnknownDraft));
+    }
     /// Load the address book for the Send form (P6-M10, FINDINGS M10: the
     /// picker and the known-address rule): `Core::address_book`, book
     /// order; the rows arrive through `on_done` (the GUI wraps it in
@@ -2811,6 +2919,17 @@ impl ReviewDoor for CoreDoor {
     ) {
         self.handle.call(
             move |core, rt| rt.block_on(core.confirm(id, password)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
+    fn redraft_at_priority(
+        &self,
+        refused: DraftId,
+        on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.redraft_at_priority(refused)),
             move |res| on_done(flatten_core_result(res)),
         );
     }
@@ -3251,6 +3370,10 @@ pub fn wire_review(
                     // router top back to Home through the result channel
                     // (this closure may not hold the `Rc<AppVm>`).
                     let asset_sheet = guard.is_asset();
+                    // P6-V06 (finding 004): a plain send the network refused
+                    // for its fee asks Core for the Priority re-draft over
+                    // the SAME inputs; the button shows only if it lands.
+                    let priority_retry = priority_retry_request(&guard, &res);
                     // P5-FX-010: the confirm's ROUTER moves and toasts ride
                     // the result channel (this closure may not hold the
                     // `Rc<AppVm>`): a SUCCESS (plain or asset) lands the
@@ -3295,6 +3418,10 @@ pub fn wire_review(
                     if sent {
                         sg.send_confirmed();
                         sync(&a2, &mut sg);
+                    }
+                    drop(sg);
+                    if let Some(request) = priority_retry {
+                        request_priority_redraft(&a2, &s2, &dd, id, request);
                     }
                 });
             }),
@@ -3373,6 +3500,17 @@ pub fn wire_next_review(
     // P5-FX-010: the app VM's result channel, cloned up front (the door
     // closure is `Send` — it may post, it may not hold the `Rc`).
     let sheet_tx = app_vm.map(|a| a.lock().unwrap_or_else(|p| p.into_inner()).results_sender());
+    // P6-V06: the "Send again at Priority" button opens the review on
+    // Core's re-draft (taken from the offer; nothing is sent here).
+    {
+        let a2 = app.clone();
+        let s2 = send_vm.clone();
+        let v2 = review.clone();
+        let tx = sheet_tx.clone();
+        app.global::<SendForm>().on_priority_again_pressed(move || {
+            let _ = start_priority_review(&a2, &s2, &v2, tx.as_ref());
+        });
+    }
     app.global::<SendForm>().on_next_pressed(move || {
         // `start_review` returns false while the form isn't complete —
         // the double-send guard (Next is disabled anyway).
@@ -3630,6 +3768,9 @@ pub fn start_review(
         match guard.build_request() {
             Some(r) => {
                 guard.begin_draft();
+                // P6-V06: a new send replaces an old "Send again at
+                // Priority" offer.
+                guard.take_priority_offer();
                 r
             }
             None => {
@@ -3682,6 +3823,102 @@ pub fn start_review(
             });
         }),
     );
+    true
+}
+
+/// P6-V06 (finding 004, Michael 11-22): the network refused the plain send
+/// `refused` for its fee — ask Core for its Priority re-draft
+/// (`Core::redraft_at_priority`: a NEW draft over EXACTLY the refused
+/// transaction's inputs, same recipient and amount; nothing is sent). The
+/// result lands on the UI thread through [`apply_priority_redraft`]: a
+/// draft becomes the form's "Send again at Priority (2 sat/vB)" button, a
+/// refusal shows no button. `request` is the refused send's (the review's
+/// base request).
+pub fn request_priority_redraft(
+    app: &App,
+    send_vm: &Arc<Mutex<SendVm>>,
+    door: &Arc<dyn ReviewDoor>,
+    refused: DraftId,
+    request: SendRequest,
+) {
+    let weak = app.as_weak();
+    let s = send_vm.clone();
+    door.redraft_at_priority(
+        refused,
+        Box::new(move |res| {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(a) = weak.upgrade() else {
+                    return;
+                };
+                let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
+                apply_priority_redraft(&a, &mut sg, request, res);
+            });
+        }),
+    );
+}
+
+/// P6-V06 (finding 004): the confirm result that asks Core for a Priority
+/// re-draft — the network refused a PLAIN send (not a future, not an asset
+/// send) for its fee. Returns the refused send's request (the review's base
+/// request) for [`request_priority_redraft`]; `None` for every other
+/// outcome (success, a wrong password, any other refusal), so no button.
+/// The confirm closure calls it with the result before `finish_confirm`.
+#[must_use]
+pub fn priority_retry_request(
+    review: &ReviewVm,
+    res: &Result<Txid, CoreError>,
+) -> Option<SendRequest> {
+    match res {
+        Err(CoreError::BroadcastRejected(r))
+            if rl_core::broadcast::is_fee_too_low(r)
+                && !review.is_future()
+                && !review.is_asset() =>
+        {
+            review.request().cloned()
+        }
+        _ => None,
+    }
+}
+
+/// Apply a `Core::redraft_at_priority` result on the UI thread (P6-V06) —
+/// the body of [`request_priority_redraft`]'s `invoke_from_event_loop`: a
+/// landed re-draft shows the offer and its button; a refusal clears it.
+pub fn apply_priority_redraft(
+    app: &App,
+    send_vm: &mut SendVm,
+    request: SendRequest,
+    res: Result<Draft, CoreError>,
+) {
+    send_vm.land_priority_redraft(request, res);
+    sync(app, send_vm);
+}
+
+/// The "Send again at Priority (2 sat/vB)" button (P6-V06): take the offer
+/// (single use) and open the review sheet on the re-draft — exactly as a
+/// landed Next draft opens it ([`apply_plain_draft`]), with the refused
+/// send's request at the Priority rate as the sheet's base request.
+/// Nothing is sent here: the user confirms on the sheet as for any send.
+/// Returns `false` when there is no offer.
+pub fn start_priority_review(
+    app: &App,
+    send_vm: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
+) -> bool {
+    let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    let Some((draft, request)) = sg.take_priority_offer() else {
+        sync(app, &mut sg);
+        return false;
+    };
+    sg.begin_draft();
+    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
+    rg.set_request(request);
+    if let Some(tx) = sheet_tx {
+        let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
+    }
+    apply_plain_draft(app, &mut sg, &mut rg, Ok(draft), sheet_tx.is_some());
+    drop(rg);
+    sync(app, &mut sg);
     true
 }
 
@@ -4170,17 +4407,18 @@ mod tests {
     #[test]
     fn fee_presets_carry_the_exact_rates() {
         let mut vm = SendVm::new(Chain::Regtest);
-        assert_eq!(vm.request_fee_rate(), None, "Normal → wallet default");
-        // P6-UI2a: the caption names the rate (Normal tags the wallet default).
-        assert_eq!(vm.rate_text(), "Normal · 2 sat/vB (wallet default)");
-
-        vm.set_preset(FeePreset::Economy);
-        assert_eq!(vm.request_fee_rate(), Some(1));
-        assert_eq!(vm.rate_text(), "Economy · 1 sat/vB");
+        assert_eq!(vm.request_fee_rate(), None, "Minimum → wallet default");
+        // P6-UI2a: the caption names the rate (Minimum tags the wallet
+        // default — P6-V06, finding 004: Minimum 1 is the default).
+        assert_eq!(vm.rate_text(), "Minimum · 1 sat/vB (wallet default)");
 
         vm.set_preset(FeePreset::Priority);
-        assert_eq!(vm.request_fee_rate(), Some(5));
-        assert_eq!(vm.rate_text(), "Priority · 5 sat/vB");
+        assert_eq!(vm.request_fee_rate(), Some(2));
+        assert_eq!(vm.rate_text(), "Priority · 2 sat/vB");
+
+        vm.set_preset(FeePreset::Minimum);
+        assert_eq!(vm.request_fee_rate(), None);
+        vm.set_preset(FeePreset::Priority);
 
         vm.set_preset(FeePreset::Custom);
         vm.set_custom_rate("7");
@@ -4224,16 +4462,16 @@ mod tests {
         vm.set_address(r);
         vm.set_amount("2.25");
         vm.set_label("  alice ");
-        vm.set_preset(FeePreset::Economy);
+        vm.set_preset(FeePreset::Priority);
         let req = vm.build_request().expect("request");
         assert_eq!(req.to, Address::parse(r, &Params::REGTEST).expect("addr"));
         assert_eq!(req.amount, SendAmount::Sats(225_000_000));
         assert_eq!(req.label.as_deref(), Some("alice"));
-        assert_eq!(req.fee_rate_sats_per_vb, Some(1));
+        assert_eq!(req.fee_rate_sats_per_vb, Some(2));
         assert!(req.future.is_none());
 
-        // Normal → None (wallet default); blank label → None.
-        vm.set_preset(FeePreset::Normal);
+        // Minimum → None (wallet default); blank label → None.
+        vm.set_preset(FeePreset::Minimum);
         vm.set_label("   ");
         let req = vm.build_request().expect("request");
         assert_eq!(req.fee_rate_sats_per_vb, None);
