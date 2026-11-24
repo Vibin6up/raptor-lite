@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core_guard::StopOnDrop;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{Balances, CoreConfig, CoreWarning, CreateWallet, SecretString, WalletInfo};
@@ -118,6 +119,11 @@ fn lock_flow_wrong_then_right_password_and_auto_lock() {
     )
     .expect("LiveDriver starts without a node");
     let handle = CoreHandle::new(core, driver).expect("handle builds");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
 
     let (tx, rx) = mpsc::channel();
     handle.call(
@@ -333,6 +339,11 @@ fn warning_flushes_do_not_postpone_auto_lock() {
     init_no_event_loop();
 
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(1));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
 
     let t0 = Instant::now();
     let deadline = t0 + Duration::from_secs(5);
@@ -374,6 +385,11 @@ fn warning_flushes_do_not_postpone_auto_lock() {
 fn lock_button_locks_at_once_through_the_core() {
     init_no_event_loop();
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3600));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let requests_before = vm.lock().expect("vm lock").core_lock_requests();
     // A secret the lock must wipe (the review-sheet password global).
     app.global::<rl_gui::SendReview>()
@@ -437,6 +453,11 @@ fn typing_in_send_amount_postpones_auto_lock() {
     init_no_event_loop();
 
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(2));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
 
     // P6-W19: find the amount field BEFORE the idle clock starts. The
     // search sees only the screen on show, and on the Send screen it
@@ -578,6 +599,11 @@ fn balance(sats: u64) -> UiFlush {
 fn send_all_balance_flush_does_not_postpone_auto_lock() {
     init_no_event_loop();
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let send_vm = Arc::new(Mutex::new(SendVm::new(Chain::Regtest)));
     vm.lock().expect("vm lock").set_send_vm(send_vm.clone());
     send::wire(&app, &send_vm);
@@ -643,6 +669,11 @@ fn send_all_balance_flush_does_not_postpone_auto_lock() {
 fn wheel_scrolling_postpones_auto_lock() {
     init_no_event_loop();
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(1));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 480.0,
@@ -658,26 +689,63 @@ fn wheel_scrolling_postpones_auto_lock() {
     let (p, s) = (flick.absolute_position(), flick.size());
     let over = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
 
+    // P6-G32: the About navigation is the last user input; the idle clock
+    // starts here. P6-W19's typing test shape: every wait is a bounded
+    // wait that checks its condition on each poll — sleeps only as poll
+    // intervals, never a fixed duration.
     let t0 = Instant::now();
     let mut down = true;
-    while t0.elapsed() < Duration::from_millis(3500) {
+    while Instant::now() < t0 + Duration::from_millis(3500) {
         app.window().dispatch_event(WindowEvent::PointerScrolled {
             position: over,
             delta_x: 0.0,
             delta_y: if down { -60.0 } else { 60.0 },
         });
         down = !down;
-        assert!(
-            !idle_until(&app, &vm, Instant::now() + Duration::from_millis(250)),
-            "locked while the user was scrolling ({} ms in)",
-            t0.elapsed().as_millis()
-        );
+        // A 250 ms idle phase: wait on its condition — still unlocked —
+        // until the phase elapses; the next scroll lands well inside the
+        // 1 s limit.
+        let phase_end = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < phase_end {
+            let requests = {
+                let mut v = vm.lock().expect("vm lock");
+                v.on_auto_lock_tick();
+                v.core_lock_requests()
+            };
+            assert_eq!(
+                requests,
+                0,
+                "locked while the user was scrolling ({} ms in)",
+                t0.elapsed().as_millis()
+            );
+            assert_ne!(
+                app.get_route_mirror(),
+                Screen::Lock.discriminant(),
+                "locked while the user was scrolling ({} ms in)",
+                t0.elapsed().as_millis()
+            );
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
-    // Scrolling stops: the limit still applies.
-    assert!(
-        idle_until(&app, &vm, Instant::now() + Duration::from_millis(2000)),
-        "idle after the last scroll still locks"
-    );
+    // Scrolling stops: wait on the condition — the lock — until the bound
+    // (the limit plus tick slack, as before).
+    let lock_by = Instant::now() + Duration::from_millis(2000);
+    let mut locked = false;
+    while Instant::now() < lock_by {
+        let requests = {
+            let mut v = vm.lock().expect("vm lock");
+            v.on_auto_lock_tick();
+            v.core_lock_requests()
+        };
+        if requests > 0 || app.get_route_mirror() == Screen::Lock.discriminant() {
+            locked = true;
+            break;
+        }
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(locked, "idle after the last scroll still locks");
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -690,6 +758,11 @@ fn wheel_scrolling_postpones_auto_lock() {
 fn toast_and_app_navigation_do_not_postpone_auto_lock() {
     init_no_event_loop();
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(2));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     user_key_press(&app);
     let t0 = Instant::now();
     assert!(!idle_until(&app, &vm, t0 + Duration::from_millis(1200)));
@@ -1215,6 +1288,11 @@ fn two_step_wallet_shows_the_code_box_and_unlocks_with_the_right_code() {
     use crate::support::input::{click, type_into};
     init_no_event_loop();
     let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-ok");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let (app, vm) = lock_screen_app(&handle);
     pump_until(&vm, |v| v.lock_code_shown());
     let lock = app.global::<rl_gui::Lock>();
@@ -1269,6 +1347,11 @@ fn two_step_wrong_code_shows_the_message_and_stays_locked() {
     use crate::support::input::{click, type_into};
     init_no_event_loop();
     let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-wrong");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let (app, vm) = lock_screen_app(&handle);
     pump_until(&vm, |v| v.lock_code_shown());
     let right: u32 = code_at(&key, step + 1).parse().expect("six digits");
@@ -1311,6 +1394,11 @@ fn two_step_wait_disables_unlock_with_the_countdown() {
     use crate::support::input::{click, press_key, type_into};
     init_no_event_loop();
     let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-wait");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     // The step + 1 code is spent on an unlock through Core, then locked.
     let code = code_at(&key, step + 1);
     core_call(&handle, move |core, rt| {
@@ -1378,6 +1466,11 @@ fn five_wrong_passwords_start_the_unlock_delay() {
     use crate::support::input::{click, press_key, type_into};
     init_no_event_loop();
     let (handle, dir) = locked_wallet("ui-lock-delay");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let (app, vm) = lock_screen_app(&handle);
     let lock = app.global::<rl_gui::Lock>();
     let try_password = |pw: &str| {
@@ -1447,6 +1540,11 @@ fn five_wrong_passwords_start_the_unlock_delay() {
 fn a_resume_gap_over_60_seconds_locks() {
     init_no_event_loop();
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3600));
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
     let t0 = Instant::now();
     let w0 = SystemTime::now();
     let tick = Duration::from_millis(200);

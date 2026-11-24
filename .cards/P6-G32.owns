@@ -1,0 +1,7 @@
+# P6-G32 (the wheel auto-lock test waits on its condition; four more live tests stop their Core)
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-gui/tests/it/ui_onboarding_create.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+RETRY-NOTES-p6-g32-guiguards.md
+.cards/P6-G32.*
