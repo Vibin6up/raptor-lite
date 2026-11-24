@@ -9,6 +9,8 @@
 pub mod api;
 pub mod asset_meta;
 pub mod broadcast;
+// Input consolidation, plan + confirm (P6-V24a, finding 039).
+mod consolidate;
 mod core;
 pub mod data_dir;
 pub mod driver;
