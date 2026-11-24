@@ -13,6 +13,7 @@
 // form on submit — same handling as the create screen (P5-A2-1). The only
 // word oracle is Core::check_words; rl-gui never parses BIP39 itself.
 import { Theme } from "../theme.slint";
+import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -26,6 +27,10 @@ export global OnboardingRestore {
     in-out property<string> passphrase: "";
     in property<string> name-error: "";
     in property<string> password-error: "";
+    // P6-V20: the live password checklist (rl-core's rule, every edit of the
+    // password or the name); the submit button is enabled only when
+    // `checks.ok`.
+    in property<PasswordChecks> checks;
     in property<string> confirm-error: "";
     in property<string> word-error: "";
     in property<string> word-counter: "";
@@ -54,6 +59,7 @@ export global OnboardingRestore {
     callback mode-selected(m: int);
     callback restore-requested;
     callback cancel-requested;
+    callback password-edited(t: string, name: string); // P6-V20
 }
 
 export component OnboardingRestoreScreen inherits FocusScope {
@@ -153,6 +159,10 @@ export component OnboardingRestoreScreen inherits FocusScope {
                             error: OnboardingRestore.name-error;
                             placeholder: "e.g. main";
                             width: parent.width;
+                            // P6-V20: the name matters to the rule.
+                            changed value => {
+                                OnboardingRestore.password-edited(OnboardingRestore.password, self.value);
+                            }
                         }
 
                         // Password + confirm as a side-by-side pair (P5-A2-1).
@@ -168,6 +178,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 error: OnboardingRestore.password-error;
                                 placeholder: "Choose a strong password";
                                 width: (parent.width - Theme.s2) / 2;
+                                reveal-toggle: true;
+                                // P6-V20: the live checklist.
+                                changed value => {
+                                    OnboardingRestore.password-edited(self.value, OnboardingRestore.name);
+                                }
                             }
 
                             cf-field := KitField {
@@ -178,6 +193,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 placeholder: "Type it again";
                                 width: (parent.width - Theme.s2) / 2;
                             }
+                        }
+
+                        checklist := KitPasswordChecklist {
+                            checks: OnboardingRestore.checks;
+                            width: parent.width;
                         }
 
                         words-field := KitField {
@@ -656,7 +676,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
 
                 footer-restore := KitButton {
                     text: "Restore wallet";
-                    disabled: OnboardingRestore.restore-in-flight;
+                    // P6-V20: enabled only when Core's rule passes.
+                    disabled: OnboardingRestore.restore-in-flight || !OnboardingRestore.checks.ok;
                     clicked => {
                         OnboardingRestore.restore-requested();
                     }

@@ -583,6 +583,8 @@ fn reviewed_for(dest_script: &[u8], tx: &PlannedTx) -> Reviewed {
         miner_fee_sats: tx.fee_sat,
         special_fee_sats: None,
         size_bytes: tx.size_bytes,
+        change_outputs: vec![],
+        future_triggers: None,
     }
 }
 
