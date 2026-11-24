@@ -1,0 +1,4 @@
+# P6-V32-F1 (V33-R item D: seal re-derives each output's script; the change is proven the wallet's at confirm; a future's lock index and triggers are checked; base main 9acd2be7)
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+.cards/P6-V32-F1.*

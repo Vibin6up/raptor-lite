@@ -355,6 +355,13 @@ fn group_digits(n: u64) -> String {
     out
 }
 
+/// P6-V43 (finding 049): what the user reads when a payment stays
+/// `Unverified` because only one mempool peer can relay it (two peers: each
+/// watched item goes to one of them). It rides the existing
+/// `Warning(Message)` event (P6-F002's route; no contract change): the
+/// Activity row has no hint slot and `TxSummary` is frozen.
+pub const ONE_PEER_HINT: &str = "Unverified payment: seen by one peer; waiting for a block.";
+
 /// Facts the SPV side reports to the runtime. Each maps to exactly one
 /// [`LedgerEvent`] (or an API warning / no-op) — see
 /// [`SpvRuntime::on_event`].
@@ -404,6 +411,14 @@ pub enum SpvEvent {
         /// Distinct peers that have delivered it so far (2+ ⇒ `Pending`).
         peers: u32,
     },
+    /// P6-V43 (finding 049): the mempool watcher found that no second relay
+    /// can count for `txid`. With exactly two mempool peers each watched
+    /// item goes to ONE of them (so no peer sees the whole watch set), and
+    /// with more peers every peer sharing the item may sit in the
+    /// deliverer's /16. The row stays `Unverified` until a block (or a
+    /// verified lock); while it does, the runtime says so once per tx:
+    /// [`ONE_PEER_HINT`]. Fed after the round's `Seen`s.
+    SeenByOnePeer { txid: Txid },
     /// A verified deterministic lock arrived for `txid`. Honoured only
     /// while the finality chain is up — while it is down (`finality_down`)
     /// an unverifiable lock isn't a lock, and the row keeps its current
@@ -879,6 +894,9 @@ pub struct SpvRuntime {
     own: OwnTxs,
     /// Mempool txs we hold full bytes for — the `Gone → Mined` mapping.
     mempool_txs: HashMap<Txid, RawTx>,
+    /// P6-V43: txs whose [`ONE_PEER_HINT`] this process already showed
+    /// (each mempool round re-reports a still-unverified payment).
+    one_peer_hinted: HashSet<Txid>,
     /// The wallet's ledger (`None` until a wallet exists; events still
     /// drive tip state without it).
     ledger: Option<Ledger>,
@@ -1081,6 +1099,7 @@ impl SpvRuntime {
             watch: WatchSet::default(),
             own: OwnTxs::default(),
             mempool_txs: HashMap::new(),
+            one_peer_hinted: HashSet::new(),
             ledger,
             wallet_db: None,
             chain_dir: None,
@@ -4789,6 +4808,25 @@ impl SpvRuntime {
                 }
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
+            SpvEvent::SeenByOnePeer { txid } => {
+                // P6-V43 (finding 049): say why the row stays Unverified,
+                // once per tx and only while it does (a lock or a second
+                // relay may have moved it on; a false positive has no row).
+                if self.one_peer_hinted.contains(&txid) {
+                    return Ok(());
+                }
+                let status = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.status_of(&txid).map_err(map_ledger))
+                    .transpose()?;
+                if matches!(status, Some(Some(TxStatus::Unverified))) {
+                    self.one_peer_hinted.insert(txid);
+                    self.emit(Event::Warning(CoreWarning::Message(
+                        ONE_PEER_HINT.to_string(),
+                    )));
+                }
+            }
             SpvEvent::Locked { txid } => {
                 // P5-FX-017b (Fable 017 D2): while the finality chain is
                 // down an unverifiable lock isn't a lock — the row stays
@@ -7348,6 +7386,119 @@ pub(crate) mod tests {
                 .expect("status read"),
             Some(TxStatus::Unverified)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V43 (finding 049): a payment only one mempool peer can relay (the
+    /// two-peer split) stays `Unverified`, and the runtime says why — the
+    /// [`ONE_PEER_HINT`] warning, once per tx, only while the row is
+    /// `Unverified` (not for a row a second relay made Pending, not for a tx
+    /// with no row).
+    #[test]
+    fn seen_by_one_peer_says_why_once_while_unverified() {
+        use rl_primitives::address::Address;
+        use rl_primitives::network::Params;
+        use rl_primitives::tx::TxOut;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rl-core-spv-onepeer-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock is post-epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        let net = Params::for_chain(Chain::Regtest);
+        let ledger = Ledger::create(dir.join("wallet.sqlite"), net).expect("ledger creates");
+        let h = [7u8; 20];
+        let addr = Address::p2pkh(Hash160::from_stored(h)).display(&net);
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) VALUES (0, 0, 0, ?1)",
+                rusqlite::params![&addr],
+            )
+            .expect("address row inserts");
+        let paying_tx = |value: u64| -> RawTx {
+            let mut script = vec![0x76, 0xa9, 0x14];
+            script.extend_from_slice(&h);
+            script.extend_from_slice(&[0x88, 0xac]);
+            RawTx {
+                version: 2,
+                tx_type: 0,
+                inputs: Vec::new(),
+                outputs: vec![TxOut { script, value }],
+                nlocktime: 0,
+                extra_payload: Vec::new(),
+            }
+        };
+        let (sender, mut receiver) = broadcast::channel(64);
+        let side: Arc<dyn SpvSide> = Arc::new(NullSide);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            side,
+            None,
+            sender,
+            Box::new(|| 1_000_000),
+            Some(ledger),
+        );
+        fn hints(rx: &mut broadcast::Receiver<Event>) -> usize {
+            let mut n = 0;
+            while let Ok(ev) = rx.try_recv() {
+                if matches!(&ev, Event::Warning(CoreWarning::Message(m)) if m == ONE_PEER_HINT) {
+                    n += 1;
+                }
+            }
+            n
+        }
+
+        // The round's one relay, then the watcher's one-peer reason.
+        let one = paying_tx(5000);
+        rt.on_event(SpvEvent::Seen {
+            tx: one.clone(),
+            peers: 1,
+        })
+        .expect("seen applies");
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
+            .expect("one-peer reason applies");
+        assert_eq!(
+            hints(&mut receiver),
+            1,
+            "the row says why it stays Unverified"
+        );
+        assert_eq!(
+            rt.ledger
+                .as_ref()
+                .expect("ledger open")
+                .status_of(&one.txid())
+                .expect("status read"),
+            Some(TxStatus::Unverified),
+            "one relay never makes it Pending"
+        );
+        // The next round re-reports it: no second hint for the same tx.
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
+            .expect("repeat applies");
+        assert_eq!(hints(&mut receiver), 0, "once per tx");
+
+        // A row a second relay made Pending: nothing to explain.
+        let two = paying_tx(6000);
+        rt.on_event(SpvEvent::Seen {
+            tx: two.clone(),
+            peers: 2,
+        })
+        .expect("pending seen applies");
+        rt.on_event(SpvEvent::SeenByOnePeer { txid: two.txid() })
+            .expect("stale reason applies");
+        assert_eq!(hints(&mut receiver), 0, "a Pending row gets no hint");
+
+        // No row at all (a bloom false positive): nothing to explain.
+        rt.on_event(SpvEvent::SeenByOnePeer {
+            txid: minimal_tx().txid(),
+        })
+        .expect("no-row reason applies");
+        assert_eq!(hints(&mut receiver), 0, "no row, no hint");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

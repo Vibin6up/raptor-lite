@@ -43,6 +43,18 @@ pub enum ElectrumError {
     /// A1-2): the fact is dropped — it never becomes a wallet event.
     #[error("unproven electrum fact: {0}")]
     Unproven(#[from] Unproven),
+    /// The server listed more history than the caps allow (finding 041,
+    /// P6-V40a): over [`crate::MAX_HISTORY_PER_ADDRESS`] entries for one
+    /// address, or over [`crate::MAX_HISTORY_PER_BURST`] across one burst.
+    /// The server is refused (nothing it said is kept) and the fast
+    /// restore falls back to the P2P scan, the trusted path.
+    #[error("electrum history too large: over the {cap}-entry cap ({detail})")]
+    HistoryTooLarge {
+        /// The cap that was exceeded.
+        cap: usize,
+        /// What exceeded it (counts only, no secrets).
+        detail: String,
+    },
     /// The server returned a JSON-RPC error object.
     #[error("electrum rpc error (code {code}): {message}")]
     Rpc {

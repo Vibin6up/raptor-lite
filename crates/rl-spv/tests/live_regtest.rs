@@ -399,7 +399,7 @@ fn max_seen_peers(events: &[MempoolEvent], txid: &Hash256) -> usize {
     events
         .iter()
         .filter_map(|e| match e {
-            MempoolEvent::Seen { tx, peers } if tx.txid() == *txid => Some(peers.len()),
+            MempoolEvent::Seen { tx, peers, .. } if tx.txid() == *txid => Some(peers.len()),
             _ => None,
         })
         .max()

@@ -1,0 +1,5 @@
+# P6-V38 (finding 070 items 1, 2, 3, 3b, 4: four gate holes closed — prebuilt RL_SPEND_CLI, empty LOCK compare, bench overrides, report before tag, silent skips)
+xtask/src/gate.rs
+xtask/src/checks.rs
+xtask/src/bench.rs
+.cards/P6-V38.*

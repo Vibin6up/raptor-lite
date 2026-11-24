@@ -1,0 +1,146 @@
+// KitHistoryRow (P6-V35, Fable 036): the ONE transaction-history row Home and
+// Activity share, so the two can no longer drift (before: two copies — Activity
+// clamped the amount to a fixed 112 px column and cut "-899.99999774 RTM" to
+// "-899.99999774 |", Home did not).
+//
+// Layout, left to right: [badge (148 px column)] [label over time, eliding]
+// [countdown, future rows] [amount]. The AMOUNT takes its natural width and
+// never shrinks; it is right-aligned to the row's s3 padding, so every row's
+// amount ends on the same edge without a fixed column. The label column gives
+// way (it elides). Below 560 px wide the badge moves under the label, beside
+// the time — the 148 px column would leave the label no room.
+//
+// Must not change (Fable 036): the sign/colour rule (incoming "+" is success
+// green, the rest the content colour), the row height (Theme.s8 = 48 px).
+import { Theme } from "../theme.slint";
+import { KitBadge, BadgeStatus } from "badge.slint";
+
+export component KitHistoryRow inherits Rectangle {
+    in property <BadgeStatus> badge-status: unverified;
+    // The VM's full status word ("Unconfirmed n/6", "Confirmed").
+    in property <string> badge-label: "";
+    in property <bool> instant-locked: false;
+    in property <string> title;
+    in property <string> subtitle;
+    // A future row's unlock countdown ("" = none).
+    in property <string> countdown: "";
+    // The VM's signed amount ("+1.5 RTM", "-0.25000452 RTM").
+    in property <string> trailing;
+    // A tap opens the transaction (Activity); Home's rows take no tap.
+    in property <bool> tappable: false;
+    callback clicked();
+
+    // Below 560 px the badge sits under the label (Fable 036's breakpoint).
+    // A parent whose row width comes out of its own layout pass (Home's rows
+    // column inside a Flickable) passes the decision in from a width outside
+    // that pass — reading root.width there is a binding loop.
+    in property <bool> narrow: root.width < 560px;
+
+    height: Theme.s8;
+    background: Theme.surface;
+    border-radius: Theme.r-md;
+    accessible-role: AccessibleRole.content-info;
+    accessible-label: root.title + " " + root.subtitle + " " + root.trailing
+        + (root.countdown != "" ? ", " + root.countdown : "");
+
+    // The row tap (P5-B1-3): a full-row touch area under the content.
+    if root.tappable: touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Open transaction details";
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.s3;
+        padding-right: Theme.s3;
+        spacing: Theme.s3;
+        // Fable 031 (B4): the amount is vertically centred with the badge.
+        cross-axis-alignment: center;
+
+        // P5-B1-F2 / P6-BADGE-2: a fixed 148 px badge column (the widest
+        // word, "Unconfirmed n/6" plus the lock icon) so every label starts
+        // at the same x.
+        if !root.narrow: badge-col := HorizontalLayout {
+            width: 148px;
+            cross-axis-alignment: center;
+
+            KitBadge {
+                badge-status: root.badge-status;
+                label: root.badge-label;
+                instant-locked: root.instant-locked;
+            }
+        }
+
+        titles := VerticalLayout {
+            spacing: root.narrow ? 2px : Theme.s1;
+            alignment: center;
+            horizontal-stretch: 1;
+
+            // P6-UI2c: a long label ends in an ellipsis before the amount.
+            row-title := Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            if !root.narrow: Text {
+                text: root.subtitle;
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                font-weight: 400;
+                overflow: elide;
+            }
+
+            // Narrow: the badge under the label, the time beside it.
+            if root.narrow: HorizontalLayout {
+                spacing: Theme.s2;
+                alignment: start;
+
+                KitBadge {
+                    badge-status: root.badge-status;
+                    label: root.badge-label;
+                    instant-locked: root.instant-locked;
+                }
+
+                Text {
+                    text: root.subtitle;
+                    color: Theme.muted;
+                    font-size: Theme.t-caption;
+                    font-weight: 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // The unlock countdown, future rows only. P5-V-F6 (F5): "Spendable"
+        // is Theme.success; the other countdowns stay the accent.
+        if root.countdown != "": countdown-t := Text {
+            text: root.countdown;
+            color: root.countdown == "Spendable" ? Theme.success : Theme.accent-text;
+            font-size: Theme.t-caption;
+            font-weight: 500;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: "unlock countdown";
+        }
+
+        // Fable 031 (B1): incoming (+) is success green, the rest the
+        // content colour (the VM's signed string carries the sign). Fable 036:
+        // the natural width, never shrunk — nothing is ever cut off.
+        row-amount := Text {
+            text: root.trailing;
+            color: root.trailing.starts-with("+") ? Theme.success : Theme.text;
+            font-size: Theme.t-body;
+            font-weight: 600;
+            horizontal-alignment: right;
+            horizontal-stretch: 0;
+            min-width: self.preferred-width;
+        }
+    }
+}
