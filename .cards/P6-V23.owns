@@ -1,0 +1,13 @@
+# P6-V23 (finding 065 part A: encrypted wallet-file backup + restore in Core; Michael 11-22 and 11-24) — Claude build, 11-24.
+.cards/P6-V23.*
+crates/rl-core/src/api.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/backup/tests.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-gui/src/vm/messages.rs
+docs/PLAN.md
+docs/THREAT-MODEL.md
+crates/rl-store/src/db.rs
+crates/rl-store/src/backup/mod.rs
+crates/rl-store/tests/backup.rs
