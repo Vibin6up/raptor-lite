@@ -1020,7 +1020,7 @@ fn quick_backspaces_in_the_search_leave_no_stale_filter() {
         }
     };
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "zzz");
@@ -1172,7 +1172,7 @@ fn search_then_clear_pages_all_from_its_own_last_row() {
     let all = core_page(&wallet, |_| true, None);
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "ali");
@@ -1457,7 +1457,7 @@ fn an_empty_search_says_no_transaction_matches() {
     vm.lock()
         .expect("vm lock")
         .apply_activity_page(None, &wallet_rows(5));
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "zzz");
@@ -1499,7 +1499,7 @@ fn chips_dim_and_ignore_taps_while_searching() {
         "live before a search"
     );
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "ali");

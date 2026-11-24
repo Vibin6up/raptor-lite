@@ -1,0 +1,24 @@
+# P6-G33 — rl-gui: screen-reader names carry the value (finding 062 item 1)
+# In Slint an accessible-label on a Text REPLACES its content for assistive tech.
+# Several value texts carried a constant name instead, so a screen-reader user
+# heard the name, never the value. Make the name carry the value (or, where the
+# content speaks for itself, drop the label and let the content read).
+.cards/P6-G33.owns
+crates/rl-gui/ui/components/history-row.slint
+crates/rl-gui/ui/components/countdown.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/futures.slint
+crates/rl-gui/ui/screens/receive.slint
+crates/rl-gui/ui/screens/settings-network.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/ui/screens/activity.slint
+crates/rl-gui/tests/it/ui_a11y_names.rs
+crates/rl-gui/tests/it/main.rs
+# Re-targeted: existing tests that asserted the old constant labels.
+# P6-G33's value-carrying names changed what these search for, so their
+# expected strings are rebuilt from the same getters the screens bind.
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
