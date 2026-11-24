@@ -3,10 +3,14 @@
 //! `confirm_consolidation(_unlocked)`, `consolidation_status`,
 //! `stop_consolidation` — over fixed keys and synthetic ledger rows.
 //!
-//! Nothing here broadcasts: sending the rounds is card V24b. A confirmed
-//! run leaves every signed transaction `Queued`; the tests read them back
-//! through the doc-hidden `Core::consolidation_signed_txs` seam and check
-//! each one on their own (balance, fee, size, the one output).
+//! P6-V24b adds the round runner (spec §3): a confirmed run's thread sends
+//! the rounds through the wired broadcaster. Here that is [`Held`]: a
+//! broadcast waits until the test hands out a permit, so a confirmed run
+//! keeps its first transaction in flight and every one `Queued` until the
+//! test lets them go. The tests read the signed transactions back through
+//! the doc-hidden `Core::consolidation_signed_txs` seam and check each one
+//! on their own (balance, fee, size, the one output). The runner's rules
+//! are proven on scripted statuses in `src/consolidate/run.rs`.
 //!
 //! Keys: the published all-zero BIP39 vector, the pinned regtest dump in
 //! `test-vectors/keys/`, and WIFs built at run time from fixed bytes. None
@@ -25,8 +29,9 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use rl_core::api::{
-    ConsolidationEmpty, ConsolidationPlan, ConsolidationTxState, Core, CoreConfig, CoreError,
-    PlanId, RestoreSource, RestoreWallet, SecretString, SendAmount, SendRequest, SpendProof,
+    ConsolidationEmpty, ConsolidationEnd, ConsolidationPlan, ConsolidationStatus,
+    ConsolidationTxState, Core, CoreConfig, CoreError, PlanId, RestoreSource, RestoreWallet,
+    SecretString, SendAmount, SendRequest, SpendProof,
 };
 use rl_core::broadcast::Broadcaster;
 use rl_core::{Address, AssetTransfer, Chain, Params};
@@ -59,15 +64,52 @@ static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 // ---------------------------------------------------------------------------
 // fixtures
 
-/// A broadcaster that must never be called by this card.
-struct NoSend;
+/// The broadcaster of every test here (P6-V24b): a broadcast waits for a
+/// permit, then succeeds. The test hands permits out; `close` fails every
+/// broadcast, waiting or later (`Fx`'s `Drop`: a runner thread never waits
+/// past its test).
+struct Held {
+    permits: tokio::sync::Semaphore,
+    /// Every broadcast that started, in order.
+    entered: std::sync::Mutex<Vec<RawTx>>,
+    /// Every broadcast that succeeded, in order.
+    sent: std::sync::Mutex<Vec<RawTx>>,
+}
 
-impl Broadcaster for NoSend {
+impl Held {
+    fn new() -> Arc<Held> {
+        Arc::new(Held {
+            permits: tokio::sync::Semaphore::new(0),
+            entered: std::sync::Mutex::default(),
+            sent: std::sync::Mutex::default(),
+        })
+    }
+
+    fn entered(&self) -> Vec<RawTx> {
+        self.entered.lock().unwrap().clone()
+    }
+
+    fn sent(&self) -> Vec<RawTx> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Broadcaster for Held {
     fn broadcast<'a>(
         &'a self,
-        _tx: &'a RawTx,
+        tx: &'a RawTx,
     ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
-        panic!("input consolidation must not broadcast at confirm (card V24b sends)");
+        Box::pin(async move {
+            self.entered.lock().unwrap().push(tx.clone());
+            match self.permits.acquire().await {
+                Ok(p) => {
+                    p.forget();
+                    self.sent.lock().unwrap().push(tx.clone());
+                    Ok(tx.txid())
+                }
+                Err(_) => Err(CoreError::Io("the test is over".into())),
+            }
+        })
     }
 }
 
@@ -190,11 +232,16 @@ struct Fx {
     seq: u32,
     /// Every funded coin: outpoint → value.
     coins: HashMap<OutPoint, u64>,
+    /// The wired broadcaster.
+    bc: Arc<Held>,
     _guard: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Fx {
     fn drop(&mut self) {
+        // A broadcast still waiting fails; the runner thread then finds
+        // its Core gone and ends.
+        self.bc.permits.close();
         if let Some(core) = self.core.take() {
             let _ = std::thread::spawn(move || {
                 if let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() {
@@ -231,13 +278,37 @@ impl Fx {
             paranoid: false,
         })
         .unwrap_or_else(|e| panic!("Core::start: {e}"));
-        rl_core::set_broadcaster(Arc::new(NoSend)).unwrap();
+        let bc = Held::new();
+        rl_core::set_broadcaster(bc.clone()).unwrap();
         Fx {
             core: Some(core),
             dir,
             seq: 0,
             coins: HashMap::new(),
+            bc,
             _guard: guard,
+        }
+    }
+
+    /// Poll the run's status until `done` holds (the runner thread works
+    /// on its own).
+    async fn until(
+        &self,
+        what: &str,
+        done: impl Fn(&ConsolidationStatus) -> bool,
+    ) -> ConsolidationStatus {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some(s) = self.core().consolidation_status().await
+                && done(&s)
+            {
+                return s;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
 
@@ -1001,10 +1072,27 @@ async fn a_lock_after_confirm_leaves_the_run_and_drafts_skip_reserved_coins() {
         .await
         .unwrap_err();
     assert_eq!(e, CoreError::Other("draft is stale: inputs changed".into()));
-    // Stop drops every queued transaction and frees the coins.
+    // Stop drops every queued transaction and frees the coins. P6-V24b:
+    // the runner's broadcast in flight finishes first (here it fails), and
+    // its coins stay held until then.
+    fx.until("the first broadcast", |_| fx.bc.entered().len() == 1)
+        .await;
     fx.core().stop_consolidation().await.unwrap();
     fx.core().stop_consolidation().await.unwrap();
     let status = fx.core().consolidation_status().await.unwrap();
+    assert_eq!(status.progress.end, None, "a broadcast is in flight");
+    assert_eq!(
+        fx.core()
+            .plan_consolidation(THRESHOLD, None, RATE)
+            .await
+            .unwrap_err(),
+        CoreError::Other("An input consolidation is already running.".into())
+    );
+    fx.bc.permits.close();
+    let status = fx
+        .until("the stopped end", |s| s.progress.end.is_some())
+        .await;
+    assert_eq!(status.progress.end, Some(ConsolidationEnd::Stopped));
     assert!(
         status
             .txs
@@ -1012,6 +1100,65 @@ async fn a_lock_after_confirm_leaves_the_run_and_drafts_skip_reserved_coins() {
             .all(|t| t.state == ConsolidationTxState::NotSent)
     );
     assert_eq!(fx.plan(THRESHOLD, None).await.coins, 3);
+}
+
+/// P6-V24b (spec §3, the V24b row): every round is signed before the first
+/// broadcast; round 1 goes out at once and round 2 only once every round-1
+/// transaction is in a block. A lock between the rounds does not stop the
+/// run (no key is needed), and it ends `Completed`. The runner sends the
+/// exact bytes signed at confirm.
+#[tokio::test]
+async fn rounds_go_out_by_block_and_a_lock_does_not_stop_them() {
+    let mut fx = Fx::hd("runner").await;
+    let a = fx.addr().await;
+    fx.fund(&a, &vec![RTM / 100; 650]);
+    fx.fund(&a, &vec![RTM / 100; 650]);
+    let plan = fx.plan(THRESHOLD, None).await;
+    assert_eq!((plan.rounds[0].txs, plan.rounds[1].txs), (3, 1));
+    fx.confirm(plan.id.unwrap()).await.unwrap();
+
+    // The first broadcast waits for a permit: every round is signed by then.
+    fx.until("the first broadcast", |_| !fx.bc.entered().is_empty())
+        .await;
+    let signed = fx.core().consolidation_signed_txs().await;
+    assert_eq!(
+        signed.len(),
+        4,
+        "all rounds signed before the first broadcast"
+    );
+    assert_eq!(fx.bc.entered(), signed[..1].to_vec());
+
+    // Lock, then let the broadcasts through: round 1 goes out, round 2
+    // waits for a block.
+    fx.core().lock().await;
+    fx.bc.permits.add_permits(10);
+    let s = fx
+        .until("round 1 sent", |s| {
+            s.progress.sent == 3 && s.progress.next_block_eta_unix.is_some()
+        })
+        .await;
+    let states: Vec<ConsolidationTxState> = s.txs.iter().map(|t| t.state).collect();
+    use ConsolidationTxState::{Queued, Sent};
+    assert_eq!(states, [Sent, Sent, Sent, Queued]);
+    assert_eq!((s.progress.round, s.progress.rounds), (1, 2));
+    assert_eq!(s.progress.end, None);
+    assert_eq!(fx.bc.sent(), signed[..3].to_vec());
+
+    // Round 1 in a block (the wallet still locked): round 2 goes out on the
+    // runner's next step, and the run ends.
+    for tx in &signed[..3] {
+        fx.mine(tx.clone());
+    }
+    let s = fx.until("the end", |s| s.progress.end.is_some()).await;
+    assert_eq!(s.progress.end, Some(ConsolidationEnd::Completed));
+    assert_eq!((s.progress.sent, s.progress.confirmed), (4, 3));
+    assert_eq!(s.progress.coins_combined, 1300);
+    assert_eq!(
+        fx.bc.sent(),
+        signed,
+        "the bytes signed at confirm, in plan order"
+    );
+    assert!(!fx.core().lock_status().unlocked, "sent while locked");
 }
 
 /// A coin held by an in-flight confirm (P6-V33) cannot enter a plan.

@@ -13,8 +13,9 @@
 //!   against what the plan showed before it is kept.
 //! - The run state holds the signed [`RawTx`]s only: no code of a run reads
 //!   `rt.keychain` or `rt.imported` after confirm, so a lock does not stop
-//!   it. Sending the rounds (the runner thread) is card V24b; this card
-//!   leaves every transaction `Queued`.
+//!   it. The runner thread (in `run.rs`, card V24b) sends the rounds once
+//!   the run is installed: round 1 at once, each later round once its
+//!   parents are in a block.
 //!
 //! While a confirm signs, its round-1 coins are reserved; afterwards the
 //! inputs of every `Queued` transaction are. A reserved coin is left out of
@@ -23,6 +24,7 @@
 //! or a run is on disk.
 
 mod plan;
+mod run;
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,14 +37,12 @@ use rl_wallet::coinselect::{self, Coin, FeeRate};
 use rl_wallet::ledger::TxStatus as LedgerStatus;
 
 use crate::Address;
-use crate::api::{
-    ConsolidationEnd, ConsolidationProgress, ConsolidationStatus, ConsolidationTx,
-    ConsolidationTxState, CoreError, Event, PlanId, RunId,
-};
+use crate::api::{ConsolidationStatus, CoreError, Event, PlanId, RunId};
 use crate::send::{self, Reviewed, WantedCoin};
 use crate::wallet_runtime::CoreRuntime;
 
 pub(crate) use plan::plan;
+use run::{RunState, RunTx};
 
 /// A run is in progress (planning or confirming refuses).
 pub(crate) const RUNNING: &str = "An input consolidation is already running.";
@@ -95,29 +95,6 @@ struct SigningHold {
     stop: bool,
 }
 
-/// One signed transaction of a run.
-struct RunTx {
-    /// From 1.
-    round: u32,
-    raw: RawTx,
-    txid: Txid,
-    inputs: Vec<OutPoint>,
-    /// Wallet coins it spends (its input count in round 1, else 0).
-    coins: u32,
-    fee: u64,
-    state: ConsolidationTxState,
-}
-
-/// A confirmed run: signed transactions and their states.
-struct RunState {
-    id: RunId,
-    rounds: u32,
-    txs: Vec<RunTx>,
-    end: Option<ConsolidationEnd>,
-    last_reason: Option<String>,
-    fee_too_low: bool,
-}
-
 impl ConsolidationSlot {
     /// The coins no draft may take: every round-1 coin of a confirm that is
     /// signing, and the inputs of every `Queued` transaction of the run.
@@ -127,13 +104,7 @@ impl ConsolidationSlot {
             set.extend(s.reserved.iter().copied());
         }
         if let Some(r) = &self.run {
-            for tx in r
-                .txs
-                .iter()
-                .filter(|t| t.state == ConsolidationTxState::Queued)
-            {
-                set.extend(tx.inputs.iter().copied());
-            }
+            set.extend(r.reserved());
         }
         set
     }
@@ -157,77 +128,6 @@ impl ConsolidationSlot {
     fn next_id(&mut self) -> u64 {
         self.last_id += 1;
         self.last_id
-    }
-}
-
-impl RunState {
-    fn count(&self, f: impl Fn(ConsolidationTxState) -> bool) -> u32 {
-        n32(self.txs.iter().filter(|t| f(t.state)).count())
-    }
-
-    fn progress(&self) -> ConsolidationProgress {
-        use ConsolidationTxState as S;
-        let sent = |s: S| matches!(s, S::Sent | S::Confirmed | S::TimedOut);
-        let unsent = |s: S| matches!(s, S::NotAccepted | S::NotSent);
-        let coins = |f: &dyn Fn(S) -> bool| -> u32 {
-            self.txs
-                .iter()
-                .filter(|t| f(t.state))
-                .fold(0u32, |a, t| a.saturating_add(t.coins))
-        };
-        let round = self
-            .txs
-            .iter()
-            .find(|t| matches!(t.state, S::Queued | S::Sent))
-            .map_or(self.rounds, |t| t.round);
-        ConsolidationProgress {
-            run: self.id,
-            round,
-            rounds: self.rounds,
-            total: n32(self.txs.len()),
-            sent: self.count(sent),
-            confirmed: self.count(|s| s == S::Confirmed),
-            not_accepted: self.count(|s| s == S::NotAccepted),
-            not_sent: self.count(|s| s == S::NotSent),
-            coins_combined: coins(&sent),
-            coins_unchanged: coins(&unsent),
-            next_block_eta_unix: None,
-            end: self.end,
-            fee_too_low: self.fee_too_low,
-        }
-    }
-
-    fn status(&self) -> ConsolidationStatus {
-        ConsolidationStatus {
-            progress: self.progress(),
-            txs: self
-                .txs
-                .iter()
-                .map(|t| ConsolidationTx {
-                    round: t.round,
-                    txid: t.txid,
-                    inputs: n32(t.inputs.len()),
-                    fee_sats: t.fee,
-                    state: t.state,
-                })
-                .collect(),
-            last_reason: self.last_reason.clone(),
-        }
-    }
-
-    /// Stop: every `Queued` transaction becomes `NotSent`. Returns whether
-    /// anything changed.
-    fn stop(&mut self) -> bool {
-        if self.end.is_some() {
-            return false;
-        }
-        for t in &mut self.txs {
-            if t.state == ConsolidationTxState::Queued {
-                t.state = ConsolidationTxState::NotSent;
-            }
-        }
-        self.end = Some(ConsolidationEnd::Stopped);
-        true
     }
 }
 
@@ -496,38 +396,37 @@ fn sign_one(rt: &CoreRuntime, sig: &mut Signing, r: usize, t: usize) -> Result<(
     send::check_against_draft(&signed.tx, &spent, &frozen.reviewed)?;
     let txid = signed.tx.txid();
     sig.txids[r].push(txid);
-    sig.signed.push(RunTx {
-        round: n32(r + 1),
-        raw: signed.tx,
+    sig.signed.push(RunTx::new(
+        n32(r + 1),
+        signed.tx,
         txid,
-        inputs: outpoints,
+        outpoints,
         coins,
         fee,
-        state: ConsolidationTxState::Queued,
-    });
+    ));
     Ok(())
 }
 
 /// Part C: install the run (the round-1 coins pass from the signing hold
-/// to the run's `Queued` transactions), emit, return its id.
+/// to the run's `Queued` transactions), emit, start the runner thread
+/// (P6-V24b: every round is signed by now), return its id.
 fn install(rt: &mut CoreRuntime, sig: Signing) -> Result<RunId, CoreError> {
     let Some(hold) = rt.consolidation.signing.take_if(|s| s.run == sig.run) else {
         return Err(CoreError::UnknownDraft);
     };
-    let mut run = RunState {
-        id: sig.run,
-        rounds: n32(sig.plan.rounds.len()),
-        txs: sig.signed,
-        end: None,
-        last_reason: None,
-        fee_too_low: false,
-    };
+    let mut run = RunState::new(sig.run, n32(sig.plan.rounds.len()), sig.signed);
     if hold.stop {
         run.stop();
     }
-    let progress = run.progress();
+    let progress = run.take_change();
+    let running = run.end.is_none();
     rt.consolidation.run = Some(run);
-    rt.events.emit(Event::Consolidation(progress));
+    if let Some(p) = progress {
+        rt.events.emit(Event::Consolidation(p));
+    }
+    if running {
+        run::spawn(rt, sig.run);
+    }
     Ok(sig.run)
 }
 
@@ -539,19 +438,17 @@ pub(crate) fn status(rt: &CoreRuntime) -> Option<ConsolidationStatus> {
     rt.consolidation.run.as_ref().map(RunState::status)
 }
 
-/// Stop: drop every transaction not sent yet; a confirm still signing
-/// starts its run stopped. Idempotent.
+/// Stop: drop every transaction not sent yet (a broadcast in flight
+/// finishes); a confirm still signing starts its run stopped. Idempotent.
 pub(crate) fn stop(rt: &mut CoreRuntime) {
     if let Some(s) = rt.consolidation.signing.as_mut() {
         s.stop = true;
     }
-    let changed = rt
-        .consolidation
-        .run
-        .as_mut()
-        .map(|r| (r.stop(), r.progress()));
-    if let Some((true, progress)) = changed {
-        rt.events.emit(Event::Consolidation(progress));
+    if let Some(r) = rt.consolidation.run.as_mut()
+        && r.stop()
+        && let Some(p) = r.take_change()
+    {
+        rt.events.emit(Event::Consolidation(p));
     }
 }
 
