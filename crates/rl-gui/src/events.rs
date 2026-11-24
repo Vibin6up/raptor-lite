@@ -117,8 +117,8 @@ impl EventCoalescer {
             Event::PeersChanged(p) => self.peers = Some(p),
             Event::Warning(w) => self.warnings.push_back(w),
             Event::TxChanged(t) => self.txs.push_back(t),
-            // P6-V24a: the Tools screen (card V26) reads the run's progress;
-            // until then the GUI has no view for it.
+            // P6-V24a / P6-V26: the Tools card polls `consolidation_status`
+            // on its own tick (the event only says "something moved").
             Event::Consolidation(_) => {}
         }
     }

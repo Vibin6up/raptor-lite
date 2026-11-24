@@ -18,6 +18,7 @@
 //! `fee_rate_sats_per_vb` and `paranoid` pass through untouched — no other
 //! UI edits them in v0).
 
+use super::messages;
 use rl_core::api::{CoreError, IpfsPreviews, ServicesSettings, Settings};
 use std::fmt;
 
@@ -215,7 +216,7 @@ impl OnboardingServicesVm {
                 self.error = if matches!(e, CoreError::NoWallet) {
                     "no wallet yet — create, restore or import one first".to_string()
                 } else {
-                    format!("loading settings failed: {e}")
+                    messages::settings_load_failed(&e).to_owned()
                 };
                 self.load_state = LoadState::Error;
             }
@@ -287,7 +288,7 @@ impl OnboardingServicesVm {
                 self.error = if matches!(e, CoreError::NoWallet) {
                     "no wallet yet — create, restore or import one first".to_string()
                 } else {
-                    format!("saving settings failed: {e}")
+                    messages::settings_save_failed(&e).to_owned()
                 };
                 false
             }
@@ -393,11 +394,12 @@ mod tests {
     }
 
     #[test]
-    fn generic_load_error_is_surfaced_verbatim() {
+    fn generic_load_error_gets_the_plain_sentence() {
         let mut vm = OnboardingServicesVm::new();
         vm.begin_load();
         vm.apply_load(Err(CoreError::Other("store corrupt".into())));
-        assert_eq!(vm.error(), "loading settings failed: store corrupt");
+        assert_eq!(vm.error(), "Couldn't load your settings. Trying again");
+        assert!(!vm.error().contains("store corrupt"), "no raw Core text");
         assert_eq!(vm.load_state(), LoadState::Error);
     }
 

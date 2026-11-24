@@ -9,7 +9,7 @@
 //!   (b) the source mapping                       → each of the three
 //!       sources builds the right `RestoreSource` (dump file / WIF / xpub)
 //!   (c) a malformed WIF                           → the error reaches the
-//!       form ("import failed: WIF at line …")
+//!       form (the plain import sentence, P6-V29a)
 //!   (d) a malformed xpub                          → the error reaches the
 //!       form (not a parseable extended public key)
 //!   (e) a valid dumpwallet file                   → the wallet is created
@@ -331,12 +331,10 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
-        assert!(
-            v.onboarding_import()
-                .error()
-                .starts_with("import failed: WIF"),
-            "the malformed WIF surfaces Core's typed error — got {:?}",
-            v.onboarding_import().error()
+        assert_eq!(
+            v.onboarding_import().error(),
+            "Couldn't import the wallet. Check what you entered and try again",
+            "the malformed WIF gets the plain import sentence (P6-V29a)"
         );
     }
     assert_eq!(
@@ -360,12 +358,10 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     {
         let v = vm.lock().expect("vm lock");
         assert!(!v.onboarding_import().created());
-        assert!(
-            v.onboarding_import()
-                .error()
-                .contains("not a parseable extended public key"),
-            "the malformed xpub surfaces Core's typed error — got {:?}",
-            v.onboarding_import().error()
+        assert_eq!(
+            v.onboarding_import().error(),
+            "Couldn't import the wallet. Check what you entered and try again",
+            "the malformed xpub gets the plain import sentence (P6-V29a)"
         );
     }
 

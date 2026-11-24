@@ -8,6 +8,10 @@
 //! newer toast replaces a sticky one, and identical consecutive warnings
 //! collapse to one.
 //!
+//! P6-V19a adds the two-step rule: the code box, Core's answers, the
+//! waits (Core's code wait, the delay after five wrong passwords), the
+//! resume lock and the fit at 480x360 / 1024x700.
+//!
 //! `Core` tests run one at a time on a fresh regtest data dir, node-less
 //! (the live side never starts — `unlock`/`lock` are vault operations,
 //! same shape as tests/core_handle.rs); the process-wide runtime slot is
@@ -1068,4 +1072,470 @@ fn lock_box_is_empty_after_a_typed_unlock_then_lock() {
 
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// P6-V19a (lock-2fa spec §5 V19, findings 011 and 066): the lock screen
+// follows the two-step rule — the code box, Core's answers, the waits, the
+// resume lock, and boxes that are empty on every exit path. Clocks are
+// driven through the VM's seams (`on_lock_tick`, `on_auto_lock_tick_at`)
+// with chosen instants: no assert reads the wall clock.
+// The boxes are checked with `is_empty()`: a failure never prints the
+// password or a code.
+// ---------------------------------------------------------------------------
+
+/// Unix seconds now — only to pick the authenticator's time step (the
+/// test's codes are derived from it; no assert compares times).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// The six digits an authenticator app shows for `step`.
+fn code_at(key: &[u8], step: u64) -> SecretString {
+    SecretString::new(format!("{:06}", rl_core::totp::hotp(key, step) % 1_000_000))
+}
+
+/// One `Core` call through the handle, waited for.
+fn core_call<T: Send + 'static>(
+    handle: &CoreHandle,
+    f: impl FnOnce(&rl_core::api::Core, &tokio::runtime::Runtime) -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = mpsc::channel();
+    handle.call(f, move |res| {
+        let _ = tx.send(res);
+    });
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("the Core answer arrives")
+        .expect("the Core call runs")
+}
+
+/// A node-less `Core` with a password-only wallet, created then locked.
+/// The caller owns the handle and must `stop()` it.
+fn locked_wallet(tag: &str) -> (CoreHandle, PathBuf) {
+    let (handle, dir) = new_wallet(tag);
+    core_call(&handle, |core, rt| rt.block_on(core.lock()));
+    (handle, dir)
+}
+
+/// A node-less `Core` with a fresh wallet (created = unlocked).
+fn new_wallet(tag: &str) -> (CoreHandle, PathBuf) {
+    let dir = temp_dir(tag);
+    let (core, driver) = LiveDriver::start(
+        regtest_cfg(dir.clone()),
+        Some(vec![("127.0.0.1".to_string(), 18445)]),
+    )
+    .expect("LiveDriver starts without a node");
+    let handle = CoreHandle::new(core, driver).expect("handle builds");
+    let created = core_call(&handle, |core, rt| {
+        rt.block_on(core.create_wallet(CreateWallet {
+            name: "ui-lock".to_owned(),
+            password: SecretString::new(WORD.to_owned()),
+            passphrase: None,
+        }))
+    });
+    assert!(created.is_ok(), "create_wallet succeeds");
+    (handle, dir)
+}
+
+/// A locked wallet with two-step unlock on, set up through the Core API
+/// (begin → the authenticator's code → confirm). Returns the handle, the
+/// dir, the authenticator key and the step the setup's code used — codes
+/// are single-use, so the next unlock takes `step + 1` (inside Core's
+/// ±1-step window).
+fn two_step_wallet(tag: &str) -> (CoreHandle, PathBuf, zeroize::Zeroizing<Vec<u8>>, u64) {
+    let (handle, dir) = new_wallet(tag);
+    let setup = core_call(&handle, |core, rt| {
+        rt.block_on(core.begin_second_factor_setup())
+    })
+    .expect("two-step setup begins");
+    let typed: SecretString = SecretString::new(
+        setup
+            .setup_key
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect(),
+    );
+    let key = rl_core::totp::base32_decode(&typed).expect("the setup key is Base32");
+    let step = rl_core::totp::step_at(unix_now());
+    let code = code_at(&key, step);
+    let st = core_call(&handle, move |core, rt| {
+        rt.block_on(core.confirm_second_factor_setup(SecretString::new(WORD.to_owned()), code))
+    })
+    .expect("two-step setup confirms");
+    assert!(st.second_factor, "two-step unlock is on");
+    core_call(&handle, |core, rt| rt.block_on(core.lock()));
+    let st = core_call(&handle, |core, _rt| core.lock_status());
+    assert!(
+        !st.unlocked && st.second_factor,
+        "locked, two-step on: {st:?}"
+    );
+    (handle, dir, key, step)
+}
+
+/// The wired app + VM on Home, then the lock screen shown the way
+/// auto-lock and the lock button show it (`show_lock` asks Core's lock
+/// status). An hour's idle limit: nothing locks behind the test's back.
+fn lock_screen_app(handle: &CoreHandle) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        Some(handle.clone()),
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    vm.lock().expect("vm lock").show_lock();
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    (app, vm)
+}
+
+/// The visible element with this accessible label (the lock screen's
+/// boxes and buttons; hidden screens yield nothing).
+fn shown(app: &Rc<rl_gui::App>, label: &str) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label).next()
+}
+
+fn unlock_button(app: &Rc<rl_gui::App>) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Unlock")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("the Unlock button")
+}
+
+/// A two-step wallet shows the code box under the password (Core's
+/// `lock_status().second_factor`) and "Lost your authenticator?" (inert
+/// until V21); the password plus the authenticator's code unlock it. Both
+/// boxes are empty after leaving the screen and after the unlock.
+#[test]
+fn two_step_wallet_shows_the_code_box_and_unlocks_with_the_right_code() {
+    use crate::support::input::{click, type_into};
+    init_no_event_loop();
+    let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-ok");
+    let (app, vm) = lock_screen_app(&handle);
+    pump_until(&vm, |v| v.lock_code_shown());
+    let lock = app.global::<rl_gui::Lock>();
+    assert!(shown(&app, "Code").is_some(), "the code box shows");
+    let lost = shown(&app, "Lost your authenticator?").expect("the reset link shows");
+    click(app.as_ref(), &lost);
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "the link is inert until V21"
+    );
+
+    // Leaving the screen empties both boxes.
+    let pw = shown(&app, "Password").expect("the password box");
+    type_into(app.as_ref(), &pw, WORD);
+    let code_box = shown(&app, "Code").expect("the code box");
+    type_into(app.as_ref(), &code_box, "123456");
+    assert!(
+        lock.get_code() == "123456",
+        "the code box holds the typed code"
+    );
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    assert!(lock.get_password().is_empty(), "password box after leaving");
+    assert!(lock.get_code().is_empty(), "code box after leaving");
+
+    // Back on the lock screen: the right password and code unlock.
+    vm.lock().expect("vm lock").show_lock();
+    pump_until(&vm, |v| v.lock_code_shown());
+    let pw = shown(&app, "Password").expect("the password box");
+    type_into(app.as_ref(), &pw, WORD);
+    let code_box = shown(&app, "Code").expect("the code box");
+    type_into(app.as_ref(), &code_box, code_at(&key, step + 1).as_str());
+    click(app.as_ref(), &unlock_button(&app));
+    pump_until(&vm, |v| !v.unlock_in_flight());
+    assert!(
+        vm.lock().expect("vm lock").is_unlocked(),
+        "the code unlocks: {:?}",
+        lock.get_code_error()
+    );
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(lock.get_password().is_empty(), "password box after unlock");
+    assert!(lock.get_code().is_empty(), "code box after unlock");
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A wrong code shows Core's sentence under the code box and the wallet
+/// stays locked; both boxes are empty after the failed unlock.
+#[test]
+fn two_step_wrong_code_shows_the_message_and_stays_locked() {
+    use crate::support::input::{click, type_into};
+    init_no_event_loop();
+    let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-wrong");
+    let (app, vm) = lock_screen_app(&handle);
+    pump_until(&vm, |v| v.lock_code_shown());
+    let right: u32 = code_at(&key, step + 1).parse().expect("six digits");
+    let wrong = format!("{:06}", (right + 1) % 1_000_000);
+
+    let pw = shown(&app, "Password").expect("the password box");
+    type_into(app.as_ref(), &pw, WORD);
+    let code_box = shown(&app, "Code").expect("the code box");
+    type_into(app.as_ref(), &code_box, &wrong);
+    click(app.as_ref(), &unlock_button(&app));
+    pump_until(&vm, |v| !v.unlock_in_flight());
+
+    let lock = app.global::<rl_gui::Lock>();
+    assert_eq!(
+        lock.get_code_error().as_str(),
+        "That code is not right. Try again."
+    );
+    assert!(!vm.lock().expect("vm lock").is_unlocked(), "still locked");
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    assert!(
+        lock.get_password().is_empty(),
+        "password box after a failed unlock"
+    );
+    assert!(lock.get_code().is_empty(), "code box after a failed unlock");
+    assert_ne!(
+        unlock_button(&app).accessible_enabled(),
+        Some(false),
+        "a wrong code is no wait"
+    );
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Core's `SecondFactorWait` (here: a code that was already used) disables
+/// Unlock — Return in a box is refused too — and the code line counts the
+/// seconds; at zero Unlock works again and the line clears.
+#[test]
+fn two_step_wait_disables_unlock_with_the_countdown() {
+    use crate::support::input::{click, press_key, type_into};
+    init_no_event_loop();
+    let (handle, dir, key, step) = two_step_wallet("ui-lock-2fa-wait");
+    // The step + 1 code is spent on an unlock through Core, then locked.
+    let code = code_at(&key, step + 1);
+    core_call(&handle, move |core, rt| {
+        rt.block_on(core.unlock_with_code(SecretString::new(WORD.to_owned()), Some(code)))
+    })
+    .expect("the first unlock with the code");
+    core_call(&handle, |core, rt| rt.block_on(core.lock()));
+
+    let (app, vm) = lock_screen_app(&handle);
+    pump_until(&vm, |v| v.lock_code_shown());
+    let pw = shown(&app, "Password").expect("the password box");
+    type_into(app.as_ref(), &pw, WORD);
+    let code_box = shown(&app, "Code").expect("the code box");
+    type_into(app.as_ref(), &code_box, code_at(&key, step + 1).as_str());
+    click(app.as_ref(), &unlock_button(&app));
+    pump_until(&vm, |v| !v.unlock_in_flight());
+
+    let lock = app.global::<rl_gui::Lock>();
+    let secs = vm.lock().expect("vm lock").lock_wait_secs();
+    assert!(
+        (1..=60).contains(&secs),
+        "a used code waits 1-60 s, got {secs}"
+    );
+    assert_eq!(u64::try_from(lock.get_wait_secs()).ok(), Some(secs));
+    let unit = if secs == 1 { "second" } else { "seconds" };
+    assert_eq!(
+        lock.get_code_error().as_str(),
+        format!("Wait {secs} {unit}, then enter a new code.")
+    );
+    assert_eq!(
+        unlock_button(&app).accessible_enabled(),
+        Some(false),
+        "Unlock is disabled during the wait"
+    );
+    assert!(!vm.lock().expect("vm lock").is_unlocked(), "still locked");
+
+    // Return in the code box is refused while the wait runs.
+    let code_box = shown(&app, "Code").expect("the code box");
+    type_into(app.as_ref(), &code_box, "000000");
+    press_key(app.as_ref(), Key::Return);
+    assert!(
+        !vm.lock().expect("vm lock").unlock_in_flight(),
+        "no unlock fires during the wait"
+    );
+
+    // The wait ends (a tick past it): Unlock works, the line clears.
+    vm.lock()
+        .expect("vm lock")
+        .on_lock_tick(Instant::now() + Duration::from_secs(61));
+    assert_eq!(vm.lock().expect("vm lock").lock_wait_secs(), 0);
+    assert_eq!(lock.get_wait_secs(), 0);
+    assert_ne!(unlock_button(&app).accessible_enabled(), Some(false));
+    assert_eq!(lock.get_code_error().as_str(), "");
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 011: after five wrong passwords in a row Unlock waits 1 s (Return
+/// is refused even with the right password), the sixth waits 2 s, and the
+/// right password after the wait unlocks. A password-only wallet shows no
+/// code box.
+#[test]
+fn five_wrong_passwords_start_the_unlock_delay() {
+    use crate::support::input::{click, press_key, type_into};
+    init_no_event_loop();
+    let (handle, dir) = locked_wallet("ui-lock-delay");
+    let (app, vm) = lock_screen_app(&handle);
+    let lock = app.global::<rl_gui::Lock>();
+    let try_password = |pw: &str| {
+        let field = shown(&app, "Password").expect("the password box");
+        type_into(app.as_ref(), &field, pw);
+        click(app.as_ref(), &unlock_button(&app));
+        pump_until(&vm, |v| !v.unlock_in_flight());
+    };
+
+    for i in 1..=4 {
+        try_password(&format!("wrong-{i}"));
+        assert_eq!(lock.get_error().as_str(), "Wrong password", "try {i}");
+        assert_eq!(lock.get_wait_secs(), 0, "no delay after {i}");
+    }
+    assert!(
+        shown(&app, "Code").is_none(),
+        "no code box without two-step"
+    );
+
+    try_password("wrong-5");
+    assert_eq!(
+        lock.get_error().as_str(),
+        "Wrong password. Try again in 1 second."
+    );
+    assert_eq!(vm.lock().expect("vm lock").lock_wait_secs(), 1);
+    assert_eq!(unlock_button(&app).accessible_enabled(), Some(false));
+
+    // Return during the delay is refused, even with the right password.
+    let field = shown(&app, "Password").expect("the password box");
+    type_into(app.as_ref(), &field, WORD);
+    press_key(app.as_ref(), Key::Return);
+    assert!(!vm.lock().expect("vm lock").unlock_in_flight());
+    assert!(!vm.lock().expect("vm lock").is_unlocked());
+
+    vm.lock()
+        .expect("vm lock")
+        .on_lock_tick(Instant::now() + Duration::from_secs(1));
+    assert_eq!(lock.get_wait_secs(), 0, "the delay ends");
+    assert_ne!(unlock_button(&app).accessible_enabled(), Some(false));
+
+    try_password("wrong-6");
+    assert_eq!(
+        lock.get_error().as_str(),
+        "Wrong password. Try again in 2 seconds."
+    );
+    assert_eq!(vm.lock().expect("vm lock").lock_wait_secs(), 2);
+
+    vm.lock()
+        .expect("vm lock")
+        .on_lock_tick(Instant::now() + Duration::from_secs(2));
+    try_password(WORD);
+    assert!(
+        vm.lock().expect("vm lock").is_unlocked(),
+        "the right password unlocks"
+    );
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 011: a sleep or hibernation over 60 s locks at once, even with an
+/// hour's idle limit. The tick sees the wall clock jump past the monotonic
+/// one (chosen instants through `on_auto_lock_tick_at`): 59 s does not lock,
+/// 61 s does.
+#[test]
+fn a_resume_gap_over_60_seconds_locks() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3600));
+    let t0 = Instant::now();
+    let w0 = SystemTime::now();
+    let tick = Duration::from_millis(200);
+    let before = {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_auto_lock_tick_at(t0, w0);
+        v.on_auto_lock_tick_at(t0 + tick, w0 + tick + Duration::from_secs(59));
+        assert!(v.is_unlocked(), "a 59 s gap does not lock");
+        v.core_lock_requests()
+    };
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_auto_lock_tick_at(t0 + tick * 2, w0 + tick * 2 + Duration::from_secs(59 + 61));
+        assert_eq!(v.core_lock_requests(), before + 1, "a 61 s gap locks");
+    }
+    pump_until(&vm, |v| v.route() == Screen::Lock);
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    assert!(!vm.lock().expect("vm lock").is_unlocked());
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fullest lock screen — the notice, the code box with its wait line,
+/// the password's delay line, Unlock and the reset link — fits inside the
+/// 480x360 minimum window and at 1024x700, top to bottom without overlap.
+/// (A layout check: the globals are set directly, like a screenshot's.)
+#[test]
+fn the_two_step_lock_screen_fits_480x360_and_1024x700() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600),
+        Screen::Home,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    vm.lock().expect("vm lock").show_lock();
+    let notice = rl_core::api::CoreError::WalletFileChanged.to_string();
+    let lock = app.global::<rl_gui::Lock>();
+    lock.set_code_shown(true);
+    lock.set_notice(SharedString::from(notice.as_str()));
+    lock.set_error(SharedString::from(
+        "Wrong password. Try again in 30 seconds.",
+    ));
+    lock.set_code_error(SharedString::from(
+        "Wait 60 seconds, then enter a new code.",
+    ));
+    lock.set_wait_secs(60);
+
+    for (w, h) in [(480.0_f32, 360.0_f32), (1024.0, 700.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize::new(w, h)));
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+        }
+        let column = [
+            "Raptor Lite",
+            notice.as_str(),
+            "Password",
+            "Code",
+            "Unlock",
+            "Lost your authenticator?",
+        ];
+        let mut last_bottom = 0.0_f32;
+        for (i, label) in column.iter().enumerate() {
+            let el = shown(&app, label).unwrap_or_else(|| panic!("{w}x{h}: {label} shows"));
+            let p = el.absolute_position();
+            let s = el.size();
+            assert!(
+                p.x >= 0.0 && p.y >= 0.0 && p.x + s.width <= w && p.y + s.height <= h,
+                "{w}x{h}: {label} at ({}, {}) size {}x{} is outside the window",
+                p.x,
+                p.y,
+                s.width,
+                s.height
+            );
+            // Unlock and the link share a row; every other item starts
+            // below the one before.
+            if i < 5 {
+                assert!(
+                    p.y >= last_bottom,
+                    "{w}x{h}: {label} overlaps the item above"
+                );
+                last_bottom = p.y + s.height;
+            }
+        }
+    }
 }

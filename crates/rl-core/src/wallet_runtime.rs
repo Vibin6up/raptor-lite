@@ -1900,7 +1900,6 @@ mod tests {
     use rl_primitives::network::{Chain, Params};
     use rl_store::testing::temp_dir;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
 
     /// BIP39 vector #1 (published test vector, not a live seed).
     const M12: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1908,17 +1907,12 @@ mod tests {
     /// vectors — also the value in test-vectors/dumpwallet/hd_counter.txt.
     const M12_XPRV: &str = "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu";
 
-    /// One runtime per process: serialize every test that touches the slot,
-    /// and clear any runtime a previously panicked test left behind (a panic
-    /// skips the test's `shutdown()`; without this, later tests see
-    /// "core is already started").
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
+    /// One runtime per process: the crate-wide guard (P6-G07) serializes
+    /// every test that touches the slot, and clears any runtime a previously
+    /// panicked test left behind (a panic skips the test's `shutdown()`;
+    /// without this, later tests see "core is already started").
     fn guard() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        shutdown();
-        test_reset();
-        g
+        crate::core::test_guard()
     }
 
     // P5-FX-025: the set_label name check (1–64 visible characters, no

@@ -19,19 +19,41 @@
 // handler fires it. Base kit components only (Claude 11-10: screens build from
 // ui/components/kit.slint), Theme tokens only.
 //
+// P6-V19a (findings 011 + 066, lock-2fa spec §5 V19): two-step unlock. The
+// "Code" box shows while `Lock.code-shown` — Core's hint (`lock_status()`)
+// or Core's own `SecondFactorRequired` answer; the VM never decides it from
+// a flag of its own. While `Lock.wait-secs` > 0 (Core's `SecondFactorWait`,
+// or the in-memory delay after five wrong passwords) Unlock is disabled and
+// the VM counts the error line down once a second. `Lock.notice` carries a
+// plain sentence above the boxes (the wallet file changed outside the app),
+// in place of "Wallet locked". "Lost your authenticator?" sits beside Unlock
+// (its form is built by V21; the press is inert until then).
+//
 // No page scroll (P6-MT1c): the dialog-style column fits the 480x360 minimum
-// window (brand, status, field with its error line, Unlock), so no Flickable.
+// window (brand, status, the boxes with their error lines, Unlock), so no
+// Flickable. Below a 432 px high screen the gaps shrink (s3 → s2) so the
+// two-step column with a three-line notice still fits.
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitField } from "../components/kit.slint";
 
-/// The lock screen's view state (the VM writes; the field reads/writes `password`).
+/// The lock screen's view state (the VM writes; the boxes read/write
+/// `password` and `code`).
 export global Lock {
     in-out property<string> password: "";
     in-out property<string> error: "";
     in-out property<bool> unlock-in-flight: false;
+    // P6-V19a: the authenticator code box (shown while `code-shown`), its
+    // error line, the plain notice and the wait (seconds; 0 = none).
+    in-out property<bool> code-shown: false;
+    in-out property<string> code: "";
+    in-out property<string> code-error: "";
+    in-out property<string> notice: "";
+    in-out property<int> wait-secs: 0;
     // Fired when Unlock is pressed (pointer click, Space or Return).
     callback unlock-requested;
+    // "Lost your authenticator?" (P6-V19a; the reset form is V21's).
+    callback lost-authenticator;
 }
 
 export component LockScreen inherits FocusScope {
@@ -45,6 +67,11 @@ export component LockScreen inherits FocusScope {
 
     public function focus-field() { field.focus(); }
     public function focus-unlock() { unlock.focus(); }
+
+    // The boxes take the longest error line ("Enter the code from your
+    // authenticator app.") inside their own width.
+    property<length> box-w: Theme.s8 * 6;
+    property<bool> short: root.height < Theme.s8 * 9;
 
     background := Rectangle {
         width: parent.width;
@@ -76,7 +103,7 @@ export component LockScreen inherits FocusScope {
         alignment: center;
         cross-axis-alignment: center;
         padding: Theme.s4;
-        spacing: Theme.s3;
+        spacing: root.short ? Theme.s2 : Theme.s3;
 
         brand-t := Text {
             text: "Raptor Lite";
@@ -87,12 +114,25 @@ export component LockScreen inherits FocusScope {
             accessible-label: "Raptor Lite";
         }
 
-        status-t := Text {
+        if Lock.notice == "" : status-t := Text {
             text: "Wallet locked";
             color: Theme.muted;
             font-size: Theme.t-body;
             accessible-role: AccessibleRole.content-info;
             accessible-label: "Wallet locked";
+        }
+
+        // P6-V19a: a notice (the wallet file changed) replaces "Wallet
+        // locked" and wraps inside the boxes' width.
+        if Lock.notice != "" : notice-t := Text {
+            text: Lock.notice;
+            color: Theme.danger;
+            font-size: Theme.t-body;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            width: min(root.box-w, root.width - Theme.s4 * 2);
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: Lock.notice;
         }
 
         // The kit's natural width (s8*3) is narrower than its own placeholder,
@@ -104,7 +144,7 @@ export component LockScreen inherits FocusScope {
             value <=> Lock.password;
             error: Lock.error;
             placeholder: "Enter your password";
-            min-width: Theme.s8 * 5;
+            min-width: root.box-w;
             // P6-MT1c (M8): Return in the box = the Unlock button (the
             // password stays in `Lock.password`; the VM reads it straight
             // into a SecretString — nothing here copies or shows it).
@@ -113,11 +153,39 @@ export component LockScreen inherits FocusScope {
             }
         }
 
-        unlock := KitButton {
-            text: "Unlock";
-            disabled: Lock.unlock-in-flight;
-            clicked => {
+        // P6-V19a: the authenticator code (six digits; Core accepts
+        // "123 456" too). Read into a SecretString at the press, like the
+        // password, and emptied on every exit path.
+        if Lock.code-shown : code-field := KitField {
+            label: "Code";
+            value <=> Lock.code;
+            error: Lock.code-error;
+            placeholder: "6-digit code";
+            min-width: root.box-w;
+            submitted => {
                 Lock.unlock-requested();
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: Theme.s3;
+
+            unlock := KitButton {
+                text: "Unlock";
+                disabled: Lock.unlock-in-flight || Lock.wait-secs > 0;
+                clicked => {
+                    Lock.unlock-requested();
+                }
+            }
+
+            // TODO(V21): opens the reset form picked by `reset_kind`.
+            if Lock.code-shown : lost := KitButton {
+                text: "Lost your authenticator?";
+                secondary: true;
+                clicked => {
+                    Lock.lost-authenticator();
+                }
             }
         }
     }

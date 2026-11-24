@@ -285,6 +285,27 @@ pub(crate) fn test_reset() {
     *dir_lock() = None;
 }
 
+/// P6-G07 (findings 054, 070 item 7): the ONE lock for the process-wide
+/// runtime slot. Every lib test that starts a Core, uses `with_runtime`, or
+/// reads one of the process-wide statics takes it as its first line, so
+/// parallel tests no longer restart the runtime under each other. It then
+/// clears what an earlier (perhaps panicked) test left behind: the runtime,
+/// and the statics below. Poison-tolerant: a test that panics while holding
+/// it does not fail the tests after it.
+#[cfg(test)]
+pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let g = TEST_GUARD.lock().unwrap_or_else(|p| p.into_inner());
+    shutdown();
+    test_reset();
+    crate::queries::test_reset();
+    crate::spv::test_reset();
+    crate::send::test_reset();
+    crate::lock_state::test_clock::reset();
+    crate::second_factor::test_seam::set_clock_reference(None);
+    g
+}
+
 #[cfg(all(test, unix))]
 mod p6_f006_dir_mode_tests {
     use super::tighten_data_dirs;
@@ -322,18 +343,11 @@ mod gen_guard_tests {
     use super::*;
     use rl_primitives::network::Chain;
 
-    /// One runtime per process: serialize the gen-guard tests (the same
-    /// pattern as the wallet_runtime test module), and clear any runtime
-    /// a previously panicked test left behind (a panic skips its
-    /// `shutdown()`; without this, the next test sees "core is already
-    /// started").
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// One runtime per process: the crate-wide guard (P6-G07) serializes
+    /// these tests with every other test of the slot, and clears any runtime
+    /// a previously panicked test left behind.
     fn guard() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        shutdown();
-        test_reset();
-        g
+        crate::core::test_guard()
     }
 
     fn fresh_dir() -> std::path::PathBuf {

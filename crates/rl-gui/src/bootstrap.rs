@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rl_core::driver::LiveDriver;
-use slint::{CloseRequestResponse, ComponentHandle};
+use slint::ComponentHandle;
 
 use crate::App;
 use crate::config::{ConfigError, GuiConfig, Theme};
@@ -512,9 +512,12 @@ pub fn bootstrap_with_send_door(
     }
 
     // The close handler is `FnMut`, so the handle it stops is boxed in a
-    // slot it can take out (it fires at most once in practice).
+    // slot it can take out (it fires at most once in practice). P6-V26
+    // (consolidation spec §3.3): while a consolidation round is still
+    // queued the Tools guard keeps the window and asks first; Core stops
+    // only when the window really closes.
     let close_handle: Arc<Mutex<Option<CoreHandle>>> = Arc::new(Mutex::new(Some(handle.clone())));
-    app.window().on_close_requested(move || {
+    vm::tools::install_close_guard(&app, &app_vm, move || {
         if let Some(h) = close_handle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -522,7 +525,6 @@ pub fn bootstrap_with_send_door(
         {
             stop_with_watchdog(h);
         }
-        CloseRequestResponse::HideWindow
     });
 
     if let Err(e) = app.show() {

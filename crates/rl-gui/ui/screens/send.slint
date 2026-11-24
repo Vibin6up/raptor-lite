@@ -72,6 +72,11 @@ export global SendForm {
     // P6-M4a (FINDINGS M4): the over-balance error's offer is on — the
     // "Send all instead" text button under the amount box.
     in property<bool> offer-send-all: false;
+    // P6-V26 (finding 026 part b): Core refused the send as too many small
+    // coins for one transaction — the refusal line and "Open Input
+    // Consolidation" (it opens Tools with the card ready).
+    in property<bool> offer-consolidation: false;
+    callback open-consolidation();
     // P6-V05 (Fable 002): the Fee and Total rows directly under the box
     // while Send all is on — display amounts with the unit ("1,000 RTM";
     // "… RTM" until the number lands). The rows collapse while it is off.
@@ -744,6 +749,38 @@ export component SendScreen inherits Rectangle {
                         font-size: Theme.t-caption;
                         accessible-role: AccessibleRole.text;
                         accessible-label: SendForm.fee-included-hint;
+                    }
+                }
+
+                // P6-V26 (finding 026 part b): Core refused the send as too
+                // many small coins for one transaction — say so, and offer
+                // the Tools page's Input consolidation (a push: Back returns
+                // to this form). Collapsed to 0 height while off.
+                cons-wrap := VerticalLayout {
+                    visible: SendForm.offer-consolidation;
+                    height: SendForm.offer-consolidation ? self.preferred-height : 0;
+                    padding-top: SendForm.offer-consolidation ? Theme.s2 : 0;
+                    padding-bottom: SendForm.offer-consolidation ? Theme.s2 : 0;
+                    spacing: Theme.s2;
+                    alignment: start;
+                    cons-t := Text {
+                        text: "This wallet has too many small coins to send in one transaction.";
+                        wrap: word-wrap;
+                        color: Theme.danger;
+                        font-size: Theme.t-caption;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: SendForm.offer-consolidation ? self.text : "";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        cons-btn := KitButton {
+                            text: "Open Input Consolidation";
+                            secondary: true;
+                            disabled: !SendForm.offer-consolidation;
+                            clicked => {
+                                SendForm.open-consolidation();
+                            }
+                        }
                     }
                 }
 

@@ -1,0 +1,717 @@
+//! One plain sentence per error kind (P6-V29a, finding 044).
+//!
+//! The wallet's own sentences are clear; the weak spot was every place that
+//! printed another layer's error text (`format!("…: {e}")`): a parser's
+//! reason, a Core `Display`, an image decoder's message. Those sites now ask
+//! this module for the sentence by error **kind**, and the raw error goes to
+//! the `tracing` log here, never to the screen. A tester quotes the log in a
+//! bug report; a user reads what happened and what to do.
+//!
+//! The rules every sentence keeps:
+//! - say what happened, say whether money moved (where it could have), say
+//!   what to do next;
+//! - no library text, no quotes around the user's input (the input is never
+//!   echoed at all);
+//! - sentence case, no trailing period on a one-line message.
+//!
+//! Secrets: the raw error is logged only where its text cannot hold input
+//! from a secret field (seed words, WIF / xprv, a password). Create, restore
+//! and import carry a password plus words or a key, so they log the error
+//! **kind** only (the `CoreError` variant's name, [`kind`]), never its
+//! `Display` or `Debug`. An address, an amount, a payment link, an asset id
+//! and a settings read are public data: their raw error is logged as is.
+//!
+//! The raw-error rule (`tests/it/ui_messages.rs`) scans the converted files:
+//! a shown string built from `{e}` / `e.to_string()` outside this module and
+//! the log calls fails the test.
+
+use rl_core::api::CoreError;
+use rl_core::{Address, Chain, MetaSource, Params};
+
+// ---------------------------------------------------------------------------
+// addresses (the Send form, the asset Send form)
+
+/// Any text that does not parse as an address.
+pub const ADDRESS_INVALID: &str = "That isn't a Raptoreum address. Check it and try again";
+/// A valid address of the other chain (a mainnet address in a regtest
+/// wallet, or the reverse).
+pub const ADDRESS_OTHER_NETWORK: &str =
+    "That address is for a different Raptoreum network. Check it and try again";
+
+/// The sentence for a typed address, `None` when it parses for `params`.
+/// The parser's reason goes to the log at debug level (this runs on every
+/// keystroke; an address is public).
+#[must_use]
+pub fn address_error(text: &str, params: &Params) -> Option<&'static str> {
+    let e = Address::parse(text, params).err()?;
+    tracing::debug!(error = %e, "address field: not an address for this network");
+    Some(if parses_on_the_other_network(text, params) {
+        ADDRESS_OTHER_NETWORK
+    } else {
+        ADDRESS_INVALID
+    })
+}
+
+/// True when `text` is a valid address of the OTHER chain (the parser only
+/// says "wrong prefix"; parsing against the other chain's params tells a
+/// wrong-network address apart from a typo).
+fn parses_on_the_other_network(text: &str, params: &Params) -> bool {
+    let other = match params.chain {
+        Chain::Mainnet => Params::REGTEST,
+        Chain::Regtest => Params::MAINNET,
+    };
+    Address::parse(text, &other).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// payment links (`raptoreum:` URIs)
+
+/// The text does not start with the `raptoreum:` scheme.
+pub const LINK_NOT_A_LINK: &str = "This isn't a Raptoreum payment link";
+/// `raptoreum:` with nothing after it.
+pub const LINK_NO_ADDRESS: &str = "This payment link has no address";
+/// The link's address does not parse.
+pub const LINK_ADDRESS_INVALID: &str = "This payment link has an invalid address";
+/// The link's address is valid on the other chain.
+pub const LINK_ADDRESS_OTHER_NETWORK: &str =
+    "This payment link is for a different Raptoreum network";
+/// An unknown `req-…` parameter (BIP-21: a condition we do not understand).
+pub const LINK_UNKNOWN_REQUIREMENT: &str =
+    "This payment link asks for something this wallet doesn't support";
+/// `amount=` appears twice.
+pub const LINK_AMOUNT_REPEATED: &str = "This payment link has more than one amount";
+/// The link's amount is not a plain RTM decimal (≤ 8 places).
+pub const LINK_AMOUNT_INVALID: &str = "This payment link has an invalid amount";
+/// The link's amount is zero.
+pub const LINK_AMOUNT_ZERO: &str = "This payment link asks for an amount of zero";
+
+/// The sentence for a payment link's address, `None` when it parses.
+#[must_use]
+pub fn link_address_error(text: &str, params: &Params) -> Option<&'static str> {
+    let e = Address::parse(text, params).err()?;
+    tracing::debug!(error = %e, "payment link: not an address for this network");
+    Some(if parses_on_the_other_network(text, params) {
+        LINK_ADDRESS_OTHER_NETWORK
+    } else {
+        LINK_ADDRESS_INVALID
+    })
+}
+
+/// An unknown required parameter: the parameter's name goes to the log (a
+/// link's parameter is not a secret), the sentence names none.
+#[must_use]
+pub fn link_unknown_requirement(param: &str) -> &'static str {
+    tracing::debug!(param, "payment link: unknown required parameter");
+    LINK_UNKNOWN_REQUIREMENT
+}
+
+// ---------------------------------------------------------------------------
+// amounts (Send, Receive, the asset Send form; a payment link has its own)
+
+/// Why an amount field's text is refused. Only the wording lives here: what
+/// each parser accepts stays in the parser (P6-V30 unifies them later).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmountProblem {
+    /// Nothing to read (`""`, `"."`).
+    Empty,
+    /// Not `digits[.digits]` (`"1,5"`, `"abc"`, `"-1"`, `"1.2.3"`).
+    NotANumber,
+    /// More fraction digits than the unit has (8 for RTM; an asset's own).
+    TooManyDecimals(u8),
+    /// Beyond what the amount type holds.
+    TooLarge,
+}
+
+impl AmountProblem {
+    /// The field's error line.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            AmountProblem::Empty => "Enter an amount".to_owned(),
+            AmountProblem::NotANumber => "Enter a number like 1.5".to_owned(),
+            AmountProblem::TooManyDecimals(0) => "Enter a whole number".to_owned(),
+            AmountProblem::TooManyDecimals(1) => "Use at most 1 decimal place".to_owned(),
+            AmountProblem::TooManyDecimals(d) => format!("Use at most {d} decimal places"),
+            AmountProblem::TooLarge => "Amount is too large".to_owned(),
+        }
+    }
+}
+
+/// A futures field (blocks / days / hours / minutes) beyond its range.
+pub const NUMBER_TOO_LARGE: &str = "Number is too large";
+
+/// The unique-ID field: a token that is not `5` or `7-9`.
+pub const UNIQUE_ID_FORMAT: &str = "Use IDs like 5 or 7-9";
+/// The unique-ID field: an id beyond 64 bits.
+pub const UNIQUE_ID_TOO_LARGE: &str = "An ID is too large";
+/// The unique-ID field: a range written high to low.
+pub const UNIQUE_RANGE_ORDER: &str = "Write each range low to high, like 7-9";
+
+// ---------------------------------------------------------------------------
+// assets: verify and preview
+
+/// A resolve that ended on a source weaker than Verified (the source's name
+/// goes to the log).
+#[must_use]
+pub fn asset_not_verified(source: MetaSource) -> &'static str {
+    tracing::info!(%source, "asset verify: the server did not verify the metadata");
+    "The server could not verify this asset. Sending stays off until it is verified"
+}
+
+/// A failed "Verify this asset" resolve.
+#[must_use]
+pub fn asset_verify_failed(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "asset verify failed");
+    match e {
+        CoreError::NoElectrumServers => {
+            "No Electrum server is set. Add one in Settings, then try again"
+        }
+        _ => "The asset couldn't be verified right now. Try again later",
+    }
+}
+
+/// A failed preview fetch (network, gateway, size or type refusal).
+#[must_use]
+pub fn preview_failed(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "asset preview failed");
+    "The preview couldn't be loaded. Try again later"
+}
+
+/// Preview bytes the image decoder refused.
+#[must_use]
+pub fn preview_not_an_image(e: &dyn std::fmt::Display) -> String {
+    tracing::warn!(error = %e, "asset preview: the image did not decode");
+    "This preview isn't an image the wallet can show".to_owned()
+}
+
+/// "Allow previews" could not save the setting.
+#[must_use]
+pub fn previews_not_turned_on(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "asset preview: saving the previews setting failed");
+    "Couldn't turn on previews. Try again"
+}
+
+/// The consent sheet's gateway when the settings read failed: the sheet
+/// reads "Load the preview from your IPFS gateway?".
+#[must_use]
+pub fn gateway_unknown(e: &CoreError) -> String {
+    tracing::warn!(error = %e, "asset preview: reading the gateway setting failed");
+    "your IPFS gateway".to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// onboarding: create, restore, import, the services screen
+
+/// The flow a wallet-setup error came from (picks the catch-all sentence).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalletSetup {
+    /// Create a new wallet.
+    Create,
+    /// Restore from words, an xpub or a file.
+    Restore,
+    /// Import a WIF key, a dumpwallet file or an xpub.
+    Import,
+}
+
+/// A wallet already exists in the data folder (v0 runs one wallet per folder).
+pub const WALLET_EXISTS: &str =
+    "A wallet already exists in this folder. Restart Raptor Lite to open it";
+/// Core's runtime is not up.
+pub const SERVICE_NOT_RUNNING: &str =
+    "The wallet service isn't running. Restart Raptor Lite and try again";
+/// A file could not be read or written.
+pub const FILE_PROBLEM: &str =
+    "Couldn't read or save a wallet file. Check the folder and free disk space, then try again";
+/// Another copy of the app holds the folder (Core's own wording, which the
+/// user guide quotes as a heading).
+pub const ALREADY_RUNNING: &str = "Raptor Lite is already running with this wallet folder";
+
+/// Core's first words for "a wallet already exists" (`wallet_runtime.rs`
+/// create / restore). The live UI test pins them through a real Core.
+const WALLET_EXISTS_CORE_TEXT: &str = "a wallet already exists";
+
+/// The error line for a failed create / restore / import. Logs the error
+/// KIND only: these calls carry a password and words or a key, so the
+/// `Display` never reaches the log.
+#[must_use]
+pub fn wallet_setup_failed(flow: WalletSetup, e: &CoreError) -> String {
+    tracing::warn!(?flow, kind = kind(e), "wallet setup failed");
+    match e {
+        CoreError::Other(m) if m.starts_with(WALLET_EXISTS_CORE_TEXT) => WALLET_EXISTS.to_owned(),
+        // Core's password rule already speaks to the user (finding 064's
+        // wording); only the trailing period goes.
+        CoreError::WeakPassword(p) => p.to_string().trim_end_matches('.').to_owned(),
+        CoreError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
+        CoreError::NotStarted => SERVICE_NOT_RUNNING.to_owned(),
+        CoreError::Io(_) => FILE_PROBLEM.to_owned(),
+        _ => match flow {
+            WalletSetup::Create => "Couldn't create the wallet. Try again",
+            WalletSetup::Restore => {
+                "Couldn't restore the wallet. Check what you entered and try again"
+            }
+            WalletSetup::Import => {
+                "Couldn't import the wallet. Check what you entered and try again"
+            }
+        }
+        .to_owned(),
+    }
+}
+
+/// The services screen could not read the wallet's settings (the screen
+/// retries on every pump until the read lands).
+#[must_use]
+pub fn settings_load_failed(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "onboarding services: loading settings failed");
+    "Couldn't load your settings. Trying again"
+}
+
+/// The services screen could not save the wallet's settings.
+#[must_use]
+pub fn settings_save_failed(e: &CoreError) -> &'static str {
+    tracing::warn!(error = %e, "onboarding services: saving settings failed");
+    "Couldn't save your settings. Try again"
+}
+
+/// A `CoreError`'s variant name: what the secret-carrying flows log instead
+/// of the error's text (which could hold the input).
+#[must_use]
+pub fn kind(e: &CoreError) -> &'static str {
+    match e {
+        CoreError::NotStarted => "NotStarted",
+        CoreError::NoWallet => "NoWallet",
+        CoreError::WalletNotFound(_) => "WalletNotFound",
+        CoreError::WalletLocked => "WalletLocked",
+        CoreError::WrongPassword => "WrongPassword",
+        CoreError::NoWords => "NoWords",
+        CoreError::InsufficientFunds { .. } => "InsufficientFunds",
+        CoreError::BadLabel(_) => "BadLabel",
+        CoreError::LabelAlreadySaved { .. } => "LabelAlreadySaved",
+        CoreError::BroadcastRejected(_) => "BroadcastRejected",
+        CoreError::UnknownDraft => "UnknownDraft",
+        CoreError::NotACid(_) => "NotACid",
+        CoreError::Service(_) => "Service",
+        CoreError::Io(_) => "Io",
+        CoreError::FutureTriggerTooLong { .. } => "FutureTriggerTooLong",
+        CoreError::TooManyUnused { .. } => "TooManyUnused",
+        CoreError::NoElectrumServers => "NoElectrumServers",
+        CoreError::WeakPassword(_) => "WeakPassword",
+        CoreError::AlreadyRunning => "AlreadyRunning",
+        CoreError::TxTooLarge { .. } => "TxTooLarge",
+        CoreError::FeeTooLow => "FeeTooLow",
+        CoreError::UniqueIdsNotHeld { .. } => "UniqueIdsNotHeld",
+        CoreError::SecondFactorRequired => "SecondFactorRequired",
+        CoreError::SecondFactorWrong => "SecondFactorWrong",
+        CoreError::SecondFactorWait { .. } => "SecondFactorWait",
+        CoreError::ClockOff => "ClockOff",
+        CoreError::SpendingWindowClosed => "SpendingWindowClosed",
+        CoreError::WalletFileChanged => "WalletFileChanged",
+        CoreError::Other(_) => "Other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::assets::{parse_asset_amount_to_base, parse_unique_selection};
+    use crate::vm::send::uri;
+    use crate::vm::send::{parse_duration_field, parse_fiat_units, parse_rtm_to_sats};
+
+    /// A valid regtest / mainnet address (the vm/send.rs fixtures).
+    const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+    const MAINNET_ADDR: &str = "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubu";
+
+    /// Text a library error carries (the old lines' shapes).
+    const LIBRARY_TEXT: [&str; 12] = [
+        "invalid value",
+        "bech32",
+        "base58",
+        "separator",
+        "service error",
+        "i/o error",
+        "decode",
+        "(v0",
+        "data dir",
+        "failed",
+        "uri",
+        "is now",
+    ];
+
+    /// The finding's rules for one shown sentence: no `:`-joined fragment
+    /// (the `format!("…: {e}")` shape), no library text, none of the user's
+    /// `input`, no quotes, sentence case, no trailing period.
+    fn assert_plain(m: &str, input: &str) {
+        assert!(!m.is_empty(), "an empty message");
+        assert!(!m.contains(':'), "a ':'-joined fragment in {m:?}");
+        let lower = m.to_lowercase();
+        for lib in LIBRARY_TEXT {
+            assert!(!lower.contains(lib), "library text {lib:?} in {m:?}");
+        }
+        if !input.is_empty() {
+            assert!(!m.contains(input), "the input {input:?} is echoed in {m:?}");
+        }
+        assert!(!m.contains('"'), "quotes in {m:?}");
+        assert!(
+            m.chars().next().is_some_and(char::is_uppercase),
+            "sentence case: {m:?}"
+        );
+        assert!(!m.ends_with('.'), "a trailing period on {m:?}");
+    }
+
+    // ── addresses ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn address_invalid() {
+        for input in [
+            "x",
+            "not-an-address-qq",
+            "R9vME8mUyeranLhysQr1Yzpqj5taHW4Ubv",
+        ] {
+            let m = address_error(input, &Params::REGTEST).expect("refused");
+            assert_eq!(m, "That isn't a Raptoreum address. Check it and try again");
+            assert_plain(m, if input.len() > 1 { input } else { "" });
+        }
+        assert_eq!(address_error(REGTEST_ADDR, &Params::REGTEST), None);
+    }
+
+    #[test]
+    fn address_other_network() {
+        let m = address_error(MAINNET_ADDR, &Params::REGTEST).expect("refused");
+        assert_eq!(
+            m,
+            "That address is for a different Raptoreum network. Check it and try again"
+        );
+        assert_plain(m, MAINNET_ADDR);
+        let m = address_error(REGTEST_ADDR, &Params::MAINNET).expect("refused");
+        assert_eq!(m, ADDRESS_OTHER_NETWORK);
+        assert_eq!(address_error(MAINNET_ADDR, &Params::MAINNET), None);
+    }
+
+    // ── payment links (through the link parser) ────────────────────────────
+
+    fn link_err(link: &str) -> String {
+        uri::parse(link, &Params::REGTEST).expect_err("refused")
+    }
+
+    #[test]
+    fn link_not_a_link() {
+        let m = link_err("bitcoin:abc");
+        assert_eq!(m, "This isn't a Raptoreum payment link");
+        assert_plain(&m, "bitcoin");
+    }
+
+    #[test]
+    fn link_no_address() {
+        let m = link_err("raptoreum:?amount=1");
+        assert_eq!(m, "This payment link has no address");
+        assert_plain(&m, "");
+    }
+
+    #[test]
+    fn link_address_invalid() {
+        let m = link_err("raptoreum:notanaddress?amount=1");
+        assert_eq!(m, "This payment link has an invalid address");
+        assert_plain(&m, "notanaddress");
+    }
+
+    #[test]
+    fn link_address_other_network() {
+        let m = link_err(&format!("raptoreum:{MAINNET_ADDR}"));
+        assert_eq!(m, "This payment link is for a different Raptoreum network");
+        assert_plain(&m, MAINNET_ADDR);
+    }
+
+    #[test]
+    fn link_unknown_requirement() {
+        for q in ["req-zzfoo=1", "req-zzfoo"] {
+            let m = link_err(&format!("raptoreum:{REGTEST_ADDR}?{q}"));
+            assert_eq!(
+                m,
+                "This payment link asks for something this wallet doesn't support"
+            );
+            assert_plain(&m, "zzfoo");
+        }
+    }
+
+    #[test]
+    fn link_amount_repeated() {
+        let m = link_err(&format!("raptoreum:{REGTEST_ADDR}?amount=1&amount=2"));
+        assert_eq!(m, "This payment link has more than one amount");
+        assert_plain(&m, "");
+    }
+
+    #[test]
+    fn link_amount_invalid() {
+        for amt in ["1,5", "abc7", "1.123456789"] {
+            let m = link_err(&format!("raptoreum:{REGTEST_ADDR}?amount={amt}"));
+            assert_eq!(m, "This payment link has an invalid amount");
+            assert_plain(&m, amt);
+        }
+    }
+
+    #[test]
+    fn link_amount_zero() {
+        let m = link_err(&format!("raptoreum:{REGTEST_ADDR}?amount=0.0"));
+        assert_eq!(m, "This payment link asks for an amount of zero");
+        assert_plain(&m, "0.0");
+    }
+
+    // ── amounts (through the parsers: what they accept is unchanged) ───────
+
+    #[test]
+    fn amount_empty() {
+        for input in ["", " ", "."] {
+            let m = parse_rtm_to_sats(input).expect_err("refused");
+            assert_eq!(m, "Enter an amount");
+            assert_plain(&m, "");
+            assert_eq!(parse_fiat_units(input).expect_err("refused"), m);
+        }
+    }
+
+    #[test]
+    fn amount_not_a_number() {
+        for input in ["1,5", "abc", "-1", "1.2.3", "+2"] {
+            let m = parse_rtm_to_sats(input).expect_err("refused");
+            assert_eq!(m, "Enter a number like 1.5");
+            assert_plain(&m, input);
+            assert_eq!(parse_fiat_units(input).expect_err("refused"), m);
+            assert_eq!(
+                parse_asset_amount_to_base(input, 2).expect_err("refused"),
+                m
+            );
+        }
+    }
+
+    #[test]
+    fn amount_too_many_decimals() {
+        let m = parse_rtm_to_sats("1.123456789").expect_err("refused");
+        assert_eq!(m, "Use at most 8 decimal places");
+        assert_plain(&m, "1.123456789");
+        assert_eq!(parse_fiat_units("1.123456789").expect_err("refused"), m);
+        // An asset's own decimals.
+        let cases = [
+            (0, "1.5", "Enter a whole number"),
+            (1, "1.55", "Use at most 1 decimal place"),
+            (4, "1.55555", "Use at most 4 decimal places"),
+        ];
+        for (d, input, want) in cases {
+            let m = parse_asset_amount_to_base(input, d).expect_err("refused");
+            assert_eq!(m, want, "{d} decimals");
+            assert_plain(&m, input);
+        }
+    }
+
+    #[test]
+    fn amount_too_large() {
+        let big = "184467440737.09551616"; // u64::MAX sats + 1
+        let m = parse_rtm_to_sats(big).expect_err("refused");
+        assert_eq!(m, "Amount is too large");
+        assert_plain(&m, big);
+        let huge = "999999999999999999999999999999999999999";
+        assert_eq!(parse_rtm_to_sats(huge).expect_err("refused"), m);
+        assert_eq!(parse_asset_amount_to_base(huge, 8).expect_err("refused"), m);
+    }
+
+    #[test]
+    fn amounts_accepted_stay_accepted() {
+        // Only the wording changed (P6-V30 unifies the parsers later).
+        assert_eq!(parse_rtm_to_sats("5."), Ok(500_000_000));
+        assert_eq!(parse_rtm_to_sats("0.00000001"), Ok(1));
+        assert_eq!(parse_rtm_to_sats("184467440737.09551615"), Ok(u64::MAX));
+        assert_eq!(parse_asset_amount_to_base("12.5", 2), Ok(1_250_000_000));
+        // A leading dot is refused by both parsers today (the RTM one used to
+        // say "'.5' is too large"): it stays refused, now with the
+        // not-a-number sentence. P6-V30 decides what ".5" does.
+        let m = "Enter a number like 1.5".to_owned();
+        assert_eq!(parse_rtm_to_sats(".5"), Err(m.clone()));
+        assert_eq!(parse_fiat_units(".5"), Err(m.clone()));
+        assert_eq!(parse_asset_amount_to_base(".5", 2), Err(m));
+    }
+
+    #[test]
+    fn number_too_large() {
+        let m = parse_duration_field("99999999999").expect_err("refused");
+        assert_eq!(m, "Number is too large");
+        assert_plain(&m, "99999999999");
+        assert_eq!(parse_duration_field("2147483648").expect_err("refused"), m);
+    }
+
+    #[test]
+    fn unique_id_kinds() {
+        let held = [0u64, 100];
+        let cases = [
+            ("x5", "Use IDs like 5 or 7-9"),
+            ("99999999999999999999999", "An ID is too large"),
+            ("9-7", "Write each range low to high, like 7-9"),
+        ];
+        for (input, want) in cases {
+            let m = parse_unique_selection(input, &held).expect_err("refused");
+            assert_eq!(m, want, "{input}");
+            assert_plain(&m, input);
+        }
+    }
+
+    // ── assets: verify and preview ─────────────────────────────────────────
+
+    #[test]
+    fn asset_not_verified_names_no_source() {
+        for source in [MetaSource::Unverified, MetaSource::Raw] {
+            let m = asset_not_verified(source);
+            assert_eq!(
+                m,
+                "The server could not verify this asset. Sending stays off until it is verified"
+            );
+            assert_plain(m, source.as_str());
+        }
+    }
+
+    #[test]
+    fn asset_verify_failed_kinds() {
+        let m = asset_verify_failed(&CoreError::NoElectrumServers);
+        assert_eq!(
+            m,
+            "No Electrum server is set. Add one in Settings, then try again"
+        );
+        assert_plain(m, "");
+        for e in [
+            CoreError::Service("connection refused zz".into()),
+            CoreError::Io("disk zz".into()),
+            CoreError::Other("command thread died zz".into()),
+        ] {
+            let m = asset_verify_failed(&e);
+            assert_eq!(
+                m,
+                "The asset couldn't be verified right now. Try again later"
+            );
+            assert_plain(m, "zz");
+        }
+    }
+
+    #[test]
+    fn preview_failed_kinds() {
+        for e in [
+            CoreError::Service("image too large zz".into()),
+            CoreError::Io("gateway timeout zz".into()),
+            CoreError::Other("command thread died zz".into()),
+        ] {
+            let m = preview_failed(&e);
+            assert_eq!(m, "The preview couldn't be loaded. Try again later");
+            assert_plain(m, "zz");
+        }
+    }
+
+    #[test]
+    fn preview_not_an_image_kind() {
+        let m = preview_not_an_image(&"The image format could not be determined zz");
+        assert_eq!(m, "This preview isn't an image the wallet can show");
+        assert_plain(&m, "zz");
+    }
+
+    #[test]
+    fn previews_not_turned_on_kind() {
+        let m = previews_not_turned_on(&CoreError::Io("read-only zz".into()));
+        assert_eq!(m, "Couldn't turn on previews. Try again");
+        assert_plain(m, "zz");
+    }
+
+    #[test]
+    fn gateway_unknown_reads_inside_the_consent_sentence() {
+        let g = gateway_unknown(&CoreError::Io("settings zz".into()));
+        assert_eq!(g, "your IPFS gateway");
+        let sentence = format!("Load the preview from {g}");
+        assert_plain(&sentence, "zz");
+    }
+
+    // ── onboarding ─────────────────────────────────────────────────────────
+
+    const PW: &str = "Kp4!zW9#mQ2x";
+    const WORDS: &str = "abandon ability able about";
+
+    #[test]
+    fn wallet_exists() {
+        let e = CoreError::Other(
+            "a wallet already exists in this data directory (v0: one wallet per data dir)".into(),
+        );
+        for flow in [
+            WalletSetup::Create,
+            WalletSetup::Restore,
+            WalletSetup::Import,
+        ] {
+            let m = wallet_setup_failed(flow, &e);
+            assert_eq!(
+                m,
+                "A wallet already exists in this folder. Restart Raptor Lite to open it"
+            );
+            assert_plain(&m, "");
+        }
+    }
+
+    #[test]
+    fn wallet_setup_catch_all_per_flow() {
+        // The raw text could hold the input (words, a WIF, a password): it is
+        // never shown, and `kind` (what is logged) never carries it either.
+        let e = CoreError::Other(format!("bad input near {WORDS} / {PW}"));
+        let cases = [
+            (WalletSetup::Create, "Couldn't create the wallet. Try again"),
+            (
+                WalletSetup::Restore,
+                "Couldn't restore the wallet. Check what you entered and try again",
+            ),
+            (
+                WalletSetup::Import,
+                "Couldn't import the wallet. Check what you entered and try again",
+            ),
+        ];
+        for (flow, want) in cases {
+            let m = wallet_setup_failed(flow, &e);
+            assert_eq!(m, want);
+            assert_plain(&m, WORDS);
+            assert_plain(&m, PW);
+        }
+        assert_eq!(kind(&e), "Other");
+        assert_eq!(kind(&CoreError::Service(PW.into())), "Service");
+    }
+
+    #[test]
+    fn wallet_setup_typed_kinds() {
+        let cases = [
+            (
+                CoreError::NotStarted,
+                "The wallet service isn't running. Restart Raptor Lite and try again",
+            ),
+            (
+                CoreError::Io(format!("open {PW}")),
+                "Couldn't read or save a wallet file. Check the folder and free disk space, then try again",
+            ),
+            (
+                CoreError::AlreadyRunning,
+                "Raptor Lite is already running with this wallet folder",
+            ),
+            (
+                CoreError::WeakPassword(rl_core::api::PasswordProblem::TooShort),
+                "The password needs at least 12 characters",
+            ),
+        ];
+        for (e, want) in cases {
+            for flow in [
+                WalletSetup::Create,
+                WalletSetup::Restore,
+                WalletSetup::Import,
+            ] {
+                let m = wallet_setup_failed(flow, &e);
+                assert_eq!(m, want, "{flow:?} {}", kind(&e));
+                assert_plain(&m, PW);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_load_and_save() {
+        let e = CoreError::Io("store corrupt zz".into());
+        let m = settings_load_failed(&e);
+        assert_eq!(m, "Couldn't load your settings. Trying again");
+        assert_plain(m, "zz");
+        let m = settings_save_failed(&e);
+        assert_eq!(m, "Couldn't save your settings. Try again");
+        assert_plain(m, "zz");
+    }
+}

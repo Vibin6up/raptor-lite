@@ -147,13 +147,13 @@ fn v0_database_forward_migrates_and_schema_matches() {
     {
         let conn = Connection::open(&path).unwrap();
         let version = rl_store::migrations::apply(&conn).unwrap();
-        assert_eq!(version, 9, "v0 → v9");
+        assert_eq!(version, 10, "v0 → v10");
         assert_schema_matches(&conn).unwrap();
     }
 
-    // WalletDb::open on the same file migrates idempotently and sees v9.
+    // WalletDb::open on the same file migrates idempotently and sees v10.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     assert_schema_matches(db.conn()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -162,17 +162,17 @@ fn v0_database_forward_migrates_and_schema_matches() {
 fn double_migration_is_a_noop() {
     let dir = testing::temp_dir("mig2");
     let db = WalletDb::create(dir.join("wallet.sqlite")).unwrap();
-    let v9 = db.current_version().unwrap();
-    assert_eq!(v9, 9);
+    let latest = db.current_version().unwrap();
+    assert_eq!(latest, 10);
 
     // A second migration run applies nothing.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 9, "double migration must stay at v9");
+    assert_eq!(again, 10, "double migration must stay at v10");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 9, "no new ledger row on a no-op migration");
+    assert_eq!(ledger_rows, 10, "no new ledger row on a no-op migration");
     let description: String = db
         .conn()
         .query_row("SELECT description FROM schema_version", [], |r| r.get(0))
@@ -190,7 +190,7 @@ fn new_wallet_db_is_wal_mode_and_migrated() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal", "wallet.sqlite must run in WAL mode");
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -206,7 +206,7 @@ fn opening_missing_file_is_typed_io_error() {
 }
 
 /// A database that only ever ran schema v1 (as shipped before P3-B1-1)
-/// migrates forward to v9 on open, keeping every existing row and
+/// migrates forward to v10 on open, keeping every existing row and
 /// backfilling the new columns with sane defaults (P3-B1-1, P4-B2-1,
 /// P4-A3, P6-A2f, P6-BOOK-1).
 #[test]
@@ -253,9 +253,9 @@ fn v1_to_v2_migration_keeps_existing_rows() {
         drop(conn);
     }
 
-    // Opening migrates 1 → 9 and keeps both rows intact.
+    // Opening migrates 1 → 10 and keeps both rows intact.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
 
     let (status, height, time, relay, first_seen): (String, Option<i64>, i64, i64, i64) = db
         .conn()
@@ -374,9 +374,9 @@ fn v4_database_opens_and_gains_the_confirmed_index() {
         drop(conn);
     }
 
-    // Opening migrates 4 → … → 9, keeps every row, and creates the index.
+    // Opening migrates 4 → … → 10, keeps every row, and creates the index.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     let rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
@@ -489,7 +489,7 @@ fn v5_database_backfills_the_book_kind_by_ownership() {
     // Opening migrates 5 → 6 → 7 → 8 and splits the book by ownership, leaving
     // every label untouched.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     let read = |a: &str| {
         db.conn()
             .query_row(
@@ -598,7 +598,7 @@ fn v6_database_backfills_is_own_by_the_legacy_heuristic() {
 
     // Opening migrates 6 → 7 → 8 and marks only the own-shaped row.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     let is_own = |txid: &[u8; 32]| {
         db.conn()
             .query_row(
@@ -689,7 +689,7 @@ fn v7_database_backfills_instant_locked() {
 
     // Opening migrates 7 → 8 and marks only the still-Instant row.
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     let instant_locked = |txid: &[u8; 32]| {
         db.conn()
             .query_row(
@@ -715,12 +715,12 @@ fn v7_database_backfills_instant_locked() {
     // Re-running the step is a no-op: the version holds, the ledger grows
     // nothing, and the backfill re-sets only what it already set.
     let again = db.migrate().unwrap();
-    assert_eq!(again, 9, "re-run stays at v9");
+    assert_eq!(again, 10, "re-run stays at v10");
     let ledger_rows: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(ledger_rows, 9, "no new ledger row on a re-run");
+    assert_eq!(ledger_rows, 10, "no new ledger row on a re-run");
     assert_eq!(instant_locked(&instant), 1);
     assert_eq!(instant_locked(&pending), 0);
 
@@ -778,7 +778,7 @@ fn v8_database_gains_the_second_factor_row_and_keeps_the_vault() {
     }
 
     let db = WalletDb::open(&path).unwrap();
-    assert_eq!(db.current_version().unwrap(), 9);
+    assert_eq!(db.current_version().unwrap(), 10);
     assert_schema_matches(db.conn()).unwrap();
 
     let (rows, enabled, failed, wait_until): (i64, i64, i64, i64) = db
@@ -819,5 +819,94 @@ fn v8_database_gains_the_second_factor_row_and_keeps_the_vault() {
         .unwrap();
     assert_eq!(n2, nonce.to_vec());
     assert_eq!(b2, blob, "the migration must not touch the vault row");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V41c (finding 069 item 6): the v10 partial indexes.
+const V10_INDEXES: &[&str] = &[
+    "idx_transactions_unfinal",
+    "idx_utxos_unspent",
+    "idx_utxos_coinbase_height",
+    "idx_utxos_immature",
+];
+
+fn index_names(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")?;
+    stmt.query_map([], |r| r.get::<_, String>(0))?.collect()
+}
+
+#[test]
+fn v10_indexes_apply_on_a_fresh_db_and_on_a_v9_copy() {
+    let dir = testing::temp_dir("v10");
+
+    // A fresh database gets every index.
+    let db = WalletDb::create(dir.join("fresh.sqlite")).unwrap();
+    assert_eq!(db.current_version().unwrap(), 10);
+    let names = index_names(db.conn()).unwrap();
+    for ix in V10_INDEXES {
+        assert!(names.iter().any(|n| n == ix), "fresh db lacks {ix}");
+    }
+    drop(db);
+
+    // A v9 file with rows, built step by step like an older install.
+    let path = dir.join("v9.sqlite");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "CREATE TABLE schema_version (
+                version     INTEGER NOT NULL PRIMARY KEY,
+                description TEXT    NOT NULL,
+                applied_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            )",
+            [],
+        )
+        .unwrap();
+        for m in rl_store::migrations::MIGRATIONS.iter().take(9) {
+            (m.up)(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+                rusqlite::params![m.version, m.description],
+            )
+            .unwrap();
+        }
+        assert_eq!(rl_store::migrations::current_version(&conn).unwrap(), 9);
+        let names = index_names(&conn).unwrap();
+        for ix in V10_INDEXES {
+            assert!(!names.iter().any(|n| n == ix), "a v9 file has no {ix}");
+        }
+        let txid = vec![0x11u8; 32];
+        conn.execute(
+            "INSERT INTO transactions (txid, status, height, time) VALUES (?1, 'Confirmed', 7, 1)",
+            rusqlite::params![txid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO utxos (txid, vout, address, amount_sat, height, spent_by_txid, spent_by_vin)
+             VALUES (?1, 0, 'a', 5, 7, NULL, NULL), (?1, 1, 'b', 6, 7, ?2, 0)",
+            rusqlite::params![txid, vec![0x22u8; 32]],
+        )
+        .unwrap();
+    }
+    let db = WalletDb::open(&path).unwrap();
+    assert_eq!(db.current_version().unwrap(), 10, "v9 → v10");
+    assert_schema_matches(db.conn()).unwrap();
+    let names = index_names(db.conn()).unwrap();
+    for ix in V10_INDEXES {
+        assert!(names.iter().any(|n| n == ix), "migrated db lacks {ix}");
+    }
+    let (txs, coins, unspent): (i64, i64, i64) = db
+        .conn()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM transactions), COUNT(*), SUM(spent_by_txid IS NULL) FROM utxos",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (txs, coins, unspent),
+        (1, 2, 1),
+        "rows survive the migration"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

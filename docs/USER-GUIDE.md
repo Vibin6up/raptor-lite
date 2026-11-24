@@ -39,15 +39,15 @@ published for each release.
 
 ### Windows
 
-- **Installer** — `raptor-lite-<version>-setup.exe`, an NSIS installer that puts the GUI and
+- *Installer* — `raptor-lite-<version>-setup.exe`, an NSIS installer that puts the GUI and
   `rl-cli` on your machine.
-- **Portable zip** — `raptor-lite-<version>-windows-x86_64.zip` (`x86_64-pc-windows-gnu`); unzip
+- *Portable zip* — `raptor-lite-<version>-windows-x86_64.zip` (`x86_64-pc-windows-gnu`); unzip
   it anywhere and run the GUI or `rl-cli` from that folder. No installer is needed.
 
 The Windows files are not code-signed yet: until the release carries a code-signing certificate,
-Windows shows **"unknown publisher"** and a SmartScreen warning when you run the installer or an
-exe. That warning says nothing about whether the file is genuine, so **verify your download
-(below) before you run anything**.
+Windows shows "unknown publisher" and a SmartScreen warning when you run the installer or an
+exe. That warning says nothing about whether the file is genuine, so *verify your download
+(below) before you run anything*.
 
 ### Verify your download
 
@@ -60,7 +60,7 @@ The release public key is `packaging/minisign.pub` in the source repository; nev
 came inside the download folder. Its key id is published in two independent places (the release
 notes and the project's announcement): check that both match the id below before you trust a file.
 
-**With bash** (Linux, or WSL / Git Bash on Windows):
+*With bash* (Linux, or WSL / Git Bash on Windows):
 
 ```
 tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned]
@@ -72,10 +72,10 @@ committed release key), and prints the key id to match against the published one
 inside the folder is ignored. Exit codes: `0` ok — or an unsigned release accepted with
 `--allow-unsigned`; `1` a checksum or signature failed, a file in the folder is not listed, or
 signatures exist but no usable key verifies them; `2` no `SHA256SUMS-*` file or an invalid key;
-`3` checksums ok but **not signed** — an unsigned release is refused unless you pass
+`3` checksums ok but *not signed* — an unsigned release is refused unless you pass
 `--allow-unsigned`.
 
-**On Windows without bash** (PowerShell, plus the minisign Windows binary from the minisign
+*On Windows without bash* (PowerShell, plus the minisign Windows binary from the minisign
 project's releases), in the download folder:
 
 ```

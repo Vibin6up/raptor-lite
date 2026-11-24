@@ -79,6 +79,7 @@ module crates/rl-gui/tests/it/ui_assets.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_components.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_cookbook.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_lock.rs removed-by P6-W6d
+module crates/rl-gui/tests/it/ui_messages.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_onboarding_import.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_password_checklist.rs removed-by P6-W6d
 module crates/rl-gui/tests/it/ui_receive.rs removed-by P6-W6d

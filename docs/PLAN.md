@@ -1168,6 +1168,9 @@ lock icon locks at once through the idle timer's `Core::lock` path. Back is the 
 Escape stays Back. Every icon-only control has an accessible name, a keyboard focus ring and a
 tooltip.
 
+The rail (and the narrow-window menu) holds seven rows: Home, Activity, Assets, Futures, Address
+book, Tools and Settings. Tools sits above Settings (P6-V26, finding 039).
+
 ### 7.2 Screens
 
 | Screen | Contents |
@@ -1181,6 +1184,7 @@ tooltip.
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
 | Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup, auto-hide after 5 minutes), About (includes `AboutSlint`) |
+| Tools | Input consolidation (P6-V26, finding 039): "Combine coins smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary from Core's plan, a review sheet in the Send style with one password for every round, then progress (each txid, Stop, the next-block countdown); closing the window while a round is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
 
 ### 7.3 Design system
 

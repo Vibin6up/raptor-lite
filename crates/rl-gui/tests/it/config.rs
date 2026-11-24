@@ -131,8 +131,11 @@ fn invalid_values_are_errors() {
     let e = GuiConfig::load(&dir).expect_err("peer_limit 0");
     assert!(matches!(e, rl_gui::config::ConfigError::InvalidValue(_)));
 
-    std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = -3\n").expect("write");
-    let e = GuiConfig::load(&dir).expect_err("negative minutes");
+    // P6-V19a: a negative auto-lock clamps to 1 now
+    // (`auto_lock_minutes_clamp_to_1_through_60`); a non-integer is still
+    // an error.
+    std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = \"ten\"\n").expect("write");
+    let e = GuiConfig::load(&dir).expect_err("minutes that are not an integer");
     assert!(matches!(e, rl_gui::config::ConfigError::InvalidValue(_)));
 
     std::fs::write(dir.join("gui.toml"), "theme = \"neon\"\n").expect("write");
@@ -374,11 +377,34 @@ fn wrong_typed_keys_are_errors_not_defaults() {
 #[test]
 fn auto_lock_minutes_above_60_loads_as_60() {
     // P6-G05: more than an hour of inactivity caps at 60 (the setting can't
-    // switch itself off; 0 stays an error — `invalid_values_are_errors`).
+    // switch itself off; 0 loads as 1 — `auto_lock_minutes_clamp_to_1_through_60`).
     let dir = temp_dir("autolock-cap");
     std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = 100000\n").expect("write");
     let cfg = GuiConfig::load(&dir).expect("a large auto-lock loads capped");
     assert_eq!(cfg.auto_lock_minutes, 60);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V19a (finding 011, lock-2fa spec §5 V19): a hand-edited auto-lock
+/// clamps to 1–60 at load — 0 or a negative loads as 1 (auto-lock can never
+/// be switched off by editing the file), more than 60 as 60.
+#[test]
+fn auto_lock_minutes_clamp_to_1_through_60() {
+    let dir = temp_dir("autolock-clamp");
+    for (raw, want) in [
+        ("0", 1),
+        ("-3", 1),
+        ("1", 1),
+        ("10", 10),
+        ("60", 60),
+        ("61", 60),
+        ("99", 60),
+    ] {
+        std::fs::write(dir.join("gui.toml"), format!("auto_lock_minutes = {raw}\n"))
+            .expect("write");
+        let cfg = GuiConfig::load(&dir).unwrap_or_else(|e| panic!("{raw} loads: {e:?}"));
+        assert_eq!(cfg.auto_lock_minutes, want, "auto_lock_minutes = {raw}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

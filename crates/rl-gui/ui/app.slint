@@ -50,6 +50,8 @@ import { SettingsScreen } from "screens/settings.slint";
 import { SettingsNetworkScreen } from "screens/settings-network.slint";
 import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
+import { ToolsScreen, ToolsCloseWarning } from "screens/tools.slint"; // P6-V26
+export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
 
 /// The router's view state (the VM writes; Escape fires `escape`).
 /// `route` IS the `Screen` discriminant (src/vm/router.rs — keep the two in sync;
@@ -120,14 +122,14 @@ export component App inherits Window {
     // breakpoint tokens, so the breakpoint is declared ONCE here (PLAN §7:
     // no literal sizes scattered across the screens).
     in property<length> rail-min-width: 720px;
-    // The rail's six main screens + the settings pages (they are the
-    // Settings root's links, item 4): the lock screen, onboarding, Send /
-    // Receive / Tx / Asset detail and the review sheets keep the chrome off
-    // (task screens — the rail must not be shown there).
+    // The rail's seven main screens (Tools 21 — P6-V26) + the settings pages
+    // (they are the Settings root's links, item 4): the lock screen,
+    // onboarding, Send / Receive / Tx / Asset detail and the review sheets
+    // keep the chrome off (task screens — the rail must not be shown there).
     in property<bool> rail-screen:
         Router.route == 5 || Router.route == 6 || Router.route == 8 ||
         Router.route == 12 || Router.route == 15 ||
-        (Router.route >= 16 && Router.route <= 19);
+        (Router.route >= 16 && Router.route <= 19) || Router.route == 21;
     // The rail in-flow: a rail screen at/above the breakpoint.
     in property<bool> rail-shown: root.rail-screen && self.width >= root.rail-min-width;
     // The screen area's left offset (the in-flow rail) …
@@ -137,7 +139,7 @@ export component App inherits Window {
     // there is no wallet to go Home to or to lock. Its Menu shows only on a
     // rail screen below the breakpoint (the old narrow-window top bar), Home
     // and the lock icon everywhere it shows (Home not on Home itself).
-    in property<bool> strip-shown: Router.route >= 5 && Router.route <= 19;
+    in property<bool> strip-shown: (Router.route >= 5 && Router.route <= 19) || Router.route == 21;
     // … and the screens' top offset: the strip, 32 + 2×4 = 40 px = Theme.s7.
     in property<length> topbar-h: root.strip-shown ? Theme.s7 : 0px;
 
@@ -257,6 +259,7 @@ export component App inherits Window {
         settings-security-screen := SettingsSecurityScreen { visible: Router.route == 18; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        tools-screen := ToolsScreen { visible: Router.route == 21; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
         // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
         // screen below the breakpoint: it opens the rail's list as an overlay,
@@ -324,6 +327,15 @@ export component App inherits Window {
         dismissed => {
             Toasts.dismissed();
         }
+    }
+
+    // P6-V26 (finding 039, spec §3.3): closing the window while an input
+    // consolidation still has rounds to send asks first — over every route
+    // (the user may close from any screen). Below the title bar.
+    close-warning := ToolsCloseWarning {
+        y: root.chrome-h;
+        width: parent.width;
+        height: parent.height - root.chrome-h;
     }
 
     // P6-M16: the Windows title bar (only when Rust turned it on — never on Linux).

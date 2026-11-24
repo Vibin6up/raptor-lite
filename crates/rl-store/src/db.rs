@@ -15,6 +15,11 @@ use crate::migrations;
 /// `SQLITE_BUSY` (P6-V04, finding 012).
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Prepared statements each wallet connection keeps for reuse (P6-V41c,
+/// finding 069 item 5): the ledger and query layers run their statements
+/// through `prepare_cached`, more distinct ones than rusqlite's default 16.
+const STATEMENT_CACHE: usize = 128;
+
 /// P6-F006 item 1: tighten a wallet database file (and its `-wal` / `-shm`
 /// siblings, when present) to owner-only `0600`. Returns `true` when the
 /// main file was group- or other-readable before the fix — the "fix-on-open"
@@ -145,6 +150,7 @@ impl WalletDb {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         let have = migrations::current_version(&conn)?;
         let want = migrations::MIGRATIONS.last().map_or(0, |m| m.version);
         if have != want {
@@ -184,6 +190,7 @@ impl WalletDb {
     /// explicit call pins it here, so a dependency change cannot drop it.
     fn prepare(conn: &Connection) -> Result<(), StoreError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));

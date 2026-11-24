@@ -43,6 +43,7 @@ use crate::App;
 use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
+use crate::vm::messages::{self, AmountProblem};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride,
     SecretString, SendAmount, SendRequest,
@@ -216,6 +217,11 @@ pub struct SendVm {
     /// network just refused for its fee — the "Send again at Priority"
     /// button shows while it is set; single use.
     priority_offer: Option<PriorityOffer>,
+    /// P6-V26 (finding 026 part b): Core refused this form's send as too
+    /// many small coins for one transaction (`TxTooLarge`); stamped with
+    /// the inputs it was refused for, so the "Open Input Consolidation"
+    /// offer goes away as soon as the form changes.
+    too_many_coins: Option<(SweepInputs, bool, String)>,
 }
 
 /// P6-V06 (finding 004, Michael 11-22): a landed Priority re-draft — the
@@ -295,7 +301,27 @@ impl SendVm {
             book_sel: 0,
             push_book: true,
             priority_offer: None,
+            too_many_coins: None,
         }
+    }
+
+    /// P6-V26 (finding 026 part b): Core refused the form's send (Send all
+    /// or a typed amount) because it needs too many small coins for one
+    /// transaction. The form offers "Open Input Consolidation" until any of
+    /// its inputs change.
+    pub fn set_too_many_coins(&mut self) {
+        self.too_many_coins = Some((self.sweep_inputs(), self.max, self.amount.clone()));
+    }
+
+    /// The form shows the too-many-coins refusal and its "Open Input
+    /// Consolidation" button: the refusal still matches the form.
+    #[must_use]
+    pub fn offer_consolidation(&self) -> bool {
+        self.too_many_coins
+            .as_ref()
+            .is_some_and(|(inputs, max, amount)| {
+                *inputs == self.sweep_inputs() && *max == self.max && *amount == self.amount
+            })
     }
 
     // ------------------------------------------------------------------
@@ -324,9 +350,9 @@ impl SendVm {
         } else if text.is_empty() {
             self.address.clear();
             self.address_error.clear();
-        } else if let Err(e) = Address::parse(text, &self.params) {
+        } else if let Some(m) = messages::address_error(text, &self.params) {
             self.address = String::new();
-            self.address_error = format!("Invalid address: {e}");
+            self.address_error = m.to_owned();
         } else {
             self.address = text.to_owned();
             self.address_error.clear();
@@ -658,8 +684,14 @@ impl SendVm {
                 let Some(p) = &self.price else {
                     return Err("No price available".into());
                 };
-                fiat_to_sats(text, p.price)
-                    .ok_or_else(|| format!("'{text}' is not a valid amount"))?
+                // P6-V29a: say WHY in plain words, never echo the text.
+                fiat_to_sats(text, p.price).ok_or_else(|| match parse_fiat_units(text) {
+                    Err(m) => m,
+                    Ok(_) if p.price.is_finite() && p.price > 0.0 => {
+                        AmountProblem::TooLarge.message()
+                    }
+                    Ok(_) => "No price available".to_owned(),
+                })?
             }
             AmountMode::Rtm => parse_rtm_to_sats(text)?,
         };
@@ -1002,6 +1034,18 @@ impl SendVm {
         self.in_flight_inputs = None;
         if self.sweep_is_fresh() {
             self.sweep = None;
+        }
+    }
+
+    /// A preview draft was refused: as [`Self::sweep_preview_failed`], and
+    /// P6-V26 (finding 026 part b) — a Send all that Core refuses as too
+    /// many small coins for one transaction (`TxTooLarge`), built for the
+    /// form as it still is, offers "Open Input Consolidation".
+    pub fn sweep_preview_refused(&mut self, e: &CoreError) {
+        let current = self.in_flight_inputs.as_ref() == Some(&self.sweep_inputs());
+        self.sweep_preview_failed();
+        if current && self.max && matches!(e, CoreError::TxTooLarge { .. }) {
+            self.set_too_many_coins();
         }
     }
 
@@ -1358,6 +1402,8 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // P6-M4a: the over-balance error's offer; P6-V05 (Fable 002): the
     // Fee and Total rows under the box (shown while Send all is on).
     g.set_offer_send_all(vm.offer_send_all());
+    // P6-V26 (finding 026 part b): the too-many-coins refusal's offer.
+    g.set_offer_consolidation(vm.offer_consolidation());
     g.set_sweep_fee(vm.sweep_fee_text().into());
     g.set_sweep_total(vm.sweep_total_text().into());
     // While Send all is on the (disabled, read-only) box shows what the
@@ -1566,17 +1612,23 @@ pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
     };
     let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
     if int_part.is_empty() && frac_part.is_empty() {
-        return Err("amount is empty".into());
+        return Err(AmountProblem::Empty.message());
     }
     if !digits(int_part) || !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
+        return Err(AmountProblem::NotANumber.message());
     }
     if frac_part.len() > 8 {
-        return Err(format!("'{s}' has more than 8 decimal places"));
+        return Err(AmountProblem::TooManyDecimals(8).message());
     }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
+    // An empty whole part (".5") is still refused here, as on main; it
+    // reads as "not a number", not "too large" (P6-V29a: messages only).
+    let int: u128 = int_part.parse().map_err(|_| {
+        if int_part.is_empty() {
+            AmountProblem::NotANumber.message()
+        } else {
+            AmountProblem::TooLarge.message()
+        }
+    })?;
     let frac: u128 = if frac_part.is_empty() {
         0
     } else {
@@ -1586,8 +1638,8 @@ pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
     let base = int
         .checked_mul(10u128.pow(8))
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))?;
-    u64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+        .ok_or_else(|| AmountProblem::TooLarge.message())?;
+    u64::try_from(base).map_err(|_| AmountProblem::TooLarge.message())
 }
 
 /// Parse a fiat amount (same decimal shape, ≤ 8 places) into integer units
@@ -1600,17 +1652,23 @@ pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
     };
     let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
     if int_part.is_empty() && frac_part.is_empty() {
-        return Err("amount is empty".into());
+        return Err(AmountProblem::Empty.message());
     }
     if !digits(int_part) || !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
+        return Err(AmountProblem::NotANumber.message());
     }
     if frac_part.len() > 8 {
-        return Err(format!("'{s}' has more than 8 decimal places"));
+        return Err(AmountProblem::TooManyDecimals(8).message());
     }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
+    // An empty whole part (".5") is still refused here, as on main; it
+    // reads as "not a number", not "too large" (P6-V29a: messages only).
+    let int: u128 = int_part.parse().map_err(|_| {
+        if int_part.is_empty() {
+            AmountProblem::NotANumber.message()
+        } else {
+            AmountProblem::TooLarge.message()
+        }
+    })?;
     let frac: u128 = if frac_part.is_empty() {
         0
     } else {
@@ -1619,7 +1677,7 @@ pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
     };
     int.checked_mul(10u128.pow(8))
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))
+        .ok_or_else(|| AmountProblem::TooLarge.message())
 }
 
 /// Fiat → sats at `price` (RTM per unit of currency), **rounded half up**
@@ -1712,12 +1770,14 @@ pub fn parse_duration_field(text: &str) -> Result<Option<i32>, String> {
     }
     // More than 10 digits cannot fit i32; the parse also catches the
     // 10-digit values above i32::MAX.
-    let v: i64 = t.parse().map_err(|_| format!("'{t}' is too large"))?;
+    let v: i64 = t
+        .parse()
+        .map_err(|_| messages::NUMBER_TOO_LARGE.to_owned())?;
     if v == 0 {
         return Err("Must be more than zero".into());
     }
     if v > i32::MAX as i64 {
-        return Err(format!("'{t}' is too large"));
+        return Err(messages::NUMBER_TOO_LARGE.to_owned());
     }
     Ok(Some(v as i32))
 }
@@ -3719,7 +3779,7 @@ fn fire_sweep_preview(app: &Rc<App>, send_vm: &Arc<Mutex<SendVm>>, door: &Arc<dy
                         // error surfaces when the user presses Next).
                         None => guard.sweep_preview_failed(),
                     },
-                    Err(_) => guard.sweep_preview_failed(),
+                    Err(e) => guard.sweep_preview_refused(&e),
                 }
                 sync(&app, &mut guard);
             });
@@ -3810,6 +3870,12 @@ pub fn start_review(
                 Err(e) => {
                     if let Some(tx) = &stx {
                         let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                        // P6-V26 (finding 026 part b): too many small coins
+                        // for one transaction — the form offers "Open Input
+                        // Consolidation".
+                        if matches!(e, CoreError::TxTooLarge { .. }) {
+                            let _ = tx.send(super::VmResult::SendTooManyCoins);
+                        }
                     }
                 }
             }

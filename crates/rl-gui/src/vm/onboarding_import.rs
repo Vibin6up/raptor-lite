@@ -21,6 +21,7 @@
 //! (decision 2: services comes after create/restore/import —
 //! `set_settings` returns `NoWallet` before a wallet exists, Fable 046).
 
+use super::messages::{self, WalletSetup};
 use super::password_checklist::{self, PasswordChecklist};
 use rl_core::Chain;
 use rl_core::api::{
@@ -507,7 +508,8 @@ impl OnboardingImportVm {
             Err(e) => {
                 self.step = Step::Form;
                 self.progress.clear();
-                self.error = format!("import failed: {e}");
+                // Kind-only log: an import error must never carry key text.
+                self.error = messages::wallet_setup_failed(WalletSetup::Import, &e);
                 ImportOutcome::None
             }
         }
@@ -744,7 +746,10 @@ mod tests {
             ImportOutcome::None
         );
         assert_eq!(vm.step(), Step::Form);
-        assert_eq!(vm.error(), "import failed: bad WIF (base58check)");
+        assert_eq!(
+            vm.error(),
+            "Couldn't import the wallet. Check what you entered and try again"
+        );
         assert!(vm.progress().is_empty());
     }
 

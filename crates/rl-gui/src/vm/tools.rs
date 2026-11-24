@@ -1,0 +1,1763 @@
+//! Tools screen (P6-V26 — consolidation spec §4 V26 row; finding 039 "The
+//! page" and "The destination"; finding 026 part b): the Input consolidation
+//! card.
+//!
+//! - **Planning.** Every input (the threshold, the destination, the fee)
+//!   schedules one `Core::plan_consolidation` [`PLAN_DEBOUNCE_TICKS`]
+//!   auto-lock ticks later (200 ms each, so typing never plans per keystroke),
+//!   one in flight at a time; a result for an older request is dropped. The
+//!   summary line is built from the plan's own numbers only (no GUI math).
+//!   While the review sheet is open, or a run is on, nothing re-plans.
+//! - **Confirm.** The password once for the whole run
+//!   (`Core::confirm_consolidation` signs every round). A wrong password (or a
+//!   closed spending window) keeps the sheet and the plan; any other refusal
+//!   (a stale coin, a changed destination, an expired plan) closes the sheet,
+//!   says so in plain words and re-plans. Confirm's refusal is the guard: no
+//!   per-plan address proof (V24a's open item, decided).
+//! - **Progress.** `Core::consolidation_status` every [`POLL_TICKS`] ticks
+//!   until the run ends: "Sending 3 of 5…", each txid, the next-block
+//!   countdown from `next_block_eta_unix` (read against the door's clock —
+//!   tests set it), the runner's last reason (one line, capped), the one-peer
+//!   warnings folded into one line with a count.
+//! - **Lock and close.** A lock closes the review sheet and wipes its
+//!   password; the progress view stays (every round was signed at confirm).
+//!   Closing the window while a transaction is still `Queued` asks first.
+//!
+//! Error texts follow P6-V29a's plain-words pattern (sentence case, no
+//! trailing period on a one-line message, the raw error only in the log).
+//! They live here until V29a's `messages.rs` lands (expect a merge).
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rl_core::api::{
+    ConsolidationEnd, ConsolidationPlan, ConsolidationStatus, ConsolidationTxState, CoreError,
+    CoreWarning, PlanId, ReceiveAddress, RunId, SecretString,
+};
+use rl_core::broadcast::ONE_PEER_WARNING;
+use rl_core::{Address, Chain};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, VecModel};
+
+use super::format::{amount_string, group_digits};
+use super::router::Screen;
+use super::send::{FeePreset, parse_rtm_to_sats, rtm_display};
+use super::tx_detail::{params_for, short_id};
+use super::{AppVm, VmResult, flatten_result, with_vm};
+use crate::core_handle::CoreHandle;
+use crate::{App, SendForm, Tools as ToolsGlobal, ToolsTxRow};
+
+/// The threshold box's default (039: "Combine coins smaller than 200 RTM").
+pub const DEFAULT_THRESHOLD: &str = "200";
+/// Auto-lock ticks (200 ms each) between the last input and the plan.
+pub const PLAN_DEBOUNCE_TICKS: u32 = 2;
+/// Auto-lock ticks between two status polls of a running consolidation.
+pub const POLL_TICKS: u32 = 5;
+/// The runner's last reason is shown capped to this many characters.
+pub const REASON_CAP: usize = 120;
+/// The destination list reads this many receiving addresses (V11's page).
+pub const ADDRESS_PAGE: u32 = 100;
+/// The destination box's default (039 "The destination").
+pub const FIRST_ADDRESS: &str = "Your first address";
+/// The secondary button's label and the box's prefix once it is used.
+pub const UNUSED_ADDRESS: &str = "Unused address";
+/// The threshold box's error line (Core's own wording, as one line).
+pub const THRESHOLD_ERROR: &str = "Enter an amount above zero";
+/// The custom fee field's error line (the Send form's).
+pub const CUSTOM_ERROR: &str = "Fee must be 1–1000 sat/vB";
+
+/// A door callback: the Core result, delivered on the command thread.
+pub type ToolsDone<T> = Box<dyn FnOnce(Result<T, CoreError>) + Send + 'static>;
+
+/// The Core calls the Tools card makes (the Send review's door pattern): the
+/// production door goes through [`CoreHandle`]; tests hand in a fake.
+pub trait ToolsDoor: Send + Sync {
+    /// `Core::plan_consolidation`.
+    fn plan(
+        &self,
+        threshold_sats: u64,
+        destination: Option<Address>,
+        fee_rate: Option<u32>,
+        done: ToolsDone<ConsolidationPlan>,
+    );
+    /// `Core::confirm_consolidation` (signs every round, then the runner
+    /// starts).
+    fn confirm(&self, plan: PlanId, password: SecretString, done: ToolsDone<RunId>);
+    /// `Core::consolidation_status`.
+    fn status(&self, done: Box<dyn FnOnce(Option<ConsolidationStatus>) + Send + 'static>);
+    /// `Core::stop_consolidation`.
+    fn stop(&self, done: ToolsDone<()>);
+    /// One `Core::receive_addresses` page (the destination list).
+    fn addresses(&self, done: ToolsDone<Vec<ReceiveAddress>>);
+    /// `Core::current_receive_address` (the "Unused address" button: the
+    /// address Receive shows, the same one until it is paid).
+    fn unused_address(&self, done: ToolsDone<Address>);
+    /// The clock the countdown reads (unix seconds).
+    fn now_unix(&self) -> i64 {
+        unix_now()
+    }
+}
+
+/// The wall clock in unix seconds (0 before 1970).
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The production door: every call runs on the Core command thread.
+pub struct CoreToolsDoor {
+    handle: CoreHandle,
+}
+
+impl CoreToolsDoor {
+    /// A door over the app's Core handle.
+    #[must_use]
+    pub fn new(handle: CoreHandle) -> Self {
+        Self { handle }
+    }
+}
+
+impl ToolsDoor for CoreToolsDoor {
+    fn plan(
+        &self,
+        threshold_sats: u64,
+        destination: Option<Address>,
+        fee_rate: Option<u32>,
+        done: ToolsDone<ConsolidationPlan>,
+    ) {
+        self.handle.call(
+            move |core, rt| {
+                rt.block_on(core.plan_consolidation(threshold_sats, destination, fee_rate))
+            },
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn confirm(&self, plan: PlanId, password: SecretString, done: ToolsDone<RunId>) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.confirm_consolidation(plan, password)),
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn status(&self, done: Box<dyn FnOnce(Option<ConsolidationStatus>) + Send + 'static>) {
+        self.handle.call(
+            |core, rt| rt.block_on(core.consolidation_status()),
+            move |res| done(res.ok().flatten()),
+        );
+    }
+
+    fn stop(&self, done: ToolsDone<()>) {
+        self.handle.call(
+            |core, rt| rt.block_on(core.stop_consolidation()),
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn addresses(&self, done: ToolsDone<Vec<ReceiveAddress>>) {
+        self.handle.call(
+            |core, rt| rt.block_on(core.receive_addresses(0, ADDRESS_PAGE)),
+            move |res| done(flatten_result(res)),
+        );
+    }
+
+    fn unused_address(&self, done: ToolsDone<Address>) {
+        self.handle.call(
+            |core, rt| rt.block_on(core.current_receive_address()),
+            move |res| done(flatten_result(res)),
+        );
+    }
+}
+
+/// A door result, back on the Slint thread through the app VM's channel.
+#[derive(Debug)]
+pub enum ToolsResult {
+    /// A plan landed for request `seq`.
+    Plan {
+        seq: u64,
+        res: Result<ConsolidationPlan, CoreError>,
+    },
+    /// The confirm's answer.
+    Confirm(Result<RunId, CoreError>),
+    /// A status poll's answer (`None`: no run in Core any more).
+    Status(Option<ConsolidationStatus>),
+    /// Stop's answer.
+    Stop(Result<(), CoreError>),
+    /// The destination list's page.
+    Addresses(Result<Vec<ReceiveAddress>, CoreError>),
+    /// The unused address.
+    Unused(Result<Address, CoreError>),
+}
+
+/// Where the combined coins go (039 "The destination").
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Destination {
+    /// Core's default: the wallet's first receiving address.
+    First,
+    /// A used or labelled own receiving address, picked from the list.
+    Own {
+        address: Address,
+        label: Option<String>,
+    },
+    /// The address Receive shows ("Unused address").
+    Unused(Address),
+}
+
+impl Destination {
+    fn address(&self) -> Option<Address> {
+        match self {
+            Self::First => None,
+            Self::Own { address, .. } | Self::Unused(address) => Some(address.clone()),
+        }
+    }
+}
+
+/// One plan request leaving through the door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanRequest {
+    /// The request's sequence number (a result for an older one is dropped).
+    pub seq: u64,
+    pub threshold_sats: u64,
+    pub destination: Option<Address>,
+    pub fee_rate: Option<u32>,
+}
+
+/// A running (or just ended) consolidation.
+#[derive(Debug)]
+struct RunState {
+    /// The last polled status (`None` until the first poll lands).
+    status: Option<ConsolidationStatus>,
+    /// The plan's transaction count (the title before the first poll).
+    planned_txs: u32,
+    poll_due: u32,
+    poll_in_flight: bool,
+    stop_requested: bool,
+    /// Core had no run any more (a Core restart): the view stops polling.
+    lost: bool,
+    /// One-peer warnings seen during the run (shown once, with a count).
+    one_peer: u32,
+}
+
+impl RunState {
+    fn ended(&self) -> bool {
+        self.lost
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.progress.end.is_some())
+    }
+}
+
+/// The Tools card's state (the pure part — every Core call goes through the
+/// app VM, see the `impl AppVm` block below).
+#[derive(Debug)]
+pub struct ToolsVm {
+    network: Chain,
+    threshold_text: String,
+    threshold_error: String,
+    destination: Destination,
+    /// The destination list: own receiving addresses that are used or
+    /// labelled (039: "only used or labelled own receiving addresses").
+    dest_rows: Vec<(Address, Option<String>)>,
+    dest_open: bool,
+    preset: FeePreset,
+    custom_rate: Option<u32>,
+    custom_error: String,
+    plan_due: Option<u32>,
+    plan_seq: u64,
+    plan_in_flight: bool,
+    plan: Option<ConsolidationPlan>,
+    /// A plan error in plain words ("" = none).
+    notice: String,
+    /// A confirm refusal in plain words, until the next input ("" = none).
+    refusal: String,
+    review_open: bool,
+    confirming: bool,
+    confirm_error: String,
+    /// The password field must be wiped on the next sync.
+    wipe_password: bool,
+    run: Option<RunState>,
+    close_warning: bool,
+    close_confirmed: bool,
+    // What the last sync pushed into the global's models (a model is
+    // rebuilt only when its rows change).
+    pushed_dest: Vec<String>,
+    pushed_tx: Vec<(String, String, String)>,
+    pushed_rounds: Vec<String>,
+}
+
+impl Default for ToolsVm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ToolsVm {
+    /// The card as it opens: 200 RTM, "Your first address", the Normal fee.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            network: Chain::Mainnet,
+            threshold_text: DEFAULT_THRESHOLD.to_owned(),
+            threshold_error: String::new(),
+            destination: Destination::First,
+            dest_rows: Vec::new(),
+            dest_open: false,
+            preset: FeePreset::default(),
+            custom_rate: None,
+            custom_error: String::new(),
+            plan_due: None,
+            plan_seq: 0,
+            plan_in_flight: false,
+            plan: None,
+            notice: String::new(),
+            refusal: String::new(),
+            review_open: false,
+            confirming: false,
+            confirm_error: String::new(),
+            wipe_password: false,
+            run: None,
+            close_warning: false,
+            close_confirmed: false,
+            pushed_dest: Vec::new(),
+            pushed_tx: Vec::new(),
+            pushed_rounds: Vec::new(),
+        }
+    }
+
+    /// The address display form follows the wallet chain.
+    pub fn set_network(&mut self, network: Chain) {
+        self.network = network;
+    }
+
+    fn show_address(&self, a: &Address) -> String {
+        a.display(params_for(self.network))
+    }
+
+    // ---- inputs -----------------------------------------------------------
+
+    /// The threshold box changed: validate (> 0 RTM) and re-plan shortly.
+    pub fn threshold_edited(&mut self, text: &str) {
+        self.threshold_text = text.to_owned();
+        self.threshold_error = if self.threshold_sats().is_some() {
+            String::new()
+        } else {
+            THRESHOLD_ERROR.to_owned()
+        };
+        self.input_changed();
+    }
+
+    /// The threshold in sats (`None`: empty, not a number, or zero).
+    #[must_use]
+    pub fn threshold_sats(&self) -> Option<u64> {
+        parse_rtm_to_sats(self.threshold_text.trim())
+            .ok()
+            .filter(|s| *s > 0)
+    }
+
+    /// A fee chip was picked (0 economy · 1 normal · 2 priority · 3 custom).
+    pub fn preset_changed(&mut self, index: i32) {
+        self.preset = match index {
+            0 => FeePreset::Economy,
+            2 => FeePreset::Priority,
+            3 => FeePreset::Custom,
+            _ => FeePreset::Normal,
+        };
+        if self.preset != FeePreset::Custom {
+            self.custom_error.clear();
+        }
+        self.input_changed();
+    }
+
+    /// The custom fee field changed (1..=1000 sat/vB).
+    pub fn custom_rate_edited(&mut self, text: &str) {
+        match text.trim().parse::<u32>() {
+            Ok(n) if (1..=1000).contains(&n) => {
+                self.custom_rate = Some(n);
+                self.custom_error.clear();
+            }
+            _ => {
+                self.custom_rate = None;
+                self.custom_error = CUSTOM_ERROR.to_owned();
+            }
+        }
+        self.input_changed();
+    }
+
+    /// The fee rate the plan asks for: `Some(None)` = the wallet default
+    /// (Normal, as on Send); `None` = a custom rate that is not valid yet.
+    fn fee_rate(&self) -> Option<Option<u32>> {
+        match self.preset {
+            FeePreset::Normal => Some(None),
+            FeePreset::Custom => self.custom_rate.map(Some),
+            p => Some(p.rate()),
+        }
+    }
+
+    /// The destination box was pressed: the list opens or closes. Returns
+    /// `true` when it opened (the caller refreshes the rows).
+    pub fn destination_toggled(&mut self) -> bool {
+        self.dest_open = !self.dest_open;
+        self.dest_open
+    }
+
+    /// A destination row was picked (row 0 = "Your first address").
+    pub fn destination_picked(&mut self, row: i32) {
+        self.dest_open = false;
+        let pick = match usize::try_from(row) {
+            Ok(0) => Some(Destination::First),
+            Ok(i) => self.dest_rows.get(i - 1).map(|(a, l)| Destination::Own {
+                address: a.clone(),
+                label: l.clone(),
+            }),
+            Err(_) => None,
+        };
+        if let Some(d) = pick
+            && d != self.destination
+        {
+            self.destination = d;
+            self.input_changed();
+        }
+    }
+
+    /// The destination list's page landed: keep the used or labelled rows.
+    pub fn apply_addresses(&mut self, res: Result<Vec<ReceiveAddress>, CoreError>) {
+        match res {
+            Ok(rows) => {
+                self.dest_rows = rows
+                    .into_iter()
+                    .filter(|r| r.used || r.label.is_some())
+                    .map(|r| (r.address, r.label))
+                    .collect();
+            }
+            Err(e) => tracing::warn!("tools: receive_addresses failed: {e}"),
+        }
+    }
+
+    /// "Unused address" landed: the box shows it and the plan pays it.
+    pub fn apply_unused(&mut self, res: Result<Address, CoreError>) {
+        match res {
+            Ok(a) => {
+                self.dest_open = false;
+                let d = Destination::Unused(a);
+                if d != self.destination {
+                    self.destination = d;
+                    self.input_changed();
+                }
+            }
+            Err(e) => {
+                tracing::warn!("tools: current_receive_address failed: {e}");
+                self.notice = "Couldn't get an unused address. Try again".to_owned();
+            }
+        }
+    }
+
+    fn input_changed(&mut self) {
+        self.refusal.clear();
+        self.schedule();
+    }
+
+    // ---- planning ---------------------------------------------------------
+
+    /// A re-plan after the debounce (never while the review sheet is open
+    /// or a run is on).
+    pub fn schedule(&mut self) {
+        if self.frozen() {
+            return;
+        }
+        self.plan_due = Some(PLAN_DEBOUNCE_TICKS);
+    }
+
+    /// A re-plan on the next tick (entering the page, after a refusal).
+    pub fn schedule_now(&mut self) {
+        if self.frozen() {
+            return;
+        }
+        self.plan_due = Some(0);
+    }
+
+    /// Live re-planning stops while the review sheet is open, and while a
+    /// run is on (or its end is still shown).
+    fn frozen(&self) -> bool {
+        self.review_open || self.run.is_some()
+    }
+
+    /// One tick on the Tools page: the plan request that is due now, if any.
+    pub fn plan_tick(&mut self) -> Option<PlanRequest> {
+        if self.frozen() {
+            return None;
+        }
+        let due = self.plan_due?;
+        if due > 0 {
+            self.plan_due = Some(due - 1);
+            return None;
+        }
+        if self.plan_in_flight {
+            return None; // fires when the one in flight lands
+        }
+        self.plan_due = None;
+        let (Some(threshold_sats), Some(fee_rate)) = (self.threshold_sats(), self.fee_rate())
+        else {
+            self.plan = None;
+            return None;
+        };
+        self.plan_seq += 1;
+        self.plan_in_flight = true;
+        Some(PlanRequest {
+            seq: self.plan_seq,
+            threshold_sats,
+            destination: self.destination.address(),
+            fee_rate,
+        })
+    }
+
+    /// No door (a node-less app): the request goes nowhere.
+    fn plan_unavailable(&mut self, seq: u64) {
+        if seq == self.plan_seq {
+            self.plan_in_flight = false;
+        }
+    }
+
+    /// A plan landed. A result for an older request, or one that lands
+    /// after the inputs moved (or the sheet opened), is dropped.
+    pub fn apply_plan(&mut self, seq: u64, res: Result<ConsolidationPlan, CoreError>) {
+        if seq != self.plan_seq {
+            return;
+        }
+        self.plan_in_flight = false;
+        if self.plan_due.is_some() || self.frozen() {
+            return;
+        }
+        match res {
+            Ok(p) => {
+                self.plan = Some(p);
+                self.notice.clear();
+            }
+            Err(e) => {
+                tracing::warn!("tools: plan_consolidation failed: {e}");
+                self.plan = None;
+                self.notice = plan_error_text(&e);
+            }
+        }
+    }
+
+    /// The current plan (tests and the review sheet).
+    #[must_use]
+    pub fn plan(&self) -> Option<&ConsolidationPlan> {
+        self.plan.as_ref()
+    }
+
+    /// "Input Consolidation" is enabled: a fresh, non-empty plan.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        self.plan_due.is_none()
+            && !self.plan_in_flight
+            && !self.frozen()
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.id.is_some() && p.empty.is_none())
+    }
+
+    // ---- review -----------------------------------------------------------
+
+    /// "Input Consolidation" was pressed: the review sheet opens.
+    pub fn open_review(&mut self) -> bool {
+        if !self.can_start() {
+            return false;
+        }
+        self.review_open = true;
+        self.dest_open = false;
+        self.confirm_error.clear();
+        self.refusal.clear();
+        true
+    }
+
+    /// The review sheet is open.
+    #[must_use]
+    pub fn review_open(&self) -> bool {
+        self.review_open
+    }
+
+    /// Cancel (or Escape): the sheet closes, the password wipes, and the
+    /// card plans afresh.
+    pub fn cancel_review(&mut self) {
+        if !self.review_open || self.confirming {
+            return;
+        }
+        self.review_open = false;
+        self.confirm_error.clear();
+        self.wipe_password = true;
+        self.schedule_now();
+    }
+
+    /// "Confirm and send": the plan to confirm (`None` while one is in
+    /// flight or there is nothing to confirm).
+    pub fn begin_confirm(&mut self) -> Option<PlanId> {
+        if !self.review_open || self.confirming {
+            return None;
+        }
+        let id = self.plan.as_ref()?.id?;
+        self.confirming = true;
+        self.confirm_error.clear();
+        Some(id)
+    }
+
+    /// The confirm's answer.
+    pub fn apply_confirm(&mut self, res: Result<RunId, CoreError>) {
+        self.confirming = false;
+        match res {
+            Ok(_run) => {
+                let planned_txs = self
+                    .plan
+                    .take()
+                    .map_or(0, |p| p.rounds.iter().map(|r| r.txs).sum());
+                self.review_open = false;
+                self.confirm_error.clear();
+                self.wipe_password = true;
+                self.run = Some(RunState {
+                    status: None,
+                    planned_txs,
+                    poll_due: 0,
+                    poll_in_flight: false,
+                    stop_requested: false,
+                    lost: false,
+                    one_peer: 0,
+                });
+            }
+            // A wrong password keeps the sheet and the plan (V24a: Core
+            // keeps the plan); the field is already empty.
+            Err(CoreError::WrongPassword) => {
+                if self.review_open {
+                    self.confirm_error = "Wrong password".to_owned();
+                }
+            }
+            // A closed spending window keeps the plan too (V17a).
+            Err(CoreError::SpendingWindowClosed) => {
+                if self.review_open {
+                    self.confirm_error = "Sending needs your code (or password)".to_owned();
+                }
+            }
+            Err(e) => {
+                tracing::warn!("tools: confirm_consolidation refused: {e}");
+                self.review_open = false;
+                self.confirm_error.clear();
+                self.wipe_password = true;
+                self.plan = None;
+                self.refusal = confirm_refusal_text(&e);
+                self.schedule_now();
+            }
+        }
+    }
+
+    // ---- lock -------------------------------------------------------------
+
+    /// The wallet locked: the review sheet closes and its password wipes;
+    /// the progress view stays (every round was signed at confirm). Core
+    /// may drop the plan on a lock, so the card plans afresh once the page
+    /// shows again.
+    pub fn on_lock(&mut self) {
+        self.review_open = false;
+        self.confirm_error.clear();
+        self.dest_open = false;
+        self.wipe_password = true;
+        if self.run.is_none() {
+            self.plan = None;
+            self.schedule_now();
+        }
+    }
+
+    // ---- the run ----------------------------------------------------------
+
+    /// A run is on (or its end is still shown).
+    #[must_use]
+    pub fn progress_shown(&self) -> bool {
+        self.run.is_some()
+    }
+
+    /// One tick: a status poll is due now.
+    pub fn poll_tick(&mut self) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        if run.ended() || run.poll_in_flight {
+            return false;
+        }
+        if run.poll_due > 0 {
+            run.poll_due -= 1;
+            return false;
+        }
+        run.poll_in_flight = true;
+        run.poll_due = POLL_TICKS;
+        true
+    }
+
+    /// A status poll landed.
+    pub fn apply_status(&mut self, st: Option<ConsolidationStatus>) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        run.poll_in_flight = false;
+        match st {
+            Some(s) => run.status = Some(s),
+            None => run.lost = true,
+        }
+    }
+
+    /// Stop: the runner stops before the next transaction. Returns `true`
+    /// when the stop must go to Core.
+    pub fn stop_pressed(&mut self) -> bool {
+        match &mut self.run {
+            Some(run) if !run.ended() && !run.stop_requested => {
+                run.stop_requested = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stop's answer: the next poll shows the end.
+    pub fn apply_stop(&mut self, res: Result<(), CoreError>) {
+        if let Err(e) = res {
+            tracing::warn!("tools: stop_consolidation failed: {e}");
+        }
+        if let Some(run) = &mut self.run {
+            run.poll_due = 0;
+        }
+    }
+
+    /// "Done" after the run ended: back to the form, which plans afresh.
+    pub fn done_pressed(&mut self) {
+        if self.run.as_ref().is_some_and(RunState::ended) {
+            self.run = None;
+            self.schedule_now();
+        }
+    }
+
+    /// "Plan again at Priority" (spec §2.4: the run ended with fee_too_low).
+    pub fn priority_pressed(&mut self) {
+        if self.priority_offered() {
+            self.run = None;
+            self.preset = FeePreset::Priority;
+            self.custom_error.clear();
+            self.schedule_now();
+        }
+    }
+
+    fn priority_offered(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|r| r.ended() && r.status.as_ref().is_some_and(|s| s.progress.fee_too_low))
+    }
+
+    /// A Core warning while a run is on: the runner's repeated one-peer
+    /// warnings fold into one line with a count (`true` = folded, no toast).
+    pub fn fold_warning(&mut self, w: &CoreWarning) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        if run.ended() {
+            return false;
+        }
+        match w {
+            CoreWarning::Message(m) if m == ONE_PEER_WARNING => {
+                run.one_peer = run.one_peer.saturating_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The lowest round with a transaction still `Queued` (`None`: nothing
+    /// is waiting to be sent). Right after confirm, before the first poll,
+    /// every round is queued.
+    #[must_use]
+    pub fn queued_round(&self) -> Option<u32> {
+        let run = self.run.as_ref()?;
+        if run.ended() {
+            return None;
+        }
+        match &run.status {
+            None => Some(1),
+            Some(s) => s
+                .txs
+                .iter()
+                .filter(|t| t.state == ConsolidationTxState::Queued)
+                .map(|t| t.round)
+                .min(),
+        }
+    }
+
+    // ---- close ------------------------------------------------------------
+
+    /// The window is closing: `true` = keep it open and warn first (a
+    /// transaction is still `Queued`, and the user has not said "Close
+    /// anyway").
+    pub fn close_requested(&mut self) -> bool {
+        if self.close_confirmed {
+            return false;
+        }
+        if self.queued_round().is_some() {
+            self.close_warning = true;
+            return true;
+        }
+        false
+    }
+
+    /// "Keep open".
+    pub fn close_kept(&mut self) {
+        self.close_warning = false;
+    }
+
+    /// "Close anyway": the next close request goes through.
+    pub fn close_anyway(&mut self) {
+        self.close_warning = false;
+        self.close_confirmed = true;
+    }
+
+    // ---- texts ------------------------------------------------------------
+
+    fn destination_text(&self) -> String {
+        match &self.destination {
+            Destination::First => FIRST_ADDRESS.to_owned(),
+            Destination::Own { address, label } => {
+                row_text(label.as_deref(), &self.show_address(address))
+            }
+            Destination::Unused(a) => {
+                format!("{UNUSED_ADDRESS} · {}", elide_middle(&self.show_address(a)))
+            }
+        }
+    }
+
+    fn destination_rows(&self) -> Vec<String> {
+        let mut rows = vec![FIRST_ADDRESS.to_owned()];
+        rows.extend(
+            self.dest_rows
+                .iter()
+                .map(|(a, l)| row_text(l.as_deref(), &self.show_address(a))),
+        );
+        rows
+    }
+
+    fn destination_sel(&self) -> i32 {
+        match &self.destination {
+            Destination::First => 0,
+            Destination::Own { address, .. } => self
+                .dest_rows
+                .iter()
+                .position(|(a, _)| a == address)
+                .and_then(|i| i32::try_from(i + 1).ok())
+                .unwrap_or(-1),
+            Destination::Unused(_) => -1,
+        }
+    }
+
+    /// The summary line (from the plan; "" while there is none).
+    #[must_use]
+    pub fn summary(&self) -> String {
+        if self.threshold_sats().is_none() {
+            return String::new();
+        }
+        self.plan.as_ref().map(summary_line).unwrap_or_default()
+    }
+
+    fn notice_text(&self) -> String {
+        if self.refusal.is_empty() {
+            self.notice.clone()
+        } else {
+            self.refusal.clone()
+        }
+    }
+
+    /// The progress view's main line.
+    #[must_use]
+    pub fn progress_title(&self, now: i64) -> String {
+        let Some(run) = &self.run else {
+            return String::new();
+        };
+        if run.lost {
+            return "The run ended. Activity shows what was sent".to_owned();
+        }
+        let Some(s) = &run.status else {
+            return if run.planned_txs > 0 {
+                format!("Sending 1 of {}…", run.planned_txs)
+            } else {
+                "Sending…".to_owned()
+            };
+        };
+        let p = &s.progress;
+        if let Some(end) = p.end {
+            return end_text(end, p.sent, p.total, p.coins_unchanged);
+        }
+        if run.stop_requested {
+            return "Stopping after this transaction…".to_owned();
+        }
+        if let Some(eta) = p.next_block_eta_unix {
+            let next = self.queued_round().unwrap_or(p.round + 1);
+            return wait_text(p.round, p.rounds, next, eta, now);
+        }
+        let at = (p.sent + p.not_accepted + 1).min(p.total.max(1));
+        format!("Sending {at} of {}…", p.total)
+    }
+
+    fn tx_rows(&self) -> Vec<(String, String, String)> {
+        let Some(s) = self.run.as_ref().and_then(|r| r.status.as_ref()) else {
+            return Vec::new();
+        };
+        s.txs
+            .iter()
+            .map(|t| {
+                let word = state_word(t.state);
+                let id = t.txid.to_string();
+                (
+                    format!("Round {} · {word}", t.round),
+                    short_id(&id),
+                    format!("Round {}, {word}, {id}", t.round),
+                )
+            })
+            .collect()
+    }
+
+    fn reason_text(&self) -> String {
+        self.run
+            .as_ref()
+            .and_then(|r| r.status.as_ref())
+            .and_then(|s| s.last_reason.as_deref())
+            .map(cap_reason)
+            .unwrap_or_default()
+    }
+
+    fn peer_text(&self) -> String {
+        match self.run.as_ref().map_or(0, |r| r.one_peer) {
+            0 => String::new(),
+            1 => ONE_PEER_WARNING.to_owned(),
+            n => format!("{ONE_PEER_WARNING} ({n} times)"),
+        }
+    }
+
+    fn close_warning_text(&self) -> String {
+        format!(
+            "Round {} has not been sent yet. Close anyway?",
+            self.queued_round().unwrap_or(1)
+        )
+    }
+}
+
+/// "label · R1234567…12345678", or the shortened address alone.
+fn row_text(label: Option<&str>, address: &str) -> String {
+    match label {
+        Some(l) if !l.is_empty() => format!("{l} · {}", elide_middle(address)),
+        _ => elide_middle(address),
+    }
+}
+
+/// An address elided in the middle (the first and last eight characters —
+/// V11's list rows); a short string stays whole.
+fn elide_middle(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= 20 {
+        return s.to_owned();
+    }
+    let head: String = s.chars().take(8).collect();
+    let tail: String = s.chars().skip(n - 8).collect();
+    format!("{head}…{tail}")
+}
+
+/// "1 coin" / "2,431 coins".
+fn count(n: u32, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{} {many}", group_digits(u64::from(n)))
+    }
+}
+
+/// `m:ss` (107 s → "1:47"; the CLI's form).
+#[must_use]
+pub fn mm_ss(secs: i64) -> String {
+    let secs = secs.max(0);
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// The next-block countdown (039): "Round 1 of 2 sent. Round 2 starts after
+/// the next block: about 1:47"; once the estimate has passed with no block,
+/// "Waiting for the next block… 0:35 over" (never a frozen 0:00).
+#[must_use]
+pub fn wait_text(round: u32, rounds: u32, next: u32, eta: i64, now: i64) -> String {
+    let left = eta.saturating_sub(now);
+    if left > 0 {
+        format!(
+            "Round {round} of {rounds} sent. Round {next} starts after the next block: about {}",
+            mm_ss(left)
+        )
+    } else {
+        format!("Waiting for the next block… {} over", mm_ss(-left))
+    }
+}
+
+/// The summary line from Core's plan (039): "2,431 coins · 1,234.5 RTM → 5
+/// transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to
+/// move"; an empty plan says "Nothing to consolidate under 200 RTM.".
+#[must_use]
+pub fn summary_line(p: &ConsolidationPlan) -> String {
+    if p.id.is_none() || p.empty.is_some() {
+        return format!(
+            "Nothing to consolidate under {} RTM.",
+            rtm_display(p.threshold_sats)
+        );
+    }
+    let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
+    let mut s = format!(
+        "{} · {} → {} · about {} · fee {}",
+        count(p.coins, "coin", "coins"),
+        amount_string(p.total_in_sats),
+        count(txs, "transaction", "transactions"),
+        count(p.result_coins, "coin", "coins"),
+        amount_string(p.total_fee_sats),
+    );
+    if p.skipped_uneconomic > 0 {
+        s.push_str(&format!(
+            " · {} too small to move",
+            count(p.skipped_uneconomic, "coin", "coins")
+        ));
+    }
+    if p.skipped_unconfirmed > 0 {
+        s.push_str(&format!(
+            " · {} not confirmed yet",
+            count(p.skipped_unconfirmed, "coin", "coins")
+        ));
+    }
+    if p.left_for_next_run > 0 {
+        s.push_str(&format!(
+            " · {} left for the next run",
+            count(p.left_for_next_run, "coin", "coins")
+        ));
+    }
+    s
+}
+
+/// The review sheet's rounds warning (039), for a plan of two or more
+/// rounds ("" otherwise): "This needs 2 rounds. Round 1 sends 5
+/// transactions now. Round 2 (1 transaction) is sent automatically after the
+/// next block, usually about 2 minutes. Keep Raptor Lite open until it
+/// finishes."
+#[must_use]
+pub fn rounds_warning(p: &ConsolidationPlan) -> String {
+    let n = p.rounds.len();
+    if n < 2 {
+        return String::new();
+    }
+    let mut s = format!(
+        "This needs {n} rounds. Round 1 sends {} now.",
+        count(p.rounds[0].txs, "transaction", "transactions")
+    );
+    for (i, r) in p.rounds.iter().enumerate().skip(1) {
+        s.push_str(&format!(
+            " Round {} ({}) is sent automatically after the next block, usually about 2 minutes.",
+            i + 1,
+            count(r.txs, "transaction", "transactions")
+        ));
+    }
+    s.push_str(" Keep Raptor Lite open until it finishes.");
+    s
+}
+
+/// The end of a run in plain words.
+fn end_text(end: ConsolidationEnd, sent: u32, total: u32, coins_unchanged: u32) -> String {
+    match end {
+        ConsolidationEnd::Completed => after_text(sent),
+        // 039: "4 of 5 combined; 1 transaction was not accepted: its 600
+        // coins are unchanged".
+        ConsolidationEnd::Partial => {
+            let k = total.saturating_sub(sent);
+            let coins = count(coins_unchanged, "coin", "coins");
+            if k == 1 {
+                let verb = if coins_unchanged == 1 { "is" } else { "are" };
+                format!(
+                    "{sent} of {total} combined; 1 transaction was not accepted: its {coins} {verb} unchanged"
+                )
+            } else {
+                let verb = if coins_unchanged == 1 { "is" } else { "are" };
+                format!(
+                    "{sent} of {total} combined; {k} transactions were not accepted: their {coins} {verb} unchanged"
+                )
+            }
+        }
+        ConsolidationEnd::Stopped => format!(
+            "Stopped: {sent} of {total} transactions went out. The rest were not sent; their coins are unchanged"
+        ),
+        ConsolidationEnd::Failed => format!(
+            "The run stopped: {sent} of {total} transactions went out. The rest were not sent; their coins are unchanged"
+        ),
+    }
+}
+
+/// 039 "Afterwards": "5 transactions sent. They appear in Activity as
+/// transfers to yourself."
+#[must_use]
+pub fn after_text(sent: u32) -> String {
+    if sent == 1 {
+        "1 transaction sent. It appears in Activity as a transfer to yourself.".to_owned()
+    } else {
+        format!(
+            "{} transactions sent. They appear in Activity as transfers to yourself.",
+            group_digits(u64::from(sent))
+        )
+    }
+}
+
+fn state_word(s: ConsolidationTxState) -> &'static str {
+    match s {
+        ConsolidationTxState::Queued => "Waiting",
+        ConsolidationTxState::Sent => "Sent",
+        ConsolidationTxState::Confirmed => "Confirmed",
+        ConsolidationTxState::TimedOut => "Not confirmed in time",
+        ConsolidationTxState::NotAccepted => "Not accepted",
+        ConsolidationTxState::NotSent => "Not sent",
+    }
+}
+
+/// The runner's last reason as one line: control characters (a peer's
+/// text may carry a newline) become spaces, runs of spaces collapse, and
+/// the line is capped at [`REASON_CAP`] characters.
+#[must_use]
+pub fn cap_reason(s: &str) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > REASON_CAP {
+        let mut cut: String = line.chars().take(REASON_CAP).collect();
+        cut.push('…');
+        cut
+    } else {
+        line
+    }
+}
+
+/// A plan refusal in plain words (V29a's pattern).
+fn plan_error_text(e: &CoreError) -> String {
+    match e {
+        CoreError::Other(m) if m.starts_with("Enter an amount above zero") => {
+            THRESHOLD_ERROR.to_owned()
+        }
+        CoreError::Other(m) if m.starts_with("Choose one of this wallet's own addresses") => {
+            "Choose one of this wallet's own addresses".to_owned()
+        }
+        CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
+            "An input consolidation is already running".to_owned()
+        }
+        CoreError::WalletLocked => {
+            "Combining coins needs this wallet's keys. A watch-only wallet can't combine coins"
+                .to_owned()
+        }
+        CoreError::FeeTooLow => {
+            "The fee is too low for the network. Choose a higher fee".to_owned()
+        }
+        _ => "Couldn't plan the consolidation. Try again".to_owned(),
+    }
+}
+
+/// A confirm refusal in plain words: nothing was sent, and the card plans
+/// again (V29a's pattern).
+fn confirm_refusal_text(e: &CoreError) -> String {
+    match e {
+        CoreError::Other(m) if m.starts_with("The coins changed since this plan was made") => {
+            "The coins changed since this plan was made. Nothing was sent. Review it again"
+                .to_owned()
+        }
+        CoreError::Other(m) if m.starts_with("An input consolidation is already running") => {
+            "An input consolidation is already running. Nothing was sent".to_owned()
+        }
+        CoreError::UnknownDraft => {
+            "This plan expired or was replaced. Nothing was sent. Review it again".to_owned()
+        }
+        CoreError::WalletLocked => "The wallet locked. Nothing was sent".to_owned(),
+        _ => "Nothing was sent. Review the plan and try again".to_owned(),
+    }
+}
+
+/// Write the `Tools` global from the VM (`now`: the countdown's clock).
+pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
+    let g = app.global::<ToolsGlobal>();
+    g.set_threshold_error(vm.threshold_error.as_str().into());
+    g.set_destination_text(vm.destination_text().into());
+    g.set_destination_open(vm.dest_open);
+    let rows = vm.destination_rows();
+    if rows != vm.pushed_dest {
+        let model: Vec<SharedString> = rows.iter().map(|r| r.as_str().into()).collect();
+        g.set_destination_rows(ModelRc::new(VecModel::from(model)));
+        vm.pushed_dest = rows;
+    }
+    g.set_destination_sel(vm.destination_sel());
+    g.set_preset_index(match vm.preset {
+        FeePreset::Economy => 0,
+        FeePreset::Normal => 1,
+        FeePreset::Priority => 2,
+        FeePreset::Custom => 3,
+    });
+    let custom = vm.custom_rate.unwrap_or(0);
+    g.set_rate_text(match (vm.preset, vm.custom_rate) {
+        (FeePreset::Custom, None) => SharedString::from("Custom"),
+        (p, _) => p.rate_text(custom).into(),
+    });
+    g.set_custom_error(vm.custom_error.as_str().into());
+    g.set_summary(vm.summary().into());
+    g.set_notice(vm.notice_text().into());
+    g.set_start_enabled(vm.can_start());
+
+    // The review sheet (from the plan the sheet opened on).
+    g.set_review_open(vm.review_open);
+    let mut rounds_rows = Vec::new();
+    if let Some(p) = vm.plan.as_ref().filter(|_| vm.review_open) {
+        let txs: u32 = p.rounds.iter().map(|r| r.txs).sum();
+        g.set_review_coins(count(p.coins, "coin", "coins").into());
+        g.set_review_total_in(amount_string(p.total_in_sats).into());
+        g.set_review_txs(group_digits(u64::from(txs)).into());
+        g.set_review_fee(amount_string(p.total_fee_sats).into());
+        g.set_review_address(vm.show_address(&p.destination).into());
+        let label = match (&vm.destination, &p.destination_label) {
+            (_, Some(l)) => l.clone(),
+            (Destination::Unused(_), None) => UNUSED_ADDRESS.to_owned(),
+            _ => String::new(),
+        };
+        g.set_review_label(label.into());
+        g.set_review_rounds(rounds_warning(p).into());
+        if p.rounds.len() > 1 {
+            rounds_rows = p
+                .rounds
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    format!(
+                        "Round {}: {} · fee {}",
+                        i + 1,
+                        count(r.txs, "transaction", "transactions"),
+                        amount_string(r.fee_sats)
+                    )
+                })
+                .collect();
+        }
+        g.set_review_total(
+            format!(
+                "Total leaving your wallet: {} (fees only)",
+                amount_string(p.total_fee_sats)
+            )
+            .into(),
+        );
+    }
+    if rounds_rows != vm.pushed_rounds {
+        let model: Vec<SharedString> = rounds_rows.iter().map(|r| r.as_str().into()).collect();
+        g.set_review_round_rows(ModelRc::new(VecModel::from(model)));
+        vm.pushed_rounds = rounds_rows;
+    }
+    if vm.wipe_password {
+        g.set_password(SharedString::new());
+        vm.wipe_password = false;
+    }
+    g.set_confirm_error(vm.confirm_error.as_str().into());
+    g.set_confirming(vm.confirming);
+
+    // The progress view.
+    g.set_progress_shown(vm.progress_shown());
+    g.set_progress_title(vm.progress_title(now).into());
+    let tx = vm.tx_rows();
+    if tx != vm.pushed_tx {
+        let model: Vec<ToolsTxRow> = tx
+            .iter()
+            .map(|(title, short, label)| ToolsTxRow {
+                title: title.as_str().into(),
+                short: short.as_str().into(),
+                label: label.as_str().into(),
+            })
+            .collect();
+        g.set_tx_rows(ModelRc::new(VecModel::from(model)));
+        vm.pushed_tx = tx;
+    }
+    g.set_progress_reason(vm.reason_text().into());
+    g.set_progress_peer(vm.peer_text().into());
+    let ended = vm.run.as_ref().is_some_and(RunState::ended);
+    g.set_stop_shown(
+        vm.run
+            .as_ref()
+            .is_some_and(|r| !r.ended() && !r.stop_requested),
+    );
+    g.set_done_shown(ended);
+    g.set_priority_shown(vm.priority_offered());
+
+    // The close warning.
+    g.set_close_warning_shown(vm.close_warning);
+    g.set_close_warning_text(vm.close_warning_text().into());
+}
+
+// ---- the app VM's side ------------------------------------------------------
+
+impl AppVm {
+    /// Hand the Tools card its Core door (tests pass a fake; the production
+    /// door is built from the Core handle in [`AppVm::new`]).
+    pub fn set_tools_door(&mut self, door: Arc<dyn ToolsDoor>) {
+        self.tools_door = Some(door);
+    }
+
+    /// The Tools card's state (a read-only test hook).
+    #[must_use]
+    pub fn tools(&self) -> &ToolsVm {
+        &self.tools
+    }
+
+    fn tools_now(&self) -> i64 {
+        self.tools_door
+            .as_ref()
+            .map_or_else(unix_now, |d| d.now_unix())
+    }
+
+    /// Push the card's state into the `Tools` global.
+    pub(super) fn sync_tools(&mut self) {
+        let now = self.tools_now();
+        sync_to_global(&self.app, &mut self.tools, now);
+    }
+
+    /// Entering the Tools page: plan at once (the card is ready) and load
+    /// the destination list.
+    pub(super) fn enter_tools(&mut self) {
+        self.tools.schedule_now();
+        self.issue_tools_addresses();
+    }
+
+    /// The 200 ms tick: the debounced plan (on the Tools page only), the
+    /// run's status poll (on every route — the close warning needs it), and
+    /// the countdown's refresh.
+    pub(super) fn tools_tick(&mut self) {
+        let on_tools = self.router.current() == Screen::Tools;
+        if on_tools && let Some(req) = self.tools.plan_tick() {
+            self.issue_tools_plan(req);
+        }
+        if self.tools.poll_tick() {
+            self.issue_tools_status();
+        }
+        if on_tools {
+            self.sync_tools();
+        }
+    }
+
+    fn issue_tools_plan(&mut self, req: PlanRequest) {
+        let Some(door) = self.tools_door.clone() else {
+            self.tools.plan_unavailable(req.seq);
+            return;
+        };
+        let tx = self.results_tx.clone();
+        let seq = req.seq;
+        door.plan(
+            req.threshold_sats,
+            req.destination,
+            req.fee_rate,
+            Box::new(move |res| {
+                let _ = tx.send(VmResult::Tools(ToolsResult::Plan { seq, res }));
+            }),
+        );
+    }
+
+    fn issue_tools_status(&mut self) {
+        let Some(door) = self.tools_door.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.status(Box::new(move |st| {
+            let _ = tx.send(VmResult::Tools(ToolsResult::Status(st)));
+        }));
+    }
+
+    fn issue_tools_addresses(&mut self) {
+        let Some(door) = self.tools_door.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        door.addresses(Box::new(move |res| {
+            let _ = tx.send(VmResult::Tools(ToolsResult::Addresses(res)));
+        }));
+    }
+
+    /// A Tools door result (from [`AppVm::pump_results`]).
+    pub(super) fn apply_tools_result(&mut self, r: ToolsResult) {
+        match r {
+            ToolsResult::Plan { seq, res } => self.tools.apply_plan(seq, res),
+            ToolsResult::Confirm(res) => self.tools.apply_confirm(res),
+            ToolsResult::Status(st) => self.tools.apply_status(st),
+            ToolsResult::Stop(res) => self.tools.apply_stop(res),
+            ToolsResult::Addresses(res) => self.tools.apply_addresses(res),
+            ToolsResult::Unused(res) => self.tools.apply_unused(res),
+        }
+        self.sync_tools();
+    }
+
+    // The screen's callbacks (wired in `wire_tools`). Each is a user input.
+
+    fn tools_threshold_edited(&mut self, text: &str) {
+        self.note_activity();
+        self.tools.threshold_edited(text);
+        self.sync_tools();
+    }
+
+    fn tools_destination_toggled(&mut self) {
+        self.note_activity();
+        if self.tools.destination_toggled() {
+            self.issue_tools_addresses();
+        }
+        self.sync_tools();
+    }
+
+    fn tools_destination_picked(&mut self, row: i32) {
+        self.note_activity();
+        self.tools.destination_picked(row);
+        self.sync_tools();
+    }
+
+    fn tools_unused_pressed(&mut self) {
+        self.note_activity();
+        if let Some(door) = self.tools_door.clone() {
+            let tx = self.results_tx.clone();
+            door.unused_address(Box::new(move |res| {
+                let _ = tx.send(VmResult::Tools(ToolsResult::Unused(res)));
+            }));
+        }
+    }
+
+    fn tools_preset_changed(&mut self, index: i32) {
+        self.note_activity();
+        self.tools.preset_changed(index);
+        self.sync_tools();
+    }
+
+    fn tools_custom_rate_edited(&mut self, text: &str) {
+        self.note_activity();
+        self.tools.custom_rate_edited(text);
+        self.sync_tools();
+    }
+
+    fn tools_start_pressed(&mut self) {
+        self.note_activity();
+        self.tools.open_review();
+        self.sync_tools();
+    }
+
+    fn tools_review_cancelled(&mut self) {
+        self.note_activity();
+        self.tools.cancel_review();
+        self.sync_tools();
+    }
+
+    /// "Confirm and send": the password is read from the field, the field
+    /// is wiped at once (the secret is never held twice), and Core signs
+    /// every round.
+    fn tools_confirm_pressed(&mut self) {
+        self.note_activity();
+        let g = self.app.global::<ToolsGlobal>();
+        let pw_text = g.get_password().to_string();
+        g.set_password(SharedString::new());
+        if pw_text.is_empty() {
+            return;
+        }
+        let pw = SecretString::new(pw_text);
+        let Some(id) = self.tools.begin_confirm() else {
+            return;
+        };
+        match self.tools_door.clone() {
+            Some(door) => {
+                let tx = self.results_tx.clone();
+                door.confirm(
+                    id,
+                    pw,
+                    Box::new(move |res| {
+                        let _ = tx.send(VmResult::Tools(ToolsResult::Confirm(res)));
+                    }),
+                );
+            }
+            None => self.tools.apply_confirm(Err(CoreError::NotStarted)),
+        }
+        self.sync_tools();
+    }
+
+    fn tools_stop_pressed(&mut self) {
+        self.note_activity();
+        if self.tools.stop_pressed()
+            && let Some(door) = self.tools_door.clone()
+        {
+            let tx = self.results_tx.clone();
+            door.stop(Box::new(move |res| {
+                let _ = tx.send(VmResult::Tools(ToolsResult::Stop(res)));
+            }));
+        }
+        self.sync_tools();
+    }
+
+    fn tools_done_pressed(&mut self) {
+        self.note_activity();
+        self.tools.done_pressed();
+        self.sync_tools();
+    }
+
+    fn tools_priority_pressed(&mut self) {
+        self.note_activity();
+        self.tools.priority_pressed();
+        self.sync_tools();
+    }
+
+    fn tools_close_kept(&mut self) {
+        self.note_activity();
+        self.tools.close_kept();
+        self.sync_tools();
+    }
+
+    fn tools_close_anyway(&mut self) {
+        self.tools.close_anyway();
+        self.sync_tools();
+    }
+
+    /// The window's close request: `true` = keep the window (the warning
+    /// shows).
+    fn tools_close_requested(&mut self) -> bool {
+        let keep = self.tools.close_requested();
+        self.sync_tools();
+        keep
+    }
+
+    /// Send's "Open Input Consolidation" (finding 026 part b): Tools opens
+    /// on top of the Send form (Back returns to it) with the card ready —
+    /// `enter_tools` plans at once.
+    pub fn open_consolidation_from_send(&mut self) {
+        self.navigate(Screen::Tools);
+    }
+
+    /// The lock covers the app: the review sheet closes and its password
+    /// wipes; the progress view stays.
+    pub(super) fn tools_on_lock(&mut self) {
+        self.tools.on_lock();
+        self.app
+            .global::<ToolsGlobal>()
+            .set_password(SharedString::new());
+        self.sync_tools();
+    }
+
+    /// Escape on the Tools card: the close warning, the review sheet and
+    /// the destination list close first (each like its own Cancel).
+    /// `true` = handled.
+    pub(super) fn tools_escape(&mut self) -> bool {
+        if self.tools.close_warning {
+            self.tools.close_kept();
+            self.sync_tools();
+            return true;
+        }
+        if self.router.current() != Screen::Tools {
+            return false;
+        }
+        if self.tools.review_open {
+            if !self.tools.confirming {
+                self.tools.cancel_review();
+            }
+            self.sync_tools();
+            return true;
+        }
+        if self.tools.dest_open {
+            self.tools.dest_open = false;
+            self.sync_tools();
+            return true;
+        }
+        false
+    }
+
+    /// A Core warning: `true` when the Tools card folded it (no toast).
+    pub(super) fn tools_fold_warning(&mut self, w: &CoreWarning) -> bool {
+        let folded = self.tools.fold_warning(w);
+        if folded {
+            self.sync_tools();
+        }
+        folded
+    }
+
+    /// The balances moved: a shown card plans again (its coins changed).
+    pub(super) fn tools_balances_changed(&mut self) {
+        if self.router.current() == Screen::Tools {
+            self.tools.schedule();
+        }
+    }
+}
+
+/// Wire the Tools screen's callbacks and Send's "Open Input Consolidation"
+/// to the app VM.
+pub fn wire_tools(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    let g = app.global::<ToolsGlobal>();
+    let v = vm.clone();
+    g.on_threshold_edited(move |t: SharedString| {
+        with_vm(&v, |vm| vm.tools_threshold_edited(t.as_str()));
+    });
+    let v = vm.clone();
+    g.on_destination_toggled(move || with_vm(&v, AppVm::tools_destination_toggled));
+    let v = vm.clone();
+    g.on_destination_picked(move |row| with_vm(&v, |vm| vm.tools_destination_picked(row)));
+    let v = vm.clone();
+    g.on_unused_pressed(move || with_vm(&v, AppVm::tools_unused_pressed));
+    let v = vm.clone();
+    g.on_preset_changed(move |i| with_vm(&v, |vm| vm.tools_preset_changed(i)));
+    let v = vm.clone();
+    g.on_custom_rate_edited(move |t: SharedString| {
+        with_vm(&v, |vm| vm.tools_custom_rate_edited(t.as_str()));
+    });
+    let v = vm.clone();
+    g.on_start_pressed(move || with_vm(&v, AppVm::tools_start_pressed));
+    let v = vm.clone();
+    g.on_review_cancelled(move || with_vm(&v, AppVm::tools_review_cancelled));
+    let v = vm.clone();
+    g.on_confirm_pressed(move || with_vm(&v, AppVm::tools_confirm_pressed));
+    let v = vm.clone();
+    g.on_stop_pressed(move || with_vm(&v, AppVm::tools_stop_pressed));
+    let v = vm.clone();
+    g.on_done_pressed(move || with_vm(&v, AppVm::tools_done_pressed));
+    let v = vm.clone();
+    g.on_priority_pressed(move || with_vm(&v, AppVm::tools_priority_pressed));
+    let v = vm.clone();
+    g.on_close_kept(move || with_vm(&v, AppVm::tools_close_kept));
+    // "Close anyway": the flag first (the VM lock is released before the
+    // close request re-enters the guard below), then the system close.
+    let v = vm.clone();
+    let weak = app.as_weak();
+    g.on_close_anyway(move || {
+        with_vm(&v, AppVm::tools_close_anyway);
+        if let Some(app) = weak.upgrade() {
+            crate::window::request_close(app.window());
+        }
+    });
+    // Finding 026 part b: Send's refusal offers the Tools card.
+    let v = vm.clone();
+    app.global::<SendForm>()
+        .on_open_consolidation(move || with_vm(&v, AppVm::open_consolidation_from_send));
+}
+
+/// The window's close request (spec §3.3): while a transaction is still
+/// `Queued` the window stays open and the warning shows; otherwise (or after
+/// "Close anyway") `on_close` runs (bootstrap's Core stop) and the window
+/// hides.
+pub fn install_close_guard(
+    app: &Rc<App>,
+    vm: &Rc<Mutex<AppVm>>,
+    mut on_close: impl FnMut() + 'static,
+) {
+    let v = vm.clone();
+    app.window().on_close_requested(move || {
+        // `try_lock`: a close request that re-enters while the VM is held
+        // (never expected) closes rather than dead-locking the window.
+        let keep = match v.try_lock() {
+            Ok(mut guard) => guard.tools_close_requested(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().tools_close_requested(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                tracing::warn!("tools: close request while the VM is busy; closing");
+                false
+            }
+        };
+        if keep {
+            CloseRequestResponse::KeepWindowShown
+        } else {
+            on_close();
+            CloseRequestResponse::HideWindow
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::Params;
+    use rl_core::api::ConsolidationRound;
+
+    fn plan(rounds: &[(u32, u64)]) -> ConsolidationPlan {
+        ConsolidationPlan {
+            id: Some(PlanId(1)),
+            threshold_sats: 200 * 100_000_000,
+            destination: Address::parse("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh", &Params::MAINNET)
+                .expect("the mainnet vector parses"),
+            destination_label: None,
+            fee_rate_sats_per_vb: 1,
+            coins: 2_431,
+            total_in_sats: 123_450_000_000,
+            total_fee_sats: 360_000,
+            rounds: rounds
+                .iter()
+                .map(|&(txs, fee_sats)| ConsolidationRound {
+                    txs,
+                    inputs: 600,
+                    fee_sats,
+                })
+                .collect(),
+            result_coins: 5,
+            skipped_uneconomic: 12,
+            skipped_unconfirmed: 0,
+            left_for_next_run: 0,
+            remaining_under_threshold: 0,
+            empty: None,
+        }
+    }
+
+    #[test]
+    fn the_summary_line_is_finding_039s_example() {
+        assert_eq!(
+            summary_line(&plan(&[(5, 360_000)])),
+            "2,431 coins · 1,234.5 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move"
+        );
+        let mut empty = plan(&[]);
+        empty.id = None;
+        empty.empty = Some(rl_core::api::ConsolidationEmpty::OneCoin);
+        assert_eq!(
+            summary_line(&empty),
+            "Nothing to consolidate under 200 RTM."
+        );
+    }
+
+    #[test]
+    fn the_rounds_warning_is_finding_039s_text() {
+        assert_eq!(
+            rounds_warning(&plan(&[(5, 1), (1, 1)])),
+            "This needs 2 rounds. Round 1 sends 5 transactions now. Round 2 (1 transaction) is sent automatically after the next block, usually about 2 minutes. Keep Raptor Lite open until it finishes."
+        );
+        assert_eq!(rounds_warning(&plan(&[(5, 1)])), "");
+    }
+
+    #[test]
+    fn the_countdown_counts_down_then_counts_over() {
+        assert_eq!(
+            wait_text(1, 2, 2, 1_107, 1_000),
+            "Round 1 of 2 sent. Round 2 starts after the next block: about 1:47"
+        );
+        assert_eq!(
+            wait_text(1, 2, 2, 1_000, 1_035),
+            "Waiting for the next block… 0:35 over"
+        );
+        assert_eq!(
+            wait_text(1, 2, 2, 1_000, 1_000),
+            "Waiting for the next block… 0:00 over"
+        );
+    }
+
+    #[test]
+    fn the_last_reason_is_one_capped_line() {
+        assert_eq!(cap_reason("bad\ntx\r\n  fee"), "bad tx fee");
+        let long = "x".repeat(300);
+        let capped = cap_reason(&long);
+        assert_eq!(capped.chars().count(), REASON_CAP + 1);
+        assert!(capped.ends_with('…'));
+    }
+
+    #[test]
+    fn the_end_texts_say_how_many_went_out() {
+        assert_eq!(
+            end_text(ConsolidationEnd::Partial, 4, 5, 600),
+            "4 of 5 combined; 1 transaction was not accepted: its 600 coins are unchanged"
+        );
+        assert_eq!(
+            end_text(ConsolidationEnd::Completed, 5, 5, 0),
+            "5 transactions sent. They appear in Activity as transfers to yourself."
+        );
+        assert!(end_text(ConsolidationEnd::Failed, 2, 5, 0).contains("2 of 5"));
+        assert!(end_text(ConsolidationEnd::Stopped, 1, 3, 0).contains("1 of 3"));
+    }
+}
