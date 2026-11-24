@@ -1,0 +1,12 @@
+# P6-V40c (finding 043b: bounded peer inboxes, unsolicited-traffic rate rule)
+crates/rl-p2p/src/peer/mod.rs
+crates/rl-p2p/src/peer/rate.rs
+crates/rl-p2p/tests/it/main.rs
+crates/rl-p2p/tests/it/rate.rs
+crates/rl-spv/src/scan/tcp.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/it/main.rs
+crates/rl-spv/tests/it/peer_limits.rs
+docs/PLAN.md
+.cards/P6-V40c.*
+.cards/P6-V40c.owns
