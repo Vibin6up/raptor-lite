@@ -1,0 +1,23 @@
+# P6-V43 (Claude 11-23): two mempool peers say why a payment stays Unverified; an item's two holders in different /16s (finding 049)
+crates/rl-spv/src/bloom/policy.rs
+crates/rl-spv/src/mempool/watch.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/tests/it/bloom_policy.rs
+crates/rl-spv/tests/it/mempool_two_peers.rs
+crates/rl-spv/tests/it/main.rs
+crates/rl-spv/tests/live_regtest.rs
+crates/rl-spv/tests/mempool_regtest.rs
+crates/rl-spv/examples/mempool_probe.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+docs/PLAN.md
+.cards/P6-V43.*
+# carried from P6-W18 (merged until W18 is in main; union rule)
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
