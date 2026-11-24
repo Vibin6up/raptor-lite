@@ -690,6 +690,11 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   (`Completed`, `Stopped`, `Partial`, `Failed`) and `fee_too_low`. `ConsolidationStatus` adds each transaction
   (round, txid, inputs, fee, state `Queued` / `Sent` / `Confirmed` / `TimedOut` / `NotAccepted` / `NotSent`) and
   the last refusal text.
+- `TxSummary.consolidation: bool` (P6-V27; additive) marks a history row with an input consolidation's shape:
+  type 0, at least two inputs, every one a coin of this wallet, and exactly one output, paying this wallet (a
+  tracked coin: a derived or an imported address). The queries read it from the transaction itself, so it
+  survives restarts and restores, and it also marks a sweep or a hand-made self-combine, which is accurate. A
+  1-input self-send is not one. Activity and Home title such a row "Input consolidation", over its label.
 
 **Encrypted wallet-file backup and its restore (P6-V23, finding 065 A; Michael 11-22 and 11-24; additive contract
 change).** Two calls, one result type and four `CoreError` variants, each with a plain-words message:

@@ -29,6 +29,11 @@ export component KitField inherits FocusScope {
     // field either way.
     in property<bool> reveal-toggle: false;
     in-out property<bool> revealed: false;
+    // P6-G33 (062 item 1): an accessible-NAME override for an UNLABELLED field.
+    // The Activity search box is labelled nowhere (so its input read "field");
+    // it passes "Search labels" here to be announced properly WITHOUT a visible
+    // label — a visible one would add a label slot and change the box height.
+    in property<string> accessible-name: "";
     // P5-FX-009: the field reports BOTH ways — `submitted` on Enter (the
     // base TextInput's `accepted`, fired by a Return key press while the
     // input is focused) and `edited(text)` on EVERY change (typing, paste,
@@ -124,10 +129,16 @@ export component KitField inherits FocusScope {
         accessible-role: AccessibleRole.text-input;
         // P6-V15: a disabled field says so to assistive tech (and tests).
         accessible-enabled: !root.disabled;
-        accessible-label: root.label == "" ? "field" : root.label;
+        accessible-label: root.label != ""
+            ? root.label
+            : (root.accessible-name != "" ? root.accessible-name : "field");
         // P6-V01 (Fable 009): the platform accessibility tree reads the
         // value; a password field never hands its text out.
         accessible-value: root.password ? "" : self.text;
+        // P6-G33 (062 item 1): the validation error is announced WITH the field.
+        // The error line below keeps role none (a decorative visual), so without
+        // this a screen-reader user was never told what went wrong.
+        accessible-description: root.error;
         edited => {
             // P5-FX-009: every change (typing, paste) reports up — the VM
             // validates live, the two-way `value` binding alone was not a

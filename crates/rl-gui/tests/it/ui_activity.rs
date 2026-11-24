@@ -41,6 +41,7 @@ fn tx_h(id: u32, height: u32, timestamp: i64, status: TxStatus, net: i64) -> TxS
         net_sats: net,
         label: None,
         instant_locked: false,
+        consolidation: false,
     }
 }
 
@@ -53,6 +54,7 @@ fn tx_label(id: u32, timestamp: i64, status: TxStatus, net: i64, label: &str) ->
         net_sats: net,
         label: Some(label.to_owned()),
         instant_locked: false,
+        consolidation: false,
     }
 }
 
@@ -229,6 +231,37 @@ fn unlabelled_rows_are_titled_by_direction() {
     assert!(
         titles.iter().any(|t| t == "Raptoreum"),
         "a zero-net row keeps the neutral name: {titles:?}"
+    );
+}
+
+/// P6-V27 (finding 039 "Afterwards", consolidation spec §3.4): a row Core
+/// flags as an input consolidation is titled "Input consolidation" on the
+/// Activity screen, over its destination's label; a self-send Core does
+/// not flag (one input) keeps the label or the direction word.
+#[test]
+fn a_consolidation_row_reads_input_consolidation() {
+    let (app, vm) = app_on_activity();
+    let combine = TxSummary {
+        consolidation: true,
+        ..tx_label(1, 300, TxStatus::Confirmed, -148_088, "Savings")
+    };
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            combine,
+            tx(2, 200, TxStatus::Confirmed, -296),
+            tx_label(3, 100, TxStatus::Confirmed, -296, "Savings"),
+        ],
+    );
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 3, "the three rows render");
+    let titles: Vec<String> = (0..3)
+        .map(|i| rows.row_data(i).expect("row").title.to_string())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Input consolidation", "Sent", "Savings"],
+        "newest first: the consolidation, then the plain self-sends"
     );
 }
 
@@ -1020,7 +1053,7 @@ fn quick_backspaces_in_the_search_leave_no_stale_filter() {
         }
     };
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "zzz");
@@ -1172,7 +1205,7 @@ fn search_then_clear_pages_all_from_its_own_last_row() {
     let all = core_page(&wallet, |_| true, None);
     vm.lock().expect("vm lock").apply_activity_page(None, &all);
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "ali");
@@ -1457,7 +1490,7 @@ fn an_empty_search_says_no_transaction_matches() {
     vm.lock()
         .expect("vm lock")
         .apply_activity_page(None, &wallet_rows(5));
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "zzz");
@@ -1499,7 +1532,7 @@ fn chips_dim_and_ignore_taps_while_searching() {
         "live before a search"
     );
 
-    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "Search labels")
         .next()
         .expect("the search box");
     type_into(app.as_ref(), &search, "ali");

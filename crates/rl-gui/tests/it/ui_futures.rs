@@ -549,8 +549,24 @@ fn futures_rows_grow_to_fit_the_narrow_stack() {
                     "FuturesScreen::outgoing-row",
                 ))
                 .collect();
-        let counts: Vec<_> =
-            ElementHandle::find_by_accessible_label(app.as_ref(), "Lock countdown").collect();
+        // P6-G33: the countdown's name now carries its own text ("Lock countdown
+        // in 5 blocks"), so collect every countdown sharing a string; one exact-match
+        // search returns all of them, and distinct strings are searched in row order
+        // (incoming, then outgoing) so counts[0]/counts[1] keep their geometric roles.
+        let mut seen = std::collections::HashSet::new();
+        let mut counts: Vec<_> = Vec::new();
+        for r in section(&app, false)
+            .iter()
+            .chain(section(&app, true).iter())
+        {
+            let cd = &r.4; // the row's countdown text
+            if seen.insert(cd.clone()) {
+                counts.extend(ElementHandle::find_by_accessible_label(
+                    app.as_ref(),
+                    &format!("Lock countdown {cd}"),
+                ));
+            }
+        }
         // P5-FX-002a: below 720 px the top bar pushes the column down —
         // both ROWS still sit above the 360 px fold, but the outgoing row's
         // countdown (the row's lowest line) dips below it and the

@@ -2612,6 +2612,7 @@ fn g34_detail_200(label: String) -> TxDetail {
             timestamp: 1_700_000_000,
             label: Some(label),
             instant_locked: false,
+            consolidation: false,
         },
         inputs: vec![ScriptView {
             script: vec![0x76, 0x41],
@@ -2728,4 +2729,161 @@ fn tx_detail_label_wraps_inside_the_window_at_minimum_size() {
          two)",
         s.height
     );
+}
+
+// ── P6-V02 (Fable 010 items 1 and 3): typing and clicking like a user ──
+
+/// Raw key events, written out here rather than through `support::input`,
+/// so the helper is checked against the window's own path: a pointer click
+/// to focus the box, End, then one KeyPressed + KeyReleased per character.
+fn raw_keys<C: ComponentHandle>(c: &C, el: &ElementHandle, text: &str) {
+    el.mock_single_click(PointerEventButton::Left);
+    let mut keys: Vec<SharedString> = vec![Key::End.into()];
+    keys.extend(text.chars().map(|ch| SharedString::from(ch.to_string())));
+    for k in keys {
+        c.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+        c.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: k });
+    }
+}
+
+/// What one way of typing left in a kit box: right after the typing, after
+/// a VM write, and after one more raw keystroke.
+#[derive(Debug, PartialEq)]
+struct BoxState {
+    /// (value, visible text, accessible value, last reported edit).
+    typed: (String, String, String, String),
+    /// (visible text, accessible value) after the VM writes the value.
+    after_vm_write: (String, String),
+    /// (value, last reported edit) after one more key at the end.
+    after_next_key: (String, String),
+}
+
+/// One kit box, three ways in. `$host` is the kit host, `$label` the box's
+/// accessible label, `$edited` reads the host's last reported edit.
+macro_rules! box_state {
+    ($host:ty, $label:expr, $way:expr, $text:expr, $edited:expr) => {{
+        let h = <$host>::new().expect("new");
+        h.show().expect("show");
+        let el = ElementHandle::find_by_accessible_label(&h, $label)
+            .next()
+            .expect($label);
+        match $way {
+            "keys" => raw_keys(&h, &el, $text),
+            "helper" => crate::support::input::type_into(&h, &el, $text),
+            _ => el.set_accessible_value($text),
+        }
+        let value = |el: &ElementHandle| el.accessible_value().unwrap_or_default().to_string();
+        let typed = (
+            h.get_value().to_string(),
+            h.get_input_text().to_string(),
+            value(&el),
+            $edited(&h),
+        );
+        h.set_value(SharedString::from("4.5"));
+        let after_vm_write = (h.get_input_text().to_string(), value(&el));
+        raw_keys(&h, &el, "6");
+        let after_next_key = (h.get_value().to_string(), $edited(&h));
+        BoxState {
+            typed,
+            after_vm_write,
+            after_next_key,
+        }
+    }};
+}
+
+/// Fable 010 item 1: a real key event, the `type_into` helper and the
+/// accessible set-value hook leave each kit box (KitField, KitAmountInput,
+/// KitAddressInput) in the SAME state — the same value, visible text,
+/// accessible value and reported edit — and the binding still works after
+/// the typing: a VM write shows in the box, and the next keystroke starts
+/// from the VM's text, not from a stale copy of what was typed.
+#[test]
+fn kit_boxes_keys_helper_and_hook_leave_the_same_state() {
+    init_no_event_loop();
+    let s = |v: &str| v.to_string();
+    let want = |edited: &str, next: &str| BoxState {
+        typed: (s("12"), s("12"), s("12"), s(edited)),
+        after_vm_write: (s("4.5"), s("4.5")),
+        after_next_key: (s("4.56"), s(next)),
+    };
+    for way in ["keys", "helper", "hook"] {
+        let field = box_state!(FieldHost, "Address", way, "12", |_h: &FieldHost| {
+            String::new()
+        });
+        assert_eq!(field, want("", ""), "KitField typed by {way}");
+        let amount = box_state!(
+            AmountInputHost,
+            "Amount",
+            way,
+            "12",
+            |h: &AmountInputHost| h.get_last_edited().to_string()
+        );
+        assert_eq!(amount, want("12", "4.56"), "KitAmountInput typed by {way}");
+        let address = box_state!(
+            AddressInputHost,
+            "Address",
+            way,
+            "12",
+            |h: &AddressInputHost| h.get_last_edited().to_string()
+        );
+        assert_eq!(
+            address,
+            want("12", "4.56"),
+            "KitAddressInput typed by {way}"
+        );
+    }
+}
+
+/// Fable 010 item 3: the click helper fails the test on a disabled control,
+/// naming it — a user cannot click it, so a test must not either.
+#[test]
+#[should_panic(expected = "Some(\"OK\") is disabled: a user cannot act on it")]
+fn the_click_helper_fails_on_a_disabled_control() {
+    init_no_event_loop();
+    let host = ButtonHost::new().expect("new");
+    host.set_disabled(true);
+    host.show().expect("show");
+    let ok = ElementHandle::find_by_accessible_label(&host, "OK")
+        .next()
+        .expect("OK button");
+    crate::support::input::click(&host, &ok);
+}
+
+/// The same refusal for typing: `type_into` clicks the box first, so a
+/// disabled box fails the test instead of taking text no user could type.
+#[test]
+#[should_panic(expected = "Some(\"Address\") is disabled: a user cannot act on it")]
+fn the_typing_helper_fails_on_a_disabled_box() {
+    init_no_event_loop();
+    let host = FieldHost::new().expect("new");
+    host.set_disabled(true);
+    host.show().expect("show");
+    let input = ElementHandle::find_by_accessible_label(&host, "Address")
+        .next()
+        .expect("Address field");
+    crate::support::input::type_into(&host, &input, "abc");
+}
+
+/// `click_disabled` is the user's click on a control that must be off: on
+/// a disabled button it clicks and nothing happens; on an enabled one it
+/// fails the test (it would hide a click that DOES something).
+#[test]
+fn click_disabled_needs_a_disabled_control() {
+    init_no_event_loop();
+    let host = ButtonHost::new().expect("new");
+    host.set_disabled(true);
+    host.show().expect("show");
+    let ok = ElementHandle::find_by_accessible_label(&host, "OK")
+        .next()
+        .expect("OK button");
+    crate::support::input::click_disabled(&host, &ok);
+    assert_eq!(host.get_clicks(), 0, "a disabled button takes no click");
+    host.set_disabled(false);
+    let enabled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::support::input::click_disabled(&host, &ok);
+    }));
+    assert!(enabled.is_err(), "click_disabled refuses an enabled button");
+    assert_eq!(host.get_clicks(), 0, "and never clicks it");
 }

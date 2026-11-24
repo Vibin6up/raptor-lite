@@ -19,6 +19,8 @@
 //! P6-V01 (Fable 010): the module also carries the real-input helpers
 //! (`input::type_into`, `input::type_append`, `input::click` — type and
 //! click through the controls, never around them); the `it` binary includes it for those.
+//! P6-V02 adds `input::click_disabled` (a user's click on a control that
+//! must be off) and `input::paste_into` (Ctrl+V, the way a URI arrives).
 //!
 //! The including binary's crate-root `#![allow(clippy::expect_used,
 //! clippy::unwrap_used)]` covers this module (it is part of that crate), so
@@ -818,6 +820,45 @@ pub mod input {
         for _ in 0..n {
             press_key(c, Key::Backspace);
         }
+    }
+
+    /// A user's click on a control that MUST be disabled (P6-V02, Fable 010
+    /// item 3): assert the element reports disabled — naming it — then the
+    /// same pointer press + release a user's click is. The test then checks
+    /// that nothing happened. This replaces pressing a disabled button
+    /// through its global's `invoke_*`, which runs a handler no user can
+    /// reach.
+    pub fn click_disabled<C: ComponentHandle>(_c: &C, el: &ElementHandle) {
+        let name = format!("{:?}", el.accessible_label());
+        assert!(el.is_valid(), "{name}: the element is gone");
+        assert_eq!(
+            el.accessible_enabled(),
+            Some(false),
+            "{name} is not disabled: click it with `click`"
+        );
+        el.mock_single_click(PointerEventButton::Left);
+    }
+
+    /// Paste `text` into the input `el` the way a user does (P6-V02): select
+    /// its text and press Ctrl+V. The testing backend's clipboard is filled
+    /// through a real box first — `via`: type `text`, select all, Ctrl+C,
+    /// clear it again (`via` sees those two edits, as a scratch box would).
+    /// A `raptoreum:` URI must arrive this way: typed one key at a time,
+    /// the form parses the URI as soon as its address is complete and
+    /// rewrites the box under the keys still to come.
+    pub fn paste_into<C: ComponentHandle>(
+        c: &C,
+        via: &ElementHandle,
+        el: &ElementHandle,
+        text: &str,
+    ) {
+        type_into(c, via, text);
+        ctrl(c, "a");
+        ctrl(c, "c");
+        type_into(c, via, "");
+        click(c, el);
+        ctrl(c, "a");
+        ctrl(c, "v");
     }
 }
 

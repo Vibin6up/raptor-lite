@@ -1,0 +1,19 @@
+# P6-V27 (Input consolidation: the Activity title by shape, the regtest e2e, the docs; Claude 11-24)
+crates/rl-core/src/api.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/tests/it/events.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_address_book.rs
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_nav.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-cli/tests/e2e_consolidate.rs
+docs/PLAN.md
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md
+.cards/P6-V27.*

@@ -127,7 +127,9 @@ export component KitHistoryRow inherits Rectangle {
             font-size: Theme.t-caption;
             font-weight: 500;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "unlock countdown";
+            // P6-G33 (062 item 1): no fixed name — the countdown string
+            // ("in 5 blocks", "Spendable", "waiting for confirmation") is the
+            // information, so it reads as itself instead of "unlock countdown".
         }
 
         // Fable 031 (B1): incoming (+) is success green, the rest the
