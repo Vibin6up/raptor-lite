@@ -34,6 +34,7 @@ pub mod onboarding_create;
 pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
+pub mod password_checklist;
 pub mod receive;
 pub mod router;
 pub mod send;
@@ -285,6 +286,9 @@ pub enum VmResult {
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
+        /// The question generation the request was issued under (P6-V35,
+        /// Fable 059: an answer to an older question is dropped).
+        generation: u64,
         /// The asset context the page was loaded under (`None` = base view).
         asset_id: Option<String>,
         /// The page's rows (Core orders them; the VM sorts + dedupes).
@@ -348,6 +352,23 @@ pub enum VmResult {
     /// The address copy finished (P5-B2-1 decision 2, pattern 25): the
     /// clipboard write ran on the command thread.
     ReceiveCopy(Result<(), ClipboardError>),
+    /// The Receive payment-link copy finished (P6-V11, 062 item 9): "Payment
+    /// link copied" / "Copy failed".
+    LinkCopy(Result<(), ClipboardError>),
+    /// A `Core::receive_addresses` page landed (P6-V11, Fable 015): `append`
+    /// = a "Show more" page, else a reload from the top (`limit` rows asked).
+    ReceiveList {
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    },
+    /// A Receive label write finished (P6-V11, Fable 015: the label saves
+    /// through `Core::set_label`).
+    ReceiveLabel {
+        address: rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    },
     /// The tx-detail txid row's copy finished (P6-UI2b, pattern 25): the
     /// FULL txid write ran on the command thread.
     TxidCopy(Result<(), ClipboardError>),
@@ -489,7 +510,7 @@ impl fmt::Debug for VmResult {
             Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
-            Self::ActivityPage { asset_id, rows } => write!(
+            Self::ActivityPage { asset_id, rows, .. } => write!(
                 f,
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
@@ -514,6 +535,14 @@ impl fmt::Debug for VmResult {
             Self::Receive(Ok(data)) => write!(f, "Receive(Ok({:?}))", data.address),
             Self::Receive(Err(e)) => write!(f, "Receive(Err({e:?}))"),
             Self::ReceiveCopy(res) => write!(f, "ReceiveCopy({res:?})"),
+            Self::LinkCopy(res) => write!(f, "LinkCopy({res:?})"),
+            Self::ReceiveList {
+                page: Ok(rows),
+                append,
+                ..
+            } => write!(f, "ReceiveList(Ok({} rows), append={append})", rows.len()),
+            Self::ReceiveList { page: Err(e), .. } => write!(f, "ReceiveList(Err({e:?}))"),
+            Self::ReceiveLabel { result, .. } => write!(f, "ReceiveLabel({result:?})"),
             Self::TxidCopy(res) => write!(f, "TxidCopy({res:?})"),
             Self::AddressBook(Ok(rows)) => write!(f, "AddressBook(Ok({} rows))", rows.len()),
             Self::AddressBook(Err(e)) => write!(f, "AddressBook(Err({e:?}))"),
@@ -652,6 +681,11 @@ pub struct AppVm {
     preview_door: Option<Arc<dyn assets::PreviewDoor>>,
     /// The wallet handle (`None` in node-less UI tests).
     handle: Option<CoreHandle>,
+    /// A test clipboard (P6-V11, pattern 25): when set, the Receive copies
+    /// write through it on the UI thread instead of `ArboardClipboard` on
+    /// the command thread — so a UI test can press the real copy controls
+    /// and read what was written. Production never sets it.
+    test_clipboard: Option<Box<dyn Clipboard>>,
     /// An assets fetch is on the command thread (P6-FSHOTS-F1a).
     assets_in_flight: bool,
     /// A refresh was asked for while that fetch was in flight.
@@ -694,6 +728,79 @@ pub struct AppVm {
     /// P6-V01: the SOCKS5 / Electrum texts last written into their boxes
     /// (the same rule as `auto_lock_pushed`).
     net_pushed: (Option<String>, Option<String>),
+    /// P6-V20 (finding 064 item 7): the password typed for the unlock in
+    /// flight fails today's rule (judged before the field clears). Memory
+    /// only — nothing about a password's strength is written anywhere.
+    unlock_weak: bool,
+    /// P6-V20: the weak-password notice has been shown (once per run).
+    weak_notice_shown: bool,
+    /// P6-V41b (finding 069 item 1): Home global writes this run — a test
+    /// hook ([`AppVm::home_syncs`]): flushes on another screen write none.
+    home_syncs: u64,
+    /// P6-V41b: Send form syncs the AppVm ran this run (a balance flush, a
+    /// price, a Send route shown) — a test hook ([`AppVm::send_syncs`]).
+    send_syncs: u64,
+    /// P6-V41b: a flush or a price moved the Send VM while no Send route was
+    /// shown; the next `sync_all` on a Send route pushes it, once.
+    send_dirty: bool,
+    /// P6-V41b (finding 069 item 7): the month the restore screen's month
+    /// list was built for — the list is constant for a month, so it is
+    /// built once instead of on every `sync_all` pass.
+    restore_months_for: Option<onboarding_restore::Month>,
+    /// P6-V41b: how many times that list was built — a test hook.
+    restore_months_builds: u32,
+    /// P6-V41b (finding 069 item 2): the back-off of the onboarding services
+    /// screen's settings autoload, counted in pump passes.
+    services_retry: LoadRetry,
+    /// P6-V41b: the same back-off for the Settings screen's autoload.
+    settings_retry: LoadRetry,
+    /// P6-V41b: `Core::settings` loads the two autoloads issued this run —
+    /// a test hook ([`AppVm::settings_loads`]).
+    settings_loads: u64,
+}
+
+/// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
+/// that keeps failing (no wallet yet, a Core error). It counts pump passes —
+/// the 200 ms tick — never the wall clock: after the n-th failure in a row
+/// the next try waits 2^n passes, capped at [`LoadRetry::CAP`]. A success,
+/// a new wallet (create / restore / import finished) or a fresh visit of
+/// the screen starts over with an immediate try.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LoadRetry {
+    /// Failures in a row since the last success or reset.
+    failures: u32,
+    /// Pump passes left before the next try.
+    wait: u32,
+}
+
+impl LoadRetry {
+    /// The longest wait: 50 passes, 10 s at the 200 ms tick.
+    const CAP: u32 = 50;
+
+    /// One pump pass: true when a load may go out now (the wait ran out);
+    /// otherwise the wait shrinks by one pass.
+    fn ready(&mut self) -> bool {
+        if self.wait == 0 {
+            true
+        } else {
+            self.wait -= 1;
+            false
+        }
+    }
+
+    /// A load failed: wait 2, 4, 8, … passes (capped) before the next.
+    fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        self.wait = 1u32
+            .checked_shl(self.failures)
+            .unwrap_or(u32::MAX)
+            .min(Self::CAP);
+    }
+
+    /// A success or a fresh start: the next load goes out at once.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -856,6 +963,7 @@ impl AppVm {
             send_vm: None,
             preview_door: None,
             handle,
+            test_clipboard: None,
             assets_in_flight: false,
             assets_stale: false,
             assets_refreshes: 0,
@@ -871,6 +979,16 @@ impl AppVm {
             synced_route: initial,
             auto_lock_pushed: None,
             net_pushed: (None, None),
+            unlock_weak: false,
+            weak_notice_shown: false,
+            home_syncs: 0,
+            send_syncs: 0,
+            send_dirty: false,
+            restore_months_for: None,
+            restore_months_builds: 0,
+            services_retry: LoadRetry::default(),
+            settings_retry: LoadRetry::default(),
+            settings_loads: 0,
         }
     }
 
@@ -961,6 +1079,8 @@ impl AppVm {
     /// router directly.
     pub fn navigate(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen: the revealed words wipe (closed lane
         // — decision 1: "cleared when you leave"), in the VM AND in the
         // global's model (the one display surface).
@@ -983,6 +1103,8 @@ impl AppVm {
     /// idle clock (see [`Self::navigate`]).
     pub fn nav_to(&mut self, s: Screen) {
         self.note_activity();
+        // P6-V11 (Fable 015): leaving Receive saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by rail pick: same wipe as back
         // (closed lane — decision 1), before the stack changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -1089,6 +1211,8 @@ impl AppVm {
             self.sync_security();
             return;
         }
+        // P6-V11 (Fable 015): leaving Receive by back saves a typed label.
+        self.commit_receive_label_on_leave();
         // Leaving the security screen by back: the revealed words wipe
         // (closed lane — decision 1), before the route changes.
         if self.router.current() == Screen::SettingsSecurity {
@@ -1184,9 +1308,16 @@ impl AppVm {
         // resumed scan reaches its target.
         if let Some(sync) = &flush.sync {
             // Fable 022 item 4: a `Sync` line may drive the restore/import
-            // progress lines (and the Home pause banner) — mark them.
-            self.sections.onboarding_restore.dirty = true;
-            self.sections.onboarding_import.dirty = true;
+            // progress lines (and the Home pause banner) — mark them. P6-V41b
+            // (finding 069 item 1): only while that flow is in flight — at
+            // any other step each VM ignores the sync, so a wallet's sync
+            // stream no longer rewrites both onboarding globals per batch.
+            if self.onboarding_restore.step() == onboarding_restore::Step::Restoring {
+                self.sections.onboarding_restore.dirty = true;
+            }
+            if self.onboarding_import.step() == onboarding_import::Step::Importing {
+                self.sections.onboarding_import.dirty = true;
+            }
             if self.onboarding_restore.sync_progress(sync) {
                 self.finish_restore();
             }
@@ -1200,7 +1331,10 @@ impl AppVm {
         }
         if !flush.is_empty() {
             // Fable 022 item 4: a non-empty flush feeds every one of these
-            // sub-VMs — mark exactly those sections.
+            // sub-VMs — mark exactly those sections. P6-V41b (finding 069
+            // item 1): only the SHOWN screen's global is written here; a
+            // hidden one stays marked and is written by the `sync_all` pass
+            // that enters it (the pass that shows the screen).
             self.sections.home.dirty = true;
             self.sections.activity.dirty = true;
             self.sections.tx_detail.dirty = true;
@@ -1211,11 +1345,14 @@ impl AppVm {
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
             // Home shows as Available — so the form's over-balance check
-            // and its fiat line run on real data.
-            if let (Some(bal), Some(send_vm)) = (flush.balances, &self.send_vm) {
-                let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-                g.set_spendable(bal.confirmed_sats);
-                send::sync(&self.app, &mut g);
+            // and its fiat line run on real data. The VM takes the amount at
+            // once; the form's global only while a Send route is shown.
+            if let (Some(bal), Some(send_vm)) = (flush.balances, self.send_vm.clone()) {
+                send_vm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .set_spendable(bal.confirmed_sats);
+                self.sync_send_form();
             }
             self.activity.apply_flush(flush);
             if self.route() == Screen::Activity {
@@ -1401,6 +1538,7 @@ impl AppVm {
                 self.app.global::<SendReview>().set_password(clear());
             }
             Screen::SettingsSecurity => {
+                self.security.new_password_edited("");
                 let g = self.app.global::<SecurityGlobal>();
                 g.set_old_password(clear());
                 g.set_new_password(clear());
@@ -1408,16 +1546,19 @@ impl AppVm {
                 g.set_words_password(clear());
             }
             Screen::OnboardingCreate => {
+                self.onboarding_create.password_edited("", "");
                 let g = self.app.global::<OnboardingGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingRestore => {
+                self.onboarding_restore.clear_checklist();
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
             }
             Screen::OnboardingImport => {
+                self.onboarding_import.clear_checklist();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
@@ -1444,6 +1585,9 @@ impl AppVm {
         // `SecondFactorRequired` on a two-step wallet).
         let g = self.app.global::<LockGlobal>();
         let password: SecretString = Zeroizing::new(g.get_password().to_string());
+        // P6-V20: judge the typed password against today's rule now (the
+        // field clears when the result lands); only a bool is kept.
+        self.unlock_weak = password_checklist::fails_rule_at_unlock(&password);
         let code: Option<SecretString> = self
             .lock
             .code_shown()
@@ -1469,6 +1613,22 @@ impl AppVm {
                 let _ = tx.send(VmResult::Unlock(Err(CoreError::NotStarted)));
             }
         }
+    }
+
+    /// P6-V20 (finding 064 item 7): after a successful unlock, a password
+    /// that fails today's rule is warned about, never forced — a notice once
+    /// per run of the app, and a line on the Security page while unlocked.
+    fn note_unlock_password_strength(&mut self, weak: bool) {
+        self.security.set_weak_password(weak);
+        if weak && !self.weak_notice_shown {
+            self.weak_notice_shown = true;
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: password_checklist::WEAK_UNLOCK_NOTICE.to_owned(),
+                sticky: true,
+            });
+        }
+        self.sync_security();
     }
 
     /// The "Create wallet" button fired: validate the name + password pair,
@@ -1830,22 +1990,31 @@ impl AppVm {
     pub fn finish_import(&mut self) {
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
     /// Auto-load the wallet's settings while the services screen is shown
-    /// (P5-A2-3 decision 2): fired from every pump until the load lands, so
+    /// (P5-A2-3 decision 2): fired from the pump until the load lands, so
     /// a wallet that arrives later (e.g. imported while the app is open)
     /// lights the screen up without a reload click. Before any wallet
     /// exists the load fails with `NoWallet` (Fable 046) and the retry
-    /// continues (a local store read — cheap).
+    /// continues — P6-V41b (finding 069 item 2): backing off in pump passes
+    /// (2, 4, 8 … up to 50 ticks, 10 s) instead of five loads a second; a
+    /// created wallet (`finish_onboarding` / `finish_restore` /
+    /// `finish_import`) retries at once.
     pub fn autoload_services(&mut self) {
         if self.router.current() != Screen::OnboardingServices {
+            return;
+        }
+        if !self.services_retry.ready() {
             return;
         }
         if !self.onboarding_services.begin_load() {
             return;
         }
+        self.settings_loads += 1;
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -1920,6 +2089,8 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1967,6 +2138,8 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1976,7 +2149,8 @@ impl AppVm {
     #[must_use]
     pub fn pump_results(&mut self) -> bool {
         // The services screen auto-loads its settings (Fable 046 — retrying
-        // while it is shown, so a wallet that arrives later lights it up).
+        // while it is shown, so a wallet that arrives later lights it up;
+        // a failing load backs off, P6-V41b).
         self.autoload_services();
         // The settings screen's services section does the same (P5-B3-1b:
         // the shared VM re-reads the wallet on every visit).
@@ -1992,7 +2166,9 @@ impl AppVm {
                     let lg = self.app.global::<LockGlobal>();
                     lg.set_password(SharedString::new());
                     lg.set_code(SharedString::new());
+                    let weak = self.unlock_weak;
                     if ok {
+                        self.note_unlock_password_strength(weak);
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the
@@ -2159,8 +2335,13 @@ impl AppVm {
                 VmResult::SettingsLoad(res) => {
                     self.sections.onboarding_services.dirty = true;
                     // The VM maps `NoWallet` (Fable 046) to the error line;
-                    // the next pump retries the load while the screen stays
-                    // showing.
+                    // a later pump retries the load while the screen stays
+                    // showing, after the back-off (P6-V41b).
+                    if res.is_ok() {
+                        self.services_retry.reset();
+                    } else {
+                        self.services_retry.failed();
+                    }
                     self.onboarding_services.apply_load(res);
                 }
                 VmResult::SettingsSave(res) => {
@@ -2172,8 +2353,13 @@ impl AppVm {
                 VmResult::SettingsServicesLoad(res) => {
                     self.sections.settings.dirty = true;
                     // The shared VM maps `NoWallet` (Fable 046) to the error
-                    // line; the next pump retries the load while the screen
-                    // stays showing (P5-B3-1b).
+                    // line; a later pump retries the load while the screen
+                    // stays showing (P5-B3-1b), after the back-off (P6-V41b).
+                    if res.is_ok() {
+                        self.settings_retry.reset();
+                    } else {
+                        self.settings_retry.failed();
+                    }
                     self.settings.apply_services_load(res);
                     self.sync_settings();
                 }
@@ -2222,9 +2408,13 @@ impl AppVm {
                     self.about.apply_update(info);
                     self.sync_about();
                 }
-                VmResult::ActivityPage { asset_id, rows } => {
+                VmResult::ActivityPage {
+                    generation,
+                    asset_id,
+                    rows,
+                } => {
                     self.sections.activity.dirty = true;
-                    self.apply_activity_page(asset_id, &rows);
+                    self.apply_activity_page_at(generation, asset_id, &rows);
                 }
                 VmResult::ActivityLabelRefresh { asset_id, rows } => {
                     self.sections.activity.dirty = true;
@@ -2301,6 +2491,39 @@ impl AppVm {
                         });
                     }
                 },
+                VmResult::LinkCopy(res) => match res {
+                    Ok(()) => {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: "Payment link copied".into(),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        tracing::error!("payment link copy failed: {e}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: "Copy failed".into(),
+                            sticky: false,
+                        });
+                    }
+                },
+                VmResult::ReceiveList {
+                    page,
+                    limit,
+                    append,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_list(page, limit, append);
+                }
+                VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result,
+                } => {
+                    self.sections.receive.dirty = true;
+                    self.apply_receive_label(&address, label, result);
+                }
                 VmResult::TxidCopy(res) => match res {
                     Ok(()) => {
                         self.push_toast(Toast {
@@ -2415,10 +2638,12 @@ impl AppVm {
                     // line alike (the form's over-balance check keeps
                     // running on sats — the line is display only).
                     self.home.set_fiat(price.clone());
-                    if let Some(send_vm) = &self.send_vm {
-                        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-                        g.apply_price(price);
-                        send::sync(&self.app, &mut g);
+                    if let Some(send_vm) = self.send_vm.clone() {
+                        send_vm
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .apply_price(price);
+                        self.sync_send_form();
                     }
                     self.sync_home();
                 }
@@ -2491,33 +2716,78 @@ impl AppVm {
     /// the node-less UI tests call this directly as their feed): apply it to
     /// the VM — `None` = unknown txid → "not found".
     pub fn apply_tx_detail(&mut self, detail: Option<TxDetail>) {
+        // P6-V35 (Fable 059 item 5): the by-id re-read (a label save's) also
+        // refreshes that transaction's loaded activity rows, wherever they
+        // sit — the page-one re-read missed rows past the newest 200.
+        if let Some(d) = &detail {
+            self.activity.refresh_tx(&d.summary);
+        }
         self.tx_detail.apply(detail);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
         }
     }
 
-    /// The screen's "Open in explorer" button (P5-B1-3 decision 2): open the
-    /// URL in the system browser. A spawn failure toasts — the link never
-    /// dies silently.
-    pub fn on_explorer_clicked(&mut self) {
+    /// P6-V13 (finding 019): an explorer link on the tx detail was clicked —
+    /// the txid (`None`) or an address (its display string, resolved to the
+    /// typed address of the shown tx). The first click ever shows the
+    /// one-time notice; later clicks open the browser.
+    pub fn on_explorer_link(&mut self, address: Option<String>) {
         self.note_activity();
-        let url = self.tx_detail.view().explorer_url;
-        if url.is_empty() {
+        let target = match address {
+            None => self.tx_detail.explorer_tx(),
+            Some(a) => self
+                .tx_detail
+                .explorer_address(&a)
+                .map(tx_detail::ExplorerTarget::Address),
+        };
+        let outcome = self.tx_detail.request_explorer(target);
+        self.explorer_outcome(outcome);
+    }
+
+    /// The notice's Open (`true`: persist "seen", then open) or Cancel.
+    pub fn on_explorer_notice(&mut self, open: bool) {
+        self.note_activity();
+        if !open {
+            self.tx_detail.cancel_notice();
+            self.sync_tx_detail();
             return;
         }
-        if let Err(e) = tx_detail::open_in_browser(&url) {
+        let outcome = self.tx_detail.confirm_notice();
+        if self.tx_detail.explorer_notice_seen()
+            && let Err(e) = self.settings.set_explorer_notice_seen()
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.explorer_outcome(outcome);
+    }
+
+    /// Apply an explorer click's outcome: a launch failure toasts (the link
+    /// never dies silently); the notice state syncs.
+    fn explorer_outcome(&mut self, outcome: tx_detail::ExplorerOutcome) {
+        if let tx_detail::ExplorerOutcome::Failed(e) = outcome {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
                 message: format!("Could not open the explorer: {e}"),
                 sticky: false,
             });
         }
+        self.sync_tx_detail();
+    }
+
+    /// Test seam (finding 019): replace the browser launcher, so UI tests
+    /// record the command instead of starting a browser.
+    pub fn set_browser_opener(&mut self, opener: Box<tx_detail::BrowserOpener>) {
+        self.tx_detail.set_opener(opener);
     }
 
     /// The gui.toml settings the screens read (set by `main` from the loaded
     /// config): the wallet's chain (address display + explorer base) and
-    /// whether history rows open explorer links (default off).
+    /// whether the tx detail shows explorer links (default on, finding 019).
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
@@ -2782,6 +3052,12 @@ impl AppVm {
         &self.activity
     }
 
+    /// The receive VM (P6-V11: the real-Core list test waits on its state).
+    #[must_use]
+    pub fn receive(&self) -> &receive::ReceiveVm {
+        &self.receive
+    }
+
     /// The security screen VM (P5-B3-2; the UI test asserts its state — the
     /// words are redacted from its Debug).
     #[must_use]
@@ -2929,12 +3205,26 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// Apply one history page (the `VmResult::ActivityPage` path; the
-    /// node-less UI tests call this directly as their page feed): the asset
+    /// Apply one history page of the CURRENT question (the node-less UI
+    /// tests' page feed) — [`Self::apply_activity_page_at`] at the current
+    /// generation.
+    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let generation = self.activity.generation();
+        self.apply_activity_page_at(generation, asset_id, rows);
+    }
+
+    /// Apply one history page (the `VmResult::ActivityPage` path): the asset
     /// context by id (the VM keeps the display names; a short id covers an
     /// asset that left the held list mid-flight), dedupe against the loaded
-    /// rows and sync while the screen is shown.
-    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+    /// rows and sync while the screen is shown. P6-V35 (Fable 059): `generation` is
+    /// the generation the request was issued under — an answer to an older
+    /// question (the chip or search changed meanwhile) is dropped.
+    pub fn apply_activity_page_at(
+        &mut self,
+        generation: u64,
+        asset_id: Option<String>,
+        rows: &[TxSummary],
+    ) {
         let ctx = match asset_id {
             Some(id) => Some(
                 self.activity
@@ -2946,8 +3236,7 @@ impl AppVm {
             ),
             None => None,
         };
-        self.activity.apply_page(ctx, rows);
-        if self.route() == Screen::Activity {
+        if self.activity.apply_page_at(generation, ctx, rows) && self.route() == Screen::Activity {
             self.sync_activity();
         }
     }
@@ -2984,13 +3273,18 @@ impl AppVm {
             return;
         };
         let query = self.activity.page_query(&ctx, before);
+        let generation = self.activity.generation();
         let asset_id = ctx.map(|a| a.asset_id);
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| rt.block_on(core.history(query)),
             move |res| match res {
                 Ok(rows) => {
-                    let _ = tx.send(VmResult::ActivityPage { asset_id, rows });
+                    let _ = tx.send(VmResult::ActivityPage {
+                        generation,
+                        asset_id,
+                        rows,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::ActivityError);
@@ -3151,6 +3445,9 @@ impl AppVm {
         // umask). Best-effort.
         #[cfg(unix)]
         Self::tighten_gui_toml(&cfg.data_dir);
+        // P6-V13 (finding 019): whether the explorer notice was accepted.
+        self.tx_detail
+            .set_explorer_notice_seen(cfg.explorer_notice_seen);
         self.settings.apply_gui_config(cfg);
         if self.route() == Screen::Settings {
             self.sync_settings();
@@ -3179,6 +3476,8 @@ impl AppVm {
     /// `fiat_currency` out from under a stale base since the last visit).
     pub fn enter_settings(&mut self) {
         self.settings.reset_services();
+        // P6-V41b: a fresh visit loads at once (no back-off carried over).
+        self.settings_retry.reset();
         self.start_services_load();
     }
 
@@ -3189,6 +3488,7 @@ impl AppVm {
         if !self.settings.begin_services_load() {
             return;
         }
+        self.settings_loads += 1;
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -3207,11 +3507,15 @@ impl AppVm {
     }
 
     /// Auto-load the wallet's settings while the SETTINGS screen is shown
-    /// (P5-B3-1b; mirrors `autoload_services` — fired from every pump until
+    /// (P5-B3-1b; mirrors `autoload_services` — fired from the pump until
     /// the load lands, so a wallet that arrives later lights the section up
-    /// without a reload click).
+    /// without a reload click). P6-V41b (finding 069 item 2): a failing
+    /// load backs off in pump passes, like `autoload_services`.
     pub fn autoload_settings_services(&mut self) {
         if self.router.current() != Screen::Settings {
+            return;
+        }
+        if !self.settings_retry.ready() {
             return;
         }
         self.start_services_load();
@@ -3256,7 +3560,11 @@ impl AppVm {
     /// (decision 1); the auto-lock field seeds from the settings VM (the
     /// `gui.toml` owner, decision 3).
     pub fn enter_security(&mut self) {
+        // P6-V20: the weak-password line belongs to the unlocked session,
+        // not to one visit — carry it into the fresh VM.
+        let weak = !self.security.weak_password_line().is_empty();
         self.security = settings_security::SettingsSecurityVm::new();
+        self.security.set_weak_password(weak);
         self.sync_security();
     }
 
@@ -3514,7 +3822,8 @@ impl AppVm {
             s.set_confirm_password(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
-        s.set_strength_hint(sec.new_strength_hint().into());
+        s.set_checks(sec.new_checklist().to_ui());
+        s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
         // P6-V14: the Hide row (a reveal starts it, a hide empties it).
         self.sync_words_countdown(Instant::now());
@@ -3579,7 +3888,8 @@ impl AppVm {
 
     /// The explorer-links toggle changed (decision 2: persists to
     /// `gui.toml` at once; a write failure toasts and the toggle reverts —
-    /// the VM keeps its last saved value on an `Err`).
+    /// the VM keeps its last saved value on an `Err`). P6-V13 (finding 019,
+    /// bug 1): the saved value reaches the tx detail at once — no restart.
     pub fn on_explorer_links(&mut self) {
         self.note_activity();
         let on = self.app.global::<SettingsGlobal>().get_explorer_links();
@@ -3590,6 +3900,9 @@ impl AppVm {
                 sticky: false,
             });
         }
+        self.tx_detail
+            .set_explorer_links(self.settings.explorer_links());
+        self.sync_tx_detail();
         self.sync_settings();
     }
 
@@ -3788,6 +4101,8 @@ impl AppVm {
     /// one is in flight — the button stays disabled in between (the screen
     /// binds `busy`), so this is only reachable with a fresh request.
     pub fn new_address(&mut self) {
+        // P6-V11: a typed label belongs to the address shown so far.
+        self.commit_receive_label();
         if self.route() == Screen::Receive {
             self.receive.begin_fetch();
             self.sync_receive();
@@ -3795,41 +4110,191 @@ impl AppVm {
         self.issue_receive(true);
     }
 
-    /// A "Copy" press (decision 2): the address goes to the clipboard
-    /// THROUGH the Clipboard trait (pattern 25 — production is
-    /// `ArboardClipboard`) on the command thread; the outcome lands as
-    /// [`VmResult::ReceiveCopy`] (a toast). With no handle (node-less UI
-    /// tests) the copy cannot run — a typed error toasts.
-    pub fn copy_address(&mut self) {
+    /// Install a test clipboard (P6-V11): the Receive copies then write
+    /// through it on the UI thread, so a UI test presses the real copy
+    /// controls and reads what was written. Production never calls this.
+    pub fn set_test_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.test_clipboard = Some(clipboard);
+    }
+
+    /// Write `text` to the clipboard (pattern 25) and post the outcome
+    /// through `wrap` (a toast): the test clipboard when one is installed,
+    /// else `ArboardClipboard` created on the command thread. With neither
+    /// (a node-less UI test) the copy cannot run — a typed error toasts.
+    /// Only ever called from an explicit press (PLAN §7 closed lane).
+    fn write_clipboard(
+        &mut self,
+        text: Option<String>,
+        wrap: fn(Result<(), ClipboardError>) -> VmResult,
+    ) {
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            let _ = self
+                .results_tx
+                .send(wrap(Err(ClipboardError::new("nothing to copy"))));
+            return;
+        };
+        if let Some(cb) = self.test_clipboard.as_mut() {
+            let _ = self.results_tx.send(wrap(cb.copy_text(&text)));
+            return;
+        }
         let Some(h) = self.handle.clone() else {
             let _ = self
                 .results_tx
-                .send(VmResult::ReceiveCopy(Err(ClipboardError::new(
-                    "clipboard unavailable",
-                ))));
+                .send(wrap(Err(ClipboardError::new("clipboard unavailable"))));
             return;
         };
-        // The display string is computed HERE (UI thread, cheap — the
-        // clipboard write itself still runs on the command thread).
-        let text = self.receive.address_text();
         let tx = self.results_tx.clone();
         h.call(
             move |_core, _rt| {
-                // The clipboard object is created HERE, on the command
-                // thread (headless: a typed error → a toast, never a panic).
+                // Created on the command thread (headless: a typed error →
+                // a toast, never a panic).
                 let mut cb = ArboardClipboard::new()?;
                 cb.copy_text(&text)
             },
             move |res| {
-                // Flatten the transport error into the clipboard error: the
-                // screen only needs one typed outcome (a toast either way).
                 let res: Result<(), ClipboardError> = match res {
                     Ok(inner) => inner,
                     Err(e) => Err(ClipboardError::new(e.to_string())),
                 };
-                let _ = tx.send(VmResult::ReceiveCopy(res));
+                let _ = tx.send(wrap(res));
             },
         );
+    }
+
+    /// The copy icon beside the address (038): the PLAIN address (never
+    /// the URI) — "Address copied" / "Copy failed".
+    pub fn copy_address(&mut self) {
+        let text = Some(self.receive.address_text());
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// "Copy payment link" (062 item 9): exactly the URI the QR holds —
+    /// "Payment link copied" / "Copy failed".
+    pub fn copy_payment_link(&mut self) {
+        let text = self.receive.payment_link();
+        self.write_clipboard(text, VmResult::LinkCopy);
+    }
+
+    /// A row's copy icon (Fable 015): that row's full address.
+    pub fn copy_receive_row(&mut self, index: usize) {
+        let text = self.receive.row_address(index);
+        self.write_clipboard(text, VmResult::ReceiveCopy);
+    }
+
+    /// A row's body or edit icon (Fable 015): save a typed label for the
+    /// address shown so far, then show that row's address (its QR, its
+    /// label) in part 1.
+    pub fn on_receive_row_selected(&mut self, index: usize) {
+        self.note_activity();
+        self.commit_receive_label();
+        if self.receive.select_row(index) {
+            self.sync_receive();
+        }
+    }
+
+    /// Enter in the label field, or the field lost focus (Fable 015).
+    pub fn on_receive_label_commit(&mut self) {
+        self.note_activity();
+        self.commit_receive_label();
+    }
+
+    /// Leaving the Receive route (navigate / rail pick / back): save a
+    /// typed label (Fable 015 — the label must not vanish with the screen).
+    fn commit_receive_label_on_leave(&mut self) {
+        if self.router.current() == Screen::Receive {
+            self.commit_receive_label();
+        }
+    }
+
+    /// Issue `Core::set_label` for the shown address when the label field
+    /// differs from its saved label (an empty field deletes it). Own
+    /// addresses upsert without the contact-overwrite flag (P6-BOOK-1).
+    fn commit_receive_label(&mut self) {
+        let Some((address, label)) = self.receive.pending_label_write() else {
+            return;
+        };
+        let Some(h) = self.handle.clone() else {
+            return; // node-less: nothing to write to
+        };
+        let tx = self.results_tx.clone();
+        let (a, l) = (address.clone(), label.clone());
+        h.call(
+            move |core, rt| rt.block_on(core.set_label(a, l, false)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveLabel {
+                    address,
+                    label,
+                    result: flatten_result(res),
+                });
+            },
+        );
+    }
+
+    /// Apply a label write's outcome (`VmResult::ReceiveLabel`).
+    pub fn apply_receive_label(
+        &mut self,
+        address: &rl_core::Address,
+        label: Option<String>,
+        result: Result<(), CoreError>,
+    ) {
+        if let Some(e) = self.receive.apply_label_write(address, label, result) {
+            tracing::error!("receive label save failed: {e}");
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: "Failed to save the label".into(),
+                sticky: false,
+            });
+        }
+        self.sync_receive();
+    }
+
+    /// "Show more" (Fable 015): the next page of addresses.
+    pub fn on_receive_more(&mut self) {
+        let (offset, limit) = self.receive.next_page();
+        self.issue_receive_list(offset, limit, true);
+    }
+
+    /// Issue a `Core::receive_addresses` page on the command thread; the
+    /// result lands through [`VmResult::ReceiveList`]. Node-less tests
+    /// issue nothing (they seed through [`Self::apply_receive_list`]).
+    fn issue_receive_list(&mut self, offset: u32, limit: u32, append: bool) {
+        let Some(h) = self.handle.clone() else {
+            return;
+        };
+        let tx = self.results_tx.clone();
+        h.call(
+            move |core, rt| rt.block_on(core.receive_addresses(offset, limit)),
+            move |res| {
+                let _ = tx.send(VmResult::ReceiveList {
+                    page: flatten_result(res),
+                    limit,
+                    append,
+                });
+            },
+        );
+    }
+
+    /// Apply one address-list page (`VmResult::ReceiveList`; node-less UI
+    /// tests call this directly as their seed). A failure keeps the rows
+    /// and toasts.
+    pub fn apply_receive_list(
+        &mut self,
+        page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
+        limit: u32,
+        append: bool,
+    ) {
+        match page {
+            Ok(rows) => self.receive.apply_list(rows, limit, append),
+            Err(e) => {
+                tracing::error!("receive_addresses failed: {e}");
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message: "Failed to load your addresses".into(),
+                    sticky: false,
+                });
+            }
+        }
+        self.sync_receive();
     }
 
     /// The tx-detail txid row's copy press (P6-UI2b, pattern 25): the FULL
@@ -3990,6 +4455,10 @@ impl AppVm {
         match res {
             Ok(data) => {
                 self.receive.apply_receive(Ok(data));
+                // P6-V11 (Fable 015): the list reloads from the top — a new
+                // address joins it there (and screen entry fills it).
+                let limit = self.receive.reload_limit();
+                self.issue_receive_list(0, limit, false);
             }
             Err(e) => {
                 if !self.receive.apply_receive(Err(e.clone())) {
@@ -4696,6 +5165,11 @@ impl AppVm {
         self.app
             .global::<TopStripGlobal>()
             .set_wallet_locked(!self.lock.is_unlocked());
+        // P6-V41b (finding 069 item 1): a Send form left stale while no Send
+        // route was shown is pushed in the pass that shows it.
+        if self.send_dirty && Self::send_route(cur) {
+            self.sync_send_form();
+        }
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
         //
@@ -4706,6 +5180,14 @@ impl AppVm {
         // re-reads its global — the pre-flag behaviour for the screen the
         // user is on). Security and About sync directly from their own
         // callbacks and pump arms, never through here.
+        //
+        // P6-V41b (finding 069 item 1): the wallet screens (Home, Activity,
+        // TxDetail, Futures, Settings, Receive, AddressBook, Assets) write
+        // ONLY while shown — each global is read by its own screen alone, so
+        // a hidden one keeps its dirty flag and is written by the pass that
+        // enters it (this pass also writes the route, so the screen never
+        // shows a stale frame). Lock, toast and the onboarding sections keep
+        // the dirty-or-shown rule: their wipes must land while hidden.
         if self.sections.lock.dirty || cur == Screen::Lock {
             self.sections.lock.dirty = false;
             self.sections.lock.writes += 1;
@@ -4729,7 +5211,7 @@ impl AppVm {
             let oc = &mut self.onboarding_create;
             o.set_step(oc.step().discriminant());
             o.set_step_subtitle(oc.step_subtitle().into());
-            o.set_strength_hint(oc.strength_hint().into());
+            o.set_checks(oc.checklist().to_ui());
             o.set_name_error(oc.name_error().into());
             o.set_password_error(oc.password_error().into());
             o.set_confirm_error(oc.confirm_error().into());
@@ -4777,6 +5259,7 @@ impl AppVm {
             });
             o.set_name_error(or_.name_error().into());
             o.set_password_error(or_.password_error().into());
+            o.set_checks(or_.checklist().to_ui());
             o.set_confirm_error(or_.confirm_error().into());
             o.set_word_error(or_.word_error().into());
             o.set_word_counter(or_.word_counter().into());
@@ -4786,12 +5269,19 @@ impl AppVm {
             // "I don't know" is selected — a full-history scan is costly, so
             // the choice must be informed.
             o.set_birthday_hint(or_.birthday_hint().into());
-            let months: Vec<SharedString> = or_
-                .month_labels()
-                .into_iter()
-                .map(SharedString::from)
-                .collect();
-            o.set_months(slint::ModelRc::from(months.as_slice()));
+            // P6-V41b (finding 069 item 7): the month list is constant for
+            // the month — built once per month, not on every pass (each new
+            // model made Slint re-create the list's rows).
+            if self.restore_months_for != Some(or_.now()) {
+                self.restore_months_for = Some(or_.now());
+                self.restore_months_builds += 1;
+                let months: Vec<SharedString> = or_
+                    .month_labels()
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                o.set_months(slint::ModelRc::from(months.as_slice()));
+            }
             o.set_mode_sel(match or_.mode() {
                 onboarding_restore::Mode::Private => 0,
                 onboarding_restore::Mode::Fast => 1,
@@ -4821,6 +5311,7 @@ impl AppVm {
             o.set_step(oi.step().discriminant());
             o.set_name_error(oi.name_error().into());
             o.set_password_error(oi.password_error().into());
+            o.set_checks(oi.checklist().to_ui());
             o.set_confirm_error(oi.confirm_error().into());
             o.set_source_sel(oi.source_sel().discriminant());
             o.set_source_error(oi.source_error().into());
@@ -4862,28 +5353,27 @@ impl AppVm {
             self.sections.toast.writes += 1;
             self.sync_toast();
         }
-        if self.sections.home.dirty || cur == Screen::Home {
+        if cur == Screen::Home {
             self.sections.home.dirty = false;
             self.sections.home.writes += 1;
-            self.sync_home();
+            self.write_home();
         }
-        if self.sections.activity.dirty || cur == Screen::Activity {
+        if cur == Screen::Activity {
             self.sections.activity.dirty = false;
             self.sections.activity.writes += 1;
             self.sync_activity();
         }
-        if self.sections.tx_detail.dirty || cur == Screen::TxDetail {
+        if cur == Screen::TxDetail {
             self.sections.tx_detail.dirty = false;
             self.sections.tx_detail.writes += 1;
             self.sync_tx_detail();
         }
-        if self.sections.futures.dirty || cur == Screen::Futures {
+        if cur == Screen::Futures {
             self.sections.futures.dirty = false;
             self.sections.futures.writes += 1;
             self.sync_futures();
         }
-        if self.sections.settings.dirty || cur == Screen::Settings || cur == Screen::SettingsNetwork
-        {
+        if cur == Screen::Settings || cur == Screen::SettingsNetwork {
             self.sections.settings.dirty = false;
             self.sections.settings.writes += 1;
             if cur == Screen::Settings {
@@ -4893,17 +5383,17 @@ impl AppVm {
                 self.sync_network();
             }
         }
-        if self.sections.receive.dirty || cur == Screen::Receive {
+        if cur == Screen::Receive {
             self.sections.receive.dirty = false;
             self.sections.receive.writes += 1;
             self.sync_receive();
         }
-        if self.sections.address_book.dirty || cur == Screen::AddressBook {
+        if cur == Screen::AddressBook {
             self.sections.address_book.dirty = false;
             self.sections.address_book.writes += 1;
             self.sync_address_book();
         }
-        if self.sections.assets.dirty || cur == Screen::Assets || cur == Screen::AssetDetail {
+        if cur == Screen::Assets || cur == Screen::AssetDetail {
             self.sections.assets.dirty = false;
             self.sections.assets.writes += 1;
             if cur == Screen::Assets {
@@ -4936,6 +5426,39 @@ impl AppVm {
         self.core_lock_requests
     }
 
+    /// How many times the `Home` global was written this run (P6-V41b,
+    /// finding 069 item 1) — a test hook: flushes while another screen is
+    /// shown write none; entering Home writes it once.
+    #[must_use]
+    pub fn home_syncs(&self) -> u64 {
+        self.home_syncs
+    }
+
+    /// How many Send form syncs the AppVm ran this run (P6-V41b) — a test
+    /// hook: balance flushes and prices while no Send route is shown push
+    /// nothing; showing the form pushes the latest state once.
+    #[must_use]
+    pub fn send_syncs(&self) -> u64 {
+        self.send_syncs
+    }
+
+    /// How many times the restore screen's month list was built this run
+    /// (P6-V41b, finding 069 item 7) — a test hook: once per month, not
+    /// once per `sync_all` pass.
+    #[must_use]
+    pub fn restore_months_builds(&self) -> u32 {
+        self.restore_months_builds
+    }
+
+    /// How many `Core::settings` loads the services and Settings autoloads
+    /// issued this run (P6-V41b, finding 069 item 2) — a test hook: a load
+    /// that keeps failing backs off in pump passes instead of going out on
+    /// every tick.
+    #[must_use]
+    pub fn settings_loads(&self) -> u64 {
+        self.settings_loads
+    }
+
     /// Snapshot of the per-section global-write counters (see
     /// [`SectionWrites`]) — a test hook for the dirty-flag tests.
     #[must_use]
@@ -4966,10 +5489,49 @@ impl AppVm {
         assets::sync_detail_to_global(&self.app, &mut self.assets);
     }
 
-    /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
-    /// the fiat line, the sync pill and the recent-activity model.
-    fn sync_home(&self) {
+    /// Bring the `Home` global up to date with the home VM (P5-B1-1): the
+    /// balances card, the fiat line, the sync pill and the recent-activity
+    /// model. P6-V41b (finding 069 item 1): written only while Home is
+    /// shown; otherwise the section is marked and the `sync_all` pass that
+    /// enters Home writes it.
+    fn sync_home(&mut self) {
+        if self.router.current() == Screen::Home {
+            self.write_home();
+        } else {
+            self.sections.home.dirty = true;
+        }
+    }
+
+    /// Write the `Home` global now (counted for the P6-V41b test hook).
+    fn write_home(&mut self) {
+        self.home_syncs += 1;
         home::sync_to_global(&self.app, &self.home, home::unix_now());
+    }
+
+    /// The routes that show the Send form's state (the form and its review
+    /// sheets) — P6-V41b.
+    const fn send_route(s: Screen) -> bool {
+        matches!(
+            s,
+            Screen::Send | Screen::SendReview | Screen::SendReviewFuture
+        )
+    }
+
+    /// Push the send VM to the `SendForm` global (P6-V41b, finding 069 item
+    /// 1): only while a Send route is shown; otherwise the form is marked
+    /// stale and `sync_all` pushes it in the pass that shows a Send route.
+    fn sync_send_form(&mut self) {
+        let Some(send_vm) = self.send_vm.clone() else {
+            return;
+        };
+        if !Self::send_route(self.router.current()) {
+            self.send_dirty = true;
+            return;
+        }
+        self.send_dirty = false;
+        self.send_syncs += 1;
+        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        send::sync(&self.app, &mut g);
     }
 
     /// Write the `Activity` global from the activity VM (P5-B1-2): the rows
@@ -5068,13 +5630,15 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
             with_vm(&v, |vm| vm.request_create());
         });
     let v = vm.clone();
-    app.global::<OnboardingGlobal>()
-        .on_password_edited(move |t: SharedString| {
+    app.global::<OnboardingGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
             with_vm(&v, |vm| {
-                vm.onboarding_create_mut().password_edited(t.as_str());
+                vm.onboarding_create_mut()
+                    .password_edited(t.as_str(), name.as_str());
                 vm.sync_all();
             });
-        });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingGlobal>().on_confirm_edited(move || {
         with_vm(&v, |vm| {
@@ -5123,6 +5687,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_words_edited(move |t: SharedString| {
             with_vm(&v, |vm| vm.words_edited(t.as_str()));
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingRestoreGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_restore_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingRestoreGlobal>()
         .on_count_selected(move |n: i32| {
@@ -5158,6 +5733,17 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
                 vm.sync_all();
             });
         });
+    // P6-V20: the password checklist (the password or the name changed).
+    let v = vm.clone();
+    app.global::<OnboardingImportGlobal>().on_password_edited(
+        move |t: SharedString, name: SharedString| {
+            with_vm(&v, |vm| {
+                vm.onboarding_import_mut()
+                    .password_edited(t.as_str(), name.as_str());
+                vm.sync_all();
+            });
+        },
+    );
     let v = vm.clone();
     app.global::<OnboardingImportGlobal>()
         .on_import_requested(move || {
@@ -5302,15 +5888,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         });
     // Tx detail (P5-B1-3): an activity row tap opens the tx (the VM issues
     // the `Core::tx_detail` fetch and pushes the route), and the screen's
-    // "Open in explorer" button hands its URL to the system browser.
+    // explorer links (P6-V13: the txid, each address, the one-time notice)
+    // reach the system browser through the VM.
     let v = vm.clone();
     app.global::<ActivityGlobal>().on_row_clicked(move |txid| {
         with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
     });
     let v = vm.clone();
-    app.global::<TxDetailGlobal>().on_explorer_clicked(move || {
-        with_vm(&v, |vm| vm.on_explorer_clicked());
-    });
+    app.global::<TxDetailGlobal>()
+        .on_open_tx_in_explorer(move || {
+            with_vm(&v, |vm| vm.on_explorer_link(None));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_open_address_in_explorer(move |a| {
+            with_vm(&v, |vm| vm.on_explorer_link(Some(a.to_string())));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_confirmed(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(true));
+        });
+    let v = vm.clone();
+    app.global::<TxDetailGlobal>()
+        .on_explorer_notice_cancelled(move || {
+            with_vm(&v, |vm| vm.on_explorer_notice(false));
+        });
     let v = vm.clone();
     app.global::<FuturesGlobal>().on_ticked(move || {
         with_vm(&v, |vm| vm.on_futures_tick());
@@ -5474,6 +6077,32 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<ReceiveGlobal>().on_label_edited(move |t| {
         with_vm(&v, |vm| vm.on_receive_label_edited(t.to_string()));
+    });
+    // P6-V11 (Fable 015 / 062 item 9): the label save, the payment link,
+    // the address list's row presses and "Show more".
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_label_commit(move || {
+        with_vm(&v, AppVm::on_receive_label_commit);
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_link_copy_requested(move || {
+            with_vm(&v, AppVm::copy_payment_link);
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_row_selected(move |i| {
+        let i = usize::try_from(i).unwrap_or(usize::MAX);
+        with_vm(&v, |vm| vm.on_receive_row_selected(i));
+    });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>()
+        .on_row_copy_requested(move |i| {
+            let i = usize::try_from(i).unwrap_or(usize::MAX);
+            with_vm(&v, |vm| vm.copy_receive_row(i));
+        });
+    let v = vm.clone();
+    app.global::<ReceiveGlobal>().on_more_requested(move || {
+        with_vm(&v, AppVm::on_receive_more);
     });
     // Address book (P5-B2-2): the Add button, the form fields (typed text
     // is mirrored into the VM — it never reaches Core until Save), Save /

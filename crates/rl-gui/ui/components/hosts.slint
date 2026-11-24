@@ -345,3 +345,19 @@ export component ListRowHost inherits Window {
         }
     }
 }
+
+// P6-V35 (Fable 036): an amount's natural width at the row's amount font
+// (body 600, Inter — the app's default family), so tests/it/ui_activity.rs
+// can check a rendered amount is never narrower than its own text.
+export component AmountProbeHost inherits Window {
+    default-font-family: "Inter";
+    in property <string> text;
+    out property <length> natural-width: probe.preferred-width;
+    width: 800px;
+    height: 40px;
+    probe := Text {
+        text: root.text;
+        font-size: Theme.t-body;
+        font-weight: 600;
+    }
+}

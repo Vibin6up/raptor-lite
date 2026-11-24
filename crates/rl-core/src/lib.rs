@@ -9,6 +9,8 @@
 pub mod api;
 pub mod asset_meta;
 pub mod broadcast;
+// Input consolidation, plan + confirm (P6-V24a, finding 039).
+mod consolidate;
 mod core;
 pub mod data_dir;
 pub mod driver;
@@ -145,3 +147,8 @@ pub use crate::wallet_runtime::{
 /// `%APPDATA%\RaptorLite` on Windows and `$XDG_DATA_HOME/raptorlite` or
 /// `~/.local/share/raptorlite` elsewhere.
 pub use crate::data_dir::{DataDirError, Platform, resolve_data_dir, resolve_data_dir_with};
+
+/// P6-V04-F1 (finding 012 item 4): read a wallet without the data folder's
+/// lock — SQLite read-only — beside a running GUI or `sync --follow`.
+/// Additive, beside the frozen `Core` API.
+pub mod read_only;

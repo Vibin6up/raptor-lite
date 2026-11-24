@@ -33,9 +33,18 @@
 //! Windows (P6-M6, FINDINGS M6): a release build is a GUI-subsystem exe, so
 //! no console window opens beside the app; its diagnostics go to
 //! `<data dir>/logs/rl-gui.log` through a re-launched child (see the
-//! `log_file` module for why and how). Debug builds keep their console;
-//! Linux keeps stderr.
-// Must match `GUI_SUBSYSTEM` below.
+//! `log_file` module for why and how). P6-V41b: a Linux release build logs
+//! the same way (`~/.local/share/raptorlite/logs/rl-gui.log` by default).
+//! Debug builds keep their console / terminal stderr.
+//!
+//! One copy per data folder (finding 012): `Core::start` (inside
+//! `bootstrap`) takes the folder's lock, so in a release build only the
+//! re-launched child — the process that runs the app — ever holds it. The parent only
+//! resolves the data dir, opens the log and waits; it never starts a Core.
+//! A second copy's child shows the "already running" window and exits
+//! non-zero, and its parent exits with that code.
+// A Windows release is a GUI-subsystem exe (no console, no stderr); every
+// release build logs to the file (`log_file::logs_to_file`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -48,14 +57,15 @@ use rl_gui::config::GuiConfig;
 use rl_gui::events::UiFlush;
 use slint::ComponentHandle;
 
-/// True exactly in the builds the `windows_subsystem` attribute above makes
-/// GUI-subsystem exes (same predicate): there is no console and no stderr,
-/// so `main` re-launches itself with stderr on the log file.
-const GUI_SUBSYSTEM: bool = cfg!(all(windows, not(debug_assertions)));
+/// True in the builds whose diagnostics go to the rotating log file: every
+/// release build (the Windows GUI-subsystem exe has no stderr at all; a
+/// Linux desktop launcher drops it — P6-V41b), so `main` re-launches itself
+/// with stderr on the log file.
+const LOGS_TO_FILE: bool = log_file::logs_to_file(cfg!(debug_assertions));
 
 fn main() -> std::process::ExitCode {
     let marker = std::env::var_os(log_file::CHILD_MARKER);
-    if log_file::wants_relaunch(GUI_SUBSYSTEM, marker.as_deref())
+    if log_file::wants_relaunch(LOGS_TO_FILE, marker.as_deref())
         && let Some(code) = relaunch_with_log()
     {
         // Codes above 255 (a crash status) become 1 here; the log's last
@@ -96,9 +106,51 @@ fn relaunch_with_log() -> Option<i32> {
 }
 
 fn run() -> Result<(), String> {
+    // The data dir FIRST (PLAN §4.6): `NoBaseDir` stays a plain error —
+    // there is no path a start-failure window could show.
+    let dir = rl_gui::config::resolve_data_dir().map_err(|e| e.to_string())?;
     // gui.toml (PLAN §4.6 `<data>/gui.toml`): a missing file or key means
-    // the default; a malformed file fails loudly.
-    let mut cfg = GuiConfig::load_default().map_err(|e| e.to_string())?;
+    // the default; a DAMAGED file must never end the app silently (Fable
+    // 052 — a Windows release has no console, stderr IS the log file): the
+    // start-failure window (the settings kind) shows the error and the
+    // user picks between "Start with default settings" (quarantine the
+    // damaged file, load the default) and "Quit".
+    let mut cfg = match rl_gui::config::GuiConfig::load(&dir) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            let proxy = rl_gui::config::bad_config_mentions_proxy(&dir);
+            let message = rl_gui::bootstrap::settings_failure_text(&e, proxy);
+            // No file was loaded: pass the default config — the window
+            // only needs its data dir (for the gui.toml path).
+            let fallback = rl_gui::config::GuiConfig::defaults(dir.clone());
+            let action = rl_gui::bootstrap::show_start_failure(
+                &rl_gui::bootstrap::StartFailure::Settings { message, proxy },
+                &fallback,
+            )
+            .map_err(|e| format!("start-failure window: {e}"))?;
+            match action {
+                rl_gui::bootstrap::StartFailureAction::StartDefaults => {
+                    // "Start with default settings": rename the damaged
+                    // file gui.toml.bad-YYYYMMDD-HHMMSS (never deleted,
+                    // never overwritten) and load again — now missing →
+                    // the default.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let moved = rl_gui::config::quarantine_bad_config(&dir, now)
+                        .map_err(|e| format!("quarantine the damaged gui.toml: {e}"))?;
+                    eprintln!("gui.toml could not be read; quarantined to {moved:?}");
+                    rl_gui::config::GuiConfig::load(&dir).map_err(|e| e.to_string())?
+                }
+                // "Quit" (or a window close ends the loop with the default
+                // Quit choice): the process exits cleanly. (Reset cannot
+                // happen here: the settings window has no reset button.)
+                rl_gui::bootstrap::StartFailureAction::Reset
+                | rl_gui::bootstrap::StartFailureAction::Quit => return Ok(()),
+            }
+        }
+    };
 
     loop {
         // Everything the app is running on (Fable 030): one bootstrap
@@ -118,6 +170,13 @@ fn run() -> Result<(), String> {
                 // reset is an explicit user action (fail-closed, P4F-12).
                 let action = rl_gui::bootstrap::show_start_failure(&e, &cfg)
                     .map_err(|e| format!("start-failure window: {e}"))?;
+                // Finding 012: another copy runs on this data folder. The
+                // window said so (Quit only); exit non-zero with the line in
+                // the log — on Windows the waiting parent exits with this
+                // child's code.
+                if e == rl_gui::bootstrap::StartFailure::AlreadyRunning {
+                    return Err(e.to_string());
+                }
                 match action {
                     rl_gui::bootstrap::StartFailureAction::Quit => return Ok(()),
                     rl_gui::bootstrap::StartFailureAction::Reset => {
@@ -126,6 +185,11 @@ fn run() -> Result<(), String> {
                             .map_err(|e| format!("reset network settings: {e}"))?;
                         // Loop: start again on the reset config.
                     }
+                    // Unreachable: the network-kind window has no
+                    // "Start with default settings" button. The arm is
+                    // required for exhaustiveness; treat it as a plain
+                    // retry (the config is untouched).
+                    rl_gui::bootstrap::StartFailureAction::StartDefaults => {}
                 }
                 continue;
             }
@@ -374,7 +438,7 @@ fn smoke_drive(running: &rl_gui::bootstrap::RunningApp, cfg: &GuiConfig) -> Resu
                 Screen::OnboardingServices => {
                     // The "Done" button. Idempotent: a no-op until the
                     // autoloaded settings land (nothing to save yet — the
-                    // pump retries the load each tick), then exactly one
+                    // pump retries the load, backing off), then exactly one
                     // `set_settings` flies (the in-flight guard), and the
                     // save landing routes Home through `pump_results`.
                     v.request_services_done();

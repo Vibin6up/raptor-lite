@@ -186,6 +186,10 @@ fn setup_sized(width: f32, height: f32) -> Setup {
     // wins over `wire`'s placeholder).
     send::wire_review(&app, &review, &send_vm, &door_dyn, None);
     send::wire_next_review(&app, &send_vm, &review, &door_dyn, None);
+    // P6-V05 (Fable 005): Next reads the amount back from the box, so the
+    // box holds what the user typed (the form is off-route here — route
+    // 10 — so the value is set, not typed).
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door)
 }
 
@@ -719,6 +723,56 @@ fn cancel_drops_the_draft_and_returns_to_the_form() {
     absent(&app, "Review send");
 }
 
+/// P6-V41b (finding 069 item 7): every key typed in the future fields
+/// re-syncs the sheet; its outputs and warnings models are updated IN
+/// PLACE — the SAME model objects stay on the global (no rebuild per key)
+/// and still show the draft's rows and warning.
+#[test]
+fn typing_in_the_future_fields_keeps_the_row_models() {
+    let (app, send, review, _door) = setup();
+    let warning = "Fee is high for this send".to_owned();
+    open_with(
+        &app,
+        &send,
+        &review,
+        fake_draft(REGTEST_ADDR, 200_000_000, None, vec![warning.clone()]),
+    );
+    flush();
+    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    flush();
+
+    let g = app.global::<SendReview>();
+    let rows0 = g.get_output_rows();
+    let warns0 = g.get_warnings();
+    assert!(rows0.row_count() >= 1, "the draft's output rows show");
+    assert_eq!(warns0.row_count(), 1, "the draft's warning shows");
+    let first_row = rows0.row_data(0);
+
+    let days = find(&app, "Days");
+    crate::support::input::type_append(app.as_ref(), &days, "123");
+    flush();
+    assert_eq!(
+        g.get_days_text().as_str(),
+        "123",
+        "the keys reached the box"
+    );
+
+    assert!(
+        g.get_output_rows() == rows0,
+        "the outputs model is the same object"
+    );
+    assert!(
+        g.get_warnings() == warns0,
+        "the warnings model is the same object"
+    );
+    assert_eq!(g.get_output_rows().row_data(0), first_row, "rows unchanged");
+    assert_eq!(
+        g.get_warnings().row_data(0).map(|s| s.to_string()),
+        Some(warning),
+        "the warning still shows"
+    );
+}
+
 // ── P5-A3-2-F2: measure the sheet, don't eyeball it ─────────────────────────
 //
 // F1's shot showed the fee/total values sliced at the window's right edge at
@@ -1038,6 +1092,8 @@ fn setup_app_vm() -> AppVmSetup {
         sv.set_address(REGTEST_ADDR);
         sv.set_amount("2");
     }
+    // P6-V05 (Fable 005): Next reads the amount back from the box.
+    app.global::<SendForm>().set_amount_value("2".into());
     (app, send_vm, review, door, app_vm)
 }
 
@@ -2066,7 +2122,8 @@ fn assert_money_seen_with_confirm(w: f32, h: f32) {
     );
 
     // The recipient row: fully above the footer.
-    let row_label = format!("{REGTEST_ADDR} 20999999.99999999 RTM");
+    // P6-V05 (Fable 033a): the sheet's amounts group thousands.
+    let row_label = format!("{REGTEST_ADDR} 20,999,999.99999999 RTM");
     let row = find(&app, &row_label);
     let (rx, ry) = (row.absolute_position().x, row.absolute_position().y);
     let (rw, rh) = (row.size().width, row.size().height);

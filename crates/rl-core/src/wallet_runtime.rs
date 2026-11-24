@@ -32,8 +32,8 @@ use rl_wallet::keys::{GapPolicy, ImportedAccount, KeyError, Keychain, Mnemonic, 
 use zeroize::Zeroizing;
 
 use crate::api::{
-    CoreConfig, CoreError, CreateWallet, DraftId, RestoreSource, RestoreWallet, SecretString,
-    WalletInfo, WordError,
+    CoreConfig, CoreError, CreateWallet, DraftId, ReceiveAddress, RestoreSource, RestoreWallet,
+    SecretString, WalletInfo, WordError,
 };
 use crate::core::{map_import, map_key, map_store};
 use crate::events::EventBus;
@@ -81,6 +81,9 @@ pub(crate) struct CoreRuntime {
     pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
     /// Next draft id handed out (monotonic within the process).
     pub(crate) next_draft_id: u64,
+    /// P6-V24a (finding 039): the input consolidation slot — the one
+    /// pending plan, the signing hold and the run (memory only).
+    pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
     /// The broadcaster `Core::confirm` hands the signed tx to (PLAN §5.9);
     /// wired at runtime via [`crate::core::set_broadcaster`] (the frozen
     /// `CoreConfig` carries no p2p peer list).
@@ -141,6 +144,15 @@ pub(crate) struct CoreRuntime {
     /// stored runtime (gap window + watch set) and `extend_watch`ed when it
     /// is back. FIFO: drained in the order they queued.
     pub(crate) pending_used: Vec<(bool, u32)>,
+    /// P6-V41a (finding 057 item 1): bumped by [`Self::watch_changed`]
+    /// wherever the watch set's inputs change in memory — a new or dropped
+    /// watch-only xpub, the imported keys, the wallet db. The sync driver's
+    /// cached watch set keys on it (with the derived index extent, the
+    /// imported rows and the ledger change counter, which catch the rest).
+    pub(crate) watch_rev: u64,
+    /// P6-V41a: the last watch set built and the key it was built under
+    /// ([`crate::spv::cached_watch_set`]).
+    pub(crate) watch_cache: Option<crate::spv::WatchCache>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -201,6 +213,7 @@ impl CoreRuntime {
             gap: GapPolicy::new(),
             drafts: HashMap::new(),
             next_draft_id: 1,
+            consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,
             file_changed: false,
@@ -216,6 +229,8 @@ impl CoreRuntime {
             spv_out: false,
             pending_own: Vec::new(),
             pending_used: Vec::new(),
+            watch_rev: 0,
+            watch_cache: None,
         };
         // PLAN §3.13: the persisted counters give the exact scan range —
         // seed the gap window so a reopened wallet watches its allocated
@@ -612,6 +627,10 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V24a: the pending consolidation plan goes with the drafts (it
+        // is reviewed again after the unlock); a confirmed run holds signed
+        // transactions only and keeps going.
+        self.consolidation.plan = None;
         // P6-V17b: a setup in progress dies with the lock (its secret is
         // wiped on drop); nothing of it was written.
         self.pending_setup = None;
@@ -635,6 +654,14 @@ impl CoreRuntime {
         self.secrets = None;
         self.keychain = None;
         self.imported = None;
+        self.watch_changed();
+    }
+
+    /// P6-V41a (finding 057 item 1): the watch set's in-memory inputs
+    /// changed — the next [`crate::spv::cached_watch_set`] rebuilds.
+    pub(crate) fn watch_changed(&mut self) {
+        self.watch_rev = self.watch_rev.wrapping_add(1);
+        self.watch_cache = None;
     }
 
     /// Export the BIP39 mnemonic words of the active wallet (P5-C1-2,
@@ -722,6 +749,7 @@ impl CoreRuntime {
                 if matches!(e, CoreError::WalletFileChanged) {
                     self.watch_only = None;
                     self.file_changed = true;
+                    self.watch_changed();
                 }
                 return Err(e);
             }
@@ -746,6 +774,7 @@ impl CoreRuntime {
         self.keychain = keychain;
         self.imported = imported;
         self.secrets = Some(secrets);
+        self.watch_changed();
         Ok(bind)
     }
 
@@ -1037,6 +1066,83 @@ impl CoreRuntime {
         self.book_kind("own")
     }
 
+    /// The receiving addresses (P6-V11, Fable 015): account 0's EXTERNAL
+    /// chain (change is never listed), newest index first, `limit` rows
+    /// from `offset`. One query: `addresses` LEFT JOIN the book's `own`
+    /// rows, plus aggregates over the `utxos` rows that paid each address.
+    /// `used` = any `utxos` row (spent rows stay — `spent_by_txid`), the
+    /// test [`count_unused_external`] uses; the payment count and the
+    /// received total skip asset coins and conflicted / dropped txs. A
+    /// stored address that no longer parses is corrupt data: a typed error.
+    pub(crate) fn receive_addresses(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ReceiveAddress>, CoreError> {
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT a.address, a.derivation_index, b.label,
+                        EXISTS (SELECT 1 FROM utxos u WHERE u.address = a.address),
+                        (SELECT COUNT(DISTINCT u.txid) FROM utxos u
+                           LEFT JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address AND (u.flags & 4) = 0
+                            AND COALESCE(t.status, '') NOT IN ('Conflicted', 'Dropped')),
+                        (SELECT COALESCE(SUM(u.amount_sat), 0) FROM utxos u
+                           LEFT JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address AND (u.flags & 4) = 0
+                            AND COALESCE(t.status, '') NOT IN ('Conflicted', 'Dropped')),
+                        (SELECT MAX(t.time) FROM utxos u
+                           JOIN transactions t ON t.txid = u.txid
+                          WHERE u.address = a.address)
+                   FROM addresses a
+                   LEFT JOIN address_book b ON b.address = a.address AND b.kind = 'own'
+                  WHERE a.account = ?1 AND a.chain = ?2
+                  ORDER BY a.derivation_index DESC
+                  LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![
+                    DEFAULT_ACCOUNT as i64,
+                    CHAIN_EXTERNAL,
+                    i64::from(limit),
+                    i64::from(offset)
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| map_store(StoreError::Db(e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (a, index, label, used, payments, received, last_used) =
+                row.map_err(|e| map_store(StoreError::Db(e)))?;
+            let address =
+                Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+            out.push(ReceiveAddress {
+                address,
+                index: u32::try_from(index).unwrap_or(0),
+                label,
+                used,
+                payments: u32::try_from(payments).unwrap_or(u32::MAX),
+                received_sats: u64::try_from(received).unwrap_or(0),
+                last_used,
+            });
+        }
+        Ok(out)
+    }
+
     /// One `kind` half of the book (P6-BOOK-1): that kind's rows,
     /// address → label, ordered by address.
     fn book_kind(&self, kind: &str) -> Result<Vec<(Address, String)>, CoreError> {
@@ -1138,6 +1244,7 @@ impl CoreRuntime {
         self.keychain = keychain;
         self.imported = imported;
         self.db = Some(db);
+        self.watch_changed();
         self.wallet_name = Some(name.to_string());
         // P6-V17a: a create or a restore presents the password, like an
         // unlock — the spending window opens.

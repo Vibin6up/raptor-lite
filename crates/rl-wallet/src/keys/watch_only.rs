@@ -356,6 +356,24 @@ impl WatchOnly {
         self.cache.borrow().lookup(hash)
     }
 
+    /// P6-V41a (finding 057 item 1): how far the shared index reaches —
+    /// `(external len, internal len, first external hash)`. The watch set
+    /// lists every derived hash as far as extended
+    /// ([`Self::window_hashes`]), so this triple moves whenever the derived
+    /// part of the watch set can: a window extension (the gap grew, or an
+    /// `address` call reached past it) grows a length, and a different
+    /// xpub changes the first hash. The sync driver's watch-set cache keys
+    /// on it instead of cloning both chains' vectors per batch.
+    pub fn index_extent(&self) -> (usize, usize, Option<Hash160>) {
+        let idx = self.cache.borrow();
+        let ext = idx.window_hashes(false);
+        (
+            ext.len(),
+            idx.window_hashes(true).len(),
+            ext.first().copied(),
+        )
+    }
+
     /// The first `count` addresses on one chain (external = receive
     /// addresses, internal = change).
     #[inline]

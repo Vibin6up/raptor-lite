@@ -13,7 +13,7 @@
 
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
-import { KitBadge, KitButton, KitField, KitIconButton, BadgeStatus } from "../components/kit.slint";
+import { KitButton, KitField, KitHistoryRow, KitIconButton, BadgeStatus } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
 
 /// One activity row (the VM builds and sorts the list — src/vm/activity.rs):
@@ -161,6 +161,10 @@ export component ActivityScreen inherits Rectangle {
                 background: Activity.selected-filter == i ? Theme.accent : Theme.surface;
                 border-color: Activity.selected-filter == i ? transparent : Theme.border;
                 border-width: Theme.s1 / 2;
+                // P6-V35 (Fable 062 item 7): a search covers every
+                // transaction, so the chips do not apply while one is active
+                // — they dim and take no tap until the box is cleared.
+                opacity: Activity.label-active ? 0.5 : 1.0;
 
                 chip-label-t := Text {
                     accessible-role: none;
@@ -177,8 +181,10 @@ export component ActivityScreen inherits Rectangle {
                     height: parent.height;
                     accessible-role: button;
                     // KitChip contract: the touch area reports as a live
-                    // button (a raw TouchArea reads as disabled otherwise).
-                    accessible-enabled: true;
+                    // button (a raw TouchArea reads as disabled otherwise) —
+                    // disabled only while a search is active (P6-V35).
+                    enabled: !Activity.label-active;
+                    accessible-enabled: !Activity.label-active;
                     accessible-label: chip-text-of(i) + " filter";
                     clicked => {
                         Activity.filter-selected(i);
@@ -187,23 +193,27 @@ export component ActivityScreen inherits Rectangle {
             }
         }
 
-        // Paging indicator (a page in flight — decision 3).
+        // Paging indicator (a page in flight — decision 3). P6-V35: a chip or
+        // search change drops the old rows, so the first page reads
+        // "Loading activity…" (there is nothing "older" yet).
         if Activity.loading-more: loading-t := Text {
-            text: "Loading older activity…";
+            text: Activity.rows.length == 0 ? "Loading activity…" : "Loading older activity…";
             color: Theme.muted;
             font-size: Theme.t-caption;
             font-weight: 400;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "loading older activity";
+            accessible-label: self.text;
         }
 
         // Empty state: no wallet or no rows → this line, never an error.
+        // P6-V35 (Fable 062 item 7): an empty SEARCH says so — the wallet is
+        // not empty, the search matched nothing.
         if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
-            text: "No activity yet";
+            text: Activity.label-active ? "No transactions match this search" : "No activity yet";
             color: Theme.muted;
             font-size: Theme.t-body;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "No activity yet";
+            accessible-label: self.text;
         }
 
         // The history list: a ListView over the VM-owned model (pattern 8) —
@@ -224,122 +234,22 @@ export component ActivityScreen inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
 
-            for item in Activity.rows : cell := Rectangle {
-                height: Theme.s8;
-                background: Theme.surface;
-                border-radius: Theme.r-md;
-                accessible-role: AccessibleRole.content-info;
-                accessible-label: item.title + " " + item.subtitle + " " +
-                    item.trailing + (item.countdown != "" ? ", " + item.countdown : "");
-
-                // The row tap opens the tx detail (P5-B1-3): a full-cell touch
-                // area (1.18.1: TouchArea is a pure gesture item — no styling,
-                // sized to the cell).
-                cell-touch := TouchArea {
-                    width: parent.width;
-                    height: parent.height;
-                    accessible-role: AccessibleRole.button;
-                    accessible-label: "Open transaction details";
-                    clicked => {
-                        Activity.row-clicked(item.txid);
-                    }
-                }
-
-                HorizontalLayout {
-                    width: parent.width;
-                    height: parent.height;
-                    padding-left: Theme.s3;
-                    padding-right: Theme.s3;
-                    spacing: Theme.s3;
-                    // Fable 031 (B4): the amount is vertically centred with
-                    // the badge (the row's two-line titles used to pull it to
-                    // the top).
-                    cross-axis-alignment: center;
-
-                    // P5-B1-F2 finding 1: a fixed-width badge column so every
-                    // row's titles start at the same x. P6-BADGE-2: widened to
-                    // 148 px for the new word "Unconfirmed n/6" plus the
-                    // InstantSend lock icon (the widest badge).
-                    badge-col := HorizontalLayout {
-                        width: 148px;
-                        cross-axis-alignment: center;
-
-                        badge := KitBadge {
-                            badge-status: item.badge-status;
-                            // The VM's full status word ("Unconfirmed n/6" /
-                            // "Confirmed"); the count is folded in (P6-BADGE-2).
-                            label: item.badge-label;
-                            instant-locked: item.instant-locked;
-                        }
-                    }
-
-                    titles := VerticalLayout {
-                        spacing: Theme.s1;
-                        alignment: center;
-                        horizontal-stretch: 1;
-
-                        // `row-title`: the tests find it by id (its role is
-                        // none) — P6-UI2c pins the elide boundary against the
-                        // amount column (tests/it/ui_activity.rs).
-                        row-title := Text {
-                            text: item.title;
-                            color: Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 500;
-                            // P6-UI2c: a long label ends in an ellipsis BEFORE
-                            // the amount column — before, it clipped hard
-                            // (P6-FSHOTS-R: activity-long's long labels).
-                            overflow: elide;
-                        }
-
-                        Text {
-                            text: item.subtitle;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            font-weight: 400;
-                        }
-                    }
-
-                    // The unlock countdown, future rows only (decision 2).
-                    // P5-V-F6 (F5): "Spendable" is Theme.success; the other
-                    // countdowns stay the accent.
-                    if item.countdown != "": countdown-t := Text {
-                        text: item.countdown;
-                        color: item.countdown == "Spendable" ? Theme.success : Theme.accent-text;
-                        font-size: Theme.t-caption;
-                        font-weight: 500;
-                        accessible-role: AccessibleRole.content-info;
-                        accessible-label: "unlock countdown";
-                    }
-
-                    // Fable 031 (B1, supersedes F5 for outgoing): incoming (+)
-                    // is success green; outgoing (−) is now the content colour
-                    // (the accent is kept for actions and selection only); a
-                    // zero net is neutral (the VM's signed string carries the
-                    // sign).
-                    // P6-UI2c: the AMOUNT COLUMN — fixed width, the value
-                    // right-aligned on body 600 — so the column's edge is
-                    // steady down the list and a long label elides before it
-                    // (the widest row amount "+0.00000001 RTM" fits).
-                    amount-col := HorizontalLayout {
-                        width: 112px;
-                        cross-axis-alignment: center;
-
-                        // `row-amount`: the tests find it by id (its role is
-                        // none) — P6-UI2c pins the column's edge.
-                        row-amount := Text {
-                            text: item.trailing;
-                            color: item.trailing.starts-with("+") ? Theme.success
-                                : Theme.text;
-                            font-size: Theme.t-body;
-                            font-weight: 600;
-                            // The Text is clamped to the column (its natural
-                            // width would spill past the 112 px); the glyphs
-                            // sit at the column's right edge.
-                            width: parent.width;
-                            horizontal-alignment: right;
-                        }
-                    }
+            // P6-V35 (Fable 036): the shared KitHistoryRow (Home uses the same
+            // component) — the amount at its natural width, right-aligned to
+            // the row's padding, never cut off; the label elides instead.
+            // The row tap opens the tx detail (P5-B1-3).
+            for item in Activity.rows : cell := KitHistoryRow {
+                badge-status: item.badge-status;
+                // The VM's full status word ("Unconfirmed n/6" / "Confirmed").
+                badge-label: item.badge-label;
+                instant-locked: item.instant-locked;
+                title: item.title;
+                subtitle: item.subtitle;
+                countdown: item.countdown;
+                trailing: item.trailing;
+                tappable: true;
+                clicked => {
+                    Activity.row-clicked(item.txid);
                 }
             }
 

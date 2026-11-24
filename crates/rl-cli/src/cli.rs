@@ -54,6 +54,8 @@ use rl_core::{
     // threads) runs beside `Core` in rl-core, shared with the GUI.
     driver::{LiveDriver, broadcaster_endpoints, load_address_book},
     embedded_seeds,
+    // P6-V04-F1: the read-only commands read without the data folder's lock.
+    read_only::ReadOnlyWallet,
     stored_account_xpub,
 };
 use serde_json::{Value, json};
@@ -72,7 +74,7 @@ const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
   1  usage error (bad arguments, missing input)
-  2  vault / wrong password
+  2  vault / wrong password / two-step unlock (2FA) code
   3  store error (I/O, no wallet, wallet already exists, runtime)
   4  import parse error (restore/import source is malformed)
   5  sync timed out before reaching steady state";
@@ -331,6 +333,11 @@ pub struct AddressArgs {
     /// imported-key wallets; a wrong password exits 2).
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -443,6 +450,11 @@ pub struct ReceiveArgs {
     /// imported-key wallets; a wrong password exits 2).
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -486,6 +498,11 @@ pub struct SendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
@@ -555,6 +572,11 @@ pub struct AssetSendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
@@ -604,6 +626,11 @@ pub struct SweepArgs {
     /// draft and confirming both need the unlocked keys.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
@@ -689,6 +716,11 @@ pub struct FutureSendArgs {
     /// draft and confirming both need the unlocked keychain.
     #[arg(long, hide = true, value_name = "PW")]
     pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
     /// Confirm and broadcast immediately (no prompt).
     #[arg(long)]
     pub yes: bool,
@@ -1328,6 +1360,37 @@ fn report_error(msg: &str, json: bool, code: i32) -> i32 {
     code
 }
 
+/// Report a failed [`start_core`]. P6-V04-F1 (finding 012 item 4): a command
+/// that writes takes the data folder's lock, so while the GUI or
+/// `sync --follow` holds it the start is `AlreadyRunning` and nothing has
+/// been opened or written. That refusal also goes to stderr in `--json` mode
+/// (beside the strict JSON error object on stdout), so a script that only
+/// reads stderr still sees why the command stopped.
+fn report_start_error(e: &CoreError, json: bool, code: i32) -> i32 {
+    if json && matches!(e, CoreError::AlreadyRunning) {
+        eprintln!("error: {e}");
+    }
+    report_error(&e.to_string(), json, code)
+}
+
+/// P6-V04-F1 (finding 012 item 4): the read-only commands (`balance`,
+/// `history`, `assets`, `future list`, `status`, `peers`) open the wallet
+/// SQLite read-only through [`ReadOnlyWallet`] and never take the data
+/// folder's lock, so they answer while the GUI or `sync --follow` runs.
+/// They dial nothing; `--socks5` is still checked up front (P4F-12: fail
+/// closed on a bad proxy URL, as every command does). Errors are reported
+/// here; the `Err` carries the exit code.
+fn open_read_only(cli: &Cli, json: bool) -> Result<ReadOnlyWallet, i32> {
+    let data_dir =
+        resolve_data_dir(&cli.data_dir).map_err(|m| report_error(&m, json, EXIT_USAGE))?;
+    if let Some(url) = cli.socks5.as_deref() {
+        rl_core::socks5_addr(url)
+            .map_err(|e| report_error(&e.to_string(), json, v1_exit_code(&e)))?;
+    }
+    ReadOnlyWallet::open(&data_dir, cli.network.chain())
+        .map_err(|e| report_error(&e.to_string(), json, v1_exit_code(&e)))
+}
+
 /// P6-F005 (finding 005): `--fee-rate` above the ceiling — the refusal
 /// text. The caller reports it with `EXIT_USAGE` (exit 1) before Core
 /// starts, so nothing is drafted or broadcast.
@@ -1520,7 +1583,7 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, true)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1585,7 +1648,7 @@ fn cmd_create(cli: &Cli, a: &CreateArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, false)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, false)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1751,7 +1814,7 @@ fn cmd_restore(cli: &Cli, a: &RestoreArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, true)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1841,6 +1904,7 @@ fn run_receive(
     cli: &Cli,
     label: &Option<String>,
     password: Option<SecretString>,
+    code: Option<&str>,
     json: bool,
 ) -> i32 {
     let data_dir = match resolve_data_dir(&cli.data_dir) {
@@ -1873,7 +1937,7 @@ fn run_receive(
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
+        Err(e) => return report_start_error(&e, json, core_exit_code(&e, false)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -1882,13 +1946,13 @@ fn run_receive(
     // Unlock if a password was given (wrong password -> exit 2). For HD
     // wallets the receive works while locked too (public derivation); the
     // unlock is what makes imported-key wallets derivable. P6-W2: the
-    // resolved `SecretString` is consumed by the unlock — never cloned.
+    // resolved `SecretString` is consumed by the unlock. P6-V18: with
+    // two-step unlock on, the unlock takes a code too.
     let had_password = password.is_some();
-    if let Some(pw) = password {
-        match guard.run(|c, rt| rt.block_on(c.unlock(pw))).flatten() {
-            Ok(()) => {}
-            Err(e) => return report_error(&e.to_string(), json, core_exit_code(&e, false)),
-        }
+    if let Some(pw) = password
+        && let Err(code) = unlock_wallet(&guard, pw, code, json)
+    {
+        return code;
     }
     match call_receive(&guard, cli.network, label.clone(), had_password) {
         Ok(addr) => {
@@ -1896,6 +1960,13 @@ fn run_receive(
                 print_json_line(&json!({ "ok": true, "address": addr }));
             } else {
                 println!("{addr}");
+            }
+            // P6-V18 (lock-2fa spec §3): a locked receive derives from the
+            // stored account key, which only an unlock checks against the
+            // vault (047). Always on stderr, so `--json` stays one object
+            // and a script that captures the address gets it alone.
+            if !had_password {
+                eprintln!("note: {LOCKED_RECEIVE_NOTE}");
             }
             EXIT_OK
         }
@@ -1908,7 +1979,7 @@ fn cmd_address(cli: &Cli, a: &AddressArgs) -> i32 {
         Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    run_receive(cli, &a.label, password, a.json)
+    run_receive(cli, &a.label, password, a.code.as_deref(), a.json)
 }
 
 /// `receive` (card P3-B4-4): the v1 name for the next unused receive
@@ -1918,7 +1989,7 @@ fn cmd_receive(cli: &Cli, a: &ReceiveArgs) -> i32 {
         Ok(p) => p,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
-    run_receive(cli, &a.label, password, a.json)
+    run_receive(cli, &a.label, password, a.code.as_deref(), a.json)
 }
 
 // ---------------------------------------------------------------------------
@@ -1930,12 +2001,129 @@ fn cmd_receive(cli: &Cli, a: &ReceiveArgs) -> i32 {
 // (`draft_send` -> `confirm`). Strict `--json` stays one object on
 // stdout; human progress goes to stdout as plain lines.
 
+/// P6-V18 (lock-2fa spec §3): what a locked `receive` prints beside the
+/// address.
+const LOCKED_RECEIVE_NOTE: &str = "this address is not checked against the wallet's keys until you unlock \
+     (pass --password-file to check it)";
+
+/// P6-V18: the refusal when two-step unlock is on and no code came in.
+const CODE_NEEDED: &str = "this wallet has two-step unlock (2FA) on: pass the code from your \
+     authenticator app with --code or $RL_2FA_CODE, or run the command in a terminal to be asked";
+
+/// P6-V18 (findings 011 + 066, the CLI part): unlock for a command that
+/// spends or derives. Core's `LockStatus` hint says whether two-step
+/// unlock (2FA) is on; then the code comes from `--code`, then
+/// `$RL_2FA_CODE`, then a prompt when stdin is a terminal — with no
+/// terminal and no code the command stops with [`CODE_NEEDED`], never
+/// waiting on input. If the hint is off but Core answers
+/// `SecondFactorRequired` (the vault is what counts), the code is fetched
+/// the same way and the unlock runs once more. The code goes only to
+/// [`Core::unlock_with_code`]: it is never printed, logged or put in
+/// `--json`.
+///
+/// D1 (`UNLOCK_OPENS_WINDOW = true`): this unlock also opens the 5-minute
+/// spending window, so the command's later `confirm(draft, password)`
+/// passes on a 2FA wallet without a second code.
+///
+/// Errors are reported here (plain words, exit 2 for the vault answers);
+/// the `Err` carries the exit code.
+fn unlock_wallet(
+    guard: &CoreGuard,
+    password: SecretString,
+    code_flag: Option<&str>,
+    json: bool,
+) -> Result<(), i32> {
+    let fail = |e: CoreError| report_error(&unlock_error_message(&e), json, v1_exit_code(&e));
+    let code_or_fail =
+        || second_factor_code(code_flag).map_err(|m| report_error(&m, json, EXIT_VAULT));
+    let hint = guard
+        .run(|c, _rt| c.lock_status().second_factor)
+        .unwrap_or(false);
+    let code = if hint { Some(code_or_fail()?) } else { None };
+    let unlock = |pw: SecretString, code: Option<SecretString>| {
+        guard
+            .run(|c, rt| rt.block_on(c.unlock_with_code(pw, code)))
+            .flatten()
+    };
+    if hint {
+        return unlock(password, code).map(drop).map_err(fail);
+    }
+    match unlock(password.clone(), None) {
+        Ok(_) => Ok(()),
+        Err(CoreError::SecondFactorRequired) => {
+            let code = code_or_fail()?;
+            unlock(password, Some(code)).map(drop).map_err(fail)
+        }
+        Err(e) => Err(fail(e)),
+    }
+}
+
+/// P6-V18: the two-step unlock code — `--code`, then `$RL_2FA_CODE`, then
+/// a prompt on a terminal (the answer is read like the `confirm send?`
+/// line; the terminal shows what is typed, as it does for that line).
+/// No terminal and no code is an error, never a wait.
+fn second_factor_code(flag: Option<&str>) -> Result<SecretString, String> {
+    use std::io::IsTerminal;
+    if let Some(c) = flag.map(str::trim).filter(|c| !c.is_empty()) {
+        return Ok(Zeroizing::new(c.to_string()));
+    }
+    if let Some(c) = env_nonempty("RL_2FA_CODE").map(Zeroizing::new) {
+        let t = c.trim();
+        if !t.is_empty() {
+            return Ok(Zeroizing::new(t.to_string()));
+        }
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err(CODE_NEEDED.into());
+    }
+    eprint!("two-step unlock code: ");
+    let _ = std::io::stderr().flush();
+    let mut line = Zeroizing::new(String::new());
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 && !line.trim().is_empty() => Ok(Zeroizing::new(line.trim().to_string())),
+        _ => Err("no two-step unlock (2FA) code entered".into()),
+    }
+}
+
+/// P6-V18: an unlock refusal in plain words. Core's own texts already say
+/// what to do for a wrong code, a wait ("Wait 30 seconds, then enter a new
+/// code.") and a changed wallet file; the CLI adds where a code comes from
+/// and what the clock hint is about.
+fn unlock_error_message(e: &CoreError) -> String {
+    match e {
+        CoreError::SecondFactorRequired => CODE_NEEDED.into(),
+        CoreError::ClockOff => "That code is not right, and this computer's clock looks wrong: \
+             check its date and time, then try a new code."
+            .into(),
+        _ => e.to_string(),
+    }
+}
+
+/// P6-V18: a confirm refusal in plain words. `SpendingWindowClosed` here
+/// means the 5-minute sending window that the unlock opened ran out while
+/// the `confirm send?` prompt waited: nothing was signed or sent.
+fn confirm_error_message(e: &CoreError) -> String {
+    match e {
+        CoreError::SpendingWindowClosed => "the 5-minute sending window closed before the send \
+             was confirmed, so nothing was sent: run the command again"
+            .into(),
+        _ => e.to_string(),
+    }
+}
+
 /// v1 (runtime-backed) error -> exit code: vault failures stay 2, every
 /// other `CoreError` (no wallet, funds, broadcast, I/O, ...) is a store
 /// error (3).
 fn v1_exit_code(e: &CoreError) -> i32 {
     match e {
         CoreError::WrongPassword | CoreError::WalletLocked => EXIT_VAULT,
+        // P6-V18: the two-step unlock (2FA) and sending-window refusals
+        // are vault answers too; `WalletFileChanged` stays a store error.
+        CoreError::SecondFactorRequired
+        | CoreError::SecondFactorWrong
+        | CoreError::SecondFactorWait { .. }
+        | CoreError::ClockOff
+        | CoreError::SpendingWindowClosed => EXIT_VAULT,
         _ => EXIT_STORE,
     }
 }
@@ -2063,7 +2251,7 @@ fn cmd_sync(cli: &Cli, a: &SyncArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -2470,29 +2658,13 @@ fn sync_json(
 /// future-locked). No wallet means all-zero balances — the API has no
 /// error channel for this read.
 fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     let b = snap.balances;
     if a.json {
         print_json_line(&json!({
@@ -2623,26 +2795,13 @@ fn asset_json(ab: &AssetBalance) -> Value {
 /// ranges. No wallet means an empty list — the API has no error channel for
 /// this read.
 fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let assets = match guard.run(|c, rt| rt.block_on(c.assets())) {
+    let assets = match w.assets() {
         Ok(list) => list,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -2687,39 +2846,24 @@ fn cmd_assets(cli: &Cli, a: &AssetsArgs) -> i32 {
 /// empty list, per the frozen API). Human mode: one row per line; strict
 /// JSON: one object with a `transactions` array.
 fn cmd_history(cli: &Cli, a: &HistoryArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    // The current tip: the reference for "unconfirmed n/6" (None when the
-    // snapshot can't be read — the count then can't be computed).
-    let tip: Option<u32> = guard.run(|c, _rt| c.snapshot()).ok().map(|s| s.tip_height);
-    let rows = match guard.run(|c, rt| {
-        rt.block_on(c.history(HistoryQuery {
-            from: a.from,
-            to: a.to,
-            label: a.label.clone(),
-            asset_id: a.asset.clone(),
-            direction: None,
-            futures_only: false,
-            before: None,
-            limit: a.limit,
-        }))
+    // The current tip — the wallet's persisted chain tip: the reference
+    // for "unconfirmed n/6".
+    let tip: Option<u32> = Some(w.snapshot().tip_height);
+    let rows = match w.history(&HistoryQuery {
+        from: a.from,
+        to: a.to,
+        label: a.label.clone(),
+        asset_id: a.asset.clone(),
+        direction: None,
+        futures_only: false,
+        before: None,
+        limit: a.limit,
     }) {
         Ok(r) => r,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
@@ -2793,29 +2937,13 @@ fn tx_json(t: &TxSummary, tip: Option<u32>) -> Value {
 /// per tx as `TxStatus::Instant`), so `instant_send` is reported as
 /// `null`/n-a rather than guessed.
 fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     if a.json {
         print_json_line(&json!({
             "ok": true,
@@ -2865,29 +2993,13 @@ fn cmd_status(cli: &Cli, a: &StatusArgs) -> i32 {
 /// `peers`: the cached peer summary (connected / limit / distinct /16
 /// subnets — §5.3 diversity).
 fn cmd_peers(cli: &Cli, a: &PeersArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
+    let snap = w.snapshot();
     let p = snap.peers;
     if a.json {
         print_json_line(&json!({
@@ -2979,7 +3091,7 @@ fn cmd_price(cli: &Cli, a: &PriceArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3025,7 +3137,7 @@ fn cmd_update_check(cli: &Cli, a: &UpdateCheckArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3084,7 +3196,7 @@ fn set_service(cli: &Cli, json: bool, name: &str, value: &str) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3171,7 +3283,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3179,12 +3291,9 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
     };
     // Unlock first: `draft_send` needs the keychain (wrong password ->
     // exit 2 before any draft work).
-    match guard
-        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
-        .flatten()
-    {
-        Ok(()) => {}
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    // P6-V18: with two-step unlock on, the unlock takes a code too.
+    if let Err(code) = unlock_wallet(&guard, password.clone(), a.code.as_deref(), a.json) {
+        return code;
     }
     let req = SendRequest {
         to,
@@ -3255,7 +3364,7 @@ fn cmd_send(cli: &Cli, a: &SendArgs) -> i32 {
             }
             EXIT_OK
         }
-        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => report_error(&confirm_error_message(&e), a.json, v1_exit_code(&e)),
     }
 }
 
@@ -3284,7 +3393,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3292,12 +3401,9 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
     };
     // Unlock first: `sweep` needs the keychain (HD) or the imported keys
     // (wrong password -> exit 2 before any draft work).
-    match guard
-        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
-        .flatten()
-    {
-        Ok(()) => {}
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    // P6-V18: with two-step unlock on, the unlock takes a code too.
+    if let Err(code) = unlock_wallet(&guard, password.clone(), a.code.as_deref(), a.json) {
+        return code;
     }
     let draft = match guard
         .run(|c, rt| rt.block_on(c.sweep(a.to_internal)))
@@ -3357,7 +3463,7 @@ fn cmd_sweep(cli: &Cli, a: &SweepArgs) -> i32 {
             }
             EXIT_OK
         }
-        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => report_error(&confirm_error_message(&e), a.json, v1_exit_code(&e)),
     }
 }
 
@@ -3406,7 +3512,7 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3432,12 +3538,9 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
     }
     // Unlock first: drafting needs the keychain (wrong password -> exit 2
     // before any draft work).
-    match guard
-        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
-        .flatten()
-    {
-        Ok(()) => {}
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    // P6-V18: with two-step unlock on, the unlock takes a code too.
+    if let Err(code) = unlock_wallet(&guard, password.clone(), a.code.as_deref(), a.json) {
+        return code;
     }
     // The name/decimals line for the human view (None when the holding is
     // not in the ledger yet — the verified-metadata gate still applies).
@@ -3538,7 +3641,7 @@ fn cmd_asset_send(cli: &Cli, a: &AssetSendArgs) -> i32 {
             }
             EXIT_OK
         }
-        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => report_error(&confirm_error_message(&e), a.json, v1_exit_code(&e)),
     }
 }
 
@@ -3583,7 +3686,7 @@ fn cmd_asset_resolve(cli: &Cli, a: &AssetResolveArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let _guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3689,7 +3792,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
         cli.connect.clone(),
     ) {
         Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => return report_start_error(&e, a.json, v1_exit_code(&e)),
     };
     let guard = match CoreGuard::new(core, driver) {
         Ok(g) => g,
@@ -3697,12 +3800,9 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
     };
     // Unlock first: `draft_send` needs the keychain (wrong password ->
     // exit 2 before any draft work).
-    match guard
-        .run(|c, rt| rt.block_on(c.unlock(password.clone())))
-        .flatten()
-    {
-        Ok(()) => {}
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+    // P6-V18: with two-step unlock on, the unlock takes a code too.
+    if let Err(code) = unlock_wallet(&guard, password.clone(), a.code.as_deref(), a.json) {
+        return code;
     }
     let req = SendRequest {
         to,
@@ -3768,7 +3868,7 @@ fn cmd_future_send(cli: &Cli, a: &FutureSendArgs) -> i32 {
             }
             EXIT_OK
         }
-        Err(e) => report_error(&e.to_string(), a.json, v1_exit_code(&e)),
+        Err(e) => report_error(&confirm_error_message(&e), a.json, v1_exit_code(&e)),
     }
 }
 
@@ -3802,30 +3902,14 @@ fn print_future_unlock_rule(a: &FutureSendArgs, lock_time: Option<i32>, now: i64
 /// tip, each with its unlock countdown. Read-only: no vault password, no
 /// unlock — the same read path as `balance`.
 fn cmd_future_list(cli: &Cli, a: &FutureListArgs) -> i32 {
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
+    // `sync --follow`.
+    let w = match open_read_only(cli, a.json) {
+        Ok(w) => w,
+        Err(code) => return code,
     };
-    let (core, driver) = match start_core(
-        &data_dir,
-        cli.network,
-        false,
-        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
-        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
-        cli.connect.clone(),
-    ) {
-        Ok(cd) => cd,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let guard = match CoreGuard::new(core, driver) {
-        Ok(g) => g,
-        Err(m) => return report_error(&m, a.json, EXIT_STORE),
-    };
-    let snap = match guard.run(|c, _rt| c.snapshot()) {
-        Ok(s) => s,
-        Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
-    };
-    let locks = match guard.run(|c, rt| rt.block_on(c.futures())) {
+    let snap = w.snapshot();
+    let locks = match w.futures() {
         Ok(l) => l,
         Err(e) => return report_error(&e.to_string(), a.json, v1_exit_code(&e)),
     };
@@ -4880,6 +4964,56 @@ mod tests {
         tracing::error!("sporks: fetch failed");
         assert_eq!(take_last_warn().as_deref(), Some("sporks: fetch failed"));
         assert!(take_last_warn().is_none());
+    }
+
+    /// P6-V18: the 2FA and sending-window refusals exit 2 (vault); a
+    /// changed wallet file stays a store error (3).
+    #[test]
+    fn second_factor_refusals_exit_as_vault_errors() {
+        for e in [
+            CoreError::SecondFactorRequired,
+            CoreError::SecondFactorWrong,
+            CoreError::SecondFactorWait { seconds: 30 },
+            CoreError::ClockOff,
+            CoreError::SpendingWindowClosed,
+        ] {
+            assert_eq!(v1_exit_code(&e), EXIT_VAULT, "{e:?}");
+        }
+        assert_eq!(v1_exit_code(&CoreError::WalletFileChanged), EXIT_STORE);
+    }
+
+    /// P6-V18: the refusals in plain words — where a code comes from, how
+    /// long to wait, the clock, the changed file — and a window that
+    /// closed during a slow confirm says to run the command again.
+    #[test]
+    fn second_factor_messages_are_plain_words() {
+        let m = unlock_error_message(&CoreError::SecondFactorRequired);
+        assert!(m.contains("--code") && m.contains("RL_2FA_CODE"), "{m}");
+        let m = unlock_error_message(&CoreError::SecondFactorWait { seconds: 42 });
+        assert!(m.contains("Wait 42 seconds"), "{m}");
+        let m = unlock_error_message(&CoreError::SecondFactorWrong);
+        assert!(m.contains("not right"), "{m}");
+        let m = unlock_error_message(&CoreError::ClockOff);
+        assert!(m.contains("date and time"), "{m}");
+        let m = unlock_error_message(&CoreError::WalletFileChanged);
+        assert!(m.contains("changed outside Raptor Lite"), "{m}");
+        let m = confirm_error_message(&CoreError::SpendingWindowClosed);
+        assert!(
+            m.contains("run the command again") && m.contains("nothing was sent"),
+            "{m}"
+        );
+        // Every other confirm error keeps Core's text.
+        assert_eq!(
+            confirm_error_message(&CoreError::WrongPassword),
+            CoreError::WrongPassword.to_string()
+        );
+    }
+
+    /// P6-V18: `--code` is trimmed and wins over everything else.
+    #[test]
+    fn second_factor_code_takes_the_flag_first() {
+        let c = second_factor_code(Some(" 123456\n")).unwrap();
+        assert_eq!(c.as_str(), "123456");
     }
 
     #[test]

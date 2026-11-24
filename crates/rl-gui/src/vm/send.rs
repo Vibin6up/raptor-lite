@@ -45,7 +45,7 @@ use rl_core::api::{
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -143,11 +143,14 @@ pub struct SendVm {
     /// P6-M4c (FINDINGS M4, Michael 11-21): Fee included — the typed amount
     /// is the TOTAL that leaves the wallet and Core takes the fee out of
     /// the recipient's share (`SendAmount::FeeIncluded`, P6-M4b), so the
-    /// ledger shows a round number. Off for every new send; Send all and
-    /// Fee included exclude each other (Send all already includes it).
+    /// ledger shows a round number. Off for every new send. This is the
+    /// user's OWN choice for a typed amount: while Send all is on the
+    /// switch shows on and locked (P6-V05, Fable 003 —
+    /// [`SendVm::fee_included_shown`]) and this value is kept for when
+    /// Send all goes off again.
     fee_included: bool,
-    /// The VM rewrote the amount text (Fee included taking over from Send
-    /// all) and [`sync`] must push it into the field once.
+    /// The box must show the typed amount again (Send all went off —
+    /// P6-V05, Fable 005) and [`sync`] must push it into the field once.
     push_amount: bool,
     /// The chosen fee preset.
     preset: FeePreset,
@@ -651,8 +654,8 @@ impl SendVm {
             // screen's error line instead of clipping at the window edge.
             return Err(format!(
                 "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
-                format_rtm(sats),
-                format_rtm(spent)
+                rtm_display(sats),
+                rtm_display(spent)
             ));
         }
         Ok(sats)
@@ -700,7 +703,11 @@ impl SendVm {
         }
         match self.amount_sats_result() {
             Ok(0) => String::new(),
-            Ok(sats) => format!("{sats} sats · {}", format_rtm(sats)),
+            Ok(sats) => format!(
+                "{} sats · {} RTM",
+                super::format::group_digits(sats),
+                rtm_display(sats)
+            ),
             Err(_) => String::new(),
         }
     }
@@ -708,27 +715,18 @@ impl SendVm {
     /// Switch to Send all (decision 2): the amount field goes idle and
     /// Core sizes the sweep; the error line clears either way.
     ///
-    /// P6-M4a (FINDINGS M11): turning it OFF hands the box back to the
-    /// user with the AFTER-FEE amount the box had been showing — the text
-    /// now editable is what a sweep would have paid, within the balance
-    /// (so it validates).
+    /// P6-V05 (Fable 005, Michael's rule — replaces P6-M4a's after-fee
+    /// hand-back): turning it OFF returns the box to the amount the user
+    /// had typed. The typed text is never overwritten while Send all is
+    /// on (the box shows [`Self::shown_amount`]); [`sync`] pushes it back
+    /// into the box once. Fee included keeps the user's own choice
+    /// (Fable 003): it shows on while Send all is on and returns to that
+    /// choice when Send all goes off.
     pub fn set_max(&mut self, on: bool) {
-        let was_on = self.max;
-        if on {
-            // P6-M4c: Send all already includes the fee.
-            self.fee_included = false;
-        }
-        if !on
-            && was_on
-            && let Some(p) = self.sweep.as_ref()
-            && p.inputs == self.sweep_inputs()
-        {
-            self.amount = format_rtm(p.amount_sats);
-        }
-        // P6-V01 (Fable 001/005): the box last showed the sweep amount (or
-        // "…" while the preview was pending) — hand it the amount the next
-        // request will use, so the box and the request never disagree.
-        if !on && was_on {
+        // The box last showed the sweep amount (or "…" while the preview
+        // was pending) — hand it the amount the next request will use, so
+        // the box and the request never disagree.
+        if !on && self.max {
             self.push_amount = true;
         }
         self.max = on;
@@ -741,34 +739,53 @@ impl SendVm {
         self.max
     }
 
-    /// P6-M4c: turn Fee included on or off. On turns Send all off (Send all
-    /// already includes the fee); coming from Send all, the box takes the
-    /// whole spendable balance as the total (in RTM mode) — everything,
-    /// fee included, is what Send all was sending.
+    /// P6-M4c: turn Fee included on or off for a typed amount.
+    ///
+    /// P6-V05 (Fable 003, reverses P6-M4c's exclusion): while Send all is
+    /// on the switch is locked on (Send all already pays the fee out of
+    /// the amount) — a toggle event then changes nothing, and Send all
+    /// stays on.
     pub fn set_fee_included(&mut self, on: bool) {
-        if on && self.max {
-            self.max = false;
-            if self.mode == AmountMode::Rtm
-                && let Some(s) = self.spendable
-            {
-                self.amount = format_rtm(s);
-                self.push_amount = true;
-            }
+        if self.max {
+            return;
         }
         self.fee_included = on;
         self.revalidate_amount();
     }
 
-    /// Fee included is on (the request sends `SendAmount::FeeIncluded`).
+    /// The user's own Fee included choice (with a typed amount the
+    /// request sends `SendAmount::FeeIncluded`; Send all sends `Max`
+    /// whatever this says).
     #[must_use]
     pub fn is_fee_included(&self) -> bool {
         self.fee_included
     }
 
-    /// The line under the switches while Fee included is on ("" = off).
+    /// P6-V05 (Fable 003): what the Fee included switch SHOWS — on while
+    /// Send all is on (the sweep's fee comes out of the amount), else the
+    /// user's own choice.
+    #[must_use]
+    pub fn fee_included_shown(&self) -> bool {
+        self.max || self.fee_included
+    }
+
+    /// The box's text (Fable 005): the after-fee sweep amount while Send
+    /// all is on ("" while the preview is pending — the box shows "…"),
+    /// else the typed amount.
+    #[must_use]
+    pub fn shown_amount(&self) -> String {
+        if self.max {
+            self.sweep_amount_text()
+        } else {
+            self.amount.clone()
+        }
+    }
+
+    /// The line under the switches while the Fee included switch shows on
+    /// ("" = off) — with Send all on the total is the spendable balance.
     #[must_use]
     pub fn fee_included_hint(&self) -> &'static str {
-        if self.fee_included {
+        if self.fee_included_shown() {
             "The fee comes out of this amount: it is the total that leaves your wallet"
         } else {
             ""
@@ -841,21 +858,23 @@ impl SendVm {
         self.sweep_amount_sats().map(format_rtm).unwrap_or_default()
     }
 
-    /// The fee + total line under the box while Send all is on (the
-    /// total IS the spendable balance — FINDINGS M11; "…" while the
-    /// number is unknown).
+    /// The Fee row under the box while Send all is on (P6-V05, Fable
+    /// 002): the preview's fee as a display amount ("…" until a fresh
+    /// preview lands).
     #[must_use]
-    pub fn sweep_lines_text(&self) -> String {
-        let fee = self
-            .sweep_fee_sats()
-            .map(format_rtm)
-            .unwrap_or_else(|| "…".into());
-        let total = if self.spendable_text().is_empty() {
-            "…".into()
-        } else {
-            self.spendable_text()
-        };
-        format!("Fee: {fee} RTM · Total: {total} RTM")
+    pub fn sweep_fee_text(&self) -> String {
+        self.sweep_fee_sats()
+            .map(amount_display)
+            .unwrap_or_else(|| "… RTM".into())
+    }
+
+    /// The Total row under the box while Send all is on: the total IS
+    /// the spendable balance (FINDINGS M11; "…" until the balance lands).
+    #[must_use]
+    pub fn sweep_total_text(&self) -> String {
+        self.spendable
+            .map(amount_display)
+            .unwrap_or_else(|| "… RTM".into())
     }
 
     /// The `SendRequest` for a Send-all preview draft: a valid address
@@ -974,10 +993,11 @@ impl SendVm {
         self.revalidate_amount();
     }
 
-    /// The spendable balance as RTM text ("" until fetched).
+    /// The spendable balance as RTM display text, thousands grouped
+    /// (P6-V05, Fable 033a — the screen adds " RTM"; "" until fetched).
     #[must_use]
     pub fn spendable_text(&self) -> String {
-        self.spendable.map(format_rtm).unwrap_or_default()
+        self.spendable.map(rtm_display).unwrap_or_default()
     }
 
     // ------------------------------------------------------------------
@@ -1214,8 +1234,8 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     if g.get_book_query().as_str() != vm.book_query() {
         g.set_book_query(vm.book_query().into());
     }
-    // P6-M4c: Fee included took over from Send all and put the total in
-    // the box.
+    // P6-V05 (Fable 005): Send all went off — the box shows the typed
+    // amount again (the one the next request sends).
     if vm.push_amount {
         g.set_amount_value(vm.amount().into());
         vm.push_amount = false;
@@ -1226,9 +1246,10 @@ pub fn sync(app: &App, vm: &mut SendVm) {
     // Max is two-way with the toggle, but the VM flips it too (P5-FX-009:
     // a pasted URI carrying an amount turns Max off) — push it.
     g.set_max(vm.is_max());
-    // P6-M4c: two-way with its switch; the VM turns it off when Send all
-    // goes on (and after a confirmed send).
-    g.set_fee_included(vm.is_fee_included());
+    // P6-M4c: two-way with its switch (off after a confirmed send).
+    // P6-V05 (Fable 003): the switch SHOWS on — and is locked — while
+    // Send all is on; off again, it shows the user's own choice.
+    g.set_fee_included(vm.fee_included_shown());
     g.set_fee_included_hint(vm.fee_included_hint().into());
     g.set_address_error(vm.address_error().into());
     g.set_amount_error(vm.amount_error().into());
@@ -1245,15 +1266,17 @@ pub fn sync(app: &App, vm: &mut SendVm) {
         g.set_spendable_text(spendable.into());
         g.invoke_spendable_text_changed();
     }
-    // P6-M4a: the over-balance error's offer and the fee + total line
-    // (shown while Send all is on).
+    // P6-M4a: the over-balance error's offer; P6-V05 (Fable 002): the
+    // Fee and Total rows under the box (shown while Send all is on).
     g.set_offer_send_all(vm.offer_send_all());
-    g.set_sweep_lines(vm.sweep_lines_text().into());
+    g.set_sweep_fee(vm.sweep_fee_text().into());
+    g.set_sweep_total(vm.sweep_total_text().into());
     // While Send all is on the (disabled, read-only) box shows what the
     // recipient gets after the fee — push it into the two-way value (the
-    // disabled field never reports an edit, so no user text is lost).
+    // disabled field never reports an edit, and the VM keeps the typed
+    // text for when Send all goes off — Fable 005).
     if vm.is_max() {
-        g.set_amount_value(vm.sweep_amount_text().into());
+        g.set_amount_value(vm.shown_amount().into());
     }
     g.set_next_enabled(vm.can_next());
 }
@@ -1535,8 +1558,10 @@ pub fn fiat_to_sats(fiat: &str, price: f64) -> Option<u64> {
 }
 
 /// Format sats as RTM, trimming trailing zeros (`123456789` →
-/// `1.23456789`, `200000000` → `2`) — the display form for balances and the
-/// fiat result.
+/// `1.23456789`, `200000000` → `2`) — the text that goes INTO the amount
+/// box (the parser rejects ","; P6-V05, Fable 033a). Every label, row and
+/// error on the Send form and the review sheet uses [`rtm_display`] /
+/// [`amount_display`] instead (the grouped form Home uses).
 #[must_use]
 pub fn format_rtm(sats: u64) -> String {
     let int = sats / 100_000_000;
@@ -1550,6 +1575,21 @@ pub fn format_rtm(sats: u64) -> String {
         }
         format!("{int}.{f}")
     }
+}
+
+/// The display number for an RTM amount, without the unit (the screen or
+/// the sentence adds " RTM"): thousands grouped, trailing zeros trimmed,
+/// 8 decimals at most — `format::rtm_amount`, the form Home uses
+/// (P6-V05, Fable 033a: one display format on Send and the review sheet).
+#[must_use]
+pub fn rtm_display(sats: u64) -> String {
+    super::format::rtm_amount(sats).0
+}
+
+/// [`rtm_display`] with the unit: `"1,234,567.5 RTM"`.
+#[must_use]
+pub fn amount_display(sats: u64) -> String {
+    super::format::amount_string(sats)
 }
 
 // ---------------------------------------------------------------------------
@@ -1780,8 +1820,8 @@ pub fn confirm_error_message(e: &CoreError) -> String {
             available_sats,
         } => format!(
             "Not enough funds: the send needs {} RTM but only {} RTM is spendable",
-            format_rtm(*required_sats),
-            format_rtm(*available_sats)
+            rtm_display(*required_sats),
+            rtm_display(*available_sats)
         ),
         CoreError::BroadcastRejected(d) => format!("The network rejected the send: {d}"),
         CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
@@ -2112,7 +2152,7 @@ impl ReviewVm {
                     .unwrap_or_else(|| "(unknown)".to_owned());
                 let (amount, unit) = match o.asset.as_ref() {
                     Some(t) => self.format_asset_amount(t),
-                    None => (format_rtm(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
+                    None => (rtm_display(o.value_sats.unwrap_or(0)), "RTM".to_owned()),
                 };
                 let kind = if d.change_index == Some(i) || d.asset_change_index == Some(i) {
                     OutputKind::Change
@@ -2176,7 +2216,7 @@ impl ReviewVm {
     pub fn miner_fee_text(&self) -> String {
         self.draft
             .as_ref()
-            .map(|d| format_rtm(d.miner_fee_sats))
+            .map(|d| rtm_display(d.miner_fee_sats))
             .unwrap_or_default()
     }
 
@@ -2186,7 +2226,7 @@ impl ReviewVm {
     pub fn special_fee_text(&self) -> Option<String> {
         self.draft
             .as_ref()
-            .and_then(|d| d.special_fee_sats.map(format_rtm))
+            .and_then(|d| d.special_fee_sats.map(rtm_display))
     }
 
     /// The total LEAVING the wallet (P5-FX-008): the sum of the outputs
@@ -2209,7 +2249,7 @@ impl ReviewVm {
         let total = out
             .saturating_add(d.miner_fee_sats)
             .saturating_add(d.special_fee_sats.unwrap_or(0));
-        format_rtm(total)
+        rtm_display(total)
     }
 
     /// Every `Draft.warnings` line, verbatim (Core decides the wording) —
@@ -2251,7 +2291,7 @@ impl ReviewVm {
             .as_ref()
             .and_then(|d| d.outputs.first())
             .and_then(|o| o.value_sats)
-            .map(format_rtm)
+            .map(rtm_display)
             .unwrap_or_default()
     }
 
@@ -2790,6 +2830,30 @@ impl ReviewDoor for CoreDoor {
     }
 }
 
+/// Bring the row model `held` (a global's current model) to `rows` in place
+/// (P6-V41b, finding 069 item 7): same length → only the changed rows are
+/// set; another length → the whole list is swapped inside the same model.
+/// Returns a new model to install only when `held` is not a `VecModel`
+/// (the global's default before the first sync).
+fn rows_in_place<T: Clone + PartialEq + 'static>(
+    held: &ModelRc<T>,
+    rows: Vec<T>,
+) -> Option<ModelRc<T>> {
+    let Some(model) = held.as_any().downcast_ref::<VecModel<T>>() else {
+        return Some(ModelRc::new(VecModel::from(rows)));
+    };
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return None;
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
+    }
+    None
+}
+
 /// Push every sheet state the screen renders onto the `SendReview` global
 /// (the rows, the fees, the warnings, the expander, the confirm state).
 pub fn sync_review(app: &App, vm: &mut ReviewVm) {
@@ -2816,7 +2880,12 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
             }
         })
         .collect();
-    g.set_output_rows(ModelRc::new(VecModel::from(rows)));
+    // P6-V41b (finding 069 item 7): every expander key runs this sync — the
+    // row models update in place (a changed row only) instead of being
+    // replaced, which made Slint re-create every row per key.
+    if let Some(m) = rows_in_place(&g.get_output_rows(), rows) {
+        g.set_output_rows(m);
+    }
     g.set_miner_fee(SharedString::from(vm.miner_fee_text()));
     g.set_special_fee(
         vm.special_fee_text()
@@ -2833,7 +2902,9 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         .iter()
         .map(|w| SharedString::from(w.as_str()))
         .collect();
-    g.set_warnings(ModelRc::new(VecModel::from(warns)));
+    if let Some(m) = rows_in_place(&g.get_warnings(), warns) {
+        g.set_warnings(m);
+    }
     // The expander. P6-V01 (Fable 001/006): the field texts are written
     // only when the VM means to replace them (a new draft, a cancel) —
     // with the two-way kit binding a write lands under the cursor, so the
@@ -3542,6 +3613,15 @@ pub fn start_review(
         if guard.preset() == FeePreset::Custom {
             guard.set_custom_rate(app.global::<SendForm>().get_custom_rate().as_str());
         }
+        // P6-V05 (Fable 005): the box is the single source for a typed
+        // amount — read it back (as the custom fee is) so the request can
+        // never send a number the box does not show.
+        if !guard.is_max() {
+            let in_box = app.global::<SendForm>().get_amount_value();
+            if in_box.as_str() != guard.amount() {
+                guard.set_amount(in_box.as_str());
+            }
+        }
         match guard.build_request() {
             Some(r) => {
                 guard.begin_draft();
@@ -4036,7 +4116,7 @@ mod tests {
         assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
         vm.set_amount("1"); // $1 at 0.25 → exactly 4 RTM
         assert_eq!(vm.amount_error(), "");
-        assert_eq!(vm.fiat_rtm_text(), "400000000 sats · 4");
+        assert_eq!(vm.fiat_rtm_text(), "400,000,000 sats · 4 RTM");
         let req = vm.build_request().expect("request");
         assert_eq!(req.amount, SendAmount::Sats(400_000_000));
 
@@ -4637,17 +4717,113 @@ mod tests {
 
         // Pending: no preview landed yet.
         assert_eq!(vm.sweep_amount_text(), "");
-        assert_eq!(vm.sweep_lines_text(), "Fee: … RTM · Total: 5 RTM");
+        assert_eq!(vm.shown_amount(), "", "the box shows its … placeholder");
+        assert_eq!(vm.sweep_fee_text(), "… RTM");
+        assert_eq!(vm.sweep_total_text(), "5 RTM");
 
         vm.begin_sweep_preview();
         vm.apply_sweep_preview(3_840, 499_996_160);
         assert_eq!(vm.sweep_fee_sats(), Some(3_840));
         assert_eq!(vm.sweep_amount_sats(), Some(499_996_160));
         assert_eq!(vm.sweep_amount_text(), "4.9999616");
+        assert_eq!(vm.shown_amount(), "4.9999616");
+        assert_eq!(vm.sweep_fee_text(), "0.0000384 RTM");
         assert_eq!(
-            vm.sweep_lines_text(),
-            "Fee: 0.0000384 RTM · Total: 5 RTM",
+            vm.sweep_total_text(),
+            "5 RTM",
             "the total IS the spendable balance (M11)"
+        );
+    }
+
+    /// P6-V05 (Fable 033a): the Fee and Total rows, Available and the box
+    /// for a large sweep — the rows group thousands like Home; the box
+    /// text stays parseable (no ",").
+    #[test]
+    fn sweep_rows_group_thousands_and_the_box_stays_parseable() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(REGTEST_ADDR);
+        vm.set_spendable(123_456_750_000_000); // 1,234,567.5 RTM
+        vm.set_max(true);
+        vm.begin_sweep_preview();
+        vm.apply_sweep_preview(3_840, 123_456_749_996_160);
+        assert_eq!(vm.spendable_text(), "1,234,567.5");
+        assert_eq!(vm.sweep_total_text(), "1,234,567.5 RTM");
+        assert_eq!(vm.sweep_fee_text(), "0.0000384 RTM");
+        assert_eq!(vm.shown_amount(), "1234567.4999616");
+        assert_eq!(
+            parse_rtm_to_sats(&vm.shown_amount()),
+            Ok(123_456_749_996_160)
+        );
+    }
+
+    /// P6-V05 (Fable 033a): the funds error groups both numbers, on the
+    /// form and in Core's refusal.
+    #[test]
+    fn funds_errors_group_both_numbers() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.set_address(REGTEST_ADDR);
+        vm.set_spendable(100_000_000_000); // 1,000 RTM
+        vm.set_amount("1000000.5");
+        assert_eq!(
+            vm.amount_error(),
+            "Not enough funds: the send needs 1,000,000.5 RTM but only 1,000 RTM is spendable"
+        );
+        assert_eq!(
+            confirm_error_message(&CoreError::InsufficientFunds {
+                required_sats: 100_000_050_000_000,
+                available_sats: 100_000_000_000,
+            }),
+            "Not enough funds: the send needs 1,000,000.5 RTM but only 1,000 RTM is spendable"
+        );
+    }
+
+    /// P6-V05 (Fable 033a): every review-sheet number for a 1,234,567.5 RTM
+    /// draft reads in the grouped form (the sheet adds " RTM").
+    #[test]
+    fn review_rows_group_thousands() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 123_456_750_000_000, None, vec![]));
+        let rows = vm.outputs();
+        assert_eq!(rows[0].amount, "1,234,567.5");
+        assert_eq!(rows[0].unit, "RTM");
+        assert_eq!(vm.miner_fee_text(), "0.0002");
+        // 1,234,567.5 + the 0.0002 fee.
+        assert_eq!(vm.total_text(), "1,234,567.5002");
+        assert_eq!(vm.recipient_gets_text(), "1,234,567.5");
+    }
+
+    /// The fiat helper line groups the sats and names the unit.
+    #[test]
+    fn fiat_helper_line_groups_the_sats() {
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_price(Some(FiatPrice {
+            price: 0.25,
+            currency: "usd".into(),
+        }));
+        let _ = vm.set_mode(AmountMode::Fiat);
+        vm.set_amount("1000");
+        assert_eq!(vm.fiat_rtm_text(), "400,000,000,000 sats · 4,000 RTM");
+    }
+
+    /// P6-V05 (Fable 033 test 3, scoped to this file): `format_rtm` (no
+    /// grouping) feeds only the amount box — every other number on the
+    /// Send form and the review sheet uses the grouped display form.
+    #[test]
+    fn format_rtm_only_feeds_the_amount_box() {
+        let src = include_str!("send.rs");
+        let body = src.split("#[cfg(test)]\nmod tests").next().unwrap_or(src);
+        let uses: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && l.contains("format_rtm"))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                "self.sweep_amount_sats().map(format_rtm).unwrap_or_default()",
+                "pub fn format_rtm(sats: u64) -> String {",
+            ],
+            "format_rtm may only build the amount box's text"
         );
     }
 
@@ -4711,28 +4887,50 @@ mod tests {
         );
     }
 
-    /// Send all and Fee included exclude each other. Fee included taking
-    /// over from Send all puts the whole balance in the box as the total.
+    /// P6-V05 (Fable 003, reverses P6-M4c's exclusion): Send all on ⇒ the
+    /// shown Fee included switch is on and locked; a Fee included toggle
+    /// event while Send all is on changes nothing; Send all off ⇒ the
+    /// switch shows the user's own choice again; the request is `Max`
+    /// while Send all is on.
     #[test]
-    fn fee_included_and_send_all_exclude_each_other() {
+    fn fee_included_is_locked_on_while_send_all_is_on() {
         let mut vm = SendVm::new(Chain::Regtest);
         vm.set_address(REGTEST_ADDR);
         vm.set_spendable(500_000_000);
         vm.set_amount("2");
-        vm.set_fee_included(true);
-        vm.set_max(true);
-        assert!(vm.is_max());
-        assert!(!vm.is_fee_included(), "Send all turns Fee included off");
-        assert_eq!(vm.build_request().expect("request").amount, SendAmount::Max);
 
-        vm.set_fee_included(true);
-        assert!(!vm.is_max(), "Fee included turns Send all off");
-        assert!(vm.is_fee_included());
-        assert_eq!(vm.amount, "5", "the whole balance is the total");
-        assert!(vm.push_amount, "sync pushes it into the box");
+        // The user's own choice: off.
+        vm.set_max(true);
+        assert!(vm.fee_included_shown(), "shows on with Send all");
+        assert!(!vm.is_fee_included(), "the user's own choice is kept");
+        assert!(vm.fee_included_hint().starts_with("The fee comes out"));
+        assert_eq!(vm.build_request().expect("request").amount, SendAmount::Max);
+        for on in [false, true, false] {
+            vm.set_fee_included(on);
+            assert!(vm.is_max(), "a Fee included event never turns Send all off");
+            assert!(vm.fee_included_shown());
+            assert!(!vm.is_fee_included(), "ignored while locked");
+            assert_eq!(vm.amount(), "2", "the typed amount is untouched");
+            assert_eq!(vm.build_request().expect("request").amount, SendAmount::Max);
+        }
+        vm.set_max(false);
+        assert!(!vm.fee_included_shown(), "back to the user's own (off)");
+        assert_eq!(vm.fee_included_hint(), "");
         assert_eq!(
             vm.build_request().expect("request").amount,
-            SendAmount::FeeIncluded(500_000_000)
+            SendAmount::Sats(200_000_000)
+        );
+
+        // The user's own choice: on — kept across Send all.
+        vm.set_fee_included(true);
+        vm.set_max(true);
+        assert!(vm.fee_included_shown());
+        assert_eq!(vm.build_request().expect("request").amount, SendAmount::Max);
+        vm.set_max(false);
+        assert!(vm.fee_included_shown(), "back to the user's own (on)");
+        assert_eq!(
+            vm.build_request().expect("request").amount,
+            SendAmount::FeeIncluded(200_000_000)
         );
     }
 
@@ -4778,28 +4976,29 @@ mod tests {
         assert_eq!(plain.warnings(), &[fee_included_warning()]);
     }
 
-    /// Turning Send all OFF hands the box back with the after-fee
-    /// amount (M11: the text now editable is what a sweep would have
-    /// paid — within the balance, so it validates).
+    /// P6-V05 (Fable 005, Michael's rule — replaces P6-M4a's after-fee
+    /// hand-back): type `1`, Send all on, land a preview, Send all off ⇒
+    /// the amount is the typed `1` again, `sync` pushes it into the box,
+    /// and the request is `Sats(100_000_000)`.
     #[test]
-    fn set_max_off_hands_back_the_after_fee_amount() {
+    fn set_max_off_returns_the_typed_amount() {
         let r = valid_addr(Chain::Regtest);
         let mut vm = SendVm::new(Chain::Regtest);
         vm.set_address(r);
         vm.set_spendable(500_000_000);
-        vm.set_amount("3");
+        vm.set_amount("1");
         vm.set_max(true);
         vm.begin_sweep_preview();
         vm.apply_sweep_preview(3_840, 499_996_160);
+        assert_eq!(vm.shown_amount(), "4.9999616", "the box shows the sweep");
 
         vm.set_max(false);
-        assert_eq!(
-            vm.amount, "4.9999616",
-            "the after-fee amount, not the old text"
-        );
-        assert_eq!(vm.amount_error(), "", "it is within the balance");
+        assert_eq!(vm.amount(), "1", "the typed amount, not the sweep");
+        assert_eq!(vm.shown_amount(), "1");
+        assert!(vm.push_amount, "sync pushes it into the box once");
+        assert_eq!(vm.amount_error(), "");
         let req = vm.build_request().expect("request");
-        assert_eq!(req.amount, SendAmount::Sats(499_996_160));
+        assert_eq!(req.amount, SendAmount::Sats(100_000_000));
     }
 
     /// The over-balance error offers "Send all instead" only when a

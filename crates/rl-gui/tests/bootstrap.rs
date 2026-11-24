@@ -743,25 +743,19 @@ fn bootstrap_live_home_rows_and_price_off() {
         },
     );
 
-    // Item 3, on the UI surface: the Send form's Available follows the
-    // balance event (Core's confirmed spendable — the number Home shows).
-    assert_eq!(
-        running
-            .app
-            .global::<rl_gui::SendForm>()
-            .get_spendable_text()
-            .as_str(),
-        "105",
-        "the Send form's Available follows a balance event"
-    );
-    assert_eq!(
-        running
-            .app
-            .global::<rl_gui::Home>()
-            .get_available_text()
-            .as_str(),
-        "105 RTM"
-    );
+    // Item 3: the balance event reaches the VM (Core's confirmed spendable —
+    // the number Home shows). P6-V41b (finding 069 item 1): app #1 sits on
+    // Welcome, so the hidden Home and Send globals are written when their
+    // screens are entered — app #2 below checks both on screen, through
+    // the real controls.
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(
+            vm.home().balances().confirmed_sats,
+            (LIVE_FUND_RTM as u64) * 100_000_000,
+            "the balance event reached the Home VM"
+        );
+    }
 
     // Stop app #1 (the bootstrap enforces the close bound; the test asserts
     // the driver is gone).
@@ -812,8 +806,30 @@ fn bootstrap_live_home_rows_and_price_off() {
         assert_eq!(rows[0].title, "Received", "an unlabelled received row");
     }
 
+    // Home is shown: its Available is the funded balance.
+    assert_eq!(
+        running
+            .app
+            .global::<rl_gui::Home>()
+            .get_available_text()
+            .as_str(),
+        "105 RTM"
+    );
+
     // The snapshot flush (item 3) fed the Send form's Available too: same
-    // number as Home's Available, across the restart.
+    // number as Home's Available, across the restart. P6-V41b: the form is
+    // shown through Home's real Send button — the pass that shows it writes
+    // the latest amount.
+    ElementHandle::find_by_accessible_label(running.app.as_ref(), "Send")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("Home's Send button")
+        .mock_single_click(PointerEventButton::Left);
+    pump_until_deadline(
+        &running,
+        "Home's Send button shows the form",
+        Duration::from_secs(10),
+        |v| v.route() == Screen::Send,
+    );
     assert_eq!(
         running
             .app
@@ -849,5 +865,63 @@ fn bootstrap_live_home_rows_and_price_off() {
 
     // Stop the second app (same as above).
     stop_app(running);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V04 (finding 012): the GUI's start on a data folder another copy holds.
+/// `bootstrap` returns `StartFailure::AlreadyRunning` (not a generic start
+/// error), and the start-failure window main shows for it carries the plain
+/// message, no "Reset network settings" and a working "Quit". Once the other
+/// copy lets go, the same bootstrap starts.
+#[test]
+fn bootstrap_on_a_locked_folder_shows_the_already_running_window() {
+    use i_slint_backend_testing::AccessibleRole;
+    use rl_core::data_dir::DataDirLock;
+    use rl_gui::bootstrap::{StartFailure, StartFailureAction, start_failure_window};
+
+    let _lock = CORE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    init_no_event_loop();
+    let dir = temp_dir("v04-locked");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.network = Chain::Regtest;
+    cfg.connect = vec![("127.0.0.1".to_string(), dead_port())];
+
+    // The first copy's lock (held by this test, as another process would).
+    let held = DataDirLock::acquire(&dir, Chain::Regtest).expect("hold the lock");
+    let failure = match bootstrap(&cfg) {
+        Ok(running) => {
+            running.stop();
+            panic!("a second copy started on a locked data folder");
+        }
+        Err(e) => e,
+    };
+    assert_eq!(failure, StartFailure::AlreadyRunning);
+
+    let (win, choice) = start_failure_window(&failure, &cfg).expect("the window builds");
+    win.show().expect("the window shows");
+    assert_eq!(
+        win.get_message().as_str(),
+        "Raptor Lite is already running with this wallet folder."
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&win, "Reset network settings")
+            .next()
+            .is_none(),
+        "no Reset button for an already-running start"
+    );
+    let quit = ElementHandle::find_by_accessible_label(&win, "Quit")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("a Quit button renders");
+    quit.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        *choice.lock().unwrap_or_else(|p| p.into_inner()),
+        StartFailureAction::Quit
+    );
+    drop(win);
+
+    // The other copy exits: the start goes through.
+    drop(held);
+    let running = bootstrap(&cfg).expect("starts once the lock is free");
+    running.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

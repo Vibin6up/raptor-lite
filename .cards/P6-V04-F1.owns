@@ -1,0 +1,23 @@
+# P6-V04-F1 (the CLI follows the one-copy lock: finding 012 item 4; stacks on P6-V04; Opus 11-23)
+crates/rl-core/src/api.rs
+crates/rl-core/src/core.rs
+crates/rl-core/src/data_dir.rs
+crates/rl-core/tests/it/main.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-store/src/db.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/src/main.rs
+crates/rl-gui/ui/start-error.slint
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-cli/tests/it/cli.rs
+docs/PLAN.md
+docs/USER-GUIDE.md
+.cards/P6-V04.*
+.cards/P6-V00.*
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/follow_regtest.rs
+crates/rl-core/src/read_only.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/queries.rs
+crates/rl-wallet/src/ledger/mod.rs
+.cards/P6-V04-F1.*

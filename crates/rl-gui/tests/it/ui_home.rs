@@ -527,7 +527,10 @@ fn one_paused_flag_drives_banner_and_pill_together() {
         );
         let check_gen = o.begin_check().expect("a 12-word phrase checks");
         o.apply_check_words(check_gen, Ok(()));
-        assert!(o.begin_restore("paused-test", "pw", "pw", "").is_some());
+        assert!(
+            o.begin_restore("paused-test", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz", "")
+                .is_some()
+        );
         assert_eq!(
             o.apply_restore(Ok(WalletInfo {
                 name: "paused-test".to_owned(),
@@ -540,9 +543,17 @@ fn one_paused_flag_drives_banner_and_pill_together() {
             "the screen stays up through the first scan"
         );
     }
-    // The scan reports 300 of a 500 target.
+    // The scan reports 300 of a 500 target. P6-V41b (finding 069 item 1):
+    // Home is hidden behind the restore screen, so the Home VM takes the
+    // progress and its global waits for Home's entry (step 2).
+    let pill0 = home().get_sync_text();
     flush_sync(SyncPhase::Scanning, 300, 500);
-    assert_eq!(home().get_sync_text().as_str(), "Syncing 60 %");
+    {
+        let v = vm.lock().expect("vm lock");
+        let s = v.home().sync().expect("the Home VM holds the progress");
+        assert_eq!((s.height, s.target_height), (300, 500));
+    }
+    assert_eq!(home().get_sync_text(), pill0, "hidden Home: no write");
     assert!(!home().get_scan_paused(), "no banner before the cancel");
 
     // 2. Cancel KEEPS the wallet (D5): converge Home with the banner. The

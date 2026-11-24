@@ -14,6 +14,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitField, KitButton } from "../components/kit.slint";
+import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { ListView } from "std-widgets.slint";
 
@@ -41,8 +42,12 @@ export global Security {
     in-out property<string> new-password: "";
     in-out property<string> confirm-password: "";
     in property<string> change-error: "";
-    // Live strength hint under the NEW field (the VM recomputes on every edit).
-    in property<string> strength-hint: "";
+    // P6-V20: the live checklist under the NEW field (rl-core's rule, every
+    // edit); Change password is enabled only when `checks.ok`.
+    in property<PasswordChecks> checks;
+    // P6-V20 (finding 064 item 7): the unlock's password fails today's rule
+    // ("" = no line). Memory only.
+    in property<string> weak-password-line: "";
     in property<bool> change-in-flight: false;
     // Presentation state (P6-UI2e, ui-design-pass Part 2): the Change-password
     // button is `secondary` until its three fields are filled, then primary —
@@ -111,6 +116,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                 cross-axis-alignment: stretch;
                 // P6-UI2e: s2 within the form (the 1024x700 fit budget).
                 spacing: Theme.s2;
+                // P6-V20: a bottom margin so the end of a scroll shows the
+                // last button whole (the checklist's wrapped tip made it
+                // stop 5 px short at 480x360).
+                padding-bottom: Theme.s2;
                 height: self.preferred-height;
 
                 // ── Auto-lock ──────────────────────────────────────────────────
@@ -226,8 +235,18 @@ export component SettingsSecurityScreen inherits Rectangle {
                     // in ONE column (the eye goes straight down), capped at
                     // `content-max-form` so the boxes are not 848 px wide on a
                     // large window. Focus order = declaration order: current
-                    // → new → repeat → the button. The strength hint sits
+                    // → new → repeat → the button. The checklist sits
                     // directly under "New password".
+                    if Security.weak-password-line != "": weak-t := Text {
+                        text: Security.weak-password-line;
+                        color: Theme.warning;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        max-width: Theme.content-max-form;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Password note";
+                    }
+
                     pw-col := VerticalLayout {
                         horizontal-stretch: 1;
                         max-width: Theme.content-max-form;
@@ -254,22 +273,18 @@ export component SettingsSecurityScreen inherits Rectangle {
                             password: true;
                             value <=> Security.new-password;
                             placeholder: "Choose a strong password";
-                            // P5-V F4: the strength hint is the screen's own
-                            // row — no kit error line (supersedes P5-B3-F1's
-                            // hand fit). Live strength hint: the VM computes
-                            // it on every edit (P5-A2-1's rule).
+                            // P5-V F4: the checklist is the screen's own row —
+                            // no kit error line. P6-V20: the VM runs rl-core's
+                            // rule on every edit.
                             show-error-line: false;
+                            reveal-toggle: true;
                             changed value => {
                                 Security.new-password-edited(self.value);
                             }
                         }
 
-                        if Security.strength-hint != "": strength-t := Text {
-                            text: Security.strength-hint;
-                            color: Theme.muted;
-                            font-size: Theme.t-caption;
-                            accessible-role: AccessibleRole.text;
-                            accessible-label: "strength hint";
+                        checklist := KitPasswordChecklist {
+                            checks: Security.checks;
                         }
 
                         confirm-pw-field := KitField {
@@ -304,7 +319,8 @@ export component SettingsSecurityScreen inherits Rectangle {
 
                         change-btn := KitButton {
                             text: "Change password";
-                            disabled: Security.change-in-flight;
+                            // P6-V20: enabled only when Core's rule passes.
+                            disabled: Security.change-in-flight || !Security.checks.ok;
                             // P6-UI2e (ui-design-pass Part 2): secondary until
                             // the three fields are filled, then primary — one
                             // primary per section.
