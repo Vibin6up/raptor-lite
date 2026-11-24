@@ -767,7 +767,7 @@ async fn a_default_send_pays_size_times_one_sat() {
         u64::from(draft.size_bytes),
         "{draft:?}"
     );
-    core.shutdown().await;
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
