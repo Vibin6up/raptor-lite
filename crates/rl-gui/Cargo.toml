@@ -36,6 +36,11 @@ zeroize = { workspace = true }
 # P6-V30b (Michael 11-24): the local UTC offset for absolute times (vm::format::local_offset_at).
 # Allowlisted; already in the lock through Slint.
 chrono = { workspace = true }
+# P6-V30c (Michael 11-24): zone abbreviation on times ("Nov 24, 2026, 14:30 EST",
+# vm::format::zone_label). chrono-tz names the zone for each instant; iana-time-zone
+# reads the system zone ID (in the lock through chrono). Both allowlisted.
+chrono-tz = { workspace = true }
+iana-time-zone = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

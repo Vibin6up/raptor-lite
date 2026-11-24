@@ -78,8 +78,9 @@ pub struct DetailView {
     pub instant_locked: bool,
     /// The net amount ("+0.5 RTM" / "-0.4 RTM").
     pub amount: String,
-    /// The absolute time of the tx ("Jan 12, 2026, 14:30", local time —
-    /// `format::absolute_time`, P6-V30b) or "—".
+    /// The absolute time of the tx in local time with its zone named for
+    /// that instant ("Jan 12, 2026, 14:30 EST"; "… UTC+4" for a numeric
+    /// zone name — `format::absolute_time`, P6-V30b/V30c) or "—".
     pub time: String,
     /// The miner fee (P6-V13, finding 018): the formatted fee when rl-core
     /// knows it (every input is the wallet's own) and it is above zero; ""

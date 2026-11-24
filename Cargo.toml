@@ -93,6 +93,11 @@ arboard = { version = "3.7", default-features = false }
 # P6-V30b (Michael 11-24): local time for absolute times. `clock` only (chrono::Local);
 # already in Cargo.lock through Slint with the same features, so no new crate.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# P6-V30c (Michael 11-24): zone abbreviation on times ("14:30 EST"). chrono-tz is the
+# tzdb (names per instant), no default features (`std` adds only an Error impl);
+# iana-time-zone reads the system zone ID, already in the lock through chrono.
+chrono-tz = { version = "0.10.4", default-features = false }
+iana-time-zone = { version = "0.1.65" }
 toml = "1.1"
 directories = "6"
 cc = "1.10"

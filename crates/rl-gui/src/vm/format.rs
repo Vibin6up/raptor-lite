@@ -454,26 +454,111 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: impl Fn(i64) -> Option<i
 /// (no mined time) show `"—"`.
 ///
 /// P6-V30b: local time, at the offset [`local_offset_at`] finds for THAT
-/// instant (a July tx read in November shows summer time). No zone label:
-/// chrono gives an offset, not a name. When the zone can't be read the time
-/// is UTC and says so (`"Jan 12, 2026, 14:30 UTC"`).
+/// instant (a July tx read in November shows summer time). When the zone
+/// can't be read the time is UTC and says so (`"Jan 12, 2026, 14:30 UTC"`).
+///
+/// P6-V30c (Michael 11-24: times near a date rollover or a DST change may go
+/// into a tax record): the time carries its zone, named for THAT instant —
+/// `"Jul 4, 2026, 12:00 EDT"`, `"Dec 15, 2026, 09:00 EST"` — by
+/// [`zone_label`] from the machine's zone ID ([`system_zone_id`]). The offset
+/// stays [`local_offset_at`]'s: the name only labels it.
 #[must_use]
 pub fn absolute_time(timestamp: i64) -> String {
-    absolute_time_in(timestamp, local_offset_at)
+    absolute_time_in(timestamp, local_offset_at, system_zone_id().as_deref())
 }
 
-/// [`absolute_time`] with the zone as a parameter (the test seam): `zone`
+/// [`absolute_time`] with the zone as parameters (the test seam): `zone`
 /// maps an instant to the UTC offset in force then (seconds east), `None`
-/// when unknown.
+/// when unknown; `zone_id` is the IANA zone ID the label is named from
+/// (`"America/New_York"`), `None` when it can't be read.
+///
+/// The offset is read once and drives both the wall time and the label, so
+/// the two can't disagree: [`zone_label`] shows letters only when the zone's
+/// rule puts that same offset at that instant.
 #[must_use]
-pub fn absolute_time_in(timestamp: i64, zone: impl Fn(i64) -> Option<i32>) -> String {
+pub fn absolute_time_in(
+    timestamp: i64,
+    zone: impl Fn(i64) -> Option<i32>,
+    zone_id: Option<&str>,
+) -> String {
     if timestamp <= 0 {
         return "—".to_owned();
     }
     match zone(timestamp) {
-        Some(offset) => absolute_time_at(timestamp, offset),
+        Some(offset) => format!(
+            "{} {}",
+            absolute_time_at(timestamp, offset),
+            zone_label(timestamp, offset, zone_id)
+        ),
         None => format!("{} UTC", absolute_time_at(timestamp, 0)),
     }
+}
+
+/// The zone label after a time shown at `offset` (seconds east) for the
+/// instant `timestamp` (P6-V30c): the tzdb abbreviation `zone_id` has AT
+/// THAT INSTANT (`"EDT"` in July, `"EST"` in December) when it is letters
+/// and the zone's rule gives the same offset then; otherwise the offset
+/// itself, [`utc_offset_label`] (`"UTC+4"`, `"UTC-3:30"`). So a numeric
+/// tzdb abbreviation (`"+04"`), an unread or unknown zone ID, or a rule
+/// that disagrees with the clock (an OS with DST adjustment off, a `TZ`
+/// unlike the system zone) never shows letters: a letter label always names
+/// the offset the time was shown at.
+#[must_use]
+pub fn zone_label(timestamp: i64, offset: i32, zone_id: Option<&str>) -> String {
+    zone_id
+        .and_then(|id| zone_abbreviation(timestamp, offset, id))
+        .unwrap_or_else(|| utc_offset_label(offset))
+}
+
+/// `zone_id`'s tzdb abbreviation at `timestamp`, if it is letters and the
+/// zone's offset then is `offset`. chrono-tz's lookup is a table search
+/// that never panics (every instant falls in exactly one span).
+fn zone_abbreviation(timestamp: i64, offset: i32, zone_id: &str) -> Option<String> {
+    use chrono::{DateTime, Offset as _, TimeZone as _};
+    use chrono_tz::{OffsetName as _, Tz};
+    let tz: Tz = zone_id.parse().ok()?;
+    let utc = DateTime::from_timestamp(timestamp, 0)?.naive_utc();
+    let at = tz.offset_from_utc_datetime(&utc);
+    if at.fix().local_minus_utc() != offset {
+        return None;
+    }
+    let abbr = at.abbreviation()?;
+    (!abbr.is_empty() && abbr.bytes().all(|b| b.is_ascii_alphabetic())).then(|| abbr.to_owned())
+}
+
+/// A UTC offset (seconds east) as a label: `"UTC+4"`, `"UTC-5"`,
+/// `"UTC-3:30"`, `"UTC+5:45"`; offset 0 is `"UTC"` (P6-V30c).
+#[must_use]
+pub fn utc_offset_label(offset: i32) -> String {
+    if offset == 0 {
+        return "UTC".to_owned();
+    }
+    let sign = if offset < 0 { '-' } else { '+' };
+    let secs = offset.unsigned_abs();
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    match (m, s) {
+        (0, 0) => format!("UTC{sign}{h}"),
+        (_, 0) => format!("UTC{sign}{h}:{m:02}"),
+        _ => format!("UTC{sign}{h}:{m:02}:{s:02}"),
+    }
+}
+
+/// The machine's IANA zone ID (`"America/New_York"`), the source of zone
+/// NAMES (P6-V30c), or `None` when it can't be read. On Unix a set `TZ`
+/// wins, as it does for chrono's `Local` (the offset source), so the name
+/// and the offset come from the same zone; otherwise iana-time-zone asks
+/// the OS (`/etc/localtime`, the Windows zone). A `TZ` the tzdb doesn't
+/// name (a POSIX rule, a file path) gets no letters: [`zone_label`] falls
+/// back to the offset.
+#[must_use]
+pub fn system_zone_id() -> Option<String> {
+    #[cfg(unix)]
+    {
+        if let Ok(tz) = std::env::var("TZ") {
+            return Some(tz.strip_prefix(':').unwrap_or(&tz).to_owned());
+        }
+    }
+    iana_time_zone::get_timezone().ok()
 }
 
 /// The machine's UTC offset (seconds east) in force AT `timestamp` — the
@@ -725,37 +810,195 @@ mod tests {
         for (offset, want) in cases {
             assert_eq!(absolute_time_at(ts, offset), want, "offset {offset}");
         }
-        assert_eq!(absolute_time_in(ts, |_| Some(0)), "Nov 22, 2026, 15:20");
+        // P6-V30c: offset 0 with no zone name is labelled "UTC".
+        assert_eq!(
+            absolute_time_in(ts, |_| Some(0), None),
+            "Nov 22, 2026, 15:20 UTC"
+        );
         assert_eq!(absolute_time_at(0, 3600), "—");
     }
 
+    /// New York's 2026 rule, written out by hand (P6-V30b's test zone): EDT
+    /// (UTC−4) from Mar 8 07:00 UTC to Nov 1 06:00 UTC, else EST (UTC−5).
+    /// The P6-V30c tests pair it with chrono-tz's `America/New_York`, so a
+    /// letter label also proves the two agree on the offset.
+    fn new_york_2026(t: i64) -> Option<i32> {
+        Some(if (1_772_953_200..1_793_512_800).contains(&t) {
+            -14_400
+        } else {
+            -18_000
+        })
+    }
+
+    /// The injected zone ID for [`new_york_2026`] — never the machine's.
+    const NY: Option<&str> = Some("America/New_York");
+
     /// P6-V30b: the local path asks the zone about the tx's OWN instant, so
     /// a July tx shows summer time whatever today's offset is; no zone →
-    /// UTC, labelled. The zone is New York's 2026 rule (EDT from Mar 8
-    /// 07:00 UTC to Nov 1 06:00 UTC, else EST), injected — no TZ variable.
+    /// UTC, labelled. The zone is New York's 2026 rule, injected — no TZ
+    /// variable. P6-V30c: the label is named for that instant too.
     #[test]
     fn absolute_time_reads_the_zone_at_the_given_instant() {
         use std::cell::Cell;
         let asked = Cell::new(0i64);
         let new_york = |t: i64| {
             asked.set(t);
-            Some(if (1_772_953_200..1_793_512_800).contains(&t) {
-                -14_400
-            } else {
-                -18_000
-            })
+            new_york_2026(t)
         };
         let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
-        assert_eq!(absolute_time_in(july, new_york), "Jul 4, 2026, 12:00");
+        assert_eq!(
+            absolute_time_in(july, new_york, NY),
+            "Jul 4, 2026, 12:00 EDT"
+        );
         assert_eq!(
             asked.get(),
             july,
             "the zone is asked about the tx's instant"
         );
         let nov = 1_795_360_800; // Nov 22, 2026, 15:20 UTC (after the change back)
-        assert_eq!(absolute_time_in(nov, new_york), "Nov 22, 2026, 10:20");
-        assert_eq!(absolute_time_in(nov, |_| None), "Nov 22, 2026, 15:20 UTC");
-        assert_eq!(absolute_time_in(0, new_york), "—");
+        assert_eq!(
+            absolute_time_in(nov, new_york, NY),
+            "Nov 22, 2026, 10:20 EST"
+        );
+        assert_eq!(
+            absolute_time_in(nov, |_| None, NY),
+            "Nov 22, 2026, 15:20 UTC"
+        );
+        assert_eq!(absolute_time_in(0, new_york, NY), "—");
+    }
+
+    /// P6-V30c: New York's zone is named for the tx's instant — EDT in
+    /// July, EST in December — and right across both 2026 changes: Mar 8
+    /// jumps from 01:59 EST to 03:00 EDT, and on Nov 1 the hour 01:00–01:59
+    /// runs twice, EDT then EST (the label tells the two apart). The wall
+    /// time is V30b's: `absolute_time_at` at the injected offset.
+    #[test]
+    fn absolute_time_names_new_york_est_or_edt_at_the_instant() {
+        let cases = [
+            (1_783_180_800, "Jul 4, 2026, 12:00 EDT"), // Jul 4, 16:00 UTC
+            (1_797_343_200, "Dec 15, 2026, 09:00 EST"), // Dec 15, 14:00 UTC
+            (1_772_949_600, "Mar 8, 2026, 01:00 EST"), // Mar 8, 06:00 UTC
+            (1_772_953_140, "Mar 8, 2026, 01:59 EST"), // 06:59 UTC
+            (1_772_953_200, "Mar 8, 2026, 03:00 EDT"), // 07:00 UTC: the change
+            (1_772_956_800, "Mar 8, 2026, 04:00 EDT"), // 08:00 UTC
+            (1_793_509_200, "Nov 1, 2026, 01:00 EDT"), // Nov 1, 05:00 UTC
+            (1_793_512_740, "Nov 1, 2026, 01:59 EDT"), // 05:59 UTC
+            (1_793_512_800, "Nov 1, 2026, 01:00 EST"), // 06:00 UTC: the change
+            (1_793_516_340, "Nov 1, 2026, 01:59 EST"), // 06:59 UTC
+            (1_793_516_400, "Nov 1, 2026, 02:00 EST"), // 07:00 UTC
+        ];
+        for (t, want) in cases {
+            assert_eq!(absolute_time_in(t, new_york_2026, NY), want, "t = {t}");
+        }
+    }
+
+    /// P6-V30c: one source of truth — every half hour of 2026 the shown
+    /// text is V30b's wall time at the offset, plus the name chrono-tz
+    /// gives New York then, and that name matches the offset (EDT ⇔ UTC−4).
+    /// A tzdb rule that disagreed with the offset would show "UTC-4"/"UTC-5"
+    /// here instead of a letter name, and fail.
+    #[test]
+    fn the_zone_name_agrees_with_the_offset_all_year() {
+        let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
+        for t in (start..start + 365 * 86_400).step_by(1800) {
+            let offset = new_york_2026(t).unwrap_or_default();
+            let name = if offset == -14_400 { "EDT" } else { "EST" };
+            let want = format!("{} {name}", absolute_time_at(t, offset));
+            assert_eq!(absolute_time_in(t, new_york_2026, NY), want, "t = {t}");
+        }
+    }
+
+    /// P6-V30c: a zone whose tzdb abbreviation is a number ("+04",
+    /// "+0330", "+0545", "-03") shows the offset as "UTC+4" and so on; a
+    /// letter abbreviation at a half-hour offset stays letters.
+    #[test]
+    fn a_numeric_tzdb_abbreviation_shows_the_utc_offset() {
+        let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC
+        let cases = [
+            (14_400, "Asia/Dubai", "Nov 22, 2026, 19:20 UTC+4"),
+            (12_600, "Asia/Tehran", "Nov 22, 2026, 18:50 UTC+3:30"),
+            (20_700, "Asia/Kathmandu", "Nov 22, 2026, 21:05 UTC+5:45"),
+            (-10_800, "America/Sao_Paulo", "Nov 22, 2026, 12:20 UTC-3"),
+            (37_800, "Australia/Adelaide", "Nov 23, 2026, 01:50 ACDT"),
+            (0, "Europe/London", "Nov 22, 2026, 15:20 GMT"),
+        ];
+        for (offset, id, want) in cases {
+            assert_eq!(
+                absolute_time_in(ts, |_| Some(offset), Some(id)),
+                want,
+                "{id}"
+            );
+        }
+    }
+
+    /// P6-V30c: the label for a bare offset — hours, then minutes when
+    /// there are any (seconds only for a pre-1900 local mean time).
+    #[test]
+    fn utc_offset_label_spells_the_offset() {
+        let cases = [
+            (0, "UTC"),
+            (14_400, "UTC+4"),
+            (-18_000, "UTC-5"),
+            (-12_600, "UTC-3:30"),
+            (19_800, "UTC+5:30"),
+            (20_700, "UTC+5:45"),
+            (-36_000, "UTC-10"),
+            (50_400, "UTC+14"),
+            (-17_762, "UTC-4:56:02"),
+        ];
+        for (offset, want) in cases {
+            assert_eq!(utc_offset_label(offset), want, "offset {offset}");
+        }
+    }
+
+    /// P6-V30c: a zone ID that can't be read, or that chrono-tz doesn't
+    /// know, falls back to V30b's offset ("UTC-5"); with no offset either,
+    /// V30b's UTC text stays.
+    #[test]
+    fn an_unknown_zone_id_falls_back_to_the_offset() {
+        let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC
+        let ids = [
+            None,
+            Some(""),
+            Some("Mars/Olympus_Mons"),
+            Some("EST5EDT,M3.2.0,M11.1.0"),
+            Some("/usr/share/zoneinfo/America/New_York"),
+        ];
+        for id in ids {
+            assert_eq!(
+                absolute_time_in(ts, |_| Some(-18_000), id),
+                "Nov 22, 2026, 10:20 UTC-5",
+                "zone id {id:?}"
+            );
+        }
+        assert_eq!(
+            absolute_time_in(ts, |_| None, NY),
+            "Nov 22, 2026, 15:20 UTC"
+        );
+        assert_eq!(
+            absolute_time_in(ts, |_| None, None),
+            "Nov 22, 2026, 15:20 UTC"
+        );
+    }
+
+    /// P6-V30c: never a wrong letter name — when the zone ID's rule puts a
+    /// different offset at the instant than the clock does (DST adjustment
+    /// off in the OS; a `TZ` unlike the system zone), the label is the
+    /// clock's offset, not the ID's abbreviation.
+    #[test]
+    fn a_zone_rule_that_disagrees_with_the_clock_shows_the_offset() {
+        let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC (New York: EDT)
+        assert_eq!(
+            absolute_time_in(july, |_| Some(-18_000), NY),
+            "Jul 4, 2026, 11:00 UTC-5"
+        );
+        assert_eq!(
+            absolute_time_in(july, |_| Some(3_600), NY),
+            "Jul 4, 2026, 17:00 UTC+1"
+        );
+        // Out of chrono's range: no lookup, no panic, the offset.
+        assert_eq!(zone_label(i64::MAX, -18_000, NY), "UTC-5");
+        assert_eq!(zone_label(i64::MIN, 0, NY), "UTC");
     }
 
     /// P6-V30b: the panic-free lookup (local→offset, checked back) agrees
