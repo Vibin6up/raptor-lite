@@ -60,6 +60,7 @@ use slint::Model;
 use slint::platform::PointerEventButton;
 
 mod support;
+use support::input::{click, type_into};
 use support::*;
 
 /// The vault password shared by the wallet this test creates (a test
@@ -418,7 +419,7 @@ fn send_phase(dir: &Path) {
         .expect("the lock password field")
         .set_accessible_value(PASSWORD);
     pump.pass(&app, &appvm, None); // the two-way binding lands the password
-    find(&app, "Unlock").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Unlock"));
     mark("send: Unlock pressed (Core::unlock in flight)");
     pump_until(&app, &appvm, &pump, None, Duration::from_secs(60), |v| {
         v.route() == Screen::Home
@@ -469,9 +470,9 @@ fn send_phase(dir: &Path) {
     }
     // P6-V05 (Fable 005): Next reads the amount back from the box — type
     // the same amount into the real box.
-    find(&app, "Amount (RTM)").set_accessible_value("1");
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     mark("send: Next pressed (the draft is in flight)");
     let res = wait_door_result(
         &drafts,
@@ -633,9 +634,9 @@ fn send_phase(dir: &Path) {
         send::sync(&app, &mut g);
     }
     // P6-V05 (Fable 005): Next reads the amount back from the box.
-    find(&app, "Amount (RTM)").set_accessible_value("1");
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "1");
     wait_next_enabled(&app, &appvm, &pump, &send_vm, Duration::from_secs(60));
-    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Next"));
     let res = wait_door_result(
         &drafts,
         "future base draft",
@@ -661,12 +662,14 @@ fn send_phase(dir: &Path) {
     );
 
     // "Make this a Future": the expander, N blocks, Build.
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
-    find(&app, "Unlock after (blocks)").set_accessible_value(MATURITY_N.to_string());
-    // KitField reports on Enter/press, not per keystroke: hand the global
-    // the text the way Enter would (the ui_send_review.rs pattern).
-    app.global::<rl_gui::SendReview>()
-        .invoke_blocks_edited(MATURITY_N.to_string().into());
+    click(app.as_ref(), &find(&app, "Make this a Future"));
+    type_into(
+        app.as_ref(),
+        &find(&app, "Unlock after (blocks)"),
+        &MATURITY_N.to_string(),
+    );
+    // Typed key by key: the box reports every edit itself (P6-V01, Fable
+    // 006), so no hand-made `blocks_edited` call.
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         pump.pass(&app, &appvm, Some(&*send_vm));
@@ -684,7 +687,7 @@ fn send_phase(dir: &Path) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    find(&app, "Build future send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Build future send"));
     let res = wait_door_result(
         &drafts,
         "future rebuild",

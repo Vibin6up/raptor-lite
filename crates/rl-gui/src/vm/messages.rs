@@ -324,6 +324,10 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::ClockOff => "ClockOff",
         CoreError::SpendingWindowClosed => "SpendingWindowClosed",
         CoreError::WalletFileChanged => "WalletFileChanged",
+        CoreError::BackupFileExists => "BackupFileExists",
+        CoreError::BackupDamaged => "BackupDamaged",
+        CoreError::BackupTooNew => "BackupTooNew",
+        CoreError::WalletAlreadyHere => "WalletAlreadyHere",
         CoreError::Other(_) => "Other",
     }
 }

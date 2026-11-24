@@ -279,6 +279,41 @@ fn first_labeled_output(
     })
 }
 
+/// P6-V27 (consolidation spec §3.4): `tx` (whose txid bytes are `txid`) has
+/// an input consolidation's shape: type 0, at least two inputs, every one a
+/// coin of this wallet, and exactly one output, paying this wallet.
+/// `own_coin(txid bytes, vout)` says whether the wallet tracks that coin (a
+/// `utxos` row: it paid one of the wallet's addresses, derived or
+/// imported), so the output test is `own_coin(txid, 0)`. The cheap shape
+/// tests run first; a 1-input self-send is not a consolidation.
+fn consolidation_shape(
+    tx: &RawTx,
+    txid: &[u8],
+    mut own_coin: impl FnMut(&[u8], u32) -> Result<bool, CoreError>,
+) -> Result<bool, CoreError> {
+    if tx.tx_type != 0 || tx.inputs.len() < 2 || tx.outputs.len() != 1 {
+        return Ok(false);
+    }
+    for inp in &tx.inputs {
+        if !own_coin(inp.prev_out.txid.as_bytes(), inp.prev_out.vout)? {
+            return Ok(false);
+        }
+    }
+    own_coin(txid, 0)
+}
+
+/// True when the wallet tracks the coin `(txid, vout)` (a `utxos` row) —
+/// [`consolidation_shape`]'s per-row lookup for the single-tx reads.
+fn is_tracked_coin(conn: &Connection, txid: &[u8], vout: u32) -> Result<bool, CoreError> {
+    cached_row(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM utxos WHERE txid = ?1 AND vout = ?2)",
+        params![txid.to_vec(), vout as i64],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
+}
+
 /// Asset ids involved in a tx: the coins it paid (their `utxos.asset_id`)
 /// plus the transfer data of its own asset outputs. Lowercased, deduped.
 /// Test-only: the batched [`history`] folds this into [`UtxoMaps`]; the
@@ -517,6 +552,12 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
                 None if assets.is_empty() || received != spent => {}
                 _ => continue,
             }
+            let consolidation = match &raw_tx {
+                Some(tx) => consolidation_shape(tx, txid_bytes, |t, v| {
+                    Ok(utxo_maps.coins.contains_key(&(t.to_vec(), v)))
+                })?,
+                None => false,
+            };
 
             out.push(TxSummary {
                 txid,
@@ -526,6 +567,7 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
                 net_sats: net,
                 label,
                 instant_locked: *instant_locked != 0,
+                consolidation,
             });
         }
         if short {
@@ -655,6 +697,10 @@ pub(crate) fn history_oracle(
             None if assets.is_empty() || received != spent => {}
             _ => continue,
         }
+        let consolidation = match &raw_tx {
+            Some(tx) => consolidation_shape(tx, txid_bytes, |t, v| is_tracked_coin(conn, t, v))?,
+            None => false,
+        };
 
         out.push(TxSummary {
             txid,
@@ -664,6 +710,7 @@ pub(crate) fn history_oracle(
             net_sats: net,
             label,
             instant_locked: *instant_locked != 0,
+            consolidation,
         });
         if out.len() >= limit {
             break;
@@ -912,6 +959,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         });
     }
 
+    let consolidation = consolidation_shape(&raw_tx, &bytes, |t, v| is_tracked_coin(conn, t, v))?;
     let summary = TxSummary {
         txid,
         height: height.map(|h| h as u32),
@@ -920,6 +968,7 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
         net_sats: received as i64 - spent as i64,
         label,
         instant_locked: instant_locked != 0,
+        consolidation,
     };
     let miner_fee_sats = all_inputs_known.then(|| sum_in.saturating_sub(sum_out));
     Ok(Some(TxDetail {
@@ -1543,6 +1592,14 @@ pub(crate) fn summaries_for(
             })
         });
         let label = raw_tx.and_then(|t| first_labeled_output(t, &params, &labels));
+        // The coins read above cover this tx's own outputs and every
+        // input's previous tx, so the shape needs no further statement.
+        let consolidation = match raw_tx {
+            Some(tx) => consolidation_shape(tx, txid_bytes, |t, v| {
+                Ok(coins.contains_key(&(t.to_vec(), i64::from(v))))
+            })?,
+            None => false,
+        };
         Ok(TxSummary {
             txid: *txid,
             height: height.map(|h| h as u32),
@@ -1551,6 +1608,7 @@ pub(crate) fn summaries_for(
             net_sats: received as i64 - spent as i64,
             label,
             instant_locked: *instant_locked != 0,
+            consolidation,
         })
     };
     Ok(txids
@@ -1593,6 +1651,10 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
     let label = raw_tx
         .as_ref()
         .and_then(|t| first_labeled_output(t, &ledger.params(), &labels));
+    let consolidation = match &raw_tx {
+        Some(tx) => consolidation_shape(tx, &txid_bytes, |t, v| is_tracked_coin(conn, t, v))?,
+        None => false,
+    };
     Ok(TxSummary {
         txid: *txid,
         height: height.map(|h| h as u32),
@@ -1601,6 +1663,7 @@ fn summary_for_oracle(ledger: &Ledger, txid: &Txid) -> Result<TxSummary, CoreErr
         net_sats: received as i64 - spent as i64,
         label,
         instant_locked: instant_locked != 0,
+        consolidation,
     })
 }
 
@@ -2459,6 +2522,188 @@ mod tests {
         let ledger = Ledger::open(&db_path, Params::REGTEST).expect("ledger handle");
         let sum = summary_for(&ledger, &locked_id).expect("summary");
         assert!(sum.instant_locked, "summary_for carries the fact");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------
+    // P6-V27 — TxSummary.consolidation, by shape (consolidation spec §3.4)
+
+    fn spend(txid: Txid, vout: u32) -> TxIn {
+        TxIn {
+            prev_out: OutPoint { txid, vout },
+            script_sig: vec![],
+            sequence: 0xFFFFFFFF,
+        }
+    }
+
+    /// The shape rule on its own: type 0, two or more inputs, all own, one
+    /// output, paying this wallet. Each clause alone turns it off.
+    #[test]
+    fn consolidation_shape_needs_every_clause() {
+        let own_out = |n: usize| -> Vec<TxOut> {
+            (0..n)
+                .map(|_| TxOut {
+                    value: 1_000,
+                    script: p2pkh([0x11; 20]),
+                })
+                .collect()
+        };
+        let parent = Txid::of(b"v27-parent");
+        let two_in = vec![spend(parent, 0), spend(parent, 1)];
+        let all_own = |_: &[u8], _: u32| -> Result<bool, CoreError> { Ok(true) };
+        let id = [0x42u8; 32];
+
+        let tx = plain_tx(two_in.clone(), own_out(1));
+        assert!(consolidation_shape(&tx, &id, all_own).unwrap());
+
+        let one_in = plain_tx(vec![spend(parent, 0)], own_out(1));
+        assert!(
+            !consolidation_shape(&one_in, &id, all_own).unwrap(),
+            "a 1-input self-send is not a consolidation"
+        );
+        let two_out = plain_tx(two_in.clone(), own_out(2));
+        assert!(!consolidation_shape(&two_out, &id, all_own).unwrap());
+        let mut special = plain_tx(two_in.clone(), own_out(1));
+        special.version = 3;
+        special.tx_type = 7;
+        assert!(
+            !consolidation_shape(&special, &id, all_own).unwrap(),
+            "a special transaction (a future self-send) is not one"
+        );
+        let foreign_in = |t: &[u8], v: u32| -> Result<bool, CoreError> {
+            Ok(!(t == parent.as_bytes().as_slice() && v == 1))
+        };
+        assert!(!consolidation_shape(&tx, &id, foreign_in).unwrap());
+        let foreign_out = |t: &[u8], _: u32| -> Result<bool, CoreError> { Ok(t != id.as_slice()) };
+        assert!(
+            !consolidation_shape(&tx, &id, foreign_out).unwrap(),
+            "two own coins paid away (a normal send) are not one"
+        );
+    }
+
+    /// The four readers (`history`, its oracle, `tx_detail` and the
+    /// `TxChanged` summary with its oracle) set the field from the ledger:
+    /// a 2-input → 1-own-output tx is titled; a 1-input self-send, a normal
+    /// 2-input send, a tx with a foreign input and a 2-output self-send are
+    /// not. Every other summary value is the same as before.
+    #[test]
+    fn summaries_flag_a_consolidation_by_shape() {
+        let _g = crate::core::test_guard();
+        let dir = fresh_dir("v27-shape");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db_path = dir.join("wallets").join("w.sqlite");
+        let h1 = [0x5Au8; 20];
+        let h2 = [0x5Bu8; 20];
+        let foreign = [0x5Cu8; 20];
+        let out = |h: [u8; 20], value: u64| TxOut {
+            value,
+            script: p2pkh(h),
+        };
+        let (fund, combine, self_send, normal, mixed, two_out) = {
+            let mut ledger = Ledger::create(&db_path, Params::REGTEST).expect("ledger");
+            let params = ledger.params();
+            for (i, h) in [(0, h1), (1, h2)] {
+                ledger
+                    .db()
+                    .conn()
+                    .execute(
+                        "INSERT INTO addresses (account, chain, derivation_index, address) \
+                         VALUES (0, 0, ?1, ?2)",
+                        rusqlite::params![i as i64, addr_str(h, &params)],
+                    )
+                    .expect("address row");
+            }
+            // Eight own coins of 10,000 sat in one funding tx.
+            let fund = plain_tx(
+                vec![zero_input(0)],
+                (0..8).map(|_| out(h1, 10_000)).collect(),
+            );
+            let f = fund.txid();
+            let combine = plain_tx(vec![spend(f, 0), spend(f, 1)], vec![out(h2, 19_000)]);
+            let self_send = plain_tx(vec![spend(f, 2)], vec![out(h1, 9_000)]);
+            let normal = plain_tx(vec![spend(f, 3), spend(f, 4)], vec![out(foreign, 19_000)]);
+            let mixed = plain_tx(vec![spend(f, 5), zero_input(7)], vec![out(h1, 19_000)]);
+            let two_out = plain_tx(
+                vec![spend(f, 6), spend(f, 7)],
+                vec![out(h1, 9_000), out(h2, 9_000)],
+            );
+            for (tx, height) in [
+                (&fund, 50),
+                (&combine, 51),
+                (&self_send, 51),
+                (&normal, 51),
+                (&mixed, 51),
+                (&two_out, 51),
+            ] {
+                ledger
+                    .apply(&LedgerEvent::Mined {
+                        tx: tx.clone(),
+                        height,
+                        block_hash: Hash256::of(b"v27-band"),
+                    })
+                    .expect("mined");
+            }
+            (
+                fund.txid(),
+                combine.txid(),
+                self_send.txid(),
+                normal.txid(),
+                mixed.txid(),
+                two_out.txid(),
+            )
+        };
+        let db = WalletDb::create(&db_path).expect("wallet db");
+        let cfg = CoreConfig {
+            data_dir: dir.join("data"),
+            network: Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        };
+        let rt = CoreRuntime::new(
+            cfg,
+            Params::REGTEST,
+            dir.join("chain"),
+            dir.join("wallets"),
+            Some(db),
+            Some("w".into()),
+            Arc::new(EventBus::new(16)),
+        )
+        .expect("runtime");
+
+        let want = [
+            (fund, false, "the funding receive"),
+            (combine, true, "2 own inputs -> 1 own output"),
+            (self_send, false, "a 1-input self-send"),
+            (normal, false, "a normal 2-input send"),
+            (mixed, false, "a foreign input"),
+            (two_out, false, "two outputs"),
+        ];
+        let rows = history(&rt, &HistoryQuery::default()).expect("history");
+        let oracle = history_oracle(&rt, &HistoryQuery::default()).expect("oracle");
+        assert_eq!(rows, oracle, "the batched history equals its oracle");
+        let ledger = Ledger::open(&db_path, Params::REGTEST).expect("ledger handle");
+        for (id, flag, what) in want {
+            let row = rows.iter().find(|r| r.txid == id).expect("row in history");
+            assert_eq!(row.consolidation, flag, "history: {what}");
+            let detail = tx_detail(&rt, id).expect("detail").expect("detail row");
+            assert_eq!(detail.summary, *row, "tx_detail's summary: {what}");
+            let sum = summary_for(&ledger, &id).expect("summary");
+            assert_eq!(sum, *row, "summary_for: {what}");
+            assert_eq!(
+                summary_for_oracle(&ledger, &id).expect("oracle summary"),
+                sum,
+                "summary oracle: {what}"
+            );
+        }
+        // Additive only: the combine row's other values are what they
+        // were (net = −fee, no label, mined at 51).
+        let c = rows.iter().find(|r| r.txid == combine).unwrap();
+        assert_eq!(c.net_sats, -1_000);
+        assert_eq!(c.label, None);
+        assert_eq!(c.height, Some(51));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

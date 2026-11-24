@@ -185,7 +185,10 @@ component AvailableCard inherits Rectangle {
 
                 Text {
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Pending balance";
+                    // P6-G33 (062 item 1): the name carries the amount — a
+                    // screen-reader user hears "Pending balance 0.5 RTM", not
+                    // just "Pending balance".
+                    accessible-label: "Pending balance " + self.text;
                     text: pending;
                     color: Theme.text;
                     font-size: Theme.t-body;
@@ -212,7 +215,8 @@ component AvailableCard inherits Rectangle {
 
                 Text {
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Locked futures balance";
+                    // P6-G33 (062 item 1): the name carries the locked amount.
+                    accessible-label: "Locked futures balance " + self.text;
                     text: root.locked;
                     color: Theme.text;
                     font-size: Theme.t-body;

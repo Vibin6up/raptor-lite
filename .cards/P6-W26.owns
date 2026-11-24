@@ -1,0 +1,3 @@
+# P6-W26 (Claude 11-24): ui_lock ticks at a steady clock pair
+.cards/P6-W26.*
+crates/rl-gui/tests/it/ui_lock.rs

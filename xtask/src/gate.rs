@@ -241,6 +241,11 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // removal cards, so the gate passes now and new ones fail.
             if c == "rl-gui" {
                 step("ui click-rule", || checks::rl_gui_click_rule(&root))?;
+                // P6-V02 (Fable 010 item 2): an `invoke_<x>(` on a screen
+                // global skips the element a user would type into or click;
+                // each such call needs its own line, with a reason, in
+                // xtask/rl-gui-invoke-rule.allowlist.
+                step("ui invoke-rule", || checks::rl_gui_invoke_rule(&root))?;
                 // P6-V34 (finding 063): the idle signal comes from input
                 // handlers only — never a `changed` block (app writes fire it).
                 step("ui auto-lock rule", || checks::rl_gui_autolock_rule(&root))?;

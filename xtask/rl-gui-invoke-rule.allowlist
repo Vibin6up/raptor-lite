@@ -1,0 +1,65 @@
+# P6-V02 (Fable 010 item 2) — the rl-gui invoke rule.
+#
+# A flow test reaches a screen's view model through an element: it types into
+# a box (support::input::type_into), clicks a control (support::input::click),
+# or runs an accessible action. A call `invoke_<callback>(` on a screen global
+# (`app.global::<X>().invoke_y()`, or a handle bound from one) skips that
+# element: it can supply a wire the screen does not have, or press a button no
+# user can press. `cargo xtask gate card --crate rl-gui` fails on every such
+# call that is not listed here.
+#
+#   invoke <file> <fn> <callback> reason <why this test may skip the element>
+#
+# Kit hosts (`host.invoke_*`), the cookbook components, element actions
+# (`invoke_accessible_*`) and `invoke_from_event_loop` are not screen globals
+# and need no line. A listed call that is gone is stale: remove its line in
+# the same change (xtask's `invoke_rule_allowlist_matches_the_tree` test fails
+# on a stale line, the gate step warns). The unit-level view-model tests below
+# stay (finding 010 item 5): they are fast and useful, but they are not proof
+# that a control is wired.
+
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop delete_clicked reason no row button can send a negative index: pins the handler's own guard (unit-level, finding 010 item 5)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop edit_clicked reason no row button can send a negative index: pins the handler's own guard (unit-level, finding 010 item 5)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_negative_row_index_is_a_noop use_clicked reason no row button can send a negative index: pins the handler's own guard (unit-level, finding 010 item 5)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save add_requested reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save address_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save name_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_too_long_name_shows_its_inline_error_and_blocks_the_save save_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity edit_label_requested reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity save_label_clicked reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/it/ui_address_book.rs a_tx_label_edit_shows_in_activity set_label_text reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/it/ui_address_book.rs add_flow_through_the_form_saves_a_contact add_requested reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs add_flow_through_the_form_saves_a_contact address_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs add_flow_through_the_form_saves_a_contact name_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs add_flow_through_the_form_saves_a_contact save_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept add_requested reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept address_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept confirm_accepted reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept confirm_declined reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept name_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs an_overwrite_of_a_saved_name_asks_and_replaces_on_accept save_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps_the_row_and_the_name confirm_declined reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_decline_keeps_the_row_and_the_name delete_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row confirm_accepted reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs delete_asks_and_a_failed_write_keeps_the_row delete_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place edit_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place name_edited reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place save_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs picking_a_row_fills_send_and_navigates use_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_address_book.rs the_book_lists_only_the_contacts_core_returned use_clicked reason address-book flow driven through the global, not yet through the screen's boxes and row buttons (click-rule list: P6-W6d)
+invoke crates/rl-gui/tests/it/ui_security.rs auto_lock_minutes_validate_persist_and_apply auto_lock_edited reason Security page handlers driven through the global; the page's element flow is P6-V19c's (ui_security_window.rs, in flight)
+invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip change_requested reason Security page handlers driven through the global; the page's element flow is P6-V19c's (ui_security_window.rs, in flight)
+invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip show_words_requested reason Security page handlers driven through the global; the page's element flow is P6-V19c's (ui_security_window.rs, in flight)
+invoke crates/rl-gui/tests/it/ui_send_form.rs picked_contact_prefills_the_send_form use_clicked reason the Address Book screen's Use stands in for the pick (the form's own picker is walked by book_picker_lists_the_entries_and_fills_both_boxes); the book screen's row button is P6-W6d's
+invoke crates/rl-gui/tests/it/ui_send_review.rs a_draft_failure_toasts_through_the_queue_and_never_opens next_pressed reason sheet setup: the real Next handler drafts with the form off-route; the Next click itself is walked by ui_send_form.rs production_wiring_reaches_the_review_sheet
+invoke crates/rl-gui/tests/it/ui_send_review.rs cancel_with_app_vm_returns_to_the_form_without_deadlocking next_pressed reason sheet setup: the real Next handler drafts with the form off-route; the Next click itself is walked by ui_send_form.rs production_wiring_reaches_the_review_sheet
+invoke crates/rl-gui/tests/it/ui_send_review.rs next_fires_the_draft_send_and_stays_guarded next_pressed reason sheet setup: the real Next handler drafts with the form off-route; the Next click itself is walked by ui_send_form.rs production_wiring_reaches_the_review_sheet; the second press pins the handler's own in-flight guard (Next is disabled then)
+invoke crates/rl-gui/tests/it/ui_send_review.rs open_sheet_via_vm next_pressed reason sheet setup: the real Next handler drafts with the form off-route; the Next click itself is walked by ui_send_form.rs production_wiring_reaches_the_review_sheet
+invoke crates/rl-gui/tests/it/ui_send_review.rs wrong_password_keeps_the_sheet_open_with_the_error confirm_pressed reason the review sheet's confirm path is P6-V19b's (in flight): its password-and-Confirm flow moves there
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread edit_label_requested reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread save_label_clicked reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/it/ui_tx_detail.rs a_sent_txs_label_lands_on_the_payee_and_survives_a_reread set_label_text reason the tx-detail label editor is driven through its global; its Edit / label box / Save elements are P6-W6d's
+invoke crates/rl-gui/tests/ui_send_live.rs send_phase confirm_pressed reason the review sheet's confirm path is P6-V19b's (in flight): its password-and-Confirm flow moves there
+invoke crates/rl-gui/tests/ui_settings.rs a_failed_network_save_leaves_gui_toml_unchanged save_now reason the file's Save-button helper is the element path; ui_settings.rs is being edited by P6-V19c (in flight), so the switch waits
+invoke crates/rl-gui/tests/ui_settings.rs currency_picker_round_trips_and_theme_switches_at_once select_currency reason no chip can produce index 99: pins the global's defensive guard (unit-level, finding 010 item 5)
+invoke crates/rl-gui/tests/ui_settings.rs electrum_list_round_trips_through_the_save save_now reason the file's Save-button helper is the element path; ui_settings.rs is being edited by P6-V19c (in flight), so the switch waits

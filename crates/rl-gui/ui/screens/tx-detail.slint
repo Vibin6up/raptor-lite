@@ -243,7 +243,7 @@ export component TxDetailScreen inherits Rectangle {
                         font-size: Theme.t-body;
                         horizontal-stretch: 1;
                         accessible-role: AccessibleRole.content-info;
-                        accessible-label: "Transaction id";
+                        accessible-label: "Transaction id " + self.text;
                     }
 
                     // P6-V13 (finding 019): with explorer links on, the id
@@ -277,7 +277,7 @@ export component TxDetailScreen inherits Rectangle {
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     accessible-role: AccessibleRole.content-info;
-                    accessible-label: "Transaction time";
+                    accessible-label: "Transaction time " + self.text;
                 }
 
                 // The fee breakdown. P6-V13 (finding 018, reverses P6-M9):
@@ -325,7 +325,7 @@ export component TxDetailScreen inherits Rectangle {
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                                 accessible-role: AccessibleRole.content-info;
-                                accessible-label: "Miner fee";
+                                accessible-label: "Miner fee " + self.text;
                             }
                         }
 
@@ -350,7 +350,7 @@ export component TxDetailScreen inherits Rectangle {
                                 font-size: Theme.t-body;
                                 font-weight: 600;
                                 accessible-role: AccessibleRole.content-info;
-                                accessible-label: "Special fee";
+                                accessible-label: "Special fee " + self.text;
                             }
                         }
                     }
@@ -403,7 +403,7 @@ export component TxDetailScreen inherits Rectangle {
                             font-size: Theme.t-body;
                             horizontal-stretch: 1;
                             accessible-role: AccessibleRole.content-info;
-                            accessible-label: "Transaction label";
+                            accessible-label: "Transaction label " + self.text;
                         }
                     }
 
