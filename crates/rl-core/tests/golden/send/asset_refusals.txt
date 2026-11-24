@@ -43,7 +43,7 @@ error: Other("fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)
 persisted: unchanged
 
 == rate 1001
-error: Other("fee rate 1001 sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); the presets are economy 1, normal 2, priority 5 sat/vB")
+error: Other("fee rate 1001 sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); the presets are minimum 1, priority 2 sat/vB")
 persisted: unchanged
 
 == a unique asset the wallet does not hold

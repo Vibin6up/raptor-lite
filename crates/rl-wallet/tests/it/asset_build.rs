@@ -608,7 +608,7 @@ fn fungible_send_with_change_end_to_end() {
 
     // The miner fee comes from a SEPARATE RTM coin (decision 3) — the
     // wallet's RTM selection on one 1-RTM coin.
-    let fee_rate = FeeRate::ECONOMY;
+    let fee_rate = FeeRate::MINIMUM;
     let size = p2pkh_tx_size(2, 3); // 1 asset + 1 RTM input, 3 outputs
     let fee = fee_for_size(fee_rate, size);
 
@@ -729,7 +729,7 @@ fn unique_send_of_one_id_end_to_end() {
     assert_eq!(sel.coins.len(), 1);
     assert_eq!(sel.change_amount, 0);
 
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(2, 2)); // 2 inputs, 2 outputs
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(2, 2)); // 2 inputs, 2 outputs
     let inputs = vec![
         SpendInput {
             outpoint: coin.outpoint,
@@ -803,7 +803,7 @@ fn asset_inputs_and_rtm_fee(kc: &Keychain, amount: i64) -> (Vec<SpendInput>, u64
         amount,
     };
     let script = asset_script(&kc.pubkey_at(0, false, 0).expect("k0"), &t);
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(2, 2));
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(2, 2));
     let inputs = vec![
         SpendInput {
             outpoint: OutPoint {
@@ -1059,7 +1059,7 @@ fn unique_range_must_reappear_in_outputs() {
         amount: 2 * COIN,
     };
     let script = asset_script(&kc.pubkey_at(0, false, 0).expect("k0"), &t);
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(2, 2));
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(2, 2));
     let inputs = vec![
         SpendInput {
             outpoint: OutPoint {
@@ -1172,7 +1172,7 @@ fn adjacent_input_coins_combine_into_one_output() {
         unique_id: Some(43),
         amount: COIN,
     };
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(3, 2));
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(3, 2));
     let inputs = vec![
         SpendInput {
             outpoint: OutPoint {
@@ -1252,7 +1252,7 @@ fn key_must_spend_the_asset_prefix() {
         amount: COIN,
     };
     let script = asset_script(&kc.pubkey_at(0, false, 0).expect("k0"), &t);
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(2, 2));
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(2, 2));
     let inputs = vec![
         SpendInput {
             outpoint: OutPoint {
@@ -1366,7 +1366,7 @@ fn v32_inputs(kc: &Keychain, transfers: &[AssetTransfer]) -> Vec<SpendInput> {
 /// One asset output per transfer (to key 0/0/5) plus the RTM change.
 fn v32_outputs(kc: &Keychain, transfers: &[AssetTransfer]) -> Vec<TxOut> {
     let dst = kc.pubkey_at(0, false, 5).expect("dst");
-    let fee = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(3, 4));
+    let fee = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(3, 4));
     let mut outputs: Vec<TxOut> = transfers
         .iter()
         .map(|t| TxOut {

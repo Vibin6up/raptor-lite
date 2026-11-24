@@ -81,6 +81,11 @@ pub(crate) struct CoreRuntime {
     pub(crate) drafts: HashMap<DraftId, crate::send::StoredDraft>,
     /// Next draft id handed out (monotonic within the process).
     pub(crate) next_draft_id: u64,
+    /// P6-V06 (finding 004): the last send the network refused for its fee,
+    /// remembered for ONE "Send again at Priority" re-draft over the same
+    /// inputs (`send::note_refusal` / `send::redraft_at_priority`; memory
+    /// only).
+    pub(crate) refused_for_fee: Option<(DraftId, crate::send::Refused)>,
     /// P6-V24a (finding 039): the input consolidation slot — the one
     /// pending plan, the signing hold and the run (memory only).
     pub(crate) consolidation: crate::consolidate::ConsolidationSlot,
@@ -213,6 +218,7 @@ impl CoreRuntime {
             gap: GapPolicy::new(),
             drafts: HashMap::new(),
             next_draft_id: 1,
+            refused_for_fee: None,
             consolidation: crate::consolidate::ConsolidationSlot::default(),
             broadcaster: None,
             watch_only,
@@ -633,6 +639,9 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V06-R: the remembered fee refusal goes with the drafts — a
+        // "Send again at Priority" is never built from before a lock.
+        self.refused_for_fee = None;
         // P6-V24a: the pending consolidation plan goes with the drafts (it
         // is reviewed again after the unlock); a confirmed run holds signed
         // transactions only and keeps going.

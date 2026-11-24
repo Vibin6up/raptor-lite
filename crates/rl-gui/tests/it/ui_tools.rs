@@ -427,11 +427,12 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
         dest.accessible_value().unwrap_or_default(),
         "Your first address"
     );
-    let normal = get(&app, "Normal", AccessibleRole::Button);
+    // P6-V06a: the Send form's chips since P6-V06 — Minimum is the default.
+    let minimum = get(&app, "Minimum", AccessibleRole::Button);
     assert_eq!(
-        normal.accessible_checked(),
+        minimum.accessible_checked(),
         Some(true),
-        "Normal is the default fee"
+        "Minimum is the default fee"
     );
     assert_eq!(
         fake.plans(),
@@ -445,6 +446,61 @@ fn the_tools_rail_row_opens_the_input_consolidation_card() {
     press_key(app.as_ref(), Key::Escape);
     tick(1);
     assert_eq!(vm.lock().unwrap().route(), Screen::Home, "Escape goes back");
+}
+
+/// P6-V06a: the card's fee chips are the Send form's since P6-V06 —
+/// Minimum (the default: 1 sat/vB, Core's default, so the plan asks for
+/// `None`, as Send does), Priority (2 sat/vB) and Custom; no Normal or
+/// Economy chip. Each chip sets the rate the next plan asks Core for.
+/// Red: with V26's chip row (Economy/Normal/Priority/Custom) there is no
+/// Minimum chip; with Priority mapped to the wallet default the plan asks
+/// for `None` instead of 2.
+#[test]
+fn the_fee_chips_are_the_send_forms_and_set_the_plans_rate() {
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+    for gone in ["Normal", "Economy"] {
+        assert!(
+            shown(&app, gone, AccessibleRole::Button).is_none(),
+            "no {gone} chip on the card"
+        );
+    }
+    let minimum = get(&app, "Minimum", AccessibleRole::Button);
+    assert_eq!(minimum.accessible_checked(), Some(true), "the default");
+    assert!(says(&app, "Minimum · 1 sat/vB (wallet default)"));
+    assert_eq!(
+        fake.plans().last().map(|p| p.2),
+        Some(None),
+        "Minimum: Core's default rate"
+    );
+
+    press(&app, "Priority");
+    tick(6);
+    assert_eq!(
+        get(&app, "Priority", AccessibleRole::Button).accessible_checked(),
+        Some(true)
+    );
+    assert!(says(&app, "Priority · 2 sat/vB"));
+    assert_eq!(fake.plans().last().map(|p| p.2), Some(Some(2)), "Priority");
+
+    press(&app, "Custom");
+    tick(1);
+    let field = get(&app, "Custom fee (sat/vB)", AccessibleRole::TextInput);
+    type_into(app.as_ref(), &field, "7");
+    tick(6);
+    assert_eq!(
+        fake.plans().last().map(|p| p.2),
+        Some(Some(7)),
+        "Custom: the typed rate"
+    );
+
+    press(&app, "Minimum");
+    tick(6);
+    assert_eq!(
+        fake.plans().last().map(|p| p.2),
+        Some(None),
+        "back to Minimum"
+    );
 }
 
 /// 039 GUI list: the summary follows the threshold box and comes from

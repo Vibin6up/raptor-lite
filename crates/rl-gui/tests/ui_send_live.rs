@@ -435,7 +435,7 @@ fn send_phase(dir: &Path) {
             .unwrap_or_else(|e| panic!("faucet address parse: {e}")),
         amount: SendAmount::Sats(SEND_SATS),
         label: Some("harness".to_string()),
-        fee_rate_sats_per_vb: None, // Normal preset → the wallet default
+        fee_rate_sats_per_vb: None, // Minimum preset → the wallet default (P6-V06)
         future: None,
     };
     let review: Arc<Mutex<send::ReviewVm>> =

@@ -262,7 +262,7 @@ fn vector_fungible_asset_held_then_spent() {
     assert_eq!(selectable.len(), 2);
     assert!(selectable.iter().any(|c| c.txid == asset_tx.txid()));
     let coins: Vec<Coin> = selectable.iter().map(Coin::from).collect();
-    let sel = select(&coins, 1_000, FeeRate::ECONOMY, Some(0)).unwrap();
+    let sel = select(&coins, 1_000, FeeRate::MINIMUM, Some(0)).unwrap();
     assert_eq!(sel.coins.len(), 1);
     assert_eq!(sel.coins[0].outpoint.txid, rtm_tx.txid());
     assert_eq!(sel.coins[0].flags & FLAG_ASSET, 0);
@@ -346,7 +346,7 @@ fn unique_asset_short_form_records_ranges() {
     let selectable = l.selectable_utxos().unwrap();
     assert_eq!(selectable.len(), 3);
     let coins: Vec<Coin> = selectable.iter().map(Coin::from).collect();
-    let err = select(&coins, 1_000, FeeRate::ECONOMY, Some(0)).unwrap_err();
+    let err = select(&coins, 1_000, FeeRate::MINIMUM, Some(0)).unwrap_err();
     assert!(
         matches!(
             err,
