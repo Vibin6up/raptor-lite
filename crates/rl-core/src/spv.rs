@@ -5360,21 +5360,28 @@ impl SpvRuntime {
         let bus = self.bus.clone();
         let plain = self.events.clone();
         send_ev(bus.as_ref(), &plain, Event::BalanceChanged(map_balances(b)));
-        // One `TxChanged` per booked tx, delivery order. The
-        // `has_tx_row` gate mirrors `apply_ledger`'s (P4-A7, B4-R2 N1):
-        // a tx whose apply created no row reads no summary.
-        for id in &txids {
-            if !self.has_tx_row(id) {
-                continue;
+        // One `TxChanged` per booked tx, delivery order, read in one batch
+        // (P6-V41c, finding 069 item 4: three statements per flush, the
+        // address book once). A tx whose apply created no row has an empty
+        // slot and emits nothing — `apply_ledger`'s `has_tx_row` gate
+        // (P4-A7, B4-R2 N1) without a query per tx.
+        let warn = |e: CoreError| {
+            send_ev(
+                bus.as_ref(),
+                &plain,
+                Event::Warning(CoreWarning::Message(format!("event summary read: {e}"))),
+            )
+        };
+        match crate::queries::summaries_for(l, &txids) {
+            Ok(slots) => {
+                for slot in slots.into_iter().flatten() {
+                    match slot {
+                        Ok(s) => send_ev(bus.as_ref(), &plain, Event::TxChanged(s)),
+                        Err(e) => warn(e),
+                    }
+                }
             }
-            match crate::queries::summary_for(l, id) {
-                Ok(s) => send_ev(bus.as_ref(), &plain, Event::TxChanged(s)),
-                Err(e) => send_ev(
-                    bus.as_ref(),
-                    &plain,
-                    Event::Warning(CoreWarning::Message(format!("event summary read: {e}"))),
-                ),
-            }
+            Err(e) => warn(e),
         }
         Ok(())
     }
@@ -5412,7 +5419,7 @@ impl SpvRuntime {
             return false;
         };
         let conn = ledger.db().conn();
-        conn.prepare("SELECT 1 FROM transactions WHERE txid = ?1")
+        conn.prepare_cached("SELECT 1 FROM transactions WHERE txid = ?1")
             .ok()
             .and_then(|mut stmt| {
                 stmt.query_row(params![txid.as_bytes()], |r| r.get::<_, i64>(0))
@@ -5446,8 +5453,19 @@ impl SpvRuntime {
         let Some(l) = self.ledger.as_ref() else {
             return;
         };
-        for id in ids {
-            match crate::queries::summary_for(l, id) {
+        // One batched read for every id (P6-V41c, finding 069 item 4); an
+        // id with no row reads as the per-id "vanished" error, as before.
+        let slots = match crate::queries::summaries_for(l, ids) {
+            Ok(slots) => slots,
+            Err(e) => {
+                self.emit(Event::Warning(CoreWarning::Message(format!(
+                    "event summary read: {e}"
+                ))));
+                return;
+            }
+        };
+        for (id, slot) in ids.iter().zip(slots) {
+            match slot.unwrap_or_else(|| Err(crate::queries::vanished(id))) {
                 Ok(s) => {
                     if keep(&s) {
                         self.emit(Event::TxChanged(s));
@@ -6110,6 +6128,19 @@ pub(crate) fn set_scan_pause_token(flag: Option<Arc<AtomicBool>>) {
 /// The driver's current scan-pause token (None when no driver is live).
 fn scan_pause_token() -> Option<Arc<AtomicBool>> {
     SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// P6-G07: clear the process-wide SPV slots for the next test (called from
+/// `crate::core::test_guard`).
+#[cfg(test)]
+pub(crate) fn test_reset() {
+    if let Some(slot) = SYNC_STEP.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if let Some(slot) = HIDDEN_FETCHER.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    *SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
@@ -7475,6 +7506,7 @@ pub(crate) mod tests {
     /// under the 1 s throttle.
     #[test]
     fn startup_scan_counts_live_peers_and_throttles_peers_changed() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
         /// The card's scripted side: all phases no-op; the scan streams

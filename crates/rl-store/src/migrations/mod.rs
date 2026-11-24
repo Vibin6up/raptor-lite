@@ -5,6 +5,7 @@
 //! its own transaction, so a failed step leaves the database at the last
 //! good version.
 
+pub mod v10_hot_query_indexes;
 pub mod v1_initial;
 pub mod v2_ledger;
 pub mod v3_assets;
@@ -39,6 +40,7 @@ pub const MIGRATIONS: &[Migration] = &[
     v7_tx_is_own::MIGRATION,
     v8_tx_instant_locked::MIGRATION,
     v9_second_factor::MIGRATION,
+    v10_hot_query_indexes::MIGRATION,
 ];
 
 const SCHEMA_VERSION_DDL: &str = "
