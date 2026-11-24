@@ -343,7 +343,9 @@ rl-cli future list
 ## Activity
 
 **Activity** is the wallet's transaction history: every payment in and out, searchable,
-filterable and paged.
+filterable and paged. A row is titled by its label, or by its direction (**Received** or
+**Sent**); the transactions of an input consolidation read **Input consolidation** (see
+[Tools](#tools)).
 
 Each row carries a status word:
 
@@ -424,6 +426,70 @@ The **Address book** keeps named contacts.
 - Each contact can be edited or deleted; deleting asks for confirmation.
 
 You can also tag an address inline with `--label` on `send`, `receive` or `address`.
+
+---
+
+## Tools
+
+**Tools** sits in the navigation above Settings. It holds the tools you need now and then; the
+first is **Input consolidation**.
+
+### Input consolidation
+
+A wallet that receives mining payouts or many small payments fills up with small coins. One
+transaction can only hold so many of them (the network refuses a transaction above a size
+limit), so a wallet with thousands of small coins cannot send a large amount
+or use **Send all**: Send says "This wallet has too many small coins to send in one
+transaction." and offers **Open Input Consolidation**. Input consolidation combines the small
+coins into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
+the wallet.
+
+- **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every confirmed coin
+  under it that a normal send could spend is combined. Coins that are locked in a future, not
+  yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
+  and the summary counts them.
+- **Send the combined coins to** — **Your first address** to start, or another of this
+  wallet's used or labelled addresses. **Unused address** fills in the address the Receive
+  screen shows, and the same one again on a second press until it is paid.
+- The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
+- Under the form, a summary from the wallet's own plan: how many coins, how many
+  transactions, about how many coins you end up with, the fee, and the coins too small to move.
+
+Press **Input Consolidation** to review the plan. The review sheet,
+**Review input consolidation**, shows the coins, the transactions of each round, the total fee,
+the destination with its label, and the total leaving your wallet, which is the fees only. Type
+your **Password** once and press **Confirm and send**: every transaction of every round is
+signed now. **Cancel** goes back, and nothing is signed or sent.
+
+*Rounds.* One transaction combines at most 600 coins, so many coins need several
+transactions; round 1 sends them all right away. When round 1 leaves more than one combined
+coin, round 2 combines those, and so on. The network takes a transaction only once the coins
+it spends are in a block, so each later round goes out after the next block, usually about 2
+minutes; the page counts down to it. The review sheet says how many rounds the plan needs.
+*Keep Raptor Lite open until it finishes*: the app sends the later rounds itself. The wallet
+may lock meanwhile; the run goes on, since every transaction was signed at confirm.
+
+*Stop.* **Stop** stops before the next transaction. The one being sent finishes, the ones
+already sent stay sent (each stands on its own), and nothing after it is sent; the coins of
+the transactions not sent are unchanged.
+
+*Closing the app.* While a round is still waiting, closing the window asks first:
+**Keep open**, or **Close anyway**. Closing (or a crash) loses the rounds not sent yet, because
+nothing of a run is kept on disk. The transactions already sent are ordinary transactions and
+confirm as usual; once they are confirmed, plan again and the combined coins are picked up.
+
+*Afterwards.* Each transaction appears in **Activity** as one row for its fee only (for
+example −0.0015 RTM), titled **Input consolidation**, so a list of small minus amounts is not
+a mystery. The title comes from the transaction itself (two or more of your coins combined
+into one coin of yours), so it stays after a restart or a restore, and it also names a sweep
+or a combine you made by hand. A send to yourself from a single coin keeps its usual title.
+
+*Privacy.* Combining coins links their addresses together on the blockchain: anyone who reads
+the chain can see they have one owner. An unused address keeps the combined coin apart from
+the addresses you have already shared.
+
+From the command line, `rl-cli consolidate --below <SATS>` does the same (see the
+[CLI reference](#cli-reference)).
 
 ---
 
