@@ -24,6 +24,17 @@
 //! clippy::unwrap_used)]` covers this module (it is part of that crate), so
 //! the `.expect`/`.unwrap` below are fine in test code.
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::rc::Rc;
@@ -74,7 +85,7 @@ pub fn env_path() -> PathBuf {
 pub fn bring_up() -> Option<Vec<(String, u16)>> {
     let up = xtask_regtest(&["up"]);
     if !up.status.success() {
-        eprintln!(
+        early_return!(
             "E2E-SKIP: regtest harness did not come up\n--- stderr tail ---\n{}",
             tail(&up.stderr, 12)
         );
@@ -87,7 +98,7 @@ pub fn bring_up() -> Option<Vec<(String, u16)>> {
                 Err(e) => e,
                 Ok(_) => "regtest env json lists no node P2P ports".to_string(),
             };
-            eprintln!("E2E-SKIP: {msg}");
+            early_return!("E2E-SKIP: {msg}");
             let _ = xtask_regtest(&["down"]);
             None
         }

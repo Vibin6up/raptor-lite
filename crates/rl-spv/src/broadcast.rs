@@ -1390,7 +1390,14 @@ mod tests {
                 serde_json::Value::Null
             };
             if v["up"].as_bool() != Some(true) {
-                eprintln!("SKIPPED: no live regtest env (run `cargo xtask regtest up`)");
+                // P6-V42 (finding 070 item 5): the gates' skip marker, past
+                // libtest's capture (it was a bare `SKIPPED:` line no gate
+                // counted).
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "E2E-SKIP: dead_peer_ahead_of_live_seeds_still_broadcasts: no live regtest env (run `cargo xtask regtest up`)"
+                );
                 return;
             }
             let env = regtest_env();

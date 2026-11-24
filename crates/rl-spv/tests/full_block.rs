@@ -34,6 +34,17 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -454,7 +465,7 @@ fn full_block_proves_a_future_the_filter_hides() {
     let nodes = match load_nodes() {
         Some(n) => n,
         None => {
-            eprintln!(
+            early_return!(
                 "E2E-SKIP: full_block_proves_a_future_the_filter_hides: no regtest env (run `cargo xtask regtest up`)"
             );
             return;
@@ -462,7 +473,7 @@ fn full_block_proves_a_future_the_filter_hides() {
     };
     let controller = &nodes[0];
     let Some(node) = nodes.iter().find(|n| n.role == "smartnode") else {
-        eprintln!(
+        early_return!(
             "E2E-SKIP: full_block_proves_a_future_the_filter_hides: env has no role:smartnode node"
         );
         return;
@@ -473,7 +484,7 @@ fn full_block_proves_a_future_the_filter_hides() {
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     if height == 0 {
-        eprintln!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: node unreachable");
+        early_return!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: node unreachable");
         return;
     }
     eprintln!(
@@ -552,7 +563,7 @@ fn full_block_proves_a_future_the_filter_hides() {
         match fetch_headers(PARAMS.magic, ep.clone(), PARAMS.genesis_hash, Proxy::None) {
             Ok(h) => h,
             Err(e) => {
-                eprintln!(
+                early_return!(
                     "E2E-SKIP: full_block_proves_a_future_the_filter_hides: fetch_headers: {e}"
                 );
                 return;
@@ -567,7 +578,7 @@ fn full_block_proves_a_future_the_filter_hides() {
     let mut peer = match TcpScanPeer::connect(PARAMS.magic, ep.clone(), index) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: connect: {e}");
+            early_return!("E2E-SKIP: full_block_proves_a_future_the_filter_hides: connect: {e}");
             return;
         }
     };

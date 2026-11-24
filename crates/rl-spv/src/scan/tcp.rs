@@ -1835,16 +1835,25 @@ mod tests {
         ));
         assert!(rx.try_recv().is_ok());
 
-        // Closed channel: `Closed` straight away, no window burned.
+        // Closed channel: `Closed` straight away, no window burned. P6-V42
+        // (finding 070 item 6): the window is 20 s, so a retry on a closed
+        // channel burns all of it; the bound is half the window, not a
+        // load-sensitive 500 ms. The time is printed.
         let (out, rx) = tokio::sync::mpsc::channel::<OutCmd>(1);
         drop(rx);
+        let window = Duration::from_secs(20);
         let t0 = std::time::Instant::now();
-        let err = match try_send_with_retry(&out, frame.clone(), SEND_FULL_TIMEOUT) {
+        let err = match try_send_with_retry(&out, frame.clone(), window) {
             Ok(()) => panic!("expected a closed-channel error"),
             Err(e) => e,
         };
+        let took = t0.elapsed();
+        eprintln!("closed-channel send came back in {took:?}");
+        assert!(
+            took < window / 2,
+            "a closed channel must not burn the retry window (took {took:?})"
+        );
         assert!(matches!(err, TrySendError::Closed(_)));
-        assert!(t0.elapsed() < Duration::from_millis(500));
 
         // Full channel, live receiver: retries until the (short) window
         // expires, then hands the frame back as `Full`.

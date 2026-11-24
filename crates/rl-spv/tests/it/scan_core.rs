@@ -2782,63 +2782,85 @@ fn inbox_feed_event_multiset_matches_eager_peers() {
 #[test]
 fn quiet_round_wakes_on_an_inbound_message() {
     let blocks = build_chain(2000);
-    // Two peers: the scanner refuses to run on fewer than
-    // MIN_SCAN_PEERS (2). Every live peer requests every batch, so a
-    // height's mask carries a bit per peer and it completes only when
-    // all of them confirmed it.
-    let (p0, _l0) = InboxPeer::new();
-    let (p1, _l1) = InboxPeer::new();
-    let inbox = rl_spv::scan::tcp::session_inbound();
-    let mut scanner = TestScanner::new(
-        mem_headers(&blocks),
-        vec![Box::new(p0), Box::new(p1)],
-        watch_set(),
-        PART_KEY,
-        StdRng::seed_from_u64(7),
-        Box::new(|| NOW),
-        0,
-        ScanControl::default(),
-    )
-    .unwrap()
-    .attach_inbound(Arc::clone(&inbox));
-    let mut sink = VecSink::default();
+    // The quiet round's beat (scanner.rs `wait_quiet`).
+    let beat = Duration::from_millis(10);
+    // P6-V42 (finding 070 item 6): the wake is judged against that fixed
+    // beat, best of WAKE_TRIES fresh scanners, not one run against 50 ms.
+    // A round that SLEPT its beat can never come back under the beat, so
+    // no try passes; a round that wakes on the delivery comes back at
+    // ~beat/4 plus scheduling, and one unstalled try is enough. Every
+    // try's times are printed.
+    const WAKE_TRIES: usize = 10;
+    let fresh = || {
+        // Two peers: the scanner refuses to run on fewer than
+        // MIN_SCAN_PEERS (2). Every live peer requests every batch, so a
+        // height's mask carries a bit per peer and it completes only when
+        // all of them confirmed it.
+        let (p0, l0) = InboxPeer::new();
+        let (p1, l1) = InboxPeer::new();
+        let inbox = rl_spv::scan::tcp::session_inbound();
+        let scanner = TestScanner::new(
+            mem_headers(&blocks),
+            vec![Box::new(p0), Box::new(p1)],
+            watch_set(),
+            PART_KEY,
+            StdRng::seed_from_u64(7),
+            Box::new(|| NOW),
+            0,
+            ScanControl::default(),
+        )
+        .unwrap()
+        .attach_inbound(Arc::clone(&inbox));
+        (scanner, inbox, l0, l1)
+    };
+    let mut tries = Vec::new();
+    let mut woke = None;
+    for attempt in 0..WAKE_TRIES {
+        let (mut scanner, inbox, l0, l1) = fresh();
+        let mut sink = VecSink::default();
 
-    // The constructor already requested every batch (each peer's share
-    // fits under the inflight cap), the peers' queues are empty, and
-    // 2000 heights are open: the next round is quiet. With the inbox
-    // empty it pays the full 10 ms beat.
-    let t0 = Instant::now();
-    assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
-    let empty_beat = t0.elapsed();
-    assert!(
-        empty_beat >= Duration::from_millis(9),
-        "an empty quiet round must cost a full beat: {empty_beat:?}"
-    );
+        // The constructor already requested every batch (each peer's share
+        // fits under the inflight cap), the peers' queues are empty, and
+        // 2000 heights are open: the next round is quiet. With the inbox
+        // empty it pays the full beat.
+        let t0 = Instant::now();
+        assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
+        let empty_beat = t0.elapsed();
+        assert!(
+            empty_beat >= Duration::from_millis(9),
+            "an empty quiet round must cost a full beat: {empty_beat:?}"
+        );
 
-    // Deliveries land mid-wake — both peers' workers pushing their
-    // copies of height 5 onto the shared channel, tagged with the peer
-    // index (one message per session, back to back).
-    let mb0 = merkleblock(&blocks[5], &[]);
-    let mb1 = merkleblock(&blocks[5], &[]);
-    let mid_wait = empty_beat / 4;
-    let sender_inbox = Arc::clone(&inbox);
-    let sender = std::thread::spawn(move || {
-        std::thread::sleep(mid_wait);
-        sender_inbox.send((0, ScanMessage::MerkleBlock(mb0)));
-        sender_inbox.send((1, ScanMessage::MerkleBlock(mb1)));
-    });
-    let t1 = Instant::now();
-    assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
-    let woken = t1.elapsed();
-    assert!(
-        woken < empty_beat,
-        "a message must wake the quiet round before the beat runs out: {woken:?} vs full beat {empty_beat:?}"
-    );
-    assert!(
-        woken < Duration::from_millis(50),
-        "the wake is early, not the tail of a second wait: {woken:?}"
-    );
-    sender.join().unwrap();
+        // Deliveries land mid-wake — both peers' workers pushing their
+        // copies of height 5 onto the shared channel, tagged with the peer
+        // index (one message per session, back to back).
+        let mb0 = merkleblock(&blocks[5], &[]);
+        let mb1 = merkleblock(&blocks[5], &[]);
+        let sender_inbox = Arc::clone(&inbox);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(beat / 4);
+            sender_inbox.send((0, ScanMessage::MerkleBlock(mb0)));
+            sender_inbox.send((1, ScanMessage::MerkleBlock(mb1)));
+        });
+        let t1 = Instant::now();
+        assert!(!scanner.step(&mut sink).unwrap(), "the scan continues");
+        let woken = t1.elapsed();
+        sender.join().unwrap();
+        eprintln!(
+            "wake try {attempt}: empty round {empty_beat:?}, woken {woken:?} (beat {beat:?})"
+        );
+        tries.push(woken);
+        if woken < beat {
+            woke = Some((scanner, sink, l0, l1));
+            break;
+        }
+    }
+    let Some((mut scanner, mut sink, _l0, _l1)) = woke else {
+        panic!(
+            "a message must wake the quiet round before its {beat:?} beat runs out \
+             in at least one of {WAKE_TRIES} tries: {tries:?}"
+        );
+    };
 
     // The staged messages confirm height 5 on the following rounds
     // (one message per peer per round: both confirmations land within

@@ -1885,23 +1885,34 @@ mod tests {
     }
 
     /// A holder of a single 100k-id run typing `0-99999` (set_unique runs this
-    /// on every keystroke): the arithmetic check must finish a 100-call batch
-    /// well under 10 ms — the old per-id `contains` loop took seconds here.
+    /// on every keystroke): a 100k-id range costs what a 10-id range does —
+    /// the old per-id `contains` loop took seconds here. P6-V42 (finding 070
+    /// item 6): measured against a baseline in the same run (the same 100
+    /// validations of `0-9`), not a fixed 10 ms that a loaded machine can
+    /// overrun: 50× the baseline plus 50 ms of scheduling slack, where the
+    /// old walk costs about 10,000× the baseline. Both times are printed.
     #[test]
-    fn parse_unique_selection_large_range_under_10_ms() {
+    fn parse_unique_selection_large_range_costs_what_a_small_one_does() {
         let held = [0u64, 100_000];
-        // Warm the measurement up (avoid a one-shot flake on a cold allocator).
-        for _ in 0..10 {
-            assert!(parse_unique_selection("0-99999", &held).is_ok());
-        }
-        let start = std::time::Instant::now();
-        for _ in 0..100 {
-            assert!(parse_unique_selection("0-99999", &held).is_ok());
-        }
-        let elapsed = start.elapsed();
+        let time_100 = |selection: &str| {
+            // Warm the measurement up (avoid a one-shot flake on a cold allocator).
+            for _ in 0..10 {
+                assert!(parse_unique_selection(selection, &held).is_ok());
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                assert!(parse_unique_selection(selection, &held).is_ok());
+            }
+            start.elapsed()
+        };
+        let small = time_100("0-9");
+        let elapsed = time_100("0-99999");
+        eprintln!("100 validations: `0-9` {small:?}, `0-99999` {elapsed:?}");
+        let bound = small * 50 + std::time::Duration::from_millis(50);
         assert!(
-            elapsed < std::time::Duration::from_millis(10),
-            "100 validations of `0-99999` over a 100k-id run took {elapsed:?} (> 10 ms)"
+            elapsed < bound,
+            "100 validations of `0-99999` over a 100k-id run took {elapsed:?} \
+             (bound {bound:?}: 50× the `0-9` baseline {small:?} + 50 ms)"
         );
     }
 

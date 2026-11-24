@@ -18,6 +18,17 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use assert_cmd::Command;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -282,7 +293,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 #[test]
 fn socks5_relay_carries_sync_to_steady_state() {
     let Ok(ports) = node_p2p_ports() else {
-        eprintln!(
+        early_return!(
             "E2E-SKIP: socks5_relay_carries_sync_to_steady_state: no harness ({})",
             env_json_path().display()
         );
