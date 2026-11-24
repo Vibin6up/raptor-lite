@@ -33,10 +33,17 @@
 //! host fails the build.
 //!
 //! The smoke checks run inside the command and fail it on failure:
-//! the AppImage's `rl-cli --version` runs; the GUI starts on a display
-//! (WSLg) and stays up 10 s with no error on stderr (`timeout`);
-//! `dpkg-deb --info` and `--contents` look right. The deb is never installed
-//! system-wide. For Windows, the zip is unpacked into a scratch dir under the
+//! the AppImage's `rl-cli --version` runs; the GUI starts on a display and
+//! stays up 10 s with no error on stderr (`timeout`) and must boot: it runs
+//! on a fresh throw-away `RL_DATA_DIR` (never the builder's wallet dir;
+//! removed afterwards) and must write its chain folder there — a 124 kill
+//! alone is no pass (P6-G15). Run dist under `xvfb-run`, or with no
+//! `DISPLAY` (the GUI check is then skipped), so no window opens on a
+//! desktop. `dpkg-deb --info` and `--contents` look right: both binaries,
+//! the licences, the desktop entry and the icon. The deb's control
+//! `Version:` is the Debian form (`1.0.0-rc.1` → `1.0.0~rc1`, so an rc
+//! sorts below the final); the .deb file name keeps the workspace version.
+//! The deb is never installed system-wide. For Windows, the zip is unpacked into a scratch dir under the
 //! Windows user temp (via WSL interop) and `rl-cli.exe --version` runs from
 //! there; the scratch dir is removed afterwards. The GUI is never launched
 //! and the installer is never run here — Michael's hands-on check comes at
@@ -663,8 +670,28 @@ fn dep_packages(bin: &Path) -> Result<Vec<String>, String> {
     Ok(pkgs)
 }
 
-/// Stage the deb tree under `<out>/deb/` (DEBIAN/control + usr/bin) and build
-/// it with `dpkg-deb`. Never installed.
+/// Where the .deb installs the desktop entry and the 512x512 icon (finding
+/// 053): after `apt install` the app is in the desktop menu.
+const DEB_DESKTOP: &str = "usr/share/applications/raptor-lite.desktop";
+const DEB_ICON: &str = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
+
+/// The Debian form of the workspace version (finding 053). Debian reads the
+/// text after the last `-` as the package revision, so `1.0.0-rc.1` would
+/// sort ABOVE `1.0.0` and the final release would look like a downgrade;
+/// `~` sorts below everything. After the first `-` the dots go and a `~`
+/// joins: `1.0.0-rc.1` → `1.0.0~rc1`. No `-` → unchanged. Only the control
+/// `Version:` uses it: the .deb FILE name keeps the workspace version
+/// (GitHub mangles `~` in asset names, and SHA256SUMS must match).
+fn deb_version(v: &str) -> String {
+    match v.split_once('-') {
+        Some((base, pre)) => format!("{base}~{}", pre.replace('.', "")),
+        None => v.to_string(),
+    }
+}
+
+/// Stage the deb tree under `<out>/deb/` (DEBIAN/control, usr/bin, the
+/// desktop entry and the icon) and build it with `dpkg-deb`. The control
+/// `Version:` is `deb_version` of the workspace version. Never installed.
 fn build_deb(
     root: &Path,
     out: &Path,
@@ -676,6 +703,9 @@ fn build_deb(
     std::fs::create_dir_all(stage.join("DEBIAN")).map_err(|e| e.to_string())?;
     copy_file(gui_bin, &stage.join("usr/bin/rl-gui"))?;
     copy_file(cli_bin, &stage.join("usr/bin/rl-cli"))?;
+    let pkg = root.join("packaging/linux");
+    copy_file(&pkg.join("raptor-lite.desktop"), &stage.join(DEB_DESKTOP))?;
+    copy_file(&pkg.join("raptor-lite.png"), &stage.join(DEB_ICON))?;
     stage_licenses(root, &stage)?;
 
     let pkgs = dep_packages(&stage.join("usr/bin/rl-gui"))?;
@@ -684,7 +714,7 @@ fn build_deb(
     let control = std::fs::read_to_string(root.join("packaging/linux/deb/control"))
         .map_err(|e| format!("read deb control template: {e}"))?;
     let control = control
-        .replace("@VERSION@", version)
+        .replace("@VERSION@", &deb_version(version))
         .replace("@INSTALLED_SIZE@", &installed_size.to_string())
         .replace("@DEPENDS@", &pkgs.join(", "));
     std::fs::write(stage.join("DEBIAN/control"), control)
@@ -693,8 +723,9 @@ fn build_deb(
     let deb = out.join(format!("raptor-lite_{version}_amd64.deb"));
     let tool = dpkg_deb()?;
     println!(
-        "dist: dpkg-deb → {} (Depends: {})",
+        "dist: dpkg-deb → {} (Version: {}, Depends: {})",
         deb.file_name().unwrap_or_default().to_string_lossy(),
+        deb_version(version),
         pkgs.join(", ")
     );
     let st = Command::new(&tool)
@@ -1413,7 +1444,16 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 }
 
 /// Start the GUI from the AppImage and require it to stay up 10 s with no
-/// error on stderr (a `timeout` kill at 10 s is the pass).
+/// error on stderr and to have booted (`smoke_gui_verdict` decides).
+///
+/// Isolation (P6-G15, finding 053): each attempt runs on a fresh, empty
+/// `<out>/smoke-data-<pid>` as `RL_DATA_DIR` — never the builder's own data
+/// dir, where it could open a real wallet — and the dir is removed after the
+/// attempt (also when the run errors). A `timeout` kill at 10 s (124) alone
+/// is no proof: the app must have written its chain folder into that dir
+/// (`smoke_data_booted`), else the smoke fails "the GUI never booted".
+/// `WAYLAND_DISPLAY` is dropped so the GUI uses the X `display` named here
+/// (run dist under `xvfb-run` to keep the window off a desktop).
 ///
 /// Two P6-G-F2 refinements, both keeping the 10 s and the scan intact:
 /// - A dead mainnet seed in the committed seed list prints a per-peer
@@ -1430,6 +1470,8 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 ///   still fails (with both attempts' stderr).
 fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
     let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
+    let data = std::path::absolute(cwd.join(format!("smoke-data-{}", std::process::id())))
+        .map_err(|e| format!("smoke data dir: {e}"))?;
     let mut early_stderr: Option<String> = None;
     for attempt in 1..=2 {
         if attempt == 2 {
@@ -1438,41 +1480,97 @@ fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
                  (clean exit, no error on stderr); rerunning the 10 s check"
             );
         }
-        let mut cmd = Command::new("timeout");
-        cmd.arg("10")
-            .arg(appimage)
-            .env("APPIMAGE_EXTRACT_AND_RUN", "1")
-            .env("DISPLAY", display)
-            .current_dir(cwd);
-        let (code, _stdout, stderr) = run_capture(&mut cmd)?;
+        // Fresh and empty for every attempt; removed before any `?` below.
+        remove_dir(&data);
+        let run = std::fs::create_dir_all(&data)
+            .map_err(|e| format!("mkdir {}: {e}", data.display()))
+            .and_then(|()| {
+                let mut cmd = Command::new("timeout");
+                cmd.arg("10")
+                    .arg(appimage)
+                    .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+                    .env("DISPLAY", display)
+                    .env_remove("WAYLAND_DISPLAY")
+                    .env("RL_DATA_DIR", &data)
+                    .current_dir(cwd);
+                run_capture(&mut cmd)
+            });
         remove_dir(cwd.join("squashfs-root"));
+        let booted = smoke_data_booted(&data);
+        remove_dir(&data);
+        let (code, _stdout, stderr) = run?;
         let errors = smoke_bad_lines(&stderr);
-        if code == 124 {
-            if !errors.is_empty() {
-                return Err(format!(
-                    "smoke: GUI stderr reported errors:\n{}",
-                    errors.join("\n")
-                ));
+        match smoke_gui_verdict(code, &errors, booted, attempt) {
+            GuiSmoke::Pass => {
+                println!(
+                    "dist: smoke ok — GUI booted (chain folder written to a fresh data dir) \
+                     and stayed up 10 s on {display}, no error on stderr"
+                );
+                return Ok(());
             }
-            println!("dist: smoke ok — GUI stayed up 10 s on {display}, no error on stderr");
-            return Ok(());
+            GuiSmoke::Retry => early_stderr = Some(stderr),
+            GuiSmoke::Fail(why) => {
+                let extra = early_stderr
+                    .as_deref()
+                    .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
+                    .unwrap_or_default();
+                return Err(format!("{why}\nGUI stderr:\n{stderr}{extra}"));
+            }
         }
-        // A code-0 early exit with no failing line is the only tolerated
-        // early exit (see the doc): the platform closed the window, so
-        // rerun the full 10 s check once.
-        if code == 0 && errors.is_empty() && attempt == 1 {
-            early_stderr = Some(stderr);
-            continue;
-        }
-        let extra = early_stderr
-            .as_deref()
-            .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
-            .unwrap_or_default();
-        return Err(format!(
-            "smoke: GUI exited with code {code} before the 10 s mark\n{stderr}{extra}"
-        ));
     }
     Err("smoke: no attempt produced a verdict (unreachable)".into())
+}
+
+/// One GUI smoke attempt's verdict (`smoke_gui_verdict`).
+#[derive(Debug, PartialEq, Eq)]
+enum GuiSmoke {
+    /// Killed by `timeout` at 10 s, booted, no failing stderr line.
+    Pass,
+    /// A clean code-0 early exit on attempt 1 (a closed window): rerun the
+    /// full 10 s check once.
+    Retry,
+    /// The smoke fails, with the reason.
+    Fail(String),
+}
+
+/// The GUI smoke's rules, pure (P6-G15). `code` is `timeout`'s exit code
+/// (124 = still running at 10 s), `bad_lines` the failing stderr lines
+/// (`smoke_bad_lines`), `booted` whether the app wrote its chain folder into
+/// the fresh data dir (`smoke_data_booted`), `attempt` 1 or 2. Today's rules
+/// stay (P6-G-F2): an error line fails, one clean code-0 early exit retries
+/// once, any other early exit fails. New (finding 053): 124 passes only
+/// when `booted` — an app hung before its Core starts is also killed at 10 s.
+fn smoke_gui_verdict(code: i32, bad_lines: &[&str], booted: bool, attempt: u32) -> GuiSmoke {
+    match code {
+        124 if !bad_lines.is_empty() => GuiSmoke::Fail(format!(
+            "smoke: GUI stderr reported errors:\n{}",
+            bad_lines.join("\n")
+        )),
+        124 if !booted => GuiSmoke::Fail(
+            "smoke: the GUI never booted — still running at 10 s, but it wrote no chain \
+             folder into its fresh data dir"
+                .into(),
+        ),
+        124 => GuiSmoke::Pass,
+        0 if bad_lines.is_empty() && attempt == 1 => GuiSmoke::Retry,
+        _ => GuiSmoke::Fail(format!(
+            "smoke: GUI exited with code {code} before the 10 s mark"
+        )),
+    }
+}
+
+/// Did the GUI boot in `data`? Its Core opens a chain folder there at start:
+/// a 10 s run on a fresh dir leaves `main/chain.sqlite` (64 KiB), with
+/// `headers.dat`, `.lock` and `wallets/` beside it (mainnet, the default
+/// with no gui.toml). Any chain folder holding a non-empty `chain.sqlite`
+/// counts; an empty or missing dir does not.
+fn smoke_data_booted(data: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(data) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        std::fs::metadata(e.path().join("chain.sqlite")).is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
 }
 
 /// The smoke scan (P6-G-F2): the lines of `stderr` that fail it.
@@ -1546,8 +1644,9 @@ fn endpoint_after(line: &str, head: &str) -> bool {
     !host.is_empty() && matches!(port.len(), 1..=5) && port.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `dpkg-deb --info` and `--contents`: both product binaries must be in the
-/// tree at their usr/bin paths.
+/// `dpkg-deb --info` and `--contents`: the tree must carry both product
+/// binaries, the licence list, the desktop entry and the icon
+/// (`deb_contents_verdict`).
 fn smoke_deb(deb: &Path) -> Result<(), String> {
     let tool = dpkg_deb()?;
     let mut info = Command::new(&tool);
@@ -1568,27 +1667,41 @@ fn smoke_deb(deb: &Path) -> Result<(), String> {
             "smoke: dpkg-deb --contents exited {code}\n{stdout}\n{stderr}"
         ));
     }
-    let has_gui = stdout
-        .lines()
-        .any(|l| l.trim_end().ends_with("/usr/bin/rl-gui"));
-    let has_cli = stdout
-        .lines()
-        .any(|l| l.trim_end().ends_with("/usr/bin/rl-cli"));
-    let has_lic = stdout.lines().any(|l| {
-        l.trim_end()
-            .ends_with(&format!("/{LICENSES_DIR}/{THIRD_PARTY_LICENSES}"))
-    });
-    if !has_gui || !has_cli || !has_lic {
-        return Err(format!(
-            "smoke: deb contents incomplete (gui={has_gui} cli={has_cli} \
-             {LICENSES_DIR}/{THIRD_PARTY_LICENSES}={has_lic})\n{stdout}"
-        ));
-    }
+    deb_contents_verdict(&stdout).map_err(|e| format!("{e}\n{stdout}"))?;
     println!(
-        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli and \
-         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}"
+        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli, \
+         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}, {DEB_DESKTOP} and {DEB_ICON}"
     );
     Ok(())
+}
+
+/// The `dpkg-deb --contents` check, pure (P6-G15): the listing must hold
+/// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list, the desktop entry
+/// (`DEB_DESKTOP`) and the icon (`DEB_ICON`). Err names every missing path.
+fn deb_contents_verdict(listing: &str) -> Result<(), String> {
+    let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    let wanted = [
+        "usr/bin/rl-gui",
+        "usr/bin/rl-cli",
+        lic.as_str(),
+        DEB_DESKTOP,
+        DEB_ICON,
+    ];
+    let missing: Vec<&str> = wanted
+        .into_iter()
+        .filter(|w| {
+            let tail = format!("/{w}");
+            !listing.lines().any(|l| l.trim_end().ends_with(&tail))
+        })
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "smoke: deb contents incomplete, missing: {}",
+            missing.join(", ")
+        ))
+    }
 }
 
 fn indent(s: &str) -> String {
@@ -1881,6 +1994,119 @@ mod tests {
         let bad = smoke_bad_lines(stderr);
         assert_eq!(bad.len(), 1);
         assert!(bad[0].starts_with("raptor-lite:"));
+    }
+
+    #[test]
+    fn deb_version_maps_a_pre_release_below_the_final() {
+        assert_eq!(deb_version("1.0.0-rc.1"), "1.0.0~rc1");
+        assert_eq!(deb_version("1.2.3-beta.2"), "1.2.3~beta2");
+        assert_eq!(deb_version("1.0.0"), "1.0.0");
+    }
+
+    /// Debian's own ordering (`dpkg --compare-versions`): the mapped rc sorts
+    /// below the final; the raw workspace version would sort above it (why
+    /// the map exists). Skipped on a host without dpkg.
+    #[test]
+    fn deb_version_order_per_dpkg() {
+        let lt = |a: &str, b: &str| -> Option<bool> {
+            Command::new("dpkg")
+                .args(["--compare-versions", a, "lt", b])
+                .status()
+                .ok()
+                .map(|s| s.success())
+        };
+        let Some(mapped) = lt(&deb_version("1.0.0-rc.1"), &deb_version("1.0.0")) else {
+            eprintln!("skip: dpkg not on PATH");
+            return;
+        };
+        assert!(mapped, "1.0.0~rc1 must sort below 1.0.0");
+        assert_eq!(
+            lt("1.0.0-rc.1", "1.0.0"),
+            Some(false),
+            "the raw rc sorts above"
+        );
+    }
+
+    /// One `dpkg-deb --contents` line per path, in its real shape.
+    fn deb_listing(paths: &[&str]) -> String {
+        paths
+            .iter()
+            .map(|p| format!("-rw-r--r-- root/root      1234 2026-11-23 10:00 ./{p}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn deb_contents_need_the_launcher_and_icon() {
+        let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+        let today = ["usr/bin/rl-gui", "usr/bin/rl-cli", lic.as_str()];
+        let desktop = "usr/share/applications/raptor-lite.desktop";
+        let icon = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
+        let no_desktop = deb_listing(&[today[0], today[1], today[2], icon]);
+        assert!(
+            deb_contents_verdict(&no_desktop)
+                .unwrap_err()
+                .contains("raptor-lite.desktop")
+        );
+        let no_icon = deb_listing(&[today[0], today[1], today[2], desktop]);
+        assert!(
+            deb_contents_verdict(&no_icon)
+                .unwrap_err()
+                .contains("512x512")
+        );
+        let all = deb_listing(&[today[0], today[1], today[2], desktop, icon]);
+        assert_eq!(deb_contents_verdict(&all), Ok(()));
+        // Today's three are still required.
+        let no_cli = deb_listing(&[today[0], today[2], desktop, icon]);
+        assert!(
+            deb_contents_verdict(&no_cli)
+                .unwrap_err()
+                .contains("rl-cli")
+        );
+    }
+
+    #[test]
+    fn smoke_gui_verdict_needs_a_boot() {
+        let none: &[&str] = &[];
+        assert_eq!(smoke_gui_verdict(124, none, true, 1), GuiSmoke::Pass);
+        assert_eq!(smoke_gui_verdict(124, none, true, 2), GuiSmoke::Pass);
+        match smoke_gui_verdict(124, none, false, 1) {
+            GuiSmoke::Fail(m) => assert!(m.contains("never booted"), "{m}"),
+            other => panic!("124 with nothing written must fail, got {other:?}"),
+        }
+        let bad = &["raptor-lite: boot failed: error"][..];
+        match smoke_gui_verdict(124, bad, true, 1) {
+            GuiSmoke::Fail(m) => assert!(m.contains("boot failed"), "{m}"),
+            other => panic!("an error line must fail, got {other:?}"),
+        }
+        // One clean early exit (a closed window) retries once, never twice.
+        assert_eq!(smoke_gui_verdict(0, none, false, 1), GuiSmoke::Retry);
+        assert!(matches!(
+            smoke_gui_verdict(0, none, false, 2),
+            GuiSmoke::Fail(_)
+        ));
+        // Any other early exit fails at once.
+        assert!(matches!(
+            smoke_gui_verdict(0, bad, true, 1),
+            GuiSmoke::Fail(_)
+        ));
+        assert!(matches!(
+            smoke_gui_verdict(101, none, true, 1),
+            GuiSmoke::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn smoke_boot_marker_is_a_written_chain_folder() {
+        let dir = std::env::temp_dir().join(format!("xtask-smoke-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!smoke_data_booted(&dir), "missing dir");
+        std::fs::create_dir_all(dir.join("main/wallets")).unwrap();
+        assert!(!smoke_data_booted(&dir), "chain folder without its DB");
+        std::fs::write(dir.join("main/chain.sqlite"), b"").unwrap();
+        assert!(!smoke_data_booted(&dir), "empty chain.sqlite");
+        std::fs::write(dir.join("main/chain.sqlite"), [0u8; 64]).unwrap();
+        assert!(smoke_data_booted(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A minimal synthetic PE head (P6-M6): `MZ`, `e_lfanew` = 0x80, the PE
