@@ -621,7 +621,7 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
-| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal and stops with an error otherwise. The CLI cannot turn two-step unlock on or off: use the app. |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal and stops with an error otherwise. The CLI cannot turn two-step unlock on or off: use the app. |
 | `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
@@ -643,6 +643,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
+| `consolidate --below <SATS>` | Input consolidation: combine every confirmed coin worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
