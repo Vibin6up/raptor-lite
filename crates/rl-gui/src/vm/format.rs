@@ -6,7 +6,9 @@
 //! state, no I/O — the view-models (src/vm/home.rs) call them and write the
 //! strings to the `Home` global (ui/screens/home.slint).
 
-use rl_core::api::{FINALITY_DEPTH, FiatPrice, FutureLock, PeerSummary, SyncPhase, TxStatus};
+use rl_core::api::{
+    FINALITY_DEPTH, FiatPrice, FutureLock, PeerSummary, SyncPhase, TxStatus, TxSummary,
+};
 
 use crate::{BadgeStatus, StatusTone};
 
@@ -613,19 +615,28 @@ pub fn direction_title(net_sats: i64) -> &'static str {
     }
 }
 
-/// A history row's title (Fable 031 B4): the user label wins; otherwise the
-/// asset name (asset lists); otherwise the direction word from
-/// [`direction_title`] — the unlabeled rows were all titled "Raptoreum"
-/// before, so a send read exactly like a receive.
+/// The title of an input consolidation's history row (P6-V27, finding 039):
+/// the Tools section's own name, so a row of "−0.0015 RTM" says what it was.
+pub const CONSOLIDATION_TITLE: &str = "Input consolidation";
+
+/// A history row's title (Fable 031 B4): an input consolidation reads
+/// [`CONSOLIDATION_TITLE`] and wins over the label (P6-V27, consolidation
+/// spec §3.4); otherwise the user label wins; otherwise the asset name
+/// (asset lists); otherwise the direction word from [`direction_title`] —
+/// the unlabeled rows were all titled "Raptoreum" before, so a send read
+/// exactly like a receive.
 #[must_use]
-pub fn row_title(label: &Option<String>, net_sats: i64, asset: Option<&str>) -> String {
-    if let Some(l) = label {
+pub fn row_title(tx: &TxSummary, asset: Option<&str>) -> String {
+    if tx.consolidation {
+        return CONSOLIDATION_TITLE.to_owned();
+    }
+    if let Some(l) = &tx.label {
         return l.clone();
     }
     if let Some(a) = asset {
         return a.to_owned();
     }
-    direction_title(net_sats).to_owned()
+    direction_title(tx.net_sats).to_owned()
 }
 
 #[cfg(test)]
@@ -795,32 +806,72 @@ mod tests {
         assert_eq!(direction_title(0), "Raptoreum");
     }
 
+    /// A history row with `label`, `net_sats` and the consolidation flag.
+    fn row(label: Option<&str>, net_sats: i64, consolidation: bool) -> TxSummary {
+        TxSummary {
+            txid: rl_core::Txid::ZERO,
+            height: Some(10),
+            timestamp: 0,
+            status: TxStatus::Confirmed,
+            net_sats,
+            label: label.map(str::to_owned),
+            instant_locked: false,
+            consolidation,
+        }
+    }
+
     #[test]
     fn row_title_prefers_label_then_asset_then_direction() {
         assert_eq!(
-            row_title(&Some("alice".into()), -5, Some("RTM")),
+            row_title(&row(Some("alice"), -5, false), Some("RTM")),
             "alice",
             "the label wins"
         );
         assert_eq!(
-            row_title(&None, 100, Some("TOK")),
+            row_title(&row(None, 100, false), Some("TOK")),
             "TOK",
             "an asset row keeps its asset name"
         );
         assert_eq!(
-            row_title(&None, 150_000_000, None),
+            row_title(&row(None, 150_000_000, false), None),
             "Received",
             "a net gain reads Received"
         );
         assert_eq!(
-            row_title(&None, -50_000_000, None),
+            row_title(&row(None, -50_000_000, false), None),
             "Sent",
             "a net loss reads Sent"
         );
         assert_eq!(
-            row_title(&None, 0, None),
+            row_title(&row(None, 0, false), None),
             "Raptoreum",
             "a zero-net row keeps the network name"
+        );
+    }
+
+    /// P6-V27 (finding 039 "Afterwards", consolidation spec §3.4): a
+    /// consolidation row reads "Input consolidation", over its label too;
+    /// a row without the flag (a 1-input self-send, a normal send) keeps
+    /// the old title.
+    #[test]
+    fn a_consolidation_row_is_titled_input_consolidation() {
+        assert_eq!(
+            row_title(&row(None, -148_088, true), None),
+            "Input consolidation"
+        );
+        assert_eq!(
+            row_title(&row(Some("Savings"), -148_088, true), None),
+            "Input consolidation",
+            "the title wins over the destination's label"
+        );
+        assert_eq!(
+            row_title(&row(None, -296, false), None),
+            "Sent",
+            "a self-send that is not a consolidation keeps its title"
+        );
+        assert_eq!(
+            row_title(&row(Some("Savings"), -296, false), None),
+            "Savings"
         );
     }
 

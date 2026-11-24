@@ -687,6 +687,14 @@ pub struct TxSummary {
     /// Activity shows "Confirmed" from its first block (PLAN §6.3) — from
     /// an unlocked one.
     pub instant_locked: bool,
+    /// The transaction has an input consolidation's shape (P6-V27,
+    /// consolidation spec §3.4): type 0, at least two inputs, every one a
+    /// coin of this wallet, and exactly one output, paying this wallet.
+    /// Read from the transaction itself, so it survives restarts and
+    /// restores; it also names a sweep or a hand-made self-combine, which
+    /// is accurate. A 1-input self-send is not one. Activity titles such a
+    /// row "Input consolidation".
+    pub consolidation: bool,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -3191,6 +3199,7 @@ mod tests {
                 net_sats: 0,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {
