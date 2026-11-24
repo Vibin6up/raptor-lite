@@ -281,6 +281,9 @@ pub enum VmResult {
     WordsExport(Result<Zeroizing<Vec<String>>, CoreError>),
     /// A `Core::change_password` result from the security screen (P5-B3-2).
     PasswordChange(Result<(), CoreError>),
+    /// A `Core::set_ask_again` result from the security screen's switch
+    /// prompt (P6-V19c): Core's new lock status, or the refusal.
+    AskAgain(Result<rl_core::api::LockStatus, CoreError>),
     /// An `update_info` result from the About screen (P5-B3-2 decision 4):
     /// `None` = no info (the check is off or failed — the tag line stays
     /// hidden; metadata only, nothing is downloaded).
@@ -515,6 +518,7 @@ impl fmt::Debug for VmResult {
                 Err(e) => write!(f, "WordsExport(Err({e}))"),
             },
             Self::PasswordChange(res) => write!(f, "PasswordChange({res:?})"),
+            Self::AskAgain(res) => write!(f, "AskAgain({res:?})"),
             Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
@@ -1024,6 +1028,11 @@ impl AppVm {
         if self.router.current() == Screen::Lock {
             self.request_lock_status();
         }
+        // P6-V19c: an app that opens on the Security page asks Core for the
+        // switch and the two-step hint, as entering the page does.
+        if self.router.current() == Screen::SettingsSecurity {
+            self.request_lock_status();
+        }
     }
 
     /// Entering Home (P5-FX-012 items 1 + 2): seed its rows from the
@@ -1531,7 +1540,13 @@ impl AppVm {
     /// 4. the `SendReview` password;
     /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
     ///    password must not wait in the box the lock screen shows) — and
-    ///    its code box (P6-V19a, 008/009).
+    ///    its code box (P6-V19a, 008/009);
+    /// 6. the Tools review sheet's password (P6-V26);
+    /// 7. the Security page's boxes (P6-V19c, 008/009): the switch prompt's
+    ///    password and code (the prompt closes), Show words' password and
+    ///    code, Change password's three passwords and its code. The unlock
+    ///    pops back to the page, so nothing typed before the lock waits
+    ///    there.
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1573,6 +1588,29 @@ impl AppVm {
         self.app
             .global::<ToolsGlobal>()
             .set_password(SharedString::new());
+        // 7 — the Security page's boxes; the switch prompt closes
+        // (P6-V19c, 008/009).
+        self.security.on_lock();
+        self.clear_security_boxes();
+        // The Security global is not in `sync_all`: write the closed prompt
+        // now, so the page the unlock pops back to shows it closed.
+        self.sync_security();
+    }
+
+    /// P6-V19c (008/009): every password and code box of the Security page,
+    /// emptied (the two-way kit binding empties the boxes themselves).
+    fn clear_security_boxes(&mut self) {
+        self.security.new_password_edited("");
+        let clear = SharedString::new;
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_old_password(clear());
+        g.set_new_password(clear());
+        g.set_confirm_password(clear());
+        g.set_change_code(clear());
+        g.set_words_password(clear());
+        g.set_words_code(clear());
+        g.set_ask_password(clear());
+        g.set_ask_code(clear());
     }
 
     /// P6-V01 (Fable 009): a password box never outlives its screen. Every
@@ -1601,12 +1639,11 @@ impl AppVm {
                 self.app.global::<ToolsGlobal>().set_password(clear());
             }
             Screen::SettingsSecurity => {
-                self.security.new_password_edited("");
-                let g = self.app.global::<SecurityGlobal>();
-                g.set_old_password(clear());
-                g.set_new_password(clear());
-                g.set_confirm_password(clear());
-                g.set_words_password(clear());
+                // P6-V19c: the code boxes and the switch prompt's boxes too;
+                // the prompt closes.
+                self.security.on_lock();
+                self.clear_security_boxes();
+                self.sync_security();
             }
             Screen::OnboardingCreate => {
                 self.onboarding_create.password_edited("", "");
@@ -2257,6 +2294,10 @@ impl AppVm {
                 VmResult::LockStatus(st) => {
                     self.sections.lock.dirty = true;
                     self.lock.apply_status(&st, Instant::now());
+                    // P6-V19c: the Security page's switch and code boxes
+                    // follow an unlocked status (a locked one is ignored).
+                    self.security.apply_status(&st);
+                    self.sync_security();
                 }
                 VmResult::Lock => {
                     self.sections.lock.dirty = true;
@@ -2463,6 +2504,13 @@ impl AppVm {
                             sticky: false,
                         });
                     }
+                    self.sync_security();
+                }
+                VmResult::AskAgain(res) => {
+                    // P6-V19c: success moves the switch to Core's value and
+                    // closes the prompt; a refusal keeps it and says so.
+                    // Either way the prompt's boxes empty (the latch).
+                    self.security.apply_set_ask_again(res);
                     self.sync_security();
                 }
                 VmResult::UpdateCheck(info) => {
@@ -2972,6 +3020,8 @@ impl AppVm {
         // P6-V19a: the lock screen's wait counts down (before the guards:
         // the wallet is locked while it runs).
         self.on_lock_tick(now);
+        // P6-V19c: the Security page's code wait counts down too.
+        self.on_security_tick(now);
         // P6-V26: the Tools card's debounced plan, its run's status poll
         // (also while locked — a lock never stops a run) and countdown.
         self.tools_tick();
@@ -3651,6 +3701,9 @@ impl AppVm {
         self.security = settings_security::SettingsSecurityVm::new();
         self.security.set_weak_password(weak);
         self.sync_security();
+        // P6-V19c: the switch and the code boxes follow Core's answer (the
+        // switch stays disabled until it lands).
+        self.request_lock_status();
     }
 
     /// "Hide words" fired (P6-V14, finding 020): the same wipe as leaving
@@ -3725,12 +3778,17 @@ impl AppVm {
             self.sync_security();
             return;
         }
+        // P6-V19c: the code box (shown with two-step on, or once Core asked)
+        // rides as a `SecretString` too; a blank box rides as `None` (Core
+        // then answers `SecondFactorRequired` with two-step on, or ignores
+        // it without).
+        let code = self.read_code(|g| g.get_words_code());
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.export_words(password)),
+                    move |core, rt| rt.block_on(core.export_words_with_code(password, code)),
                     move |res| {
                         let _ = tx.send(VmResult::WordsExport(flatten_result(res)));
                     },
@@ -3743,10 +3801,18 @@ impl AppVm {
         // The password field clears once the call has been taken (the
         // result's sync writes only the outcome back — never the
         // password); a refusal clears it again through the VM's latch.
-        self.app
-            .global::<SecurityGlobal>()
-            .set_words_password(SharedString::new());
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_words_password(SharedString::new());
+        g.set_words_code(SharedString::new());
         self.sync_security();
+    }
+
+    /// P6-V19c: read a code box once into a `SecretString` (`None` when it
+    /// is blank). The box itself is cleared by the caller.
+    fn read_code(&self, get: impl Fn(&SecurityGlobal<'_>) -> SharedString) -> Option<SecretString> {
+        let g = self.app.global::<SecurityGlobal>();
+        let code: SecretString = Zeroizing::new(get(&g).to_string());
+        if code.trim().is_empty() { None } else { Some(code) }
     }
 
     /// The "Change password" button fired (P5-B3-2 decision 2: old, then
@@ -3769,12 +3835,13 @@ impl AppVm {
             return;
         }
         confirm.zeroize(); // the comparison is done — the copy never rides
+        let code = self.read_code(|g| g.get_change_code());
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.change_password(old, new)),
+                    move |core, rt| rt.block_on(core.change_password_with_code(old, new, code)),
                     move |res| {
                         let _ = tx.send(VmResult::PasswordChange(flatten_result(res)));
                     },
@@ -3790,7 +3857,82 @@ impl AppVm {
         g.set_old_password(SharedString::new());
         g.set_new_password(SharedString::new());
         g.set_confirm_password(SharedString::new());
+        g.set_change_code(SharedString::new());
         self.sync_security();
+    }
+
+    /// P6-V19c: the "Ask again before sending" switch was flipped: the
+    /// prompt opens for the other position (password, plus the code when
+    /// turning it off with two-step on). The switch goes back to Core's
+    /// value until Core agrees.
+    pub fn on_ask_again_changed(&mut self) {
+        self.note_activity();
+        self.security.ask_again_toggled();
+        self.sync_security();
+    }
+
+    /// P6-V19c: the prompt's "Turn on" / "Turn off" fired: the password and
+    /// the code are read once into `SecretString`s and `Core::set_ask_again`
+    /// is fired; the result lands in [`VmResult::AskAgain`]. The two boxes
+    /// clear once the call has been taken; a refusal clears them again.
+    pub fn request_set_ask_again(&mut self) {
+        self.note_activity();
+        let password: SecretString = Zeroizing::new(
+            self.app
+                .global::<SecurityGlobal>()
+                .get_ask_password()
+                .to_string(),
+        );
+        let Some(on) = self.security.begin_set_ask_again(&password) else {
+            self.sync_security();
+            return;
+        };
+        let code = self.read_code(|g| g.get_ask_code());
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.set_ask_again(on, password, code)),
+                    move |res| {
+                        let _ = tx.send(VmResult::AskAgain(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::AskAgain(Err(CoreError::NotStarted)));
+            }
+        }
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_ask_password(SharedString::new());
+        g.set_ask_code(SharedString::new());
+        self.sync_security();
+    }
+
+    /// P6-V19c: the prompt's Cancel: it closes, its boxes clear and the
+    /// switch stays where it was (ignored while the call runs).
+    pub fn cancel_ask_prompt(&mut self) {
+        self.note_activity();
+        self.security.cancel_ask_prompt();
+        self.sync_security();
+    }
+
+    /// P6-V19c: "Lock now" on the Security page locks the wallet the way the
+    /// top strip's padlock does (P6-V10): Core locks, and its answer shows
+    /// the lock screen (which empties every secret box).
+    pub fn security_lock_now(&mut self) {
+        if self.route() == Screen::Lock {
+            return;
+        }
+        self.request_core_lock();
+    }
+
+    /// P6-V19c: Core's code wait on the Security page counts down at `now`
+    /// (pushed only when a number changed).
+    pub fn on_security_tick(&mut self, now: Instant) {
+        if self.security.tick(now) {
+            self.sync_security();
+        }
     }
 
     /// The auto-lock field was edited (P5-B3-2 decision 3): LIVE validation
@@ -3883,8 +4025,13 @@ impl AppVm {
         // Show words (the backup).
         if sec.take_clear_words_password() {
             s.set_words_password(SharedString::new());
+            s.set_words_code(SharedString::new());
         }
         s.set_words_error(sec.words_error().into());
+        // P6-V19c: the words' code box (two-step on, or Core asked).
+        s.set_words_code_shown(sec.words_code_shown());
+        s.set_words_code_error(sec.words_code_error().into());
+        s.set_words_waiting(sec.words_waiting());
         s.set_show_in_flight(sec.words_in_flight());
         // P5-FX-014 (Fable 014): the revealed-words model rebuilds ONLY when
         // the words changed (the dirty flag) — a keystroke in a password
@@ -3905,11 +4052,33 @@ impl AppVm {
             s.set_old_password(SharedString::new());
             s.set_new_password(SharedString::new());
             s.set_confirm_password(SharedString::new());
+            s.set_change_code(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
         s.set_checks(sec.new_checklist().to_ui());
         s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
+        s.set_change_code_shown(sec.change_code_shown());
+        s.set_change_code_error(sec.change_code_error().into());
+        s.set_change_waiting(sec.change_waiting());
+        // P6-V19c: the "Ask again before sending" switch and its prompt.
+        // The switch is two-way bound: writing Core's value here puts it
+        // back after a flip until Core agrees.
+        if sec.take_clear_ask_fields() {
+            s.set_ask_password(SharedString::new());
+            s.set_ask_code(SharedString::new());
+        }
+        s.set_ask_again(sec.ask_again());
+        s.set_ask_known(sec.ask_known());
+        s.set_ask_prompt_open(sec.ask_prompt_open());
+        s.set_ask_prompt_text(sec.ask_prompt_text().into());
+        s.set_ask_confirm_text(sec.ask_confirm_text().into());
+        s.set_ask_error(sec.ask_error().into());
+        s.set_ask_code_shown(sec.ask_code_shown());
+        s.set_ask_code_error(sec.ask_code_error().into());
+        s.set_ask_note(sec.ask_note().into());
+        s.set_ask_in_flight(sec.ask_in_flight());
+        s.set_ask_waiting(sec.ask_waiting());
         // P6-V14: the Hide row (a reveal starts it, a hide empties it).
         self.sync_words_countdown(Instant::now());
     }
@@ -6235,6 +6404,24 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<SecurityGlobal>().on_change_requested(move || {
         with_vm(&v, |vm| vm.request_change_password());
+    });
+    // P6-V19c: the "Ask again before sending" switch, its prompt, and
+    // "Lock now".
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_ask_again_changed(move || {
+        with_vm(&v, |vm| vm.on_ask_again_changed());
+    });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_ask_confirm_requested(move || {
+        with_vm(&v, |vm| vm.request_set_ask_again());
+    });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_ask_cancel_requested(move || {
+        with_vm(&v, |vm| vm.cancel_ask_prompt());
+    });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>().on_lock_now_requested(move || {
+        with_vm(&v, |vm| vm.security_lock_now());
     });
     let v = vm.clone();
     app.global::<SecurityGlobal>()

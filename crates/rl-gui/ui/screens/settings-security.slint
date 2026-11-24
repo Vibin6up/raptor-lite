@@ -10,10 +10,20 @@
 // sign-off 10: the backup is the words only); the VM clears them when you
 // leave the screen. The password fields are masked kit inputs (P5-A2-1's
 // rules): the values are user input, read once at the click.
+//
+// P6-V19c (findings 011 + 066, lock-2fa spec §5 V19): "Lock now" beside the
+// idle minutes (the top strip padlock's path); the "Sending" section with
+// the "Ask again before sending" switch, whose small prompt (the password,
+// plus the code when turning it off with two-step unlock on) is the only
+// way to move it — the switch shows Core's value; and a code box for Show
+// words and Change password whenever Core says two-step unlock is on or
+// asks for a code. Every password and code box empties on every exit path
+// (the VM, src/vm/mod.rs). While the words are shown the Sending section
+// folds away like Change password, so the 24 words keep fitting 1024x700.
 
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
-import { KitField, KitButton } from "../components/kit.slint";
+import { KitField, KitButton, KitToggle } from "../components/kit.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { ListView } from "std-widgets.slint";
@@ -55,7 +65,40 @@ export global Security {
     // (no logic in the screen); the screen binds the button's `secondary` to
     // its negation, and the tests read it through this global.
     in property<bool> change-fields-filled:
-        old-password != "" && new-password != "" && confirm-password != "";
+        old-password != "" && new-password != "" && confirm-password != ""
+        && (!change-code-shown || change-code != "");
+
+    // P6-V19c: the code boxes of Show words and Change password (shown
+    // while Core says two-step unlock is on or asked for a code), their
+    // lines (the wait's countdown too) and the wait that disables the
+    // button. The codes are user input, read once at the press.
+    in property<bool> words-code-shown: false;
+    in-out property<string> words-code: "";
+    in property<string> words-code-error: "";
+    in property<bool> words-waiting: false;
+    in property<bool> change-code-shown: false;
+    in-out property<string> change-code: "";
+    in property<string> change-code-error: "";
+    in property<bool> change-waiting: false;
+
+    // P6-V19c: "Ask again before sending". `ask-again` is Core's value (the
+    // switch binds it two-way; the VM writes Core's value back after a
+    // flip, so only Core's answer moves it); disabled until Core's value is
+    // known. The prompt: its sentence, the password and code boxes, their
+    // lines, the "not changed" note, the confirm text and its guards.
+    in-out property<bool> ask-again: true;
+    in property<bool> ask-known: false;
+    in property<bool> ask-prompt-open: false;
+    in property<string> ask-prompt-text: "";
+    in property<string> ask-confirm-text: "Turn off";
+    in-out property<string> ask-password: "";
+    in property<string> ask-error: "";
+    in property<bool> ask-code-shown: false;
+    in-out property<string> ask-code: "";
+    in property<string> ask-code-error: "";
+    in property<string> ask-note: "";
+    in property<bool> ask-in-flight: false;
+    in property<bool> ask-waiting: false;
 
     // Auto-lock minutes, 1–60 (decision 3): a valid edit persists at once.
     in-out property<string> auto-lock: "";
@@ -71,6 +114,12 @@ export global Security {
     callback hide-words-requested;
     callback change-requested;
     callback auto-lock-edited(t: string);
+    // P6-V19c: the switch was flipped (opens the prompt), the prompt's
+    // confirm and Cancel, and "Lock now".
+    callback ask-again-changed;
+    callback ask-confirm-requested;
+    callback ask-cancel-requested;
+    callback lock-now-requested;
 }
 
 export component SettingsSecurityScreen inherits Rectangle {
@@ -93,7 +142,7 @@ export component SettingsSecurityScreen inherits Rectangle {
         }
 
         hint-t := Text {
-            text: "Password · auto-lock · show words (the backup)";
+            text: "Auto-lock · sending · password · show words (the backup)";
             color: Theme.muted;
             font-size: Theme.t-caption;
         }
@@ -200,6 +249,25 @@ export component SettingsSecurityScreen inherits Rectangle {
                             accessible-label: "auto-lock error";
                         }
                     }
+
+                    // P6-V19c (finding 011: "Lock now" beside the auto-lock
+                    // field): the top strip padlock's path — Core drops the
+                    // keys, the lock screen covers the app. Centred on the
+                    // 40 px input box like "Show words"; in the row, so the
+                    // page keeps its 1024x700 height with the words shown.
+                    lock-now-col := VerticalLayout {
+                        alignment: end;
+                        horizontal-stretch: 0;
+                        padding-bottom: (Theme.s6 + Theme.s2 - Theme.control-h) / 2;
+
+                        lock-now-btn := KitButton {
+                            text: "Lock now";
+                            secondary: true;
+                            clicked => {
+                                Security.lock-now-requested();
+                            }
+                        }
+                    }
                 }
 
                 // ── Change password (decision 2) ──────────────────────────
@@ -268,6 +336,24 @@ export component SettingsSecurityScreen inherits Rectangle {
                             }
                         }
 
+                        // P6-V19c: the code, right after the password it goes
+                        // with (Core checks the old password, then the code).
+                        if Security.change-code-shown: change-code-field := KitField {
+                            label: "Authenticator code";
+                            value <=> Security.change-code;
+                            placeholder: "6-digit code";
+                            show-error-line: false;
+                        }
+
+                        if Security.change-code-error != "": change-code-err := Text {
+                            text: Security.change-code-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.change-code-error;
+                        }
+
                         new-pw-field := KitField {
                             label: "New password";
                             password: true;
@@ -320,13 +406,154 @@ export component SettingsSecurityScreen inherits Rectangle {
                         change-btn := KitButton {
                             text: "Change password";
                             // P6-V20: enabled only when Core's rule passes.
-                            disabled: Security.change-in-flight || !Security.checks.ok;
+                            disabled: Security.change-in-flight || !Security.checks.ok || Security.change-waiting;
                             // P6-UI2e (ui-design-pass Part 2): secondary until
                             // the three fields are filled, then primary — one
                             // primary per section.
                             secondary: !Security.change-fields-filled;
                             clicked => {
                                 Security.change-requested();
+                            }
+                        }
+                    }
+                }
+
+                // ── Sending: "Ask again before sending" (P6-V19c) ─────────
+                // Folds away while the words are shown (removed, like Change
+                // password: no password typing beside the shown backup, and
+                // the 24 words keep fitting 1024x700).
+                if !Security.has-words: ask-box := VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.s2;
+
+                    head-ask := VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        padding-top: Theme.s4;
+
+                        ask-section := Text {
+                            text: "Sending";
+                            color: Theme.text;
+                            font-size: Theme.t-subtitle;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Sending";
+                        }
+                    }
+
+                    ask-row := HorizontalLayout {
+                        alignment: start;
+
+                        // Core's value, two-way: a click flips it here, the
+                        // VM opens the prompt and writes Core's value back,
+                        // so only Core's answer moves the switch.
+                        ask-toggle := KitToggle {
+                            label: "Ask again before sending";
+                            checked <=> Security.ask-again;
+                            disabled: !Security.ask-known || Security.ask-prompt-open || Security.ask-in-flight;
+                            changed => {
+                                Security.ask-again-changed();
+                            }
+                        }
+                    }
+
+                    // The spec's one line (finding 011 DECIDED): what the
+                    // switch turned off leaves open — shown before the
+                    // choice, so it is an informed one.
+                    ask-note-t := Text {
+                        text: "Anyone at this computer can send while the wallet is unlocked.";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Anyone at this computer can send while the wallet is unlocked.";
+                    }
+
+                    // The small prompt (either direction): the password, the
+                    // code (turning it off with two-step unlock on, or when
+                    // Core asks), confirm and Cancel. Its boxes empty on
+                    // every exit path (done, cancel, wrong, lock, leaving).
+                    if Security.ask-prompt-open: ask-prompt := VerticalLayout {
+                        horizontal-stretch: 1;
+                        max-width: Theme.content-max-form;
+                        spacing: Theme.s2;
+
+                        ask-prompt-t := Text {
+                            text: Security.ask-prompt-text;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.ask-prompt-text;
+                        }
+
+                        ask-pw-field := KitField {
+                            label: "Password";
+                            password: true;
+                            value <=> Security.ask-password;
+                            placeholder: "Your wallet password";
+                            show-error-line: false;
+                            submitted => {
+                                Security.ask-confirm-requested();
+                            }
+                        }
+
+                        if Security.ask-error != "": ask-err := Text {
+                            text: Security.ask-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.ask-error;
+                        }
+
+                        if Security.ask-code-shown: ask-code-field := KitField {
+                            label: "Code";
+                            value <=> Security.ask-code;
+                            placeholder: "6-digit code";
+                            show-error-line: false;
+                            submitted => {
+                                Security.ask-confirm-requested();
+                            }
+                        }
+
+                        if Security.ask-code-error != "": ask-code-err := Text {
+                            text: Security.ask-code-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.ask-code-error;
+                        }
+
+                        if Security.ask-note != "": ask-note-err := Text {
+                            text: Security.ask-note;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.ask-note;
+                        }
+
+                        ask-btn-row := HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.s3;
+
+                            ask-confirm-btn := KitButton {
+                                text: Security.ask-confirm-text;
+                                disabled: Security.ask-in-flight || Security.ask-waiting;
+                                clicked => {
+                                    Security.ask-confirm-requested();
+                                }
+                            }
+
+                            ask-cancel-btn := KitButton {
+                                text: "Cancel";
+                                secondary: true;
+                                disabled: Security.ask-in-flight;
+                                clicked => {
+                                    Security.ask-cancel-requested();
+                                }
                             }
                         }
                     }
@@ -411,7 +638,7 @@ export component SettingsSecurityScreen inherits Rectangle {
 
                                 show-btn := KitButton {
                                     text: "Show words";
-                                    disabled: Security.show-in-flight;
+                                    disabled: Security.show-in-flight || Security.words-waiting;
                                     secondary: true;
                                     clicked => {
                                         Security.show-words-requested();
@@ -426,6 +653,29 @@ export component SettingsSecurityScreen inherits Rectangle {
                             font-size: Theme.t-caption;
                             accessible-role: AccessibleRole.text;
                             accessible-label: "words error";
+                        }
+
+                        // P6-V19c: the code under the password (the column's
+                        // width, like the password box). Return fires Show
+                        // words, as the button does.
+                        if Security.words-code-shown: words-code-field := KitField {
+                            label: "Your code";
+                            value <=> Security.words-code;
+                            placeholder: "6-digit code";
+                            max-width: Theme.content-max-form;
+                            show-error-line: false;
+                            submitted => {
+                                Security.show-words-requested();
+                            }
+                        }
+
+                        if Security.words-code-error != "": words-code-err := Text {
+                            text: Security.words-code-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.words-code-error;
                         }
                     }
                 }
