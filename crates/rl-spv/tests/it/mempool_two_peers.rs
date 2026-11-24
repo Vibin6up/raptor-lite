@@ -212,7 +212,11 @@ fn two_peers_one_holder_stays_unverified_and_says_why() {
         .filter(|&i| load.shares[i].hash160s.contains(&paid))
         .collect();
     assert_eq!(holders.len(), 1, "two peers: one holder per item");
-    assert_eq!(matching(&load, paid), holders, "only the holder's filter matches");
+    assert_eq!(
+        matching(&load, paid),
+        holders,
+        "only the holder's filter matches"
+    );
     // No peer holds the whole watch set.
     for s in &load.shares {
         assert!(s.hash160s.len() < watch(paid).hash160s.len());

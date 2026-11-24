@@ -811,6 +811,10 @@ mode back automatically.
 
 - After `filterload`, send `mempool`. Unconfirmed txs from a single peer are "Unverified" until a second
   peer relays them, an IS lock verifies, or a block includes them.
+  With exactly two mempool peers each watched item still goes to only one of them (so neither sees the
+  whole watch set), so such a payment stays "Unverified" until a block and the wallet says so once
+  ("seen by one peer; waiting for a block"); with three or more, each item's two holders are picked in
+  different /16s when the cohort allows (P6-V43, finding 049).
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
   InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).

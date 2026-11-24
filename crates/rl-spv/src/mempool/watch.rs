@@ -349,8 +349,13 @@ impl<P: MempoolPeer> MempoolWatcher<P> {
     /// different-/16 pair with it (the same test as the upgrade's). Without
     /// the split nothing is claimed (`false`).
     fn one_peer_only(&self, p: usize) -> bool {
-        let _ = p;
-        false
+        let Some(partners) = self.relay_partners.as_ref().and_then(|v| v.get(p)) else {
+            return false;
+        };
+        let nets = self.peer_networks.as_deref();
+        !partners
+            .iter()
+            .any(|&q| q != p && Self::different_networks(nets, &[p, q].into_iter().collect()))
     }
 
     /// Whether any two of `delivered` sit in different /16 networks (F17

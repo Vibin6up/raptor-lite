@@ -263,13 +263,30 @@ fn phase(phase: &'static str, e: impl std::fmt::Display) -> SpvError {
 /// round anyway (an item set spanning both shares of the two-peer split).
 fn mempool_events(events: Vec<rl_spv::mempool::MempoolEvent>) -> Vec<SpvEvent> {
     use rl_spv::mempool::MempoolEvent;
+    let mut one_peer: Vec<Hash256> = Vec::new();
+    let mut upgraded: std::collections::HashSet<Hash256> = std::collections::HashSet::new();
     let mut out: Vec<SpvEvent> = events
         .into_iter()
         .map(|ev| match ev {
-            MempoolEvent::Seen { tx, peers, .. } => SpvEvent::Seen {
+            MempoolEvent::Seen {
                 tx,
-                peers: peers.len() as u32,
-            },
+                peers,
+                one_peer: only,
+            } => {
+                // A `Seen` with 2+ deliverers is the watcher's upgrade.
+                if peers.len() >= 2 {
+                    upgraded.insert(tx.txid());
+                } else if only {
+                    let id = tx.txid();
+                    if !one_peer.contains(&id) {
+                        one_peer.push(id);
+                    }
+                }
+                SpvEvent::Seen {
+                    tx,
+                    peers: peers.len() as u32,
+                }
+            }
             MempoolEvent::Locked { txid } => SpvEvent::Locked { txid },
             // The proven block's height/hash (P3-H1) — booked as-is,
             // never re-derived from the tip.
@@ -284,7 +301,12 @@ fn mempool_events(events: Vec<rl_spv::mempool::MempoolEvent>) -> Vec<SpvEvent> {
             },
         })
         .collect();
-    out.shrink_to_fit(); // RED-STUB: no SeenByOnePeer yet
+    out.extend(
+        one_peer
+            .into_iter()
+            .filter(|id| !upgraded.contains(id))
+            .map(|txid| SpvEvent::SeenByOnePeer { txid }),
+    );
     out
 }
 
@@ -988,7 +1010,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(reasons, vec![only.txid()], "only the tx no second relay joined");
+        assert_eq!(
+            reasons,
+            vec![only.txid()],
+            "only the tx no second relay joined"
+        );
         assert!(
             matches!(out.last(), Some(SpvEvent::SeenByOnePeer { .. })),
             "the reason trails the round's events: {out:?}"

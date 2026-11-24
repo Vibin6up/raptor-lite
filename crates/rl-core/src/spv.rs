@@ -4809,7 +4809,23 @@ impl SpvRuntime {
                 self.apply_ledger(&LedgerEvent::SeenUnconfirmed { tx, peers })?;
             }
             SpvEvent::SeenByOnePeer { txid } => {
-                let _ = txid; // RED-STUB
+                // P6-V43 (finding 049): say why the row stays Unverified,
+                // once per tx and only while it does (a lock or a second
+                // relay may have moved it on; a false positive has no row).
+                if self.one_peer_hinted.contains(&txid) {
+                    return Ok(());
+                }
+                let status = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.status_of(&txid).map_err(map_ledger))
+                    .transpose()?;
+                if matches!(status, Some(Some(TxStatus::Unverified))) {
+                    self.one_peer_hinted.insert(txid);
+                    self.emit(Event::Warning(CoreWarning::Message(
+                        ONE_PEER_HINT.to_string(),
+                    )));
+                }
             }
             SpvEvent::Locked { txid } => {
                 // P5-FX-017b (Fable 017 D2): while the finality chain is
@@ -7444,7 +7460,11 @@ pub(crate) mod tests {
         .expect("seen applies");
         rt.on_event(SpvEvent::SeenByOnePeer { txid: one.txid() })
             .expect("one-peer reason applies");
-        assert_eq!(hints(&mut receiver), 1, "the row says why it stays Unverified");
+        assert_eq!(
+            hints(&mut receiver),
+            1,
+            "the row says why it stays Unverified"
+        );
         assert_eq!(
             rt.ledger
                 .as_ref()

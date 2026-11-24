@@ -546,8 +546,7 @@ pub fn mempool_pair_offset(networks: &[u64]) -> usize {
             best = (diverse, k);
         }
     }
-    let _ = best; // RED-STUB
-    1 // RED-STUB
+    best.1
 }
 
 /// [`mempool_load`] over peers whose /16 keys are `networks` (canonical
