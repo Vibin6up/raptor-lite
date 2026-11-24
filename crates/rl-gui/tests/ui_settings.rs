@@ -560,8 +560,11 @@ fn electrum_box_prefilled_and_empty_means_the_curated_list() {
 }
 
 /// P6-V15 (finding 024): "Show peers on Home" is off by default; flipping
-/// the Network switch ELEMENT shows the pill on Home at once (no restart)
-/// and gui.toml keeps the choice.
+/// the Network switch ELEMENT shows the pill on Home without a restart and
+/// gui.toml keeps the choice. P6-V41b (finding 069 item 1) changed WHEN the
+/// Home global is written: the wallet screens write only while shown, so the
+/// switch dirties Home while you stay on Settings and the pass that ENTERS
+/// Home reflects the flag — still without a restart.
 #[test]
 fn show_peers_switch_changes_home_without_a_restart() {
     let dir = temp_dir("show-peers");
@@ -573,18 +576,22 @@ fn show_peers_switch_changes_home_without_a_restart() {
 
     switch().mock_single_click(PointerEventButton::Left);
     pump();
-    assert!(home().get_peers_visible(), "Home follows at once");
     assert!(GuiConfig::load(&dir).expect("reload").show_peers_on_home);
     assert!(
         vm.lock().expect("vm lock").restart_config().is_none(),
         "no restart"
     );
 
-    // On Home (the top strip's Home button): the pill renders.
+    // On Home (the top strip's Home button): the entry pass writes the
+    // global — the flag is reflected and the pill renders.
     by_label(app.as_ref(), "Home", AccessibleRole::Button)
         .mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(
+        home().get_peers_visible(),
+        "Home follows the switch (no restart)"
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Connecting to peers")
             .next()
