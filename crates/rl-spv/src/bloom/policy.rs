@@ -43,7 +43,7 @@ use bitcoin::hashes::{Hash, HashEngine};
 use rand::TryRng;
 use rl_primitives::Hash160;
 use rl_primitives::tx::OutPoint;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 
 use super::{BLOOM_UPDATE_NONE, BloomFilter};
@@ -508,13 +508,64 @@ pub fn load<I: Clone, R: RandomSource>(
 /// its single stable share (the same HMAC split as the scan load,
 /// P4-A2-3, Fable F26). Decoy padding and the fresh `nTweak` follow the
 /// scan load.
+///
+/// Every peer counts as its own /16 here, so the second holder is the
+/// successor; [`mempool_load_in`] takes the peers' /16 keys (P6-V43).
 pub fn mempool_load<R: RandomSource>(
     watch: &WatchSet,
     n: usize,
     key: &PartitionKey,
     rng: &mut R,
 ) -> ScanLoad<usize> {
+    let networks: Vec<u64> = (0..n as u64).collect();
+    mempool_load_in(watch, &networks, key, rng)
+}
+
+/// P6-V43 (finding 049): the offset `k` of the mempool split's second
+/// holder — an element whose [`share_of`] is `p` also lands on peer
+/// `(p + k) % n`. `networks` holds each peer's /16 key in the canonical
+/// peer order (the watcher's `with_peer_networks` keys). The watcher counts
+/// a second relay only from a different /16, so `k` is the offset that puts
+/// the most pairs in different /16s, the smallest such `k` on a tie (every
+/// /16 distinct, or all one /16, keeps the successor, `k = 1`).
+///
+/// A fixed offset keeps the privacy split whole: every peer still holds
+/// exactly two of the `n` shares, so no peer sees more of the watch set
+/// than with the successor pair, and none sees all of it. Where that bound
+/// leaves no fully diverse choice (three peers, two in one /16: the odd
+/// peer would have to hold every element) some pairs stay in one /16.
+#[must_use]
+pub fn mempool_pair_offset(networks: &[u64]) -> usize {
+    let n = networks.len();
+    let mut best = (0usize, 1usize);
+    for k in 1..n {
+        let diverse = (0..n)
+            .filter(|&p| networks[p] != networks[(p + k) % n])
+            .count();
+        if diverse > best.0 {
+            best = (diverse, k);
+        }
+    }
+    best.1
+}
+
+/// [`mempool_load`] over peers whose /16 keys are `networks` (canonical
+/// peer order, one key per peer): with more than two peers each element's
+/// second holder is [`mempool_pair_offset`] away from its [`share_of`] peer,
+/// so its two holders sit in different /16s when the cohort allows (P6-V43,
+/// finding 049). Two peers keep the one-share split (each element on ONE
+/// peer, so no peer sees the whole watch set); a payment they relay stays
+/// `Unverified` until a block, and [`mempool_relay_partners`] lets the
+/// watcher say so.
+pub fn mempool_load_in<R: RandomSource>(
+    watch: &WatchSet,
+    networks: &[u64],
+    key: &PartitionKey,
+    rng: &mut R,
+) -> ScanLoad<usize> {
+    let n = networks.len();
     debug_assert!(n >= MIN_SCAN_PEERS, "mempool_load needs at least two peers");
+    let k = mempool_pair_offset(networks);
     let mut shares: Vec<Share<usize>> = (0..n)
         .map(|i| Share {
             peer: i,
@@ -529,7 +580,7 @@ pub fn mempool_load<R: RandomSource>(
         } else {
             let p = share_of(key, h.as_bytes(), n);
             shares[p].hash160s.push(*h);
-            shares[(p + 1) % n].hash160s.push(*h);
+            shares[(p + k) % n].hash160s.push(*h);
         }
     }
     for o in &watch.outpoints {
@@ -540,7 +591,7 @@ pub fn mempool_load<R: RandomSource>(
             let bytes = outpoint_bytes(o);
             let p = share_of(key, &bytes, n);
             shares[p].outpoints.push(*o);
-            shares[(p + 1) % n].outpoints.push(*o);
+            shares[(p + k) % n].outpoints.push(*o);
         }
     }
     // Common element count = the fullest share's real elements, raised to
@@ -566,6 +617,43 @@ pub fn mempool_load<R: RandomSource>(
         n_tweak: rng.next_u32(),
         shares,
     }
+}
+
+/// P6-V43 (finding 049): for each share of a mempool load (share index =
+/// the watcher's peer index), the other shares that hold at least one of
+/// the same REAL elements, ascending (decoys are no one's items). A tx
+/// first delivered by peer `p` can only be relayed again by `p`'s partners,
+/// so when none of them can make a second relay count (none at all, which
+/// is the two-peer split, or all in `p`'s /16) the watcher flags the
+/// delivery as the only one possible
+/// ([`crate::mempool::watch::MempoolWatcher::with_relay_partners`]).
+#[must_use]
+pub fn mempool_relay_partners(load: &ScanLoad<usize>) -> Vec<Vec<usize>> {
+    let n = load.shares.len();
+    let mut by_hash: HashMap<[u8; 20], Vec<usize>> = HashMap::new();
+    let mut by_outpoint: HashMap<[u8; 36], Vec<usize>> = HashMap::new();
+    for (i, s) in load.shares.iter().enumerate() {
+        for h in &s.hash160s {
+            by_hash.entry(*h.as_bytes()).or_default().push(i);
+        }
+        for o in &s.outpoints {
+            by_outpoint.entry(outpoint_bytes(o)).or_default().push(i);
+        }
+    }
+    let mut partners: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for holders in by_hash.values().chain(by_outpoint.values()) {
+        for &a in holders {
+            for &b in holders {
+                if a != b {
+                    partners[a].insert(b);
+                }
+            }
+        }
+    }
+    partners
+        .into_iter()
+        .map(|s| s.into_iter().collect())
+        .collect()
 }
 
 /// Whether a new load is due: every [`RELOAD_EVERY_BLOCKS`] scanned blocks,

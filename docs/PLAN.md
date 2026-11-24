@@ -845,6 +845,10 @@ mode back automatically.
 
 - After `filterload`, send `mempool`. Unconfirmed txs from a single peer are "Unverified" until a second
   peer relays them, an IS lock verifies, or a block includes them.
+  With exactly two mempool peers each watched item still goes to only one of them (so neither sees the
+  whole watch set), so such a payment stays "Unverified" until a block and the wallet says so once
+  ("seen by one peer; waiting for a block"); with three or more, each item's two holders are picked in
+  different /16s when the cohort allows (P6-V43, finding 049).
 - `isdlock` verification per §3.9; a verified lock marks the tx "Instant" and its inputs locked.
   InstantSend gets the same live-mode treatment as ChainLocks: nothing ever waits for a lock, and
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
@@ -888,6 +892,10 @@ recomputed from the new heights.
   (120 s + 2 s per request), so blank-line keep-alives can't hold it open forever.
 - **Replies are per-method capped** (P6-G04): `get_merkle`/`block.header` at 64 KiB, `transaction.get` at
   512 KiB, everything else at the 8 MiB blanket cap.
+- **Histories are capped** (P6-V40a): at most 10,000 entries per address and 50,000 per burst; beyond that
+  the server is refused (`HistoryTooLarge`) and the restore falls back to the P2P scan.
+- **Proofs verify as they stream** (P6-V40a): each proof reply is checked as it arrives and only the proven
+  result is kept, so a proof burst's memory follows the 32-reply window, not the history's size.
 - Oracle mode: tests (and a hidden diagnostics view) compare Electrum's view of a watch-only wallet with the
   P2P scan; disagreement is a bug or an attack and is reported.
 

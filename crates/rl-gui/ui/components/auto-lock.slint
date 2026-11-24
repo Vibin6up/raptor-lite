@@ -1,0 +1,18 @@
+// The auto-lock idle signal (P5-FX-007; P6-V34, finding 063). Its own file so
+// the kit inputs, the kit scrollbar and the screens' scroll areas can report
+// real input without importing app.slint (which imports them). app.slint
+// re-exports it, so Rust still sees `rl_gui::AutoLock`.
+//
+// `tick` is the idle tick (one per Theme.m-normal; the Timer lives in
+// app.slint). `activity` fires on REAL user input only, and only from input
+// handlers: the window's key-capture and pointer hooks, the kit inputs'
+// `edited` / accessible set-value handlers (typing, paste), a press on a kit
+// scrollbar, and each scroll area's `flicked` / `scrolled` (wheel or drag by
+// the user — never a programmatic viewport write). Never from a `changed
+// <property>` block: app writes (Send all's amount after a balance flush, a
+// form cleared after a send), toasts, navigation by the app and pump results
+// never count. `cargo xtask gate card --crate rl-gui` checks both rules.
+export global AutoLock {
+    callback tick;
+    callback activity;
+}

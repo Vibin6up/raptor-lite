@@ -1,0 +1,12 @@
+# P6-V40a (finding 041b: Electrum history caps + streaming proof verification)
+.cards/P6-V40a.owns
+crates/rl-electrum/src/client.rs
+crates/rl-electrum/src/proof.rs
+crates/rl-electrum/src/error.rs
+crates/rl-electrum/src/lib.rs
+crates/rl-electrum/tests/it/electrum_bounds.rs
+crates/rl-electrum/fuzz/Cargo.toml
+crates/rl-electrum/fuzz/Cargo.lock
+crates/rl-electrum/fuzz/fuzz_targets/electrum_reply.rs
+crates/rl-core/tests/it/fast_restore.rs
+docs/PLAN.md

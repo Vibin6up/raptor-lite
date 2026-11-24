@@ -1,0 +1,2 @@
+# P6-V29b: every bold label in docs/USER-GUIDE.md is text the app shows
+cargo test -p rl-gui --test it docs_labels
