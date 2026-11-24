@@ -177,23 +177,23 @@ fn select_future_sizes_fee_on_the_payload() {
     const PAYLOAD: usize = 84; // serialized CFutureTx
 
     let fut =
-        select_future(&coins, target, FeeRate::ECONOMY, Some(7), PAYLOAD).expect("future select");
+        select_future(&coins, target, FeeRate::MINIMUM, Some(7), PAYLOAD).expect("future select");
     let k = fut.coins.len();
     let size =
         p2pkh_tx_size(k, fut.n_outputs()) + PAYLOAD + coinselect::compact_prefix_len(PAYLOAD);
     assert_eq!(fut.size_bytes, size, "size must include the payload");
     assert_eq!(
         fut.fee_sat,
-        fee_for_size(FeeRate::ECONOMY, size),
+        fee_for_size(FeeRate::MINIMUM, size),
         "fee sized on the full tx"
     );
 
     // The plain selection on the same coins skips the payload bytes.
-    let plain = select(&coins, target, FeeRate::ECONOMY, Some(7)).expect("plain select");
+    let plain = select(&coins, target, FeeRate::MINIMUM, Some(7)).expect("plain select");
     assert_eq!(plain.coins.len(), k, "same coins under both");
     let plain_size = p2pkh_tx_size(k, plain.n_outputs());
     assert_eq!(plain.size_bytes, plain_size);
-    assert_eq!(plain.fee_sat, fee_for_size(FeeRate::ECONOMY, plain_size));
+    assert_eq!(plain.fee_sat, fee_for_size(FeeRate::MINIMUM, plain_size));
     assert!(
         fut.fee_sat > plain.fee_sat,
         "the future miner fee must strictly exceed the payload-free one"
@@ -203,7 +203,7 @@ fn select_future_sizes_fee_on_the_payload() {
     let poor: Vec<Coin> = (0..5).map(|i| coin(i as u8, 4 * COIN)).collect();
     assert!(
         matches!(
-            select_future(&poor, target, FeeRate::ECONOMY, Some(7), PAYLOAD),
+            select_future(&poor, target, FeeRate::MINIMUM, Some(7), PAYLOAD),
             Err(SelectError::InsufficientFunds { .. })
         ),
         "20 RTM cannot fund 101 RTM"
@@ -220,7 +220,7 @@ fn build_future_end_to_end() {
     // Selection: 5 × 24 RTM funding a 1 RTM payment + a 100 RTM special fee.
     let coins: Vec<Coin> = (0..5).map(|i| coin(i as u8, 24 * COIN)).collect();
     let target = 101 * COIN;
-    let sel = select_future(&coins, target, FeeRate::ECONOMY, Some(0), PAYLOAD).expect("select");
+    let sel = select_future(&coins, target, FeeRate::MINIMUM, Some(0), PAYLOAD).expect("select");
     assert_eq!(sel.coins.len(), 5);
     assert!(sel.change_sat > 0);
 

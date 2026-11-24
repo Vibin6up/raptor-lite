@@ -8,6 +8,8 @@
 
 pub mod api;
 pub mod asset_meta;
+// The encrypted wallet-file backup and its restore (P6-V23, finding 065 A).
+mod backup;
 pub mod broadcast;
 // Input consolidation, plan + confirm (P6-V24a, finding 039).
 mod consolidate;

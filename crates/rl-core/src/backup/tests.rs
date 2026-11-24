@@ -1,0 +1,657 @@
+//! P6-V23 (finding 065 part A): the encrypted wallet-file backup and its
+//! restore, through the public `Core` calls.
+//!
+//! In-crate (not under `tests/`) for the same reason as `lock_tests`: the
+//! two-step unlock checks move the test-only clock, and the midway-failure
+//! check uses a test-only seam. Every test takes the crate-wide guard (one
+//! runtime per process). The wallets are funded by writing mined coins
+//! into their ledgers, as `lock_tests` does: no network.
+
+// The tests hold the crate-wide test guard across awaits on purpose (one
+// runtime per process, so they run one at a time).
+#![allow(clippy::await_holding_lock)]
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
+
+use std::path::{Path, PathBuf};
+
+use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_wallet::keys::{Keychain, Mnemonic};
+use rl_wallet::ledger::{Ledger, LedgerEvent};
+
+use super::test_seam;
+use crate::api::{
+    Balances, Core, CoreConfig, CoreError, HistoryQuery, ReceiveAddress, RestoreSource,
+    RestoreWallet, SecretString,
+};
+use crate::lock_state::{SpendProof, test_clock};
+use crate::totp::{self, TotpSecret};
+use crate::{Address, Chain, Params};
+
+/// Published BIP39 vectors (test data): two different wallets.
+const WORDS: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const OTHER_WORDS: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
+/// The shared 12+ character test password (P6-V09 rule).
+const PASSWORD: &str = "Kp4!zW9#mQ2x";
+const RTM: u64 = 100_000_000;
+
+async fn guard() -> std::sync::MutexGuard<'static, ()> {
+    let g = crate::core::test_guard();
+    test_clock::freeze();
+    crate::second_factor::test_seam::set_clock_reference(None);
+    test_seam::fail_midway(false);
+    g
+}
+
+fn fresh_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!("rl-v23-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn cfg(dir: &Path) -> CoreConfig {
+    CoreConfig {
+        data_dir: dir.to_path_buf(),
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    }
+}
+
+fn pw() -> SecretString {
+    SecretString::new(PASSWORD.to_string())
+}
+
+fn wrong_pw() -> SecretString {
+    SecretString::new("Not-the-password-9!".to_string())
+}
+
+fn wallets_dir(dir: &Path) -> PathBuf {
+    dir.join("regtest").join("wallets")
+}
+
+/// The names in a folder, sorted.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The wallet files in a data folder (`*.sqlite`), and whether a restore
+/// scratch file is there.
+fn wallet_files(dir: &Path) -> Vec<String> {
+    let all = entries(&wallets_dir(dir));
+    assert!(
+        !all.iter().any(|n| n.starts_with(".restore-")),
+        "a restore scratch file was left: {all:?}"
+    );
+    all.into_iter().filter(|n| n.ends_with(".sqlite")).collect()
+}
+
+#[cfg(unix)]
+fn assert_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{} is {mode:o}, want 600", path.display());
+}
+
+#[cfg(not(unix))]
+fn assert_owner_only(_path: &Path) {}
+
+/// Start a core in a fresh data folder with `words` restored as `name`
+/// (unlocked, the spending window open).
+async fn words_wallet(tag: &str, name: &str, words: &str) -> (Core, PathBuf) {
+    let dir = fresh_dir(tag);
+    let core = Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    core.restore_wallet(RestoreWallet {
+        name: name.into(),
+        password: pw(),
+        source: RestoreSource::Mnemonic {
+            words: words.into(),
+            passphrase: None,
+        },
+        birthday: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("restore_wallet: {e}"));
+    (core, dir)
+}
+
+/// Record a mined coin paying `addr` at `height` in the wallet's ledger.
+fn fund(dir: &Path, name: &str, addr: &Address, amount_sats: u64, height: u64) {
+    let h160 = match addr {
+        Address::P2pkh(h) => *h,
+        other => panic!("P2PKH-only test: {other:?}"),
+    };
+    let mut script = vec![0x76u8, 0xa9, 0x14];
+    script.extend_from_slice(h160.as_bytes());
+    script.push(0x88);
+    script.push(0xac);
+    let tx = RawTx {
+        version: 1,
+        tx_type: 0,
+        inputs: vec![TxIn {
+            prev_out: OutPoint {
+                txid: Hash256::of(&height.to_le_bytes()),
+                vout: 0,
+            },
+            script_sig: vec![],
+            sequence: 0xFFFF_FFFF,
+        }],
+        outputs: vec![TxOut {
+            value: amount_sats,
+            script,
+        }],
+        nlocktime: 0,
+        extra_payload: vec![],
+    };
+    let path = wallets_dir(dir).join(format!("{name}.sqlite"));
+    let mut ledger = Ledger::open(&path, Params::REGTEST).unwrap();
+    ledger
+        .apply(&LedgerEvent::Mined {
+            tx,
+            height,
+            block_hash: Hash256::of(format!("v23-block-{height}").as_bytes()),
+        })
+        .unwrap();
+    ledger
+        .apply(&LedgerEvent::Tip {
+            height,
+            pow_verified_through: height,
+            chainlocked_height: None,
+        })
+        .unwrap();
+}
+
+/// What a restore must bring back.
+#[derive(Debug, PartialEq)]
+struct Facts {
+    addresses: Vec<ReceiveAddress>,
+    own_labels: Vec<(Address, String)>,
+    address_book: Vec<(Address, String)>,
+    balances: Balances,
+    history: Vec<(Txid, i64)>,
+}
+
+impl Facts {
+    async fn read(core: &Core) -> Self {
+        Self {
+            addresses: core.receive_addresses(0, 100).await.unwrap(),
+            own_labels: core.own_labels().await,
+            address_book: core.address_book().await,
+            balances: core.snapshot().balances,
+            history: core
+                .history(HistoryQuery::default())
+                .await
+                .into_iter()
+                .map(|t| (t.txid, t.net_sats))
+                .collect(),
+        }
+    }
+}
+
+/// The code the authenticator shows now (on the test clock).
+fn code_now(secret: &TotpSecret) -> SecretString {
+    let step = totp::step_at(crate::lock_state::now().wall);
+    SecretString::new(format!("{:06}", secret.code_at_step(step)))
+}
+
+/// Six digits that are not a valid code now (nor one step either side).
+fn wrong_code(secret: &TotpSecret) -> SecretString {
+    let step = totp::step_at(crate::lock_state::now().wall);
+    let valid: Vec<u32> = (step - 1..=step + 1)
+        .map(|s| secret.code_at_step(s))
+        .collect();
+    let mut c = 123_456u32;
+    while valid.contains(&c) {
+        c += 1;
+    }
+    SecretString::new(format!("{c:06}"))
+}
+
+/// Turn two-step unlock on through the public calls; return the secret.
+async fn enable(core: &Core) -> TotpSecret {
+    let setup = core.begin_second_factor_setup().await.unwrap();
+    let secret = TotpSecret::from_base32(&setup.setup_key).unwrap();
+    core.confirm_second_factor_setup(pw(), code_now(&secret))
+        .await
+        .unwrap_or_else(|e| panic!("confirm setup: {e}"));
+    test_clock::advance(30);
+    secret
+}
+
+async fn done(core: Core, dirs: &[&Path]) {
+    core.shutdown().await;
+    test_clock::reset();
+    test_seam::fail_midway(false);
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// Back up the wallet `name` of a fresh core, shut it down, and hand back
+/// the backup file (in a folder of its own).
+async fn backup_of(tag: &str, name: &str, words: &str) -> (PathBuf, PathBuf) {
+    let (core, dir) = words_wallet(tag, name, words).await;
+    let out = fresh_dir(&format!("{tag}-out"));
+    let dest = out.join(format!("{name}.rlbackup"));
+    core.backup_wallet(dest.clone(), pw(), None)
+        .await
+        .unwrap_or_else(|e| panic!("backup_wallet: {e}"));
+    done(core, &[&dir]).await;
+    (out, dest)
+}
+
+// ---------------------------------------------------------------------------
+// The round trip
+
+/// A funded, labelled wallet backed up and restored under a new name in a
+/// fresh data folder brings back the same addresses, labels, balance and
+/// history; the restored wallet comes up locked and opens with the
+/// password; the backup file and the placed wallet are owner-only.
+#[tokio::test]
+async fn a_backup_restores_under_a_new_name_with_the_same_wallet() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("rt", "alpha", WORDS).await;
+    let a0 = core.receive_address(None).await;
+    fund(&dir, "alpha", &a0, 5 * RTM, 100);
+    let a1 = core.new_receive_address().await.unwrap();
+    fund(&dir, "alpha", &a1, 7 * RTM, 101);
+    core.set_label(a1.clone(), Some("Savings".into()), false)
+        .await
+        .unwrap();
+    let friend = Address::p2pkh(Hash160::of(&[0xCD_u8; 20]));
+    core.set_label(friend, Some("Friend".into()), false)
+        .await
+        .unwrap();
+    let before = Facts::read(&core).await;
+    let b = before.balances;
+    assert_eq!(
+        b.confirmed_sats + b.unconfirmed_sats,
+        12 * RTM,
+        "{before:?}"
+    );
+    assert_eq!(before.history.len(), 2, "{before:?}");
+    assert!(before.addresses.len() >= 2, "{before:?}");
+    assert!(!before.own_labels.is_empty(), "{before:?}");
+    assert!(!before.address_book.is_empty(), "{before:?}");
+    assert!(core.wallet_status().unlocked);
+
+    let out = fresh_dir("rt-out");
+    let dest = out.join("alpha.rlbackup");
+    let info = core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
+    assert_eq!(info.wallet_name, "alpha");
+    assert_eq!(info.bytes, std::fs::metadata(&dest).unwrap().len());
+    assert_owner_only(&dest);
+    assert_eq!(entries(&out), vec!["alpha.rlbackup"], "no temporary file");
+    done(core, &[&dir]).await;
+
+    let dir2 = fresh_dir("rt-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    let restored = core
+        .restore_backup(dest.clone(), "beta".into(), pw())
+        .await
+        .unwrap();
+    assert_eq!(restored.name, "beta");
+    assert!(restored.words.is_none());
+    assert!(restored.xpub.is_some());
+    let status = core.lock_status();
+    assert!(
+        status.exists && !status.unlocked,
+        "a restore comes up locked"
+    );
+    assert_eq!(status.spend_secs_left, None);
+    assert_eq!(wallet_files(&dir2), vec!["beta.sqlite"]);
+    assert_owner_only(&wallets_dir(&dir2).join("beta.sqlite"));
+    assert_eq!(Facts::read(&core).await, before);
+
+    core.unlock(pw()).await.unwrap();
+    assert!(core.wallet_status().unlocked);
+    assert_eq!(Facts::read(&core).await, before);
+    done(core, &[&dir2, &out]).await;
+}
+
+// ---------------------------------------------------------------------------
+// backup_wallet refusals
+
+/// The password is asked every time: while unlocked (with the spending
+/// window open) and while locked. A wrong or empty one is `WrongPassword`
+/// and writes nothing; the backup does not unlock.
+#[tokio::test]
+async fn the_backup_asks_the_password_every_time() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("pw", "alpha", WORDS).await;
+    let out = fresh_dir("pw-out");
+    let dest = out.join("alpha.rlbackup");
+    assert!(core.lock_status().unlocked);
+    assert!(core.lock_status().spend_secs_left.is_some(), "window open");
+
+    for bad in [wrong_pw(), SecretString::new(String::new())] {
+        assert_eq!(
+            core.backup_wallet(dest.clone(), bad, None)
+                .await
+                .unwrap_err(),
+            CoreError::WrongPassword
+        );
+        assert!(entries(&out).is_empty(), "nothing written");
+    }
+    core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
+    assert_owner_only(&dest);
+
+    core.lock().await;
+    let dest2 = out.join("locked.rlbackup");
+    assert_eq!(
+        core.backup_wallet(dest2.clone(), wrong_pw(), None)
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(!dest2.exists());
+    core.backup_wallet(dest2.clone(), pw(), None).await.unwrap();
+    assert!(!core.lock_status().unlocked, "a backup does not unlock");
+    assert_eq!(entries(&out), vec!["alpha.rlbackup", "locked.rlbackup"]);
+    done(core, &[&dir, &out]).await;
+}
+
+/// With two-step unlock on, the code is needed too — even inside an open
+/// spending window — in the PLAN order: no code `SecondFactorRequired`, a
+/// wrong code `SecondFactorWrong`, a wrong password with a right code
+/// `WrongPassword`; then the right pair works.
+#[tokio::test]
+async fn with_two_step_unlock_the_backup_needs_the_code() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("2fa", "alpha", WORDS).await;
+    let secret = enable(&core).await;
+    core.open_spending_window(SpendProof::Code(code_now(&secret)))
+        .await
+        .unwrap();
+    test_clock::advance(30);
+    assert!(core.lock_status().spend_secs_left.is_some(), "window open");
+    let out = fresh_dir("2fa-out");
+    let dest = out.join("alpha.rlbackup");
+
+    assert_eq!(
+        core.backup_wallet(dest.clone(), pw(), None)
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorRequired
+    );
+    assert_eq!(
+        core.backup_wallet(dest.clone(), pw(), Some(wrong_code(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWrong
+    );
+    assert_eq!(
+        core.backup_wallet(dest.clone(), wrong_pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(entries(&out).is_empty(), "nothing written");
+    core.backup_wallet(dest.clone(), pw(), Some(code_now(&secret)))
+        .await
+        .unwrap();
+    assert!(dest.is_file());
+    done(core, &[&dir, &out]).await;
+}
+
+/// A file that is already there is never written over (nor a dangling
+/// link followed): `BackupFileExists`, the file untouched, no temporary
+/// file left.
+#[tokio::test]
+async fn the_backup_never_writes_over_a_file() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("exists", "alpha", WORDS).await;
+    let out = fresh_dir("exists-out");
+    let dest = out.join("alpha.rlbackup");
+    std::fs::write(&dest, b"keep me").unwrap();
+    assert_eq!(
+        core.backup_wallet(dest.clone(), pw(), None)
+            .await
+            .unwrap_err(),
+        CoreError::BackupFileExists
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep me");
+    assert_eq!(entries(&out), vec!["alpha.rlbackup"]);
+
+    #[cfg(unix)]
+    {
+        let link = out.join("link.rlbackup");
+        std::os::unix::fs::symlink(out.join("elsewhere"), &link).unwrap();
+        assert_eq!(
+            core.backup_wallet(link, pw(), None).await.unwrap_err(),
+            CoreError::BackupFileExists
+        );
+        assert_eq!(entries(&out), vec!["alpha.rlbackup", "link.rlbackup"]);
+    }
+    done(core, &[&dir, &out]).await;
+}
+
+/// An error midway (after the file is written, before it is moved into
+/// place) and an error at the start (a folder that does not exist) leave
+/// nothing behind, and the error names no path.
+#[tokio::test]
+async fn an_error_midway_leaves_no_file_behind() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("midway", "alpha", WORDS).await;
+    let out = fresh_dir("midway-out");
+    let dest = out.join("alpha.rlbackup");
+
+    test_seam::fail_midway(true);
+    let err = core
+        .backup_wallet(dest.clone(), pw(), None)
+        .await
+        .unwrap_err();
+    test_seam::fail_midway(false);
+    assert!(matches!(err, CoreError::Io(_)), "{err:?}");
+    assert!(entries(&out).is_empty(), "left: {:?}", entries(&out));
+
+    let missing = out.join("no-such-folder").join("alpha.rlbackup");
+    let err = core.backup_wallet(missing, pw(), None).await.unwrap_err();
+    assert!(matches!(err, CoreError::Io(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        !text.contains("no-such-folder") && !text.contains(&*out.to_string_lossy()),
+        "the error names a path: {text}"
+    );
+    assert!(entries(&out).is_empty());
+
+    core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
+    assert_eq!(entries(&out), vec!["alpha.rlbackup"]);
+    done(core, &[&dir, &out]).await;
+}
+
+// ---------------------------------------------------------------------------
+// restore_backup refusals
+
+/// A damaged file — one payload byte, the magic, the checksum, a missing
+/// last byte — is `BackupDamaged`, refused before anything is written.
+#[tokio::test]
+async fn a_damaged_backup_is_refused_before_any_write() {
+    let _g = guard().await;
+    let (out, dest) = backup_of("tamper", "alpha", WORDS).await;
+    let good = std::fs::read(&dest).unwrap();
+    let flip = |at: usize| {
+        let mut b = good.clone();
+        b[at] ^= 0x01;
+        b
+    };
+    let cases = [
+        ("a payload byte", flip(rl_store::backup::HEADER_LEN + 4_000)),
+        ("the magic", flip(0)),
+        ("the checksum", flip(good.len() - 1)),
+        ("the last byte cut", good[..good.len() - 1].to_vec()),
+    ];
+
+    let dir2 = fresh_dir("tamper-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    let bad = out.join("bad.rlbackup");
+    for (what, bytes) in cases {
+        std::fs::write(&bad, &bytes).unwrap();
+        assert_eq!(
+            core.restore_backup(bad.clone(), "beta".into(), pw())
+                .await
+                .unwrap_err(),
+            CoreError::BackupDamaged,
+            "{what}"
+        );
+        assert!(
+            entries(&wallets_dir(&dir2)).is_empty(),
+            "{what}: something was written"
+        );
+        assert!(!core.lock_status().exists, "{what}");
+    }
+    done(core, &[&dir2, &out]).await;
+}
+
+/// A wrong password is `WrongPassword` and leaves no wallet behind; the
+/// right one then restores the same file.
+#[tokio::test]
+async fn a_wrong_password_leaves_no_wallet_behind() {
+    let _g = guard().await;
+    let (out, dest) = backup_of("wrongpw", "alpha", WORDS).await;
+    let dir2 = fresh_dir("wrongpw-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    assert_eq!(
+        core.restore_backup(dest.clone(), "beta".into(), wrong_pw())
+            .await
+            .unwrap_err(),
+        CoreError::WrongPassword
+    );
+    assert!(entries(&wallets_dir(&dir2)).is_empty());
+    assert!(!core.lock_status().exists);
+
+    core.restore_backup(dest.clone(), "beta".into(), pw())
+        .await
+        .unwrap();
+    assert_eq!(wallet_files(&dir2), vec!["beta.sqlite"]);
+    done(core, &[&dir2, &out]).await;
+}
+
+/// On a computer that has the wallet: the same backup again is
+/// `WalletAlreadyHere` (under a new name or the same one); another
+/// wallet's backup under the taken name is refused for the name, and
+/// under a free name by the one-wallet rule. A watch-only wallet backs up
+/// like any other (its file holds no key).
+#[tokio::test]
+async fn the_same_wallet_twice_and_a_taken_name_are_refused() {
+    let _g = guard().await;
+    let (out_a, a) = backup_of("twice-a", "alpha", WORDS).await;
+
+    // A watch-only wallet from another seed's xpub, backed up.
+    let other_xpub = Keychain::from_mnemonic(
+        &Mnemonic::from_words(OTHER_WORDS).unwrap(),
+        "",
+        &Params::REGTEST,
+    )
+    .unwrap()
+    .xpub_for_account(0)
+    .unwrap()
+    .to_string();
+    let dir_w = fresh_dir("twice-w");
+    let core = Core::start(cfg(&dir_w)).unwrap();
+    core.restore_wallet(RestoreWallet {
+        name: "watch".into(),
+        password: pw(),
+        source: RestoreSource::Xpub(other_xpub),
+        birthday: None,
+    })
+    .await
+    .unwrap();
+    let out_w = fresh_dir("twice-w-out");
+    let w = out_w.join("watch.rlbackup");
+    core.backup_wallet(w.clone(), pw(), None).await.unwrap();
+    assert!(w.is_file(), "a watch-only wallet can be backed up");
+    done(core, &[&dir_w]).await;
+
+    let dir2 = fresh_dir("twice-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    core.restore_backup(a.clone(), "beta".into(), pw())
+        .await
+        .unwrap();
+    for name in ["gamma", "beta"] {
+        let err = core
+            .restore_backup(a.clone(), name.into(), pw())
+            .await
+            .unwrap_err();
+        assert_eq!(err, CoreError::WalletAlreadyHere, "{name}");
+        assert_eq!(err.to_string(), "This wallet is already on this computer.");
+    }
+    assert_eq!(
+        core.restore_backup(w.clone(), "beta".into(), pw())
+            .await
+            .unwrap_err(),
+        CoreError::Other("A wallet with this name already exists.".into())
+    );
+    assert!(matches!(
+        core.restore_backup(w.clone(), "delta".into(), pw())
+            .await
+            .unwrap_err(),
+        CoreError::Other(m) if m.contains("a wallet already exists")
+    ));
+    assert_eq!(wallet_files(&dir2), vec!["beta.sqlite"]);
+    done(core, &[&dir2, &out_a, &out_w]).await;
+}
+
+/// A backup from a newer app version is refused cleanly, never half
+/// opened: a newer wallet schema, and a newer envelope format.
+#[tokio::test]
+async fn a_backup_from_a_newer_version_is_refused() {
+    let _g = guard().await;
+    let (out, dest) = backup_of("newer", "alpha", WORDS).await;
+    let good = std::fs::read(&dest).unwrap();
+
+    // A newer schema: one more `schema_version` row in the database image,
+    // wrapped in a valid envelope.
+    let db_file = out.join("image.sqlite");
+    std::fs::write(&db_file, rl_store::backup::decode(&good).unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version (version, description) VALUES (9999, 'from the future')",
+            [],
+        )
+        .unwrap();
+    }
+    let newer_schema = out.join("newer-schema.rlbackup");
+    std::fs::write(
+        &newer_schema,
+        rl_store::backup::encode(&std::fs::read(&db_file).unwrap()),
+    )
+    .unwrap();
+
+    // A newer envelope format (the version field; the checksum covers the
+    // payload only, so it still matches).
+    let mut bytes = good.clone();
+    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    let newer_format = out.join("newer-format.rlbackup");
+    std::fs::write(&newer_format, &bytes).unwrap();
+
+    let dir2 = fresh_dir("newer-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    for file in [newer_schema, newer_format] {
+        assert_eq!(
+            core.restore_backup(file.clone(), "beta".into(), pw())
+                .await
+                .unwrap_err(),
+            CoreError::BackupTooNew,
+            "{}",
+            file.display()
+        );
+        assert!(entries(&wallets_dir(&dir2)).is_empty());
+        assert!(!core.lock_status().exists);
+    }
+    done(core, &[&dir2, &out]).await;
+}

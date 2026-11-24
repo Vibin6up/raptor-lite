@@ -32,6 +32,7 @@ fn tx(id: u8, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
         net_sats: net,
         label: None,
         instant_locked: false,
+        consolidation: false,
     }
 }
 
@@ -251,6 +252,7 @@ fn home_confirmed_rows_carry_the_confirmation_count() {
                 net_sats: 250_000_000,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             },
         ],
         ..Default::default()
@@ -638,7 +640,19 @@ fn home_pending_locked_live_inside_the_balance_card() {
     let cp = card.absolute_position();
     let cs = card.size();
 
-    for label in ["Pending balance", "Locked futures balance"] {
+    // P6-G33: the names now carry the value, so build the expected names from
+    // the same getters the screen binds them to.
+    let home_labels = [
+        format!(
+            "Pending balance {}",
+            app.global::<rl_gui::Home>().get_pending_text()
+        ),
+        format!(
+            "Locked futures balance {}",
+            app.global::<rl_gui::Home>().get_locked_text()
+        ),
+    ];
+    for label in &home_labels {
         let el = ElementHandle::find_by_accessible_label(app.as_ref(), label)
             .next()
             .unwrap_or_else(|| panic!("{label:?} renders"));
@@ -692,7 +706,9 @@ fn home_locked_row_right_aligned_and_hidden_at_zero() {
         }
     };
     let locked_el = |app: &rl_gui::App| {
-        ElementHandle::find_by_accessible_label(app, "Locked futures balance").next()
+        let locked = app.global::<rl_gui::Home>().get_locked_text();
+        ElementHandle::find_by_accessible_label(app, &format!("Locked futures balance {locked}"))
+            .next()
     };
     for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
         app.window()
@@ -706,10 +722,14 @@ fn home_locked_row_right_aligned_and_hidden_at_zero() {
             locked_el(app.as_ref()).is_none(),
             "{w}x{h}: locked = 0 ⇒ no Locked row"
         );
+        let pending = app.global::<rl_gui::Home>().get_pending_text();
         assert!(
-            ElementHandle::find_by_accessible_label(app.as_ref(), "Pending balance")
-                .next()
-                .is_some(),
+            ElementHandle::find_by_accessible_label(
+                app.as_ref(),
+                &format!("Pending balance {pending}")
+            )
+            .next()
+            .is_some(),
             "{w}x{h}: Pending stays visible"
         );
 

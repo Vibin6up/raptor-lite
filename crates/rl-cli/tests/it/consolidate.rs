@@ -225,6 +225,7 @@ fn consolidate_fee_rate_above_the_max_and_zero_below_refuse() {
         let out = consolidate_pw(dir.s(), &pw, &args);
         assert_eq!(out.status.code(), Some(1), "{:?}", text(&out));
         let v = json_stdout(&out);
+        // P6-V06-F2: the limit comes from Core's constant, with its separator.
         assert!(v["error"].as_str().unwrap().contains("1,000 sat/vB"), "{v}");
     }
     let out = consolidate_pw(dir.s(), &pw, &["--below", "0", "--json"]);

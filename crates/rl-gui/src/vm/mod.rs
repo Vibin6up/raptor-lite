@@ -1515,6 +1515,11 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
+        // offer (Core forgets its drafts and the refused send on lock).
+        if let Some(send_vm) = &self.send_vm {
+            send_vm.lock().unwrap_or_else(|p| p.into_inner()).on_lock();
+        }
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }

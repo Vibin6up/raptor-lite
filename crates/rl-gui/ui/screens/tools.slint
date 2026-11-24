@@ -45,8 +45,8 @@ export global Tools {
     in property<bool> destination-open: false;
     in property<[string]> destination-rows: [];
     in property<int> destination-sel: 0;
-    // The Send form's fee control: 0 economy · 1 normal · 2 priority · 3 custom.
-    in property<int> preset-index: 1;
+    // The Send form's fee control (P6-V06): 0 minimum · 1 priority · 2 custom.
+    in property<int> preset-index: 0;
     in property<string> rate-text: "";
     in-out property<string> custom-rate: "";
     in property<string> custom-error: "";
@@ -312,7 +312,7 @@ export component ToolsScreen inherits Rectangle {
                                 accessible-role: none;
                             }
                             KitChipRow {
-                                options: ["Economy", "Normal", "Priority", "Custom"];
+                                options: ["Minimum", "Priority", "Custom"];
                                 selected-index: Tools.preset-index;
                                 spacing: Theme.s2;
                                 changed(idx) => {
@@ -327,15 +327,15 @@ export component ToolsScreen inherits Rectangle {
                                 accessible-label: Tools.rate-text;
                             }
                             custom-wrap := Rectangle {
-                                height: Tools.preset-index == 3 ? Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 : 0;
+                                height: Tools.preset-index == 2 ? Theme.s4 * 3 + Theme.s6 + Theme.s2 * 2 : 0;
                                 KitField {
                                     width: parent.width;
                                     label: "Custom fee (sat/vB)";
                                     value <=> Tools.custom-rate;
                                     error: Tools.custom-error;
                                     placeholder: "1–1000";
-                                    disabled: Tools.preset-index != 3;
-                                    visible: Tools.preset-index == 3;
+                                    disabled: Tools.preset-index != 2;
+                                    visible: Tools.preset-index == 2;
                                     edited(t) => {
                                         Tools.custom-rate-edited(t);
                                     }

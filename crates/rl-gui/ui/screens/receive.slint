@@ -262,7 +262,8 @@ export component ReceiveScreen inherits Rectangle {
                     horizontal-alignment: center;
                     visible: Receive.new-address-error != "";
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "New address error";
+                    // P6-G33 (062 item 1): the name carries the brake message.
+                    accessible-label: "New address error " + self.text;
                 }
             }
 

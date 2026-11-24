@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core_guard::StopOnDrop;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, RestoreSource};
@@ -165,6 +166,11 @@ fn import_flow_no_wallet_sources_dump_settings_roundtrip() {
     )
     .expect("LiveDriver starts without a node");
     let handle = CoreHandle::new(core, driver).expect("handle builds");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
 
     // 2. The app + VM start ON the services screen (decision 2: the screen
     //    comes after create/restore/import — and can be reached before a

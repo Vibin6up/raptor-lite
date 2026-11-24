@@ -580,6 +580,7 @@ export component ThemeSwitchExample inherits Window {
 
 The testability pattern behind every screen (PLAN §7: every interactive or asserted element gets an `accessible-label`). Find with `ElementHandle::find_by_accessible_label`, click with `mock_single_click(PointerEventButton::Left)`, read roles with `accessible_role()` (`TextInput`, `Button` auto-applied for std-widgets).
 **Typing (1.18.1):** the backend's keyboard simulation (`send_keyboard_string_sequence`) is behind its `ffi` feature — with default features you drive a `LineEdit` through the `accessible-action-set-value` callback declared in the .slint (`set_accessible_value("RTM")`).
+**What the hook does not cover (P6-V02, Fable 010):** `set_accessible_value` runs the element's own `accessible-action-set-value` handler and nothing else: the handler sets the bound property and (in the kit boxes) fires `edited` once with the whole text. A keyboard does more, and the hook skips all of it: focus moving into the box (and the `has-focus` / `left-field` handlers of the box it leaves), the `TextInput` assigning its own `text` (which drops a one-way `text: root.value` binding, finding 001), one `edited` per key with every partial text in between, selection, Enter (`accepted`), paste, and any check that the box is visible and enabled. So a test that types through the hook can pass on a box no user can type into, or one whose wiring the first keystroke breaks. The app's flow tests therefore type with `support::input::type_into` (a click on the box, which must be visible and enabled, then real `WindowEvent::KeyPressed` / `KeyReleased` events per character through `Window::dispatch_event`), paste a `raptoreum:` URI with `paste_into`, and click with `support::input::click`, which fails on a hidden or disabled control (`click_disabled` is a user's click on a control that must be off). `kit_boxes_keys_helper_and_hook_leave_the_same_state` pins that the kit boxes end in the same state either way, and `cargo xtask` refuses an `invoke_<callback>(` on a screen global outside `xtask/rl-gui-invoke-rule.allowlist`.
 1.18.1 surprises: (1) `accessible-label` requires `accessible-role` on raw items; (2) element searches need compiler debug info — `build.rs` always passes `with_debug_info(true)` (build.rs may only call slint_build, PLAN §9.6), and WITHOUT it every `find_by_*` silently yields nothing (no error, no warning in the test); (3) the platform is thread-local, so `init_no_event_loop()` per test makes the suite parallel-safe.
 
 ```
@@ -1450,7 +1451,7 @@ export component LongTextExample inherits Window {
 
 ## Pattern 27 — a choice chip row: selection is a look, never `disabled`
 
-Use for every one-of-N picker: the send fee preset (Economy/Normal/Priority/Custom), the settings currency (10 chips), the theme (Light/Dark/System) and the IPFS preview policy (Ask first/Always on/Off). The anti-pattern this replaces: showing "selected" by making the other `KitButton`s `disabled` — a disabled button takes no click or key, so only the selected chip was pressable and every row was stuck on its first value (fee on Normal, currency on USD, theme on Light, IPFS on Ask first). Here **selected is a look** (accent fill + on-accent label); an unselected chip is fully enabled, clickable and focus-reachable.
+Use for every one-of-N picker: the send fee preset (Minimum/Priority/Custom, P6-V06), the settings currency (10 chips), the theme (Light/Dark/System) and the IPFS preview policy (Ask first/Always on/Off). The anti-pattern this replaces: showing "selected" by making the other `KitButton`s `disabled` — a disabled button takes no click or key, so only the selected chip was pressable and every row was stuck on its first value (fee on Normal, currency on USD, theme on Light, IPFS on Ask first). Here **selected is a look** (accent fill + on-accent label); an unselected chip is fully enabled, clickable and focus-reachable.
 
 **The two components** (`ui/components/chip.slint`, exported from `kit.slint`):
 
@@ -1462,7 +1463,7 @@ Use for every one-of-N picker: the send fee preset (Economy/Normal/Priority/Cust
 // The fee preset row (ui/screens/send.slint) — the VM stays untouched:
 // `SendForm.preset-changed(idx)` is the same callback the old buttons fired.
 fee-row := KitChipRow {
-    options: ["Economy", "Normal", "Priority", "Custom"];
+    options: ["Minimum", "Priority", "Custom"];
     selected-index: SendForm.preset-index;
     spacing: Theme.s2;
     changed(idx) => {
@@ -1476,7 +1477,7 @@ fee-row := KitChipRow {
 - A `Text` next to/below a control that reuses the same string makes `find_by_accessible_label(…).next()` hit the inert `Text` (declared first in traversal) — keep the chip's label `Text` at `accessible-role: none` and address the chip by its TouchArea label.
 - In a headless test the arrow keys are dispatched at the window (`window().dispatch_event(WindowEvent::KeyPressed { text: Key::RightArrow.into() })`) after focusing the row (the host's `focus-target()` → `row.focus()`); the test backend delivers pointer clicks on the chips because they are enabled.
 
-*Driven by: `crates/rl-gui/tests/ui_components.rs` — `kit_chip_selected_is_a_look_never_disabled` (solo chip render in both themes, the unselected-chip-is-enabled assertion, click moves the selection, arrow-key navigation clamped, a disabled row inert), exercised in the real screens by `tests/ui_send_form.rs` (click Economy → preset 0 + rate line; click Custom → the field appears) and `tests/ui_settings.rs` (click CAD/Dark/System/IPFS Off). The example window is `ChipHost` in `ui/components/hosts.slint`.*
+*Driven by: `crates/rl-gui/tests/ui_components.rs` — `kit_chip_selected_is_a_look_never_disabled` (solo chip render in both themes, the unselected-chip-is-enabled assertion, click moves the selection, arrow-key navigation clamped, a disabled row inert), exercised in the real screens by `tests/ui_send_form.rs` (click Priority → preset 1 + rate line, Minimum → preset 0; click Custom → the field appears) and `tests/ui_settings.rs` (click CAD/Dark/System/IPFS Off). The example window is `ChipHost` in `ui/components/hosts.slint`.*
 
 ---
 

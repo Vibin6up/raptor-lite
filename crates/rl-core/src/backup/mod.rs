@@ -1,0 +1,440 @@
+//! The encrypted wallet-file backup and its restore (P6-V23; finding 065
+//! part A; Michael 11-22 and 11-24).
+//!
+//! - [`CoreRuntime::backup_wallet`] asks the password, and the code when
+//!   two-step unlock is on, every time through [`CoreRuntime::authorize`]
+//!   (also while unlocked), then writes the store's backup envelope
+//!   ([`rl_store::backup::backup`]: WAL checkpoint, then magic, version,
+//!   length, database image, SHA-256) to a **new** file: a temporary file
+//!   in the same folder, owner-only on Unix from creation, flushed, then
+//!   moved into place without replacing anything. On any error nothing is
+//!   left behind.
+//! - [`CoreRuntime::restore_backup`] verifies the envelope before any
+//!   byte is written, checks the schema, proves the password opens the
+//!   backup's vault, refuses a wallet that is already here, and only then
+//!   places the wallet as `wallets/<name>.sqlite`, locked.
+//!
+//! No path appears in an error, a log line or an event (finding 065).
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use rl_store::{BackupError, StoreError, VaultError, WalletDb};
+
+use crate::api::{BackupInfo, CoreError, WalletInfo};
+use crate::core::map_store;
+use crate::wallet_runtime::{CoreRuntime, discard_wallet_files, validate_wallet_name};
+
+#[cfg(test)]
+mod tests;
+
+/// A busy WAL checkpoint (the sync's own connection holding a read
+/// snapshot for a moment) is tried this many times, this far apart.
+const BUSY_TRIES: u32 = 3;
+const BUSY_WAIT: Duration = Duration::from_millis(50);
+
+/// Name prefix of the scratch copy a restore opens before it places the
+/// wallet. It never ends in `.sqlite`, so a scratch file a crash left is
+/// never taken for a wallet at start; the next restore removes it.
+const SCRATCH_PREFIX: &str = ".restore-";
+
+/// Name prefix of the temporary file a backup writes beside its target.
+const TEMP_PREFIX: &str = ".rl-backup-";
+
+/// Same text as `create_wallet` / `restore_wallet` (one wallet per data
+/// folder in v1, PLAN §6.1).
+const ONE_WALLET: &str =
+    "a wallet already exists in this data directory (v0: one wallet per data dir)";
+
+impl CoreRuntime {
+    /// [`crate::api::Core::backup_wallet`].
+    pub(crate) fn backup_wallet(
+        &mut self,
+        dest: &Path,
+        password: &[u8],
+        code: Option<&str>,
+    ) -> Result<BackupInfo, CoreError> {
+        if self.db.is_none() {
+            return Err(CoreError::NoWallet);
+        }
+        // Before the password: a file that cannot be written costs no KDF
+        // run and uses no code up.
+        if dest.file_name().is_none() {
+            return Err(CoreError::Other(
+                "Choose a file name for the backup.".into(),
+            ));
+        }
+        if taken(dest) {
+            return Err(CoreError::BackupFileExists);
+        }
+        // The one gate for calls that hand out secrets (PLAN §4.7): the
+        // password, then the code, every time. The secrets go at once.
+        drop(self.authorize(password, code)?);
+        let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
+        let bytes = write_new_backup(db, dest)?;
+        Ok(BackupInfo {
+            bytes,
+            wallet_name: self.wallet_name().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// [`crate::api::Core::restore_backup`].
+    pub(crate) fn restore_backup(
+        &mut self,
+        src: &Path,
+        name: &str,
+        password: &[u8],
+    ) -> Result<WalletInfo, CoreError> {
+        // 1. The envelope (magic, version, length, checksum), before any
+        //    byte is written.
+        let file = std::fs::read(src).map_err(|e| read_error(&e))?;
+        let payload = rl_store::backup::decode(&file).map_err(envelope_error)?;
+        // 2. The new wallet's name.
+        validate_wallet_name(name)?;
+        // 3. A scratch copy beside the wallets (the same file system, so
+        //    the final move is a rename), never named `*.sqlite`.
+        let wallets_dir = self.wallets_dir().to_path_buf();
+        sweep_scratch(&wallets_dir);
+        let scratch = Scratch::write(&wallets_dir, payload)?;
+        drop(file);
+        // 4. A schema newer than this build is refused before the store's
+        //    open could touch it.
+        check_schema(scratch.path())?;
+        // 5. The normal open, with its migrations (an older backup moves
+        //    forward here).
+        let db = WalletDb::open(scratch.path()).map_err(open_error)?;
+        // 6. The password opens the backup's vault. No code here: the
+        //    wallet's own unlock asks it.
+        prove_password(&db, password)?;
+        // 7. This computer: the same wallet, the name, one wallet per data
+        //    folder.
+        let xpub = CoreRuntime::read_xpub_row(&db)?;
+        if let Some(open) = self.db.as_ref()
+            && xpub.is_some()
+            && CoreRuntime::read_xpub_row(open)? == xpub
+        {
+            return Err(CoreError::WalletAlreadyHere);
+        }
+        let target = wallets_dir.join(format!("{name}.sqlite"));
+        if taken(&target) || self.wallet_name() == Some(name) {
+            return Err(CoreError::Other(
+                "A wallet with this name already exists.".into(),
+            ));
+        }
+        if self.db.is_some() {
+            return Err(CoreError::Other(ONE_WALLET.into()));
+        }
+        // 8. Place it: settle the scratch database into its main file,
+        //    apply the store's WAL-sidecar rule to the target (a stale WAL
+        //    would replay onto the restored image; `rl_store::backup::
+        //    restore`), move the file in, open it as any wallet found on
+        //    disk.
+        db.checkpoint().map_err(map_store)?;
+        drop(db);
+        for p in [
+            target.with_extension("sqlite-wal"),
+            target.with_extension("sqlite-shm"),
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+        scratch.place(&target)?;
+        let db = match WalletDb::open(&target) {
+            Ok(db) => db,
+            Err(e) => {
+                discard_wallet_files(&target);
+                return Err(map_store(e));
+            }
+        };
+        if let Err(e) = self.activate_locked(db, name) {
+            discard_wallet_files(&target);
+            return Err(e);
+        }
+        self.wallet_info(name, None)
+    }
+}
+
+/// Write the store's backup of `db` to a new file at `dest` (see the
+/// module doc). Returns the bytes in the file.
+fn write_new_backup(db: &WalletDb, dest: &Path) -> Result<u64, CoreError> {
+    let dir = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let (temp, handle) = Leftover::create(dir, TEMP_PREFIX).map_err(|e| write_error(&e))?;
+    // The handle closes first: the store's backup writes by path into
+    // this file, which keeps the owner-only mode it was created with.
+    drop(handle);
+    let payload = store_backup(db, temp.path())?;
+    #[cfg(test)]
+    test_seam::fail_point()?;
+    OpenOptions::new()
+        .write(true)
+        .open(temp.path())
+        .and_then(|f| f.sync_all())
+        .map_err(|e| write_error(&e))?;
+    place_new(temp, dest)?;
+    sync_dir(dir);
+    Ok((payload + rl_store::backup::HEADER_LEN + rl_store::backup::CHECKSUM_LEN) as u64)
+}
+
+/// The store's backup into `out`, with a short retry while the WAL
+/// checkpoint is busy.
+fn store_backup(db: &WalletDb, out: &Path) -> Result<usize, CoreError> {
+    let mut tries = 1;
+    loop {
+        match rl_store::backup::backup(db, out) {
+            Ok(n) => return Ok(n),
+            Err(StoreError::WalBusy) if tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            Err(StoreError::WalBusy) => {
+                return Err(CoreError::Other(
+                    "The wallet is busy. Try the backup again in a moment.".into(),
+                ));
+            }
+            Err(StoreError::Io(e)) => return Err(write_error(&e)),
+            Err(e) => return Err(map_store(e)),
+        }
+    }
+}
+
+/// Move the finished temporary file to `dest` without replacing anything:
+/// a hard link fails when `dest` exists, atomically. A folder whose file
+/// system has no hard links (FAT, exFAT, some network shares) gets a
+/// check, then a rename.
+fn place_new(mut temp: Leftover, dest: &Path) -> Result<(), CoreError> {
+    match std::fs::hard_link(temp.path(), dest) {
+        // The temporary name goes when `temp` drops.
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(CoreError::BackupFileExists),
+        Err(_) => {
+            if taken(dest) {
+                return Err(CoreError::BackupFileExists);
+            }
+            std::fs::rename(temp.path(), dest).map_err(|e| write_error(&e))?;
+            temp.disarm();
+            Ok(())
+        }
+    }
+}
+
+/// Whether anything (a file, a folder, even a dangling link) has this name.
+fn taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Create a new, empty, owner-only file: `create_new` (never an existing
+/// one), mode 0600 on Unix from creation. Windows has no owner-only step
+/// here: the file takes the folder's permissions (Core has no ACL code).
+fn create_owner_only(path: &Path) -> io::Result<File> {
+    let mut o = OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
+}
+
+/// Flush a folder's entries after a file moved in (Unix; best-effort).
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// A unique file name part for this process.
+fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// A file this module created and removes again (with any SQLite
+/// sidecars) unless it was moved into place.
+struct Leftover {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Leftover {
+    /// Create a new owner-only file `<dir>/<prefix><unique>.tmp`. The guard
+    /// exists only once the file does, so it never removes a file it did
+    /// not make.
+    fn create(dir: &Path, prefix: &str) -> io::Result<(Self, File)> {
+        let path = dir.join(format!("{prefix}{}.tmp", unique()));
+        let file = create_owner_only(&path)?;
+        Ok((Self { path, armed: true }, file))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Leftover {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = self.path.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+    }
+}
+
+/// The restore's scratch copy of the backup's database.
+struct Scratch(Leftover);
+
+impl Scratch {
+    fn write(dir: &Path, payload: &[u8]) -> Result<Self, CoreError> {
+        let (guard, mut file) =
+            Leftover::create(dir, SCRATCH_PREFIX).map_err(|e| restore_io_error(&e))?;
+        let scratch = Self(guard);
+        file.write_all(payload)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| restore_io_error(&e))?;
+        Ok(scratch)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// Rename into `target` (checked free by the caller); the scratch's
+    /// own sidecars, if SQLite left any, go.
+    fn place(mut self, target: &Path) -> Result<(), CoreError> {
+        std::fs::rename(self.0.path(), target).map_err(|e| restore_io_error(&e))?;
+        self.0.disarm();
+        for suffix in ["-wal", "-shm"] {
+            let mut p = self.0.path().to_path_buf().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(p));
+        }
+        Ok(())
+    }
+}
+
+/// Remove scratch files an interrupted restore left (one Core per data
+/// folder, and restores run one at a time, so any found are stale).
+fn sweep_scratch(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(SCRATCH_PREFIX)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Refuse a schema newer than this build (and a file with no wallet
+/// schema at all) before the store's open migrates anything.
+fn check_schema(path: &Path) -> Result<(), CoreError> {
+    let conn = rusqlite::Connection::open(path).map_err(|_| CoreError::BackupDamaged)?;
+    let have =
+        rl_store::migrations::current_version(&conn).map_err(|_| CoreError::BackupDamaged)?;
+    let known = rl_store::migrations::MIGRATIONS
+        .last()
+        .map_or(0, |m| m.version);
+    if have > known {
+        return Err(CoreError::BackupTooNew);
+    }
+    if have == 0 {
+        return Err(CoreError::BackupDamaged);
+    }
+    Ok(())
+}
+
+/// One KDF run: the password opens the backup's vault, or it is
+/// `WrongPassword`. The secrets are dropped (wiped) at once.
+fn prove_password(db: &WalletDb, password: &[u8]) -> Result<(), CoreError> {
+    match db.load_vault(password) {
+        Ok(secrets) => {
+            drop(secrets);
+            Ok(())
+        }
+        Err(StoreError::Vault(VaultError::Authentication)) => Err(CoreError::WrongPassword),
+        // No vault row, or a blob that does not parse.
+        Err(StoreError::Vault(_)) => Err(CoreError::BackupDamaged),
+        Err(e) => Err(map_store(e)),
+    }
+}
+
+fn envelope_error(e: BackupError) -> CoreError {
+    match e {
+        BackupError::UnsupportedVersion(_) => CoreError::BackupTooNew,
+        BackupError::BadMagic | BackupError::Truncated | BackupError::ChecksumMismatch => {
+            CoreError::BackupDamaged
+        }
+    }
+}
+
+fn open_error(e: StoreError) -> CoreError {
+    match e {
+        StoreError::Io(e) => restore_io_error(&e),
+        _ => CoreError::BackupDamaged,
+    }
+}
+
+// `io::Error`s from these file calls carry the OS reason, never the path.
+
+fn write_error(e: &io::Error) -> CoreError {
+    CoreError::Io(format!("could not write the backup file: {e}"))
+}
+
+fn read_error(e: &io::Error) -> CoreError {
+    CoreError::Io(format!("could not read the backup file: {e}"))
+}
+
+fn restore_io_error(e: &io::Error) -> CoreError {
+    CoreError::Io(format!("could not restore the backup: {e}"))
+}
+
+/// Test seam: a failure injected between the write and the move.
+#[cfg(test)]
+pub(crate) mod test_seam {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::api::CoreError;
+
+    static FAIL: AtomicBool = AtomicBool::new(false);
+
+    /// Make the next backups fail after the file is written, before it is
+    /// moved into place (`false` turns it off again).
+    pub(crate) fn fail_midway(on: bool) {
+        FAIL.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn fail_point() -> Result<(), CoreError> {
+        if FAIL.load(Ordering::SeqCst) {
+            return Err(CoreError::Io("injected failure (test)".into()));
+        }
+        Ok(())
+    }
+}

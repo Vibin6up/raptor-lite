@@ -1,0 +1,13 @@
+# P6-V02 (Fable 010 items 1-3: GUI tests type and click like a user; the invoke rule) — Opus build, 11-24
+.cards/P6-V02.owns
+crates/rl-gui/tests/support/mod.rs
+crates/rl-gui/tests/it/ui_components.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/ui_send_live.rs
+xtask/src/checks.rs
+xtask/src/gate.rs
+xtask/rl-gui-invoke-rule.allowlist
+# two click-rule entries whose invoke calls this card removed (else stale)
+xtask/rl-gui-click-rule.allowlist
+docs/slint-cookbook.md

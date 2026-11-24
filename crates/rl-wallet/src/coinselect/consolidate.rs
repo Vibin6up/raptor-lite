@@ -700,7 +700,7 @@ mod tests {
         for n in [1_000usize, 4_000, 60_000] {
             let inputs: Vec<PlanInput> = (0..n).map(|i| input(i, 297, 148)).collect();
             reset_deals();
-            let r = plan_round(inputs, FeeRate::NORMAL, usize::MAX);
+            let r = plan_round(inputs, FeeRate::PRIORITY, usize::MAX);
             let deals = deals();
             assert!(r.txs.is_empty());
             assert_eq!((r.dropped, r.left, r.over_cap), (n - 1, 1, 0));
@@ -718,11 +718,11 @@ mod tests {
                 .collect();
             let want_b = k / 13;
             assert_eq!(
-                linear_best(inputs.clone(), FeeRate::NORMAL),
+                linear_best(inputs.clone(), FeeRate::PRIORITY),
                 Some((want_b, want_b * CONSOLIDATE_MAX_INPUTS))
             );
             reset_deals();
-            let r = plan_round(inputs, FeeRate::NORMAL, usize::MAX);
+            let r = plan_round(inputs, FeeRate::PRIORITY, usize::MAX);
             let deals = deals();
             assert_eq!(r.txs.len(), want_b);
             let kept: usize = r.txs.iter().map(|t| t.inputs.len()).sum();
@@ -737,14 +737,14 @@ mod tests {
     fn cap_counts_the_rest_unless_coins_were_dropped_for_dust() {
         // 1 RTM coins, cap 2: 1,200 planned, 300 over the cap.
         let inputs: Vec<PlanInput> = (0..1_500).map(|i| input(i, 100_000_000, 148)).collect();
-        let r = plan_round(inputs, FeeRate::NORMAL, 2);
+        let r = plan_round(inputs, FeeRate::PRIORITY, 2);
         assert_eq!(r.txs.len(), 2);
         assert_eq!((r.dropped, r.over_cap), (0, 300));
         assert_eq!(r.over_cap_sat, 300 * 100_000_000);
         // Dust-level coins, cap 1: nothing clears dust, so the coins past
         // the cap are dropped too, never left for a next run.
         let inputs: Vec<PlanInput> = (0..1_500).map(|i| input(i, 297, 148)).collect();
-        let r = plan_round(inputs, FeeRate::NORMAL, 1);
+        let r = plan_round(inputs, FeeRate::PRIORITY, 1);
         assert_eq!((r.dropped, r.left, r.over_cap), (1_499, 1, 0));
     }
 }
