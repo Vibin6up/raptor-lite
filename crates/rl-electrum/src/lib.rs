@@ -51,9 +51,10 @@ mod scripthash;
 mod transport;
 
 pub use client::{
-    ElectrumClient, HeaderProof, HistoryEntry, MerkleProof, PROTOCOL, ServerInfo, USER_AGENT, Utxo,
-    decode_header_proof, decode_hex_string, decode_history_result, decode_listunspent,
-    decode_merkle_result, decode_status, parse_version_result,
+    ElectrumClient, HeaderProof, HistoryEntry, MAX_HISTORY_PER_ADDRESS, MAX_HISTORY_PER_BURST,
+    MerkleProof, PROTOCOL, ServerInfo, USER_AGENT, Utxo, decode_header_proof, decode_hex_string,
+    decode_history_result, decode_listunspent, decode_merkle_result, decode_status,
+    parse_version_result,
 };
 pub use endpoint::{Endpoint, ProxyAddr, TransportKind};
 pub use error::ElectrumError;

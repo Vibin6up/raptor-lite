@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "rl-electrum"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "rl-primitives",
  "serde_json",
@@ -262,12 +262,14 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "rl-electrum",
+ "rl-primitives",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "rl-primitives"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "secp256k1",
 ]
