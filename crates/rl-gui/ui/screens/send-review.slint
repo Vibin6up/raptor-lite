@@ -67,6 +67,10 @@ export global SendReview {
     // "Fee" and "Total sent" (the typed amount) and hides the future
     // expander (Core refuses a future on a fee-included total).
     in property<bool> fee-included: false;
+    // P6-V06-F1: the sheet reviews a "Send again at Priority" re-draft —
+    // the same coins as the refused send, so the future expander hides
+    // (a future rebuild would pick coins afresh).
+    in property<bool> same-coins: false;
     in property<string> recipient-gets: "";
     in property<[string]> warnings;
 
@@ -470,8 +474,9 @@ export component SendReviewSheet inherits Rectangle {
 
                 // ── "Make this a Future" (decision 2) — hidden for an ASSET
                 // draft (P5-A4-1b): an asset spend can't be wrapped in a
-                // future (the rebuild path is RTM-only). ──
-                if !SendReview.is-asset && !SendReview.fee-included: KitToggle {
+                // future (the rebuild path is RTM-only); hidden for a
+                // same-coins Priority re-draft too (P6-V06-F1). ──
+                if !SendReview.is-asset && !SendReview.fee-included && !SendReview.same-coins: KitToggle {
                     label: "Make this a Future";
                     checked <=> SendReview.future-open;
                     changed => {
@@ -479,7 +484,7 @@ export component SendReviewSheet inherits Rectangle {
                     }
                 }
 
-                if SendReview.future-open && !SendReview.is-asset && !SendReview.fee-included: Rectangle {
+                if SendReview.future-open && !SendReview.is-asset && !SendReview.fee-included && !SendReview.same-coins: Rectangle {
                     accessible-role: none;
                     background: transparent;
 

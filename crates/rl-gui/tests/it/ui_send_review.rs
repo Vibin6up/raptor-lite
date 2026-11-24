@@ -59,6 +59,8 @@ struct FakeDoor {
     asset_reqs: Arc<Mutex<Vec<AssetSendRequest>>>,
     confirm_ids: Arc<Mutex<Vec<DraftId>>>,
     confirm_pw_nonempty: Arc<Mutex<Vec<bool>>>,
+    /// P6-V06: the refused drafts the Priority re-draft was asked for.
+    redraft_ids: Arc<Mutex<Vec<DraftId>>>,
 }
 
 impl FakeDoor {
@@ -68,7 +70,11 @@ impl FakeDoor {
             asset_reqs: Arc::new(Mutex::new(Vec::new())),
             confirm_ids: Arc::new(Mutex::new(Vec::new())),
             confirm_pw_nonempty: Arc::new(Mutex::new(Vec::new())),
+            redraft_ids: Arc::new(Mutex::new(Vec::new())),
         })
+    }
+    fn redrafts(&self) -> Vec<DraftId> {
+        self.redraft_ids.lock().unwrap().clone()
     }
     fn drafts(&self) -> Vec<SendRequest> {
         self.draft_reqs.lock().unwrap().clone()
@@ -107,6 +113,13 @@ impl ReviewDoor for FakeDoor {
             .lock()
             .unwrap()
             .push(!password.is_empty());
+    }
+    fn redraft_at_priority(
+        &self,
+        refused: DraftId,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+        self.redraft_ids.lock().unwrap().push(refused);
     }
 }
 
@@ -367,7 +380,10 @@ fn next_fires_the_draft_send_and_stays_guarded() {
         Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address")
     );
     assert_eq!(req.amount, SendAmount::Sats(200_000_000));
-    assert_eq!(req.fee_rate_sats_per_vb, None, "the Normal preset");
+    assert_eq!(
+        req.fee_rate_sats_per_vb, None,
+        "the Minimum preset (P6-V06)"
+    );
     assert!(send.lock().unwrap().draft_in_flight());
 
     // The result lands: the sheet opens on route 10 showing EXACTLY what
@@ -480,7 +496,7 @@ fn two_days_builds_a_172800_lock_time() {
     flush();
 
     // Open the expander (a real click — the toggle is enabled).
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
     assert!(
         find(&app, "Make this a Future")
@@ -490,9 +506,8 @@ fn two_days_builds_a_172800_lock_time() {
     assert!(find(&app, "Unlock after (blocks)").is_valid());
     assert!(find(&app, "Days").is_valid());
 
-    // Type 2 days (the two-way binding) and report it the way Enter would.
-    find(&app, "Days").set_accessible_value("2");
-    app.global::<SendReview>().invoke_days_edited("2".into());
+    // Type 2 days: the box reports every edit itself (P6-V01, Fable 006).
+    type_into(app.as_ref(), &find(&app, "Days"), "2");
     flush();
     assert!(
         find(&app, "Build future send")
@@ -502,7 +517,7 @@ fn two_days_builds_a_172800_lock_time() {
     );
 
     // Build: the door gets the request — with `lock_time 172800`.
-    find(&app, "Build future send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Build future send"));
     assert_eq!(door.drafts().len(), 1);
     let req = &door.drafts()[0];
     let p = req.future.expect("the rebuild carries FutureParams");
@@ -547,11 +562,9 @@ fn over_a_year_without_the_ack_is_refused() {
     open_with_plain(&app, &_send, &review);
     flush();
 
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
-    find(&app, "Unlock after (blocks)").set_accessible_value("262801"); // one block over a year
-    app.global::<SendReview>()
-        .invoke_blocks_edited("262801".into());
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "262801"); // one block over a year
     flush();
 
     // The error line, the ack box, and a disabled Build.
@@ -570,16 +583,19 @@ fn over_a_year_without_the_ack_is_refused() {
         "Build stays off without the ack"
     );
 
-    // Pressing Build (directly — the disabled button ignores clicks) is
-    // refused: no door call, the sheet stays on the draft.
-    app.global::<SendReview>().invoke_build_future_pressed();
+    // A user's click on the disabled Build is refused: no door call, the
+    // sheet stays on the draft.
+    click_disabled(app.as_ref(), &find(&app, "Build future send"));
     assert_eq!(door.drafts().len(), 0, "refused → no door call");
     assert_eq!(app.global::<Router>().get_route(), 10);
     assert!(find(&app, "Over one year — tick \"I understand\" to continue").is_valid());
 
     // Tick the ack (a real click): the error clears, Build enables, and the
     // request carries the tier.
-    find(&app, "I understand — locked over one year").mock_single_click(PointerEventButton::Left);
+    click(
+        app.as_ref(),
+        &find(&app, "I understand — locked over one year"),
+    );
     flush();
     absent(&app, "Over one year — tick \"I understand\" to continue");
     assert!(
@@ -588,7 +604,7 @@ fn over_a_year_without_the_ack_is_refused() {
             .unwrap_or(false),
         "the ack un-refuses the expander"
     );
-    find(&app, "Build future send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Build future send"));
     let p = door
         .drafts()
         .pop()
@@ -707,7 +723,7 @@ fn cancel_drops_the_draft_and_returns_to_the_form() {
     open_with_plain(&app, &send, &review);
     flush();
 
-    find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     flush();
 
     assert_eq!(app.global::<Router>().get_route(), 9, "back to the form");
@@ -738,7 +754,7 @@ fn typing_in_the_future_fields_keeps_the_row_models() {
         fake_draft(REGTEST_ADDR, 200_000_000, None, vec![warning.clone()]),
     );
     flush();
-    find(&app, "Make this a Future").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Make this a Future"));
     flush();
 
     let g = app.global::<SendReview>();
@@ -1265,10 +1281,10 @@ fn home_on_the_sheet_cancels_the_draft_once() {
     // `wire_send` registered for the open above.
     vm::wire(&app, &app_vm);
 
-    ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
+    let home = ElementHandle::find_by_accessible_label(app.as_ref(), "Home")
         .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
-        .expect("the strip's Home button on the sheet")
-        .mock_single_click(PointerEventButton::Left);
+        .expect("the strip's Home button on the sheet");
+    click(app.as_ref(), &home);
     flush();
 
     assert_eq!(app.global::<Router>().get_route(), 5, "route Home");
@@ -1353,6 +1369,284 @@ fn a_broadcast_failure_closes_the_sheet_with_its_own_message() {
         !send.lock().unwrap().draft_in_flight(),
         "the form un-busies"
     );
+}
+
+/// P6-V06: Core's Priority re-draft of `plain_draft` — a new id, the same
+/// recipient and amount, twice the 226-sat fee (the fake keeps the size).
+fn priority_draft() -> Draft {
+    Draft {
+        id: DraftId(8),
+        miner_fee_sats: 452,
+        ..fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new())
+    }
+}
+
+/// The toast after a fee refusal (P6-V06 text + V40b's may-still-go-through).
+const FEE_TOO_LOW_TOAST: &str = "The network refused the send: its fee was too low. This payment \
+     may still go through; check Activity before sending again";
+
+/// P6-V06 (finding 004, Michael 11-22): the network refuses a plain send
+/// for its fee → the sheet closes with the fee-too-low text, the form asks
+/// Core for the Priority re-draft of THAT draft, and once it lands ONE
+/// button "Send again at Priority (2 sat/vB)" shows; pressing it opens the
+/// review on the re-draft — nothing is sent. Driven through the real
+/// Confirm button and the real Priority button; the door's results arrive
+/// through the functions the event-loop bodies run (the confirm closure's
+/// `priority_retry_request` + `request_priority_redraft`, then
+/// `apply_priority_redraft`).
+#[test]
+fn a_fee_refusal_offers_send_again_at_priority() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    find(&app, "Password").set_accessible_value("s3cret-test-only");
+    find(&app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.confirms().0, [DraftId(7)]);
+
+    // Core's refusal (rl-spv's "{message}: {reason}" for REJECT_INSUFFICIENTFEE).
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+        "tx: min relay fee not met".to_owned(),
+    ));
+    let request = send::priority_retry_request(&review.lock().unwrap(), &res)
+        .expect("a fee refusal of a plain send asks for the re-draft");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    if let Err(e) = &res {
+        let _ = tx.send(vm::VmResult::SendErrorToast(send::confirm_error_message(e)));
+    }
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(&app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    send::request_priority_redraft(&app, &send, &door_dyn, DraftId(7), request.clone());
+    assert_eq!(
+        door.redrafts(),
+        [DraftId(7)],
+        "the refused draft's re-draft"
+    );
+    assert!(app_vm.lock().unwrap().pump_results(), "the markers pumped");
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert_eq!(app.get_toast_message().to_string(), FEE_TOO_LOW_TOAST);
+    absent(&app, "Send again at Priority (2 sat/vB)");
+
+    // Core's re-draft lands: the offer line and its ONE button.
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(&app, &mut sg, request, Ok(priority_draft()));
+    }
+    flush();
+    assert!(
+        find(
+            &app,
+            "Sending again at Priority spends the same coins, so only one of the two can ever go through."
+        )
+        .is_valid()
+    );
+    find(&app, "Send again at Priority (2 sat/vB)").mock_single_click(PointerEventButton::Left);
+    assert!(
+        app_vm.lock().unwrap().pump_results(),
+        "the sheet-open marker"
+    );
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the review opens");
+    {
+        let rg = review.lock().unwrap();
+        assert_eq!(rg.draft_id(), Some(DraftId(8)), "on Core's re-draft");
+        let req = rg.request().expect("the base request");
+        assert_eq!(req.fee_rate_sats_per_vb, Some(2), "at Priority");
+        assert_eq!(req.amount, SendAmount::Sats(200_000_000), "the same amount");
+    }
+    assert!(find(&app, "Total leaving your wallet 2.00000452").is_valid());
+    assert_eq!(
+        door.confirms().0,
+        [DraftId(7)],
+        "nothing sent: review first"
+    );
+    assert_eq!(door.drafts().len(), 1, "no new coin selection (draft_send)");
+    assert!(!send.lock().unwrap().priority_offer_shown(), "single use");
+}
+
+/// P6-V06: no other confirm outcome asks for a re-draft (another refusal
+/// reason, a wrong password, a success), and a re-draft Core refuses (the
+/// coins are not all available any more) shows no button.
+#[test]
+fn no_priority_button_without_a_fee_refusal_and_a_landed_redraft() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(&app, &send, &review, &door, &app_vm);
+    let request = {
+        let rg = review.lock().unwrap();
+        for res in [
+            Err(CoreError::BroadcastRejected(
+                "bad-txns-inputs-missingorspent".to_owned(),
+            )),
+            Err(CoreError::BroadcastRejected("insufficient fee".to_owned())),
+            Err(CoreError::WrongPassword),
+            Ok(Txid::of(&[7])),
+        ] {
+            assert!(
+                send::priority_retry_request(&rg, &res).is_none(),
+                "no re-draft for {res:?}"
+            );
+        }
+        let fee: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+            "tx: mempool min fee not met".to_owned(),
+        ));
+        send::priority_retry_request(&rg, &fee).expect("a fee refusal")
+    };
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(
+            &app,
+            &mut sg,
+            request,
+            Err(CoreError::Other("coins gone".to_owned())),
+        );
+        assert!(!sg.priority_offer_shown());
+    }
+    assert!(!app.global::<SendForm>().get_priority_offer());
+    assert!(door.redrafts().is_empty());
+}
+
+/// The Priority button's label (P6-V06).
+const PRIORITY_BUTTON: &str = "Send again at Priority (2 sat/vB)";
+
+/// P6-V06-F1: the form after a fee refusal, with Core's Priority re-draft
+/// landed and its button shown — the steps of
+/// `a_fee_refusal_offers_send_again_at_priority` (the real Confirm button;
+/// the door's results through the functions the event-loop bodies run).
+fn land_priority_offer(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<FakeDoor>,
+    app_vm: &Rc<Mutex<AppVm>>,
+) {
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(app, send, review, door, app_vm);
+    find(app, "Password").set_accessible_value("s3cret-test-only");
+    find(app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+        "tx: min relay fee not met".to_owned(),
+    ));
+    let request = send::priority_retry_request(&review.lock().unwrap(), &res)
+        .expect("a fee refusal of a plain send asks for the re-draft");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results(), "the sheet closed");
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(app, &mut sg, request, Ok(priority_draft()));
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "on the form");
+    assert!(find(app, PRIORITY_BUTTON).is_valid(), "the offer shows");
+}
+
+/// P6-V06-F1 (money): the review opened by "Send again at Priority" stays a
+/// same-coins plain send — "Make this a Future" is not on the sheet (a
+/// future rebuild is a fresh `draft_send` with a free coin selection, which
+/// could pay twice if the refused send still goes through), and the door
+/// sees no `draft_send`. Cancel, then the real Next: a plain review offers
+/// the future again (Next clears the mark). Red: without `!same-coins` on
+/// the toggle (send-review.slint) "Make this a Future" is on the sheet.
+#[test]
+fn the_priority_review_offers_no_future() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    land_priority_offer(&app, &send, &review, &door, &app_vm);
+    find(&app, PRIORITY_BUTTON).mock_single_click(PointerEventButton::Left);
+    assert!(app_vm.lock().unwrap().pump_results(), "the sheet opens");
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the review");
+    assert_eq!(review.lock().unwrap().draft_id(), Some(DraftId(8)));
+    assert!(app.global::<SendReview>().get_same_coins());
+    absent(&app, "Make this a Future");
+    assert_eq!(door.drafts().len(), 1, "no draft_send: the same coins");
+
+    // Cancel (the real chip), then the real Next: a new plain send.
+    find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert!(!review.lock().unwrap().is_same_coins_redraft());
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.drafts().len(), 2, "Next drafts afresh");
+    let _ = app_vm
+        .lock()
+        .unwrap()
+        .results_sender()
+        .send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(plain_draft()), true);
+    }
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+    assert!(!app.global::<SendReview>().get_same_coins());
+    assert!(
+        find(&app, "Make this a Future").is_valid(),
+        "a plain review offers the future"
+    );
+}
+
+/// P6-V06-F1: a lock drops the "Send again at Priority" offer — after the
+/// unlock the form shows no Priority button (Core forgot the refused send
+/// and its re-draft on lock). Driven through the strip's real lock button
+/// and the lock screen's Unlock. Red: without `on_lock` in `show_lock` the
+/// button is back after the unlock.
+#[test]
+fn a_lock_drops_the_priority_button() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    land_priority_offer(&app, &send, &review, &door, &app_vm);
+    // The app-level wiring (the strip's lock button), as the bootstrap
+    // runs it.
+    vm::wire(&app, &app_vm);
+    use i_slint_backend_testing::AccessibleRole;
+    let shown = |label: &str, role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .find(|e| e.accessible_role() == Some(role))
+    };
+    let with_role = |label: &str, role: AccessibleRole| {
+        shown(label, role).unwrap_or_else(|| panic!("no {role:?} labelled {label:?}"))
+    };
+    // The strip's padlock (its name follows the lock state it shows).
+    shown("Lock wallet", AccessibleRole::Button)
+        .or_else(|| shown("Wallet locked", AccessibleRole::Button))
+        .expect("the strip's lock button")
+        .mock_single_click(PointerEventButton::Left);
+    // An unlocked wallet posts Core's `VmResult::Lock`; this node-less one
+    // shows the lock screen at once — both end in `show_lock`.
+    let _ = app_vm.lock().unwrap().pump_results();
+    flush();
+    assert_eq!(app_vm.lock().unwrap().route(), Screen::Lock);
+    with_role("Password", AccessibleRole::TextInput).set_accessible_value("pw-test-only-1");
+    with_role("Unlock", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    {
+        let mut v = app_vm.lock().unwrap();
+        let _ = v.pump_results();
+        let _ = v.results_sender().send(vm::VmResult::Unlock(Ok(())));
+        let _ = v.pump_results();
+    }
+    flush();
+    assert_eq!(
+        app_vm.lock().unwrap().route(),
+        Screen::Send,
+        "back on the form"
+    );
+    absent(&app, PRIORITY_BUTTON);
+    assert!(!send.lock().unwrap().priority_offer_shown());
+    assert!(!app.global::<SendForm>().get_priority_offer());
 }
 
 /// P5-FX-010: a DRAFT failure rides the app VM's toast queue — the sheet
@@ -1543,7 +1837,7 @@ fn cancel_with_app_vm_returns_to_the_form_without_deadlocking() {
     assert_eq!(app.global::<Router>().get_route(), 10, "the sheet is open");
 
     with_deadlock_watchdog("the Cancel click", || {
-        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     });
     flush();
 
@@ -1625,10 +1919,10 @@ fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
     let depth_before_send = app_vm.lock().unwrap().route_depth();
 
     // The detail's form is filled through the UI and its Send pressed.
-    find(&app, "Address").set_accessible_value(REGTEST_ADDR);
-    find(&app, "Amount (GAMMA)").set_accessible_value("2");
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (GAMMA)"), "2");
     flush();
-    find(&app, "Send").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Send"));
     flush();
     assert_eq!(
         fake.reqs.lock().unwrap().len(),
@@ -1655,7 +1949,7 @@ fn cancel_with_app_vm_on_an_asset_sheet_returns_to_the_detail() {
     );
 
     with_deadlock_watchdog("the asset-sheet Cancel click", || {
-        find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find_id(&app, "SendReviewSheet::cancel"));
     });
     flush();
 
@@ -1768,7 +2062,7 @@ fn fee_included_draft_shows_recipient_fee_and_total_sent() {
 // old tests reported the typing themselves (`invoke_days_edited`) and pressed
 // the disabled Build through the global, which is how MF-7 got through.
 
-use crate::support::input::{click, type_append, type_into, type_keys_focused};
+use crate::support::input::{click, click_disabled, type_append, type_into, type_keys_focused};
 
 /// Open the expander with a real click.
 fn open_expander(app: &Rc<App>) {

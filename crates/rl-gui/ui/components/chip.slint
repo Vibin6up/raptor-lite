@@ -38,11 +38,12 @@ export component KitChip inherits Rectangle {
     height: Theme.s6;
     border-radius: Theme.r-md;
     // Selected = accent fill (the selection look); unselected = surface with
-    // the border outline; disabled = surface + muted (the KitButton disabled
-    // look — a real disabled stays a real disabled).
+    // the control-border outline (P6-G34: ≥ 3:1, not the lighter `border`
+    // divider — finding 062 item 2); disabled = surface + muted (the KitButton
+    // disabled look — a real disabled stays a real disabled).
     background: root.disabled ? Theme.surface
         : (root.selected ? Theme.accent : Theme.surface);
-    border-color: (root.disabled || !root.selected) ? Theme.border : transparent;
+    border-color: (root.disabled || !root.selected) ? Theme.control-border : transparent;
     border-width: Theme.s1 / 2;
 
     label := Text {

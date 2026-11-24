@@ -37,7 +37,8 @@ export component KitCountdown inherits Rectangle {
 
     label-t := Text {
         accessible-role: AccessibleRole.text;
-        accessible-label: "countdown";
+        // P6-G33 (062 item 1): no fixed "countdown" name — the VM-provided
+        // time (e.g. "0:30") is the value, so it reads as itself.
         x: Theme.s3;
         // Centered in the space ABOVE the bar's reserved bottom band (Theme.s2), so the
         // digits never touch the progress line at any font size.

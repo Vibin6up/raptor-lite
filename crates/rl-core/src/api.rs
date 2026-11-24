@@ -47,13 +47,31 @@ pub use crate::second_factor::SecondFactorSetup;
 /// `rl_wallet::ledger::FINALITY_DEPTH` (6).
 pub const FINALITY_DEPTH: u64 = rl_wallet::ledger::FINALITY_DEPTH;
 
-/// Fee presets in sat/vB — economy, normal, priority (PLAN §6.5),
-/// `FeeRate`'s sat/kB presets divided by 1,000.
-pub const FEE_PRESETS_SAT_PER_VB: [u32; 3] = [
-    (rl_wallet::coinselect::FeeRate::ECONOMY.sat_per_kb() / 1_000) as u32,
-    (rl_wallet::coinselect::FeeRate::NORMAL.sat_per_kb() / 1_000) as u32,
+/// Fee presets in sat/vB — Minimum (the default) and Priority (PLAN §6.5;
+/// P6-V06, finding 004, Michael 11-22), `FeeRate`'s sat/kB presets
+/// divided by 1,000: `[1, 2]`.
+pub const FEE_PRESETS_SAT_PER_VB: [u32; 2] = [
+    (rl_wallet::coinselect::FeeRate::MINIMUM.sat_per_kb() / 1_000) as u32,
     (rl_wallet::coinselect::FeeRate::PRIORITY.sat_per_kb() / 1_000) as u32,
 ];
+
+/// The lowest fee rate a send may ask for, in sat/vB (1, the min relay
+/// floor) — re-export of `rl_wallet::coinselect::FeeRate::MIN_SAT_PER_VB`,
+/// the one definition (P6-V06, finding 068 item 2). The GUI's Custom field
+/// and rl-cli's `--fee-rate` check read it; neither holds a copy.
+pub const FEE_RATE_MIN_SAT_PER_VB: u32 = rl_wallet::coinselect::FeeRate::MIN_SAT_PER_VB;
+
+/// The highest fee rate a send may ask for, in sat/vB (1,000; P6-F005's
+/// hard ceiling) — re-export of
+/// `rl_wallet::coinselect::FeeRate::MAX_SAT_PER_VB`, the one definition
+/// (P6-V06, finding 068 item 2).
+pub const FEE_RATE_MAX_SAT_PER_VB: u32 = rl_wallet::coinselect::FeeRate::MAX_SAT_PER_VB;
+
+/// The P2PKH dust threshold in satoshi (546) — re-export of
+/// `rl_wallet::coinselect::DUST_P2PKH`, the one definition (P6-V06,
+/// finding 068 item 2): an output below it is refused, change below it
+/// goes to the miner.
+pub const DUST_SATS: u64 = rl_wallet::coinselect::DUST_P2PKH;
 
 // ---------------------------------------------------------------------------
 // configuration and errors
@@ -188,6 +206,20 @@ pub enum CoreError {
     /// The stored receive xpub no longer matches the vault (finding 047,
     /// v1): the wallet file was changed outside Raptor Lite.
     WalletFileChanged,
+    /// [`Core::backup_wallet`] never writes over a file: one with the
+    /// chosen name is already there (finding 065 A, P6-V23).
+    BackupFileExists,
+    /// [`Core::restore_backup`]: the file is not a Raptor Lite backup, or
+    /// it is damaged (its envelope or its wallet data failed a check).
+    /// Nothing was written (finding 065 A, P6-V23).
+    BackupDamaged,
+    /// [`Core::restore_backup`]: the backup was made by a newer version of
+    /// Raptor Lite (a newer file format or wallet schema). Nothing was
+    /// written (finding 065 A, P6-V23).
+    BackupTooNew,
+    /// [`Core::restore_backup`]: the backup holds a wallet this data
+    /// folder already has (the same account xpub) (finding 065 A, P6-V23).
+    WalletAlreadyHere,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -326,6 +358,20 @@ impl std::fmt::Display for CoreError {
                 f,
                 "The wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its words or a backup."
             ),
+            // P6-V23 (finding 065 A): plain words the GUI shows as they are; never a path.
+            CoreError::BackupFileExists => write!(
+                f,
+                "A file with this name is already there. Choose another name or folder."
+            ),
+            CoreError::BackupDamaged => write!(
+                f,
+                "This file is not a Raptor Lite backup, or it is damaged."
+            ),
+            CoreError::BackupTooNew => write!(
+                f,
+                "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
+            ),
+            CoreError::WalletAlreadyHere => write!(f, "This wallet is already on this computer."),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -687,6 +733,14 @@ pub struct TxSummary {
     /// Activity shows "Confirmed" from its first block (PLAN §6.3) — from
     /// an unlocked one.
     pub instant_locked: bool,
+    /// The transaction has an input consolidation's shape (P6-V27,
+    /// consolidation spec §3.4): type 0, at least two inputs, every one a
+    /// coin of this wallet, and exactly one output, paying this wallet.
+    /// Read from the transaction itself, so it survives restarts and
+    /// restores; it also names a sweep or a hand-made self-combine, which
+    /// is accurate. A 1-input self-send is not one. Activity titles such a
+    /// row "Input consolidation".
+    pub consolidation: bool,
 }
 
 /// A script view inside [`TxDetail`] (input or output side).
@@ -1673,8 +1727,8 @@ impl Core {
     /// Build an RTM spend (optionally wrapped in a future).
     ///
     /// Row 553 (P3-B3-2; P4-B1-2): B2's selection + B3-1's builder; the fee
-    /// rate is the request's, else the wallet setting, else the NORMAL
-    /// preset. A future wrapper (P4-B1-2) is built through `build_future`:
+    /// rate is the request's, else the wallet setting, else the MINIMUM
+    /// preset (1 sat/vB; P6-V06). A future wrapper (P4-B1-2) is built through `build_future`:
     /// the special fee comes from spork 22 in the SPV chain store (`Draft.
     /// special_fee_sats = fee × COIN`, with a warning naming it); refused
     /// with a typed error when spork 22 is unknown (no sync yet), when both
@@ -1745,8 +1799,11 @@ impl Core {
         let sent = b.broadcast(&tx).await;
         // P6-V33 (addition G): `prepare_confirm` held the draft's inputs and
         // change index across the broadcast; release them now it returned.
-        // A runtime that is gone has nothing left to release.
+        // A runtime that is gone has nothing left to release. P6-V06: a
+        // refusal for the fee is remembered first (the entry still names
+        // the inputs) for one `redraft_at_priority`.
         let _ = crate::core::with_runtime(|rt| {
+            crate::send::note_refusal(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
             Ok(())
         });
@@ -1772,12 +1829,34 @@ impl Core {
         let sent = b.broadcast(&tx).await;
         // P6-V33 (addition G), as in `confirm`: release the hold
         // `prepare_confirm` left across the broadcast (P6-V24a: the V17/V33
-        // merge missed this path).
+        // merge missed this path). P6-V06: remember a fee refusal first.
         let _ = crate::core::with_runtime(|rt| {
+            crate::send::note_refusal(rt, draft, &sent);
             crate::send::release_confirmed(rt, draft);
             Ok(())
         });
         sent
+    }
+
+    /// "Send again at Priority (2 sat/vB)" (P6-V06, finding 004, Michael
+    /// 11-22; additive contract change): after [`Self::confirm`] or
+    /// [`Self::confirm_unlocked`] of `refused` failed with
+    /// `BroadcastRejected` for its fee
+    /// ([`crate::broadcast::is_fee_too_low`]), build a NEW draft for
+    /// review that spends EXACTLY the refused transaction's inputs, in the
+    /// same order, to the same recipient for the same amount at the
+    /// Priority preset — only the fee and the change move, so at most one
+    /// of the two can ever confirm. Nothing is signed or sent: the draft is
+    /// confirmed like any other, after the user's review.
+    ///
+    /// Single use (the remembered refusal is taken). Refused when there is
+    /// no such refusal (`UnknownDraft` — also for a Max, fee-included,
+    /// future or asset send, which keep no request to repeat), when the
+    /// refused send already paid Priority or more, or when any input is no
+    /// longer available (spent, held by a send in flight or an input
+    /// consolidation). No hold is released for it.
+    pub async fn redraft_at_priority(&self, refused: DraftId) -> Result<Draft, CoreError> {
+        crate::core::with_runtime(|rt| crate::send::redraft_at_priority(rt, refused))
     }
 
     /// The lock state for the lock screen, the review sheet and the lock
@@ -1835,7 +1914,7 @@ impl Core {
     /// shows it and confirms with [`Core::confirm`] (the CLI needs `--yes`).
     /// `to_internal` targets the internal (change) chain; otherwise a
     /// fresh external (receive) address. The miner fee is the wallet
-    /// setting's rate (else the NORMAL preset) at the exact one-payment
+    /// setting's rate (else the MINIMUM preset) at the exact one-payment
     /// size; a sub-dust result or insufficient funds refuse before any
     /// state is touched.
     ///
@@ -1955,7 +2034,7 @@ impl Core {
     ///
     /// Row 574 (P3-B4-1): the fee rate lands on the shared
     /// `settings/fee_rate` key `draft_send` reads (`None` clears it, so the
-    /// NORMAL preset applies again); `paranoid` on `settings/paranoid`.
+    /// MINIMUM preset applies again); `paranoid` on `settings/paranoid`.
     pub async fn set_settings(&self, s: Settings) -> Result<(), CoreError> {
         crate::core::with_runtime(|rt| crate::queries::set_settings(rt, &s))
     }
@@ -2161,6 +2240,81 @@ impl Core {
                 _ => Ok(String::new()),
             }
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6-V23 (finding 065 part A; Michael 11-22 and 11-24): the encrypted
+// wallet-file backup and its restore. Additive contract change.
+
+/// What [`Core::backup_wallet`] wrote. No path (finding 065: paths stay
+/// out of logs, events and errors; the caller knows where it asked).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupInfo {
+    /// Bytes written to the backup file (the whole file).
+    pub bytes: u64,
+    /// The name of the wallet that was backed up.
+    pub wallet_name: String,
+}
+
+impl Core {
+    /// Back up the open wallet to a new file at `dest` (finding 065 A).
+    ///
+    /// Asks the password, and the code when two-step unlock is on, every
+    /// time — also while the wallet is unlocked and inside an open
+    /// spending window — in the order and with the errors of
+    /// [`Self::export_words_with_code`]. Before that, a `dest` that already
+    /// exists is `BackupFileExists` (no password is judged and no code is
+    /// used up for a file that cannot be written).
+    ///
+    /// The file is the store's backup envelope (magic, version, length,
+    /// the checkpointed wallet database, SHA-256; ADR-0005): the vault in
+    /// it stays encrypted under the wallet password, but the addresses,
+    /// labels, history and the account xpub in it are plain, so the file
+    /// is private. It is written new, never over an existing file: a
+    /// temporary file in the same folder, owner-only (0600) on Unix from
+    /// creation, flushed, then moved to `dest` without replacing anything.
+    /// On any error nothing is left at `dest` and no temporary file stays.
+    /// A watch-only wallet can be backed up too (its file holds no key).
+    pub async fn backup_wallet(
+        &self,
+        dest: PathBuf,
+        password: SecretString,
+        code: Option<SecretString>,
+    ) -> Result<BackupInfo, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| {
+            rt.backup_wallet(&dest, &pw, code.as_ref().map(|c| c.as_str()))
+        })
+    }
+
+    /// Restore a backup file made by [`Self::backup_wallet`] as the new
+    /// wallet `name` (finding 065 A; Michael 11-24).
+    ///
+    /// In order: the envelope is verified (magic, version, length,
+    /// checksum) before any byte is written — a damaged file is
+    /// `BackupDamaged`, a newer file format `BackupTooNew`; `name` must be
+    /// a valid wallet name; a wallet schema newer than this build is
+    /// `BackupTooNew`; the password must open the backup's vault
+    /// (`WrongPassword` otherwise; the code is not asked here); a wallet
+    /// this data folder already has is `WalletAlreadyHere`; a taken name,
+    /// or any other wallet already in the folder (one wallet per data
+    /// folder), is refused. Only then is the wallet placed under
+    /// `wallets/` (the WAL-sidecar rule applied) and opened with its
+    /// migrations. On any refusal no wallet is left behind.
+    ///
+    /// The wallet comes up **locked**: the normal unlock follows, and asks
+    /// the code when two-step unlock is on in the backup. It then syncs
+    /// from its stored scan height like any wallet that was already here:
+    /// the first scan covers only the blocks after the backup was made.
+    pub async fn restore_backup(
+        &self,
+        src: PathBuf,
+        name: String,
+        password: SecretString,
+    ) -> Result<WalletInfo, CoreError> {
+        let pw = Zeroizing::new(password.as_bytes().to_vec());
+        crate::core::with_runtime(|rt| rt.restore_backup(&src, &name, &pw))
     }
 }
 
@@ -3191,6 +3345,7 @@ mod tests {
                 net_sats: 0,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             }),
             Event::BalanceChanged(Balances::default()),
             Event::PeersChanged(PeerSummary {

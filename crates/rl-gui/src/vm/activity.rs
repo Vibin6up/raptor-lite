@@ -890,15 +890,12 @@ impl ActivityVm {
                 // "Confirmed"; the tip is the confirmation-count reference.
                 let sb =
                     format::status_badge(s.status, s.height, self.tip_height, s.instant_locked);
-                // Fable 031 (B4, via format::row_title — same as Home): the
-                // label wins, then the asset name, then the direction word
-                // (before: an unlabelled row was always "Raptoreum", so a
-                // send read exactly like a receive).
-                let title = format::row_title(
-                    &s.label,
-                    s.net_sats,
-                    r.asset.as_ref().map(|a| a.name.as_str()),
-                );
+                // Fable 031 (B4, via format::row_title — same as Home): an
+                // input consolidation reads "Input consolidation" (P6-V27),
+                // then the label wins, then the asset name, then the
+                // direction word (before: an unlabelled row was always
+                // "Raptoreum", so a send read exactly like a receive).
+                let title = format::row_title(s, r.asset.as_ref().map(|a| a.name.as_str()));
                 let countdown = futures_by_txid
                     .get(&s.txid)
                     .map(|l| format::countdown(l, self.tip_height, self.tip_time))
@@ -1122,6 +1119,7 @@ mod tests {
             net_sats: net,
             label: label.map(str::to_owned),
             instant_locked: false,
+            consolidation: false,
         }
     }
 
@@ -1469,6 +1467,7 @@ mod tests {
             net_sats: 1,
             label: None,
             instant_locked: true,
+            consolidation: false,
         };
         let mut v2 = ActivityVm::new();
         v2.apply_tx(&unmined);

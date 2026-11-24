@@ -143,7 +143,7 @@ fn fifteen_hundred_mixed_coins_make_three_balanced_txs() {
     ];
     coins.extend(excluded.iter().cloned());
 
-    let rate = FeeRate::ECONOMY;
+    let rate = FeeRate::MINIMUM;
     let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, CAP);
     check_tx_rules(&plan);
 
@@ -209,12 +209,12 @@ fn uneconomic_coins_are_skipped_and_counted() {
     // 149 sat (compressed) is economic and gets spent.
     coins.push(ok(104, 149));
     // The rule is public (Core and the UI use the same one).
-    assert!(!is_economic(148, 148, FeeRate::ECONOMY));
-    assert!(is_economic(149, 148, FeeRate::ECONOMY));
-    assert!(!is_economic(180, 180, FeeRate::ECONOMY));
-    assert!(!is_economic(740, 148, FeeRate::PRIORITY));
-    assert!(is_economic(741, 148, FeeRate::PRIORITY));
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY, CAP);
+    assert!(!is_economic(148, 148, FeeRate::MINIMUM));
+    assert!(is_economic(149, 148, FeeRate::MINIMUM));
+    assert!(!is_economic(180, 180, FeeRate::MINIMUM));
+    assert!(!is_economic(740, 148, FeeRate::custom(5_000).unwrap()));
+    assert!(is_economic(741, 148, FeeRate::custom(5_000).unwrap()));
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::MINIMUM, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.uneconomic, 4);
     assert_eq!(plan.uneconomic_sat, 148 + 100 + 1 + 180);
@@ -229,9 +229,16 @@ fn uneconomic_coins_are_skipped_and_counted() {
     }
     assert!(spent.contains(&InputSource::Coin(outpoint(&coins[54]))));
 
-    // At Priority (5 sat/B) a 740-sat coin is uneconomic, 741 is not.
+    // At 5 sat/B (a custom rate; Priority was 5 before P6-V06) a 740-sat coin is uneconomic, 741 is not.
     let coins = vec![ok(0, COIN), ok(1, COIN), ok(2, 740), ok(3, 741)];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::PRIORITY, CAP);
+    let plan = plan_consolidation(
+        &coins,
+        THRESHOLD,
+        DEST,
+        148,
+        FeeRate::custom(5_000).unwrap(),
+        CAP,
+    );
     check_tx_rules(&plan);
     assert_eq!(
         (plan.uneconomic, plan.uneconomic_sat, plan.coins),
@@ -241,7 +248,7 @@ fn uneconomic_coins_are_skipped_and_counted() {
     // Two coins, each economic alone, whose combined output would be dust:
     // the smaller is dropped (counted), and one coin is left ⇒ empty plan.
     let coins = vec![ok(0, 400), ok(1, 300)];
-    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::ECONOMY, CAP);
+    let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::MINIMUM, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.empty_reason, Some(EmptyReason::OneCoin));
     assert_eq!((plan.uneconomic, plan.uneconomic_sat), (1, 300));
@@ -249,7 +256,7 @@ fn uneconomic_coins_are_skipped_and_counted() {
 
 #[test]
 fn zero_or_one_coin_gives_an_empty_plan_with_the_reason() {
-    let rate = FeeRate::ECONOMY;
+    let rate = FeeRate::MINIMUM;
     let plan = plan_consolidation(&[], THRESHOLD, DEST, 148, rate, CAP);
     assert!(plan.rounds.is_empty());
     assert_eq!(plan.empty_reason, Some(EmptyReason::NoCoins));
@@ -282,7 +289,7 @@ fn zero_or_one_coin_gives_an_empty_plan_with_the_reason() {
 
 #[test]
 fn uncompressed_inputs_are_sized_at_180_bytes() {
-    let rate = FeeRate::ECONOMY;
+    let rate = FeeRate::MINIMUM;
     let mut coins: Vec<ConsolidationCoin> = (0..10u32)
         .map(|i| coin(i, COIN + u64::from(i), TxStatus::Confirmed, 0, 180))
         .collect();
@@ -323,7 +330,7 @@ fn tiny_coins_take_a_second_round_from_round_one_outputs() {
     // 2 combines them; its inputs are round 1's outputs, sized for the
     // destination's key form.
     let coins: Vec<ConsolidationCoin> = (0..1_500u32).map(|i| ok(i, COIN / 100)).collect();
-    let rate = FeeRate::ECONOMY;
+    let rate = FeeRate::MINIMUM;
     let plan = plan_consolidation(&coins, THRESHOLD, DEST, 180, rate, CAP);
     check_tx_rules(&plan);
     assert_eq!(plan.round_count(), 2);
@@ -379,13 +386,13 @@ fn plan_does_not_depend_on_coin_order() {
         .collect();
     // Equal amounts break ties by outpoint.
     coins.extend((900..920u32).map(|i| ok(i, COIN)));
-    let a = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL, CAP);
+    let a = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::PRIORITY, CAP);
     coins.reverse();
     let mut seed = 3u64;
     for i in (1..coins.len()).rev() {
         coins.swap(i, (lcg(&mut seed) as usize) % (i + 1));
     }
-    let b = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::NORMAL, CAP);
+    let b = plan_consolidation(&coins, THRESHOLD, DEST, 148, FeeRate::PRIORITY, CAP);
     assert_eq!(a, b);
     check_tx_rules(&a);
 }
@@ -402,7 +409,7 @@ fn round1_sources(plan: &ConsolidationPlan<&str>) -> HashSet<InputSource> {
 fn round_one_is_capped_at_max_round1_txs() {
     // Coin i holds 1 RTM + i sat, so "the largest" is clear.
     let coins: Vec<ConsolidationCoin> = (0..1_500u32).map(|i| ok(i, COIN + u64::from(i))).collect();
-    let rate = FeeRate::NORMAL;
+    let rate = FeeRate::PRIORITY;
     let plan = plan_consolidation(&coins, THRESHOLD, DEST, 148, rate, 2);
     check_tx_rules(&plan);
     assert_eq!((plan.round_count(), plan.tx_count()), (1, 2));
@@ -456,7 +463,7 @@ fn round_one_is_capped_at_max_round1_txs() {
 
 #[test]
 fn unconfirmed_and_bad_size_coins_are_counted_not_dropped_silently() {
-    let rate = FeeRate::ECONOMY;
+    let rate = FeeRate::MINIMUM;
     let mut coins: Vec<ConsolidationCoin> = (0..10u32).map(|i| ok(i, COIN)).collect();
     coins.extend([
         // Spendable, under the threshold, not confirmed yet: counted.
@@ -524,7 +531,7 @@ proptest! {
             0..1_400,
         ),
         threshold in prop::sample::select(vec![1_000u64, COIN, 50 * COIN, THRESHOLD, 500 * COIN]),
-        rate in prop::sample::select(vec![FeeRate::ECONOMY, FeeRate::NORMAL, FeeRate::PRIORITY]),
+        rate in prop::sample::select(vec![FeeRate::MINIMUM, FeeRate::PRIORITY, FeeRate::custom(5_000).unwrap()]),
         dest_input_size in prop::sample::select(vec![148usize, 180]),
         max_round1_txs in prop::sample::select(vec![0usize, 1, 2, CAP]),
     ) {
