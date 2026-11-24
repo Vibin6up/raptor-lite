@@ -120,7 +120,7 @@ component LockRow inherits Rectangle {
                 font-weight: 500;
                 horizontal-stretch: 1;
                 accessible-role: AccessibleRole.text;
-                accessible-label: "Lock amount";
+                accessible-label: "Lock amount " + self.text;
             }
             count-w := Text {
                 text: root.countdown;
@@ -134,7 +134,7 @@ component LockRow inherits Rectangle {
                 horizontal-alignment: right;
                 visible: root.countdown != "";
                 accessible-role: AccessibleRole.content-info;
-                accessible-label: "Lock countdown";
+                accessible-label: "Lock countdown " + self.text;
             }
         }
 
@@ -145,7 +145,7 @@ component LockRow inherits Rectangle {
             font-size: Theme.t-body;
             font-weight: 500;
             accessible-role: AccessibleRole.text;
-            accessible-label: "Lock amount";
+            accessible-label: "Lock amount " + self.text;
         }
 
         // The recipient line (outgoing rows only — P6-FUT-2): sits between
@@ -190,7 +190,9 @@ component LockRow inherits Rectangle {
             // fits the viewport and the Flickable stops centring it.
             wrap: word-wrap;
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Unlock rule";
+            // P6-G33 (062 item 1): the rule ("after 100 blocks", "in 2 h") is
+            // the information — the name carries it.
+            accessible-label: "Unlock rule " + self.text;
         }
 
         if root.narrow:
@@ -202,7 +204,7 @@ component LockRow inherits Rectangle {
             font-weight: 600;
             visible: root.countdown != "";
             accessible-role: AccessibleRole.content-info;
-            accessible-label: "Lock countdown";
+            accessible-label: "Lock countdown " + self.text;
         }
     }
 }

@@ -346,10 +346,14 @@ fn the_settings_switch_shows_and_hides_the_links_without_a_restart() {
     assert!(button(&app, TX_LINK).is_none(), "off again: no txid link");
     assert!(button(&app, &addr_link(&addr(1))).is_none());
     // The plain id text is back in its place.
+    let id_short = app.global::<rl_gui::TxDetail>().get_txid_short();
     assert!(
-        ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction id")
-            .next()
-            .is_some()
+        ElementHandle::find_by_accessible_label(
+            app.as_ref(),
+            &format!("Transaction id {id_short}")
+        )
+        .next()
+        .is_some()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -476,9 +480,13 @@ fn the_fee_card_shows_only_with_a_known_fee() {
     assert!(card().is_none(), "a receive has no fee card");
     // No gap where the card was: the label block follows the time line at
     // one column spacing (s3).
-    let time = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction time")
-        .next()
-        .expect("the time line");
+    let time_val = app.global::<rl_gui::TxDetail>().get_time();
+    let time = ElementHandle::find_by_accessible_label(
+        app.as_ref(),
+        &format!("Transaction time {time_val}"),
+    )
+    .next()
+    .expect("the time line");
     let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Label caption")
         .next()
         .expect("the label row");
@@ -828,9 +836,13 @@ fn labelled_at(width: f32, height: f32) -> Rc<rl_gui::App> {
 /// pattern). One `#[test]` per size: the testing platform initializes once
 /// per thread (Fable 047).
 fn assert_label_fits(app: &Rc<rl_gui::App>, window_w: f32) {
-    let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction label")
-        .next()
-        .unwrap_or_else(|| panic!("the label value element at {window_w}"));
+    let label_val = app.global::<rl_gui::TxDetail>().get_label();
+    let label = ElementHandle::find_by_accessible_label(
+        app.as_ref(),
+        &format!("Transaction label {label_val}"),
+    )
+    .next()
+    .unwrap_or_else(|| panic!("the label value element at {window_w}"));
     let p = label.absolute_position();
     let s = label.size();
     let right = p.x + s.width;
@@ -885,7 +897,7 @@ fn label_value_fits_at_default_size() {
 #[test]
 fn label_value_fits_at_minimum_size() {
     let app = labelled_at(480.0, 360.0);
-    scroll_detail_to(&app, "Transaction label", 360.0);
+    scroll_detail_to(&app, "Transaction label alice", 360.0);
     assert_label_fits(&app, 480.0);
 }
 
@@ -1077,9 +1089,13 @@ fn the_txid_row_shows_the_truncated_form_of_the_full_hex() {
     vm.lock()
         .expect("vm lock")
         .set_gui_settings(Chain::Mainnet, false);
-    let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction id")
-        .next()
-        .expect("the txid row's text renders");
+    let id_short = app.global::<rl_gui::TxDetail>().get_txid_short();
+    let row = ElementHandle::find_by_accessible_label(
+        app.as_ref(),
+        &format!("Transaction id {id_short}"),
+    )
+    .next()
+    .expect("the txid row's text renders");
     assert_eq!(row.accessible_role(), Some(AccessibleRole::ContentInfo));
     let copy = ElementHandle::find_by_accessible_label(app.as_ref(), "Copy transaction id")
         .next()
