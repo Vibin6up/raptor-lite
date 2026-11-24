@@ -11,7 +11,7 @@ error: InsufficientFunds { required_sats: 192, available_sats: 100 }
 persisted: unchanged
 
 == the fee leaves a sub-dust output
-error: Other("Max would pay a sub-dust output: the 340 sat miner fee leaves 360 sats, below the 546 sat threshold")
+error: Other("Max would pay a sub-dust output: the 192 sat miner fee leaves 408 sats, below the 546 sat threshold")
 persisted: unchanged
 
 == rate 0

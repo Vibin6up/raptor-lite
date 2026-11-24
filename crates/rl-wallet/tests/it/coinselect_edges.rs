@@ -98,7 +98,11 @@ fn b_fee_included_one_coin_with_change_beats_fourteen_small_ones() {
     assert_eq!(amounts(&sel), vec![20_000], "{sel:?}");
     assert_eq!(sel.fee_sat, 1_130, "{sel:?}");
     assert_eq!(sel.change_sat, 10_000, "{sel:?}");
-    assert_eq!(sel.inputs_sat - sel.change_sat, 10_000, "exactly the total leaves");
+    assert_eq!(
+        sel.inputs_sat - sel.change_sat,
+        10_000,
+        "exactly the total leaves"
+    );
 
     // The milder case: at 1 sat/vB the fourteen coins would pay (fee
     // 2,116, recipient 7,884), but one coin with change costs 226.
@@ -257,7 +261,11 @@ fn oracle(amts: &[u64], target: u64, rate: FeeRate) -> Option<(u64, u64)> {
 /// The selection is internally consistent for `target` and `rate`.
 fn assert_valid(sel: &Selection, cs: &[Coin], target: u64, rate: FeeRate, idx: Option<u32>) {
     assert!(!sel.coins.is_empty(), "{sel:?}");
-    let mut pts: Vec<_> = sel.coins.iter().map(|c| (c.outpoint.txid, c.outpoint.vout)).collect();
+    let mut pts: Vec<_> = sel
+        .coins
+        .iter()
+        .map(|c| (c.outpoint.txid, c.outpoint.vout))
+        .collect();
     pts.sort();
     pts.dedup();
     assert_eq!(pts.len(), sel.coins.len(), "no coin twice: {sel:?}");
@@ -266,8 +274,14 @@ fn assert_valid(sel: &Selection, cs: &[Coin], target: u64, rate: FeeRate, idx: O
         sel.inputs_sat,
         sel.coins.iter().map(|c| c.amount_sat).sum::<u64>()
     );
-    assert!(sel.change_sat == 0 || sel.change_sat >= DUST_P2PKH, "{sel:?}");
-    assert_eq!(sel.change_index, (sel.change_sat > 0).then_some(idx).flatten());
+    assert!(
+        sel.change_sat == 0 || sel.change_sat >= DUST_P2PKH,
+        "{sel:?}"
+    );
+    assert_eq!(
+        sel.change_index,
+        (sel.change_sat > 0).then_some(idx).flatten()
+    );
     assert_eq!(sel.size_bytes, coins_tx_size(&sel.coins, sel.n_outputs()));
     assert_eq!(sel.fee_sat, fee_for_size(rate, sel.size_bytes));
     assert_eq!(
@@ -389,9 +403,19 @@ fn assert_valid_fee_included(
         sel.inputs_sat,
         sel.coins.iter().map(|c| c.amount_sat).sum::<u64>()
     );
-    assert_eq!(sel.inputs_sat - sel.change_sat, total, "exactly the total leaves");
-    assert!(sel.change_sat == 0 || sel.change_sat >= DUST_P2PKH, "{sel:?}");
-    assert_eq!(sel.change_index, (sel.change_sat > 0).then_some(idx).flatten());
+    assert_eq!(
+        sel.inputs_sat - sel.change_sat,
+        total,
+        "exactly the total leaves"
+    );
+    assert!(
+        sel.change_sat == 0 || sel.change_sat >= DUST_P2PKH,
+        "{sel:?}"
+    );
+    assert_eq!(
+        sel.change_index,
+        (sel.change_sat > 0).then_some(idx).flatten()
+    );
     assert_eq!(sel.size_bytes, coins_tx_size(&sel.coins, sel.n_outputs()));
     assert_eq!(sel.fee_sat, fee_for_size(rate, sel.size_bytes));
     assert_eq!(sel.dropped_change_sat, 0, "{sel:?}");

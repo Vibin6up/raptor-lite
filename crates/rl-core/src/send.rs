@@ -545,6 +545,28 @@ fn exact_output(
     Ok((fee, value))
 }
 
+/// Addendum-1 F (P6-V37): Send all and the sweep leave out the coins worth
+/// no more than the fee of their own input at `rate` — each one would
+/// lower the amount that arrives — by the rule the input consolidation
+/// uses ([`coinselect::consolidate::is_economic`]). Returns the draft note
+/// "N coins too small to move were left", or `None` when none was. When
+/// every coin is that small none is left out, so the usual refusal (the
+/// fee is more than the total) names the shortfall.
+fn leave_too_small(coins: &mut Vec<Coin>, rate: FeeRate) -> Option<String> {
+    let economic =
+        |c: &Coin| coinselect::consolidate::is_economic(c.amount_sat, c.input_size, rate);
+    let small = coins.iter().filter(|c| !economic(c)).count();
+    if small == 0 || small == coins.len() {
+        return None;
+    }
+    coins.retain(economic);
+    Some(if small == 1 {
+        "1 coin too small to move was left".to_string()
+    } else {
+        format!("{small} coins too small to move were left")
+    })
+}
+
 /// Block (d): store the draft under the next id (monotonic within the
 /// process), stamped with the time it was made (Fable F13 expiry).
 fn store_draft(
@@ -798,6 +820,10 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
         "selected coin missing from the ledger",
         &|a| keymap.get(a).copied(),
     )?;
+    // Finding 029 item 4 (P6-V37): the number is what the miner gets
+    // beyond the quoted one-output fee (`actual_fee − fee_sat`, so it
+    // includes the suppressed change output's own fee), shown whenever it
+    // is above zero.
     if sel.dropped_change_sat > 0 {
         warnings.push(format!(
             "sub-dust change {} sats absorbed into the fee",
@@ -944,7 +970,9 @@ pub(crate) fn draft_send(rt: &mut CoreRuntime, req: &SendRequest) -> Result<Draf
 /// immature, frozen and asset rows are left in place, each named in the
 /// draft's warnings with the same note [`sweep_imported`] uses
 /// (finding 029), and the "no spendable coins" refusal looks at the
-/// filtered list.
+/// filtered list. Addendum-1 F (P6-V37): a coin worth no more than the fee
+/// of its own input is left too, and a note says how many
+/// (`leave_too_small`).
 ///
 /// Refusals, before any state is touched:
 /// - a future wrapper (v0: pass a fixed amount);
@@ -997,8 +1025,10 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
     }
 
     // 2. Fee rate (sat/vB): request > settings > the preset default — the
-    //    same ladder as `draft_send` (`resolve_rate`).
+    //    same ladder as `draft_send` (`resolve_rate`). Addendum-1 F: the
+    //    coins worth no more than their own input fee are left, counted.
     let rate = resolve_rate(db, req.fee_rate_sats_per_vb)?;
+    let too_small = leave_too_small(&mut coins, rate);
 
     // 3. Size: every (spendable) coin into one output, each input at its
     //    real size (P4F-4 / finding 025: an uncompressed imported key
@@ -1060,8 +1090,9 @@ pub(crate) fn draft_send_max(rt: &mut CoreRuntime, req: &SendRequest) -> Result<
         miner_fee_sats: fee,
         special_fee_sats: None,
         size_bytes: size as u32,
-        // Finding 001: the non-spendable coins left in place, each named.
-        warnings: skipped,
+        // Finding 001: the non-spendable coins left in place, each named;
+        // Addendum-1 F: then how many were too small to move.
+        warnings: skipped.into_iter().chain(too_small).collect(),
         // Max spends everything into the one payment output — no change.
         change_index: None,
         asset_change_index: None,
@@ -2320,7 +2351,9 @@ fn persist_derived_target(
 /// rules, so an asset / immature / frozen coin on an imported address
 /// would otherwise be built as a plain P2PKH input and the whole sweep
 /// rejected AFTER `prepare_confirm` persisted the target index. Such coins
-/// are left in place and named in the draft's warnings.
+/// are left in place and named in the draft's warnings. Addendum-1 F
+/// (P6-V37): so is a coin worth no more than the fee of its own input,
+/// counted in one note (`leave_too_small`).
 pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<Draft, CoreError> {
     // Fable F13: release the target indexes held by expired drafts
     // before reserving a fresh one (an expired draft never signs, so its
@@ -2390,7 +2423,10 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
 
     // 3. Fee rate (sat/vB): settings > the preset default (no request
     //    here); the ceiling applies to a stored rate too (P6-F005).
+    //    Addendum-1 F: the coins worth no more than their own input fee
+    //    are left, counted.
     let rate = resolve_rate(db, None)?;
+    let too_small = leave_too_small(&mut coins, rate);
 
     // 4. Size/fee/target: one payment output, no change, each input at its
     //    real size (P4F-4). P6-V03 (finding 026): refused over the standard
@@ -2466,8 +2502,10 @@ pub(crate) fn sweep_imported(rt: &mut CoreRuntime, to_internal: bool) -> Result<
         size_bytes: size as u32,
         warnings: {
             // Finding 029: name the imported coins the sweep deliberately
-            // left in place (exclusion flags), alongside the move note.
+            // left in place (exclusion flags), alongside the move note;
+            // Addendum-1 F: and how many were too small to move.
             let mut warnings = skipped;
+            warnings.extend(too_small);
             warnings.push(format!(
                 "sweep: moving {} imported coin(s) into a fresh {} address (offer-only, PLAN §6.1)",
                 coins.len(),

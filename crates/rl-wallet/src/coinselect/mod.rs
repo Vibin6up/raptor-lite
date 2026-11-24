@@ -3,14 +3,19 @@
 //! [`select`] picks spendable coins to fund a payment of `target` satoshi:
 //!
 //! 1. **Branch-and-bound** — a budget-bounded exhaustive search for an
-//!    *exact* subset whose sum is `target + fee` with no change output. A
-//!    coin worth no more than its own input fee at the rate never joins it
-//!    (Addendum-1 A), and with change allowed the match is kept only when
-//!    it costs no more than the largest-first pick (P6-V37).
+//!    *exact* subset whose sum is `target + fee` with no change output.
+//!    With change allowed, a coin worth no more than its own input fee at
+//!    the rate never joins it, and the match is kept only when its actual
+//!    fee is no higher than the largest-first pick's (Addendum-1 A).
 //! 2. **Largest-first** — take coins from the largest down until the sum
 //!    covers `target + fee` of the ONE-output tx (finding 029 item 5); the
 //!    surplus becomes change when that change is ≥ dust after paying for
 //!    its own output, else it is dropped into the fee.
+//!
+//! [`select_fee_included`] accepts an exact subset only when the
+//! recipient keeps ≥ dust after its fee, and keeps the lower fee of that
+//! subset and the largest-first change pick (finding 029 item 3,
+//! Addendum-1 B).
 //!
 //! Exclusions (PLAN §6.5): [`Coin::is_spendable`] is false for `Asset`,
 //! `FutureLocked`, `Immature`, `Frozen` and `Unverified` coins, and those
@@ -521,9 +526,13 @@ fn sorted_spendable(coins: &[Coin]) -> Vec<Coin> {
 /// change outputs. Excluded coins (see [`Coin::is_spendable`]) are ignored.
 ///
 /// Branch-and-bound runs first — it finds an exact match (no change) when
-/// one exists; when it finds none, the largest-first fallback takes coins
-/// from the largest down and routes the surplus to change, dropping
-/// sub-dust change into the fee. Insufficient funds report
+/// one exists, leaving out coins worth no more than their own input fee
+/// when change is allowed; largest-first takes the fewest coins that pay
+/// the one-output fee and routes the surplus to change when that change
+/// is ≥ dust after its own output's fee, else leaves it to the miner
+/// (finding 029 items 4-5). With change allowed an exact match is kept
+/// only when its actual fee is no higher than largest-first's
+/// (Addendum-1 A); with change disabled it wins. Insufficient funds report
 /// [`SelectError::InsufficientFunds`] with `required` and `available`
 /// counting spendable coins only; a selection that would reach
 /// [`MAX_STANDARD_TX_SIZE`] is [`SelectError::TxTooLarge`].
@@ -567,21 +576,26 @@ pub fn select_future(
 /// `total` leaves the wallet and the change (`inputs − total`) comes back.
 /// Selection therefore covers `total` itself — never `total + fee`:
 ///
+///   * `total == 0` → [`SelectError::ZeroTotal`] (Addendum-1 B);
 ///   * branch-and-bound first: a subset summing EXACTLY to `total` (no fee
 ///     term — with no change output the fee is paid entirely out of the
 ///     recipient output, `inputs = total`); the fee is then sized for that
-///     subset's one-output tx. When the search did not run (more than
-///     4,096 coins, or its node budget ran out) it is not read
-///     as "no match": taking every coin is tried directly (finding 029
-///     item 2);
-///   * otherwise the largest-first fallback takes coins until the surplus
-///     over `total` reaches [`DUST_P2PKH`]: the change output carries
+///     subset's one-output tx, and the subset counts only when the
+///     recipient keeps at least [`DUST_P2PKH`] after it (finding 029 item
+///     3). When the search did not run (more than 4,096 coins, or its node
+///     budget ran out) it is not read as "no match": taking every coin is
+///     tried directly (finding 029 item 2), under the same dust rule;
+///   * the largest-first change pick takes coins until the surplus over
+///     `total` reaches [`DUST_P2PKH`]: the change output carries
 ///     `inputs − total`, the fee is sized for the final two-output tx and
-///     comes out of the recipient output, and `inputs − change = total`;
-///   * no prefix reaching `total + dust` exists (and no exact match was
-///     found) → [`SelectError::InsufficientFunds`] with `required`
-///     `total + dust`: a sub-dust surplus cannot be absorbed into the fee,
-///     because the typed total must be what leaves the wallet;
+///     comes out of the recipient output, and `inputs − change = total`.
+///     When both exist, the lower fee wins; a tie keeps the exact match
+///     (Addendum-1 B);
+///   * no prefix reaching `total + dust` exists (and no exact match that
+///     pays was found) → [`SelectError::InsufficientFunds`] with
+///     `required` `total + dust`: a sub-dust surplus cannot be absorbed
+///     into the fee, because the typed total must be what leaves the
+///     wallet;
 ///   * a selection at [`MAX_STANDARD_TX_SIZE`] or more →
 ///     [`SelectError::TxTooLarge`] (an exact match that is too large wins
 ///     over "insufficient funds": the funds are there).
@@ -590,51 +604,64 @@ pub fn select_future(
 /// address index the change output goes to; `None` disables change
 /// outputs — then only an exact match can succeed, and any surplus is
 /// refused as [`SelectError::OvershootWithoutChange`]). Same errors as
-/// [`select`]. The caller still refuses a recipient share (`total − fee`)
-/// below dust — this function sizes the fee for the final tx but does not
-/// know the recipient script's dust threshold.
+/// [`select`], plus [`SelectError::ZeroTotal`]. The caller still refuses a
+/// recipient share (`total − fee`) below dust — an exact match already
+/// leaves at least [`DUST_P2PKH`], the change pick is not checked here
+/// (this function does not know the recipient script's dust threshold).
 pub fn select_fee_included(
     coins: &[Coin],
     total: u64,
     fee_rate: FeeRate,
     change: Option<u32>,
 ) -> Result<Selection, SelectError> {
+    // Addendum-1 B: a total of 0 has nothing to pay (the zero-rate search
+    // used to match the empty set).
+    if total == 0 {
+        return Err(SelectError::ZeroTotal);
+    }
     let spendable = sorted_spendable(coins);
 
     // Exact match (no change): a subset summing exactly to `total`. The
     // search runs at a zero fee rate so the required sum is `total`
     // itself — the fee rides on top, paid from the recipient output, so
     // adding an input must not raise the requirement (a constant
-    // requirement only prunes tighter, never looser).
-    let exact: Option<Vec<Coin>> = match branch_and_bound(&spendable, total, FeeRate(0), 0) {
-        Bnb::Found(sel) => Some(sel.coins),
-        Bnb::NoMatch => None,
-        // Finding 029 item 2: a skipped search is not "no exact match" —
-        // try the one exact subset that needs no search: every coin.
-        Bnb::NotSearched => {
-            let sum = spendable
-                .iter()
-                .fold(0u64, |a, c| a.saturating_add(c.amount_sat));
-            (sum == total).then(|| spendable.clone())
-        }
-    };
+    // requirement only prunes tighter, never looser). A subset counts only
+    // when the recipient keeps ≥ dust after its fee (finding 029 item 3).
+    let pays = |fee: u64| total.saturating_sub(fee) >= DUST_P2PKH;
+    let exact_coins: Option<Vec<Coin>> =
+        match branch_and_bound(&spendable, total, FeeRate(0), 0, false, Some(fee_rate)) {
+            Bnb::Found(sel) => Some(sel.coins),
+            Bnb::NoMatch => None,
+            // Finding 029 item 2: a skipped search is not "no exact match" —
+            // try the one exact subset that needs no search: every coin.
+            Bnb::NotSearched => {
+                let sum = spendable
+                    .iter()
+                    .fold(0u64, |a, c| a.saturating_add(c.amount_sat));
+                (sum == total).then(|| spendable.clone())
+            }
+        };
     // An exact match that is too large: the funds are there, so a later
-    // shortfall reports the size limit, not "insufficient funds".
+    // shortfall reports the size limit, not "insufficient funds" (checked
+    // before the dust rule, which a too-large match fails anyway).
     let mut oversize_exact: Option<usize> = None;
-    if let Some(sel_coins) = exact {
+    let mut exact: Option<Selection> = None;
+    if let Some(sel_coins) = exact_coins {
         let size = coins_tx_size(&sel_coins, 1);
-        if fits_standard(size) {
-            return Ok(Selection {
-                inputs_sat: sel_coins.iter().map(|c| c.amount_sat).sum(),
+        let fee = fee_for_size(fee_rate, size);
+        if !fits_standard(size) {
+            oversize_exact = Some(sel_coins.len());
+        } else if pays(fee) {
+            exact = Some(Selection {
+                inputs_sat: total,
                 coins: sel_coins,
-                fee_sat: fee_for_size(fee_rate, size),
+                fee_sat: fee,
                 size_bytes: size,
                 change_sat: 0,
                 change_index: None,
                 dropped_change_sat: 0,
             });
         }
-        oversize_exact = Some(sel_coins.len());
     }
     let refuse = |e: SelectError| match oversize_exact {
         Some(coins) => SelectError::TxTooLarge { coins },
@@ -648,7 +675,7 @@ pub fn select_fee_included(
         let (k, sum) = prefix_surplus(&spendable, total, DUST_P2PKH);
         if sum >= total.saturating_add(DUST_P2PKH) {
             let size = coins_tx_size(&spendable[..k], 2);
-            return fit(Selection {
+            let with_change = Selection {
                 coins: spendable[..k].to_vec(),
                 inputs_sat: sum,
                 fee_sat: fee_for_size(fee_rate, size),
@@ -656,12 +683,28 @@ pub fn select_fee_included(
                 change_sat: sum - total,
                 change_index: Some(idx),
                 dropped_change_sat: 0,
-            });
+            };
+            // Addendum-1 B: the exact match only when its fee is no higher
+            // (a tie keeps it: no change output); the recipient pays the
+            // fee, so the lower fee is what they get more of.
+            return match exact {
+                Some(ex)
+                    if ex.fee_sat <= with_change.fee_sat
+                        || !fits_standard(with_change.size_bytes) =>
+                {
+                    Ok(ex)
+                }
+                _ => fit(with_change),
+            };
         }
-        // No exact match and no legal change output: a real shortfall.
-        // `required` is the minimum feasible total (an exact match was
-        // already searched for — it needs exactly `total`; a change send
-        // needs `total + dust`).
+        if let Some(ex) = exact {
+            return Ok(ex);
+        }
+        // No exact match that pays and no legal change output: a real
+        // shortfall. `required` is the minimum feasible total (an exact
+        // match was already searched for — it needs exactly `total` and a
+        // fee that leaves the recipient dust; a change send needs `total
+        // + dust`).
         return Err(refuse(SelectError::InsufficientFunds {
             required: total.saturating_add(DUST_P2PKH),
             available: sum,
@@ -671,10 +714,20 @@ pub fn select_fee_included(
     // Change disabled: only an exact match succeeds (already searched for
     // above). Any surplus — dust or not — has nowhere to go: absorbing it
     // into the fee would make more than the typed total leave the wallet.
+    if let Some(ex) = exact {
+        return Ok(ex);
+    }
     let (_k, sum) = prefix_surplus(&spendable, total, 1);
-    if sum < total {
+    if sum <= total {
+        // Short of the total; or every coin together is exactly the total
+        // but its fee leaves the recipient under dust (no exact match
+        // pays), reported at the change path's minimum, `total + dust`.
         return Err(refuse(SelectError::InsufficientFunds {
-            required: total,
+            required: if sum < total {
+                total
+            } else {
+                total.saturating_add(DUST_P2PKH)
+            },
             available: sum,
         }));
     }
@@ -709,19 +762,39 @@ fn select_impl(
 
     // An exact match over the size limit falls back to largest-first
     // (fewer, larger coins); if that cannot pay either, the refusal is the
-    // size limit — the funds are there.
+    // size limit — the funds are there. With change allowed, coins worth
+    // no more than their own input fee stay out of the exact search
+    // (Addendum-1 A rule 1). With change disabled every coin may join: the
+    // exact match is then the only way to place a surplus of dust or more.
     let mut oversize_exact: Option<usize> = None;
-    match branch_and_bound(&spendable, target, fee_rate, extra) {
-        Bnb::Found(sel) if fits_standard(sel.size_bytes) => return Ok(sel),
-        Bnb::Found(sel) => oversize_exact = Some(sel.coins.len()),
-        Bnb::NoMatch | Bnb::NotSearched => {}
+    let exact = match branch_and_bound(&spendable, target, fee_rate, extra, change.is_some(), None)
+    {
+        Bnb::Found(sel) if fits_standard(sel.size_bytes) => Some(sel),
+        Bnb::Found(sel) => {
+            oversize_exact = Some(sel.coins.len());
+            None
+        }
+        Bnb::NoMatch | Bnb::NotSearched => None,
+    };
+    if change.is_none()
+        && let Some(sel) = exact
+    {
+        return Ok(sel);
     }
-    match largest_first(&spendable, target, fee_rate, change, extra) {
+    let lf = match largest_first(&spendable, target, fee_rate, change, extra) {
         Ok(sel) => fit(sel),
         Err(e) => Err(match oversize_exact {
             Some(coins) => SelectError::TxTooLarge { coins },
             None => e,
         }),
+    };
+    // Addendum-1 A rule 2: an exact match is kept only when it costs no
+    // more than largest-first plus change — the lower actual fee wins; a
+    // tie keeps the exact match (no change output).
+    match (exact, lf) {
+        (Some(ex), Ok(lf)) if lf.actual_fee(target) < ex.actual_fee(target) => Ok(lf),
+        (Some(ex), _) => Ok(ex),
+        (None, lf) => lf,
     }
 }
 
@@ -762,7 +835,30 @@ enum Bnb {
 /// Branch-and-bound over `coins` (largest first): find a subset whose sum is
 /// exactly `target + fee` (no change), the fee sized on the subset's real
 /// input sizes.
-fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate, extra: usize) -> Bnb {
+///
+/// `economic_only` leaves out every coin worth no more than the fee of its
+/// own input at `rate` ([`consolidate::is_economic`], Addendum-1 A rule
+/// 1): such a coin only lands the sum by paying the miner more than it
+/// holds. `recipient_rate` marks a fee-included search (the fee comes out
+/// of `target`, P6-M4b): a subset is accepted only when `target` minus
+/// its one-output fee at that rate stays ≥ [`DUST_P2PKH`] (finding 029
+/// item 3), so a first match that cannot pay never hides one that can.
+fn branch_and_bound(
+    coins: &[Coin],
+    target: u64,
+    rate: FeeRate,
+    extra: usize,
+    economic_only: bool,
+    recipient_rate: Option<FeeRate>,
+) -> Bnb {
+    let economic = |c: &Coin| consolidate::is_economic(c.amount_sat, c.input_size, rate);
+    let kept: Vec<Coin>;
+    let coins = if economic_only && !coins.iter().all(economic) {
+        kept = coins.iter().filter(|c| economic(c)).cloned().collect();
+        &kept[..]
+    } else {
+        coins
+    };
     let n = coins.len();
     if n == 0 {
         return Bnb::NoMatch;
@@ -796,6 +892,7 @@ fn branch_and_bound(coins: &[Coin], target: u64, rate: FeeRate, extra: usize) ->
         target,
         rate,
         extra,
+        recipient_rate,
         budget: BB_NODE_BUDGET,
         aborted: false,
         chosen: Vec::new(),
@@ -834,6 +931,9 @@ struct Bb<'a> {
     rate: FeeRate,
     /// Extra payload bytes added to every size/fee estimate.
     extra: usize,
+    /// Fee-included search: the rate of the fee the recipient pays out of
+    /// `target` (see [`branch_and_bound`]).
+    recipient_rate: Option<FeeRate>,
     budget: u64,
     /// Set when the node budget ran out — the result is then invalid.
     aborted: bool,
@@ -847,8 +947,9 @@ impl<'a> Bb<'a> {
     /// Depth-first search for the exact subset. `i` is the next coin index
     /// to decide on, `sum`/`n_in`/`in_bytes` the running selection. Prunes:
     /// a subtree that cannot reach the requirement even using everything
-    /// left, and an overshoot that nothing left can claw back (see
-    /// `shrink`).
+    /// left, an overshoot that nothing left can claw back (see `shrink`),
+    /// and, in a fee-included search, a selection whose fee already leaves
+    /// the recipient under dust.
     fn dfs(&mut self, i: usize, sum: u64, n_in: usize, in_bytes: usize) {
         if self.found.is_some() || self.aborted {
             return;
@@ -856,6 +957,19 @@ impl<'a> Bb<'a> {
         self.budget -= 1;
         if self.budget == 0 {
             self.aborted = true;
+            return;
+        }
+
+        // Fee-included (finding 029 item 3): the recipient keeps `target`
+        // minus the one-output fee. Under dust here means under dust for
+        // every larger subset too (each input only adds fee): never
+        // accepted, and the subtree is pruned.
+        if let Some(r) = self.recipient_rate
+            && self
+                .target
+                .saturating_sub(fee_for_size(r, est_size(n_in, in_bytes, 1, self.extra)))
+                < DUST_P2PKH
+        {
             return;
         }
 
@@ -900,17 +1014,22 @@ fn cover(spendable: &[Coin], req: impl Fn(usize, usize) -> u64) -> (usize, u64, 
     (k, sum, bytes)
 }
 
-/// Largest-first fallback: take coins from the largest down until the sum
-/// covers `target + fee` (fees sized with the change output when `change`
-/// is allowed); route the surplus to change, dropping sub-dust change into
-/// the fee. When change is allowed but no prefix covers the two-output
-/// requirement, fall back to the smallest prefix covering the one-output
-/// requirement (no change output, surplus in `dropped_change_sat`); a real
-/// shortfall reports `InsufficientFunds` at the one-output requirement —
-/// the minimum — in both cases. Every size estimate uses the coins' real
-/// input sizes and includes `extra` payload bytes (0 for [`select`], the
-/// `CFutureTx` payload for [`select_future`]). The caller applies the size
-/// limit.
+/// Largest-first: the smallest largest-first prefix whose sum covers
+/// `target` plus its ONE-output fee, and never a coin more (finding 029
+/// item 5). A k-coin prefix holds the most any k coins can, so this is the
+/// fewest inputs any paying subset needs. With change allowed, the surplus
+/// becomes a change output when it still reaches [`DUST_P2PKH`] after
+/// paying for that output's own bytes — i.e. the prefix stops without
+/// change when its surplus over the one-output need is under dust plus
+/// one output's fee. Otherwise the surplus stays with the miner and
+/// `dropped_change_sat` is what the miner gets beyond the quoted fee
+/// (`actual_fee − fee_sat`, item 4). With change disabled, a surplus of
+/// dust or more has nowhere to go ([`SelectError::OvershootWithoutChange`]).
+/// A real shortfall reports `InsufficientFunds` at the one-output
+/// requirement of every spendable coin — the minimum. Every size estimate
+/// uses the coins' real input sizes and includes `extra` payload bytes (0
+/// for [`select`], the `CFutureTx` payload for [`select_future`]). The
+/// caller applies the size limit.
 fn largest_first(
     spendable: &[Coin],
     target: u64,
@@ -918,107 +1037,61 @@ fn largest_first(
     change: Option<u32>,
     extra: usize,
 ) -> Result<Selection, SelectError> {
-    let n_out = 1 + usize::from(change.is_some());
-    let req_for = |n_out: usize| {
-        move |k: usize, bytes: usize| {
-            target.saturating_add(fee_for_size(rate, est_size(k, bytes, n_out, extra)))
-        }
+    let need_for = |k: usize, bytes: usize| {
+        target.saturating_add(fee_for_size(rate, est_size(k, bytes, 1, extra)))
     };
-    let (k, sum, bytes) = cover(spendable, req_for(n_out));
-    let req = req_for(n_out)(k, bytes);
-    if sum < req {
+    let (k, sum, bytes) = cover(spendable, need_for);
+    let need = need_for(k, bytes);
+    if sum < need {
         // Every spendable coin taken and still short: no subset can do
         // better (every prefix fell short, and a subset never exceeds its
         // prefix).
-        match change {
-            // No change address: a real shortfall at the one-output
-            // requirement — the minimum (the error doc's promise).
-            None => {
-                return Err(SelectError::InsufficientFunds {
-                    required: req,
-                    available: sum,
-                });
-            }
-            // Change allowed but the two-output requirement unreachable:
-            // fall back to the one-output requirement instead of reporting
-            // the over-reported two-output `req`.
-            Some(_) => {
-                let (m, sum1, bytes1) = cover(spendable, req_for(1));
-                let req1 = req_for(1)(m, bytes1);
-                if sum1 < req1 {
-                    // No prefix covers even the one-output requirement: a
-                    // real shortfall, reported at that minimum.
-                    return Err(SelectError::InsufficientFunds {
-                        required: req1,
-                        available: sum1,
-                    });
-                }
-                // The smallest largest-first prefix covering the one-output
-                // requirement, as a no-change selection: the surplus goes
-                // to `dropped_change_sat`, whatever its size — it is always
-                // smaller than the fee of a change output (else this prefix
-                // would have covered the two-output requirement), so it can
-                // never fund one. Change was allowed, not disabled, so
-                // `OvershootWithoutChange` never applies on this path.
-                let size = est_size(m, bytes1, 1, extra);
-                return Ok(Selection {
-                    coins: spendable[..m].to_vec(),
-                    inputs_sat: sum1,
-                    fee_sat: fee_for_size(rate, size),
-                    size_bytes: size,
-                    change_sat: 0,
-                    change_index: None,
-                    dropped_change_sat: sum1.saturating_sub(req1),
-                });
-            }
-        }
+        return Err(SelectError::InsufficientFunds {
+            required: need,
+            available: sum,
+        });
     }
-
     let coins: Vec<Coin> = spendable[..k].to_vec();
-    let excess = sum.saturating_sub(req);
-
-    let no_change = |coins: Vec<Coin>, inputs: u64, excess: u64| {
-        let size = est_size(k, bytes, 1, extra);
-        Selection {
-            coins,
-            inputs_sat: inputs,
-            fee_sat: fee_for_size(rate, size),
-            size_bytes: size,
-            change_sat: 0,
-            change_index: None,
-            dropped_change_sat: excess,
-        }
-    };
+    let surplus = sum - need;
 
     match change {
         Some(idx) => {
-            if excess >= DUST_P2PKH {
-                let size = est_size(k, bytes, 2, extra);
-                Ok(Selection {
+            let size = est_size(k, bytes, 2, extra);
+            let fee = fee_for_size(rate, size);
+            let change_sat = sum.saturating_sub(target).saturating_sub(fee);
+            if change_sat >= DUST_P2PKH {
+                return Ok(Selection {
                     coins,
                     inputs_sat: sum,
-                    fee_sat: fee_for_size(rate, size),
+                    fee_sat: fee,
                     size_bytes: size,
-                    change_sat: excess,
+                    change_sat,
                     change_index: Some(idx),
                     dropped_change_sat: 0,
-                })
-            } else {
-                // Sub-dust surplus (incl. zero): no change output; the
-                // surplus is dropped into the fee.
-                Ok(no_change(coins, sum, excess))
+                });
             }
         }
-        None => {
-            if excess >= DUST_P2PKH {
-                // No exact match (branch-and-bound ran first) and no change
-                // address: the surplus has nowhere to go.
-                Err(SelectError::OvershootWithoutChange { excess_sat: excess })
-            } else {
-                Ok(no_change(coins, sum, excess))
-            }
+        // No exact match (branch-and-bound ran first) and no change
+        // address: a surplus of dust or more has nowhere to go.
+        None if surplus >= DUST_P2PKH => {
+            return Err(SelectError::OvershootWithoutChange {
+                excess_sat: surplus,
+            });
         }
+        None => {}
     }
+    // No change output: the surplus (under dust plus one output's fee)
+    // stays with the miner.
+    let size = est_size(k, bytes, 1, extra);
+    Ok(Selection {
+        coins,
+        inputs_sat: sum,
+        fee_sat: fee_for_size(rate, size),
+        size_bytes: size,
+        change_sat: 0,
+        change_index: None,
+        dropped_change_sat: surplus,
+    })
 }
 
 // ── Asset coin selection (spec 06 §3.6) ────────────────────────────────────

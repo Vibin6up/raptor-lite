@@ -880,6 +880,72 @@ async fn send_subdust_change() {
     fx.finish("send_subdust_change").await;
 }
 
+/// P6-V37 (finding 029 item 4): the coin covers the TWO-output fee with
+/// nothing to spare, so no change is made; the miner still gets 34 sat
+/// beyond the quoted one-output fee, and the draft says so.
+#[tokio::test]
+async fn send_subdust_change_zero_surplus() {
+    let mut fx = Fx::hd("send_subdust_change_zero_surplus").await;
+    let a = fx.addr().await;
+    // 1 input, 2 outputs is 226 bytes at 1 sat/vB.
+    fx.fund(&a, &[100_226]);
+    fx.mark();
+    let d = fx
+        .send("draft", foreign(), SendAmount::Sats(100_000), Some(1))
+        .await;
+    fx.confirm("confirm", d).await;
+    fx.finish("send_subdust_change_zero_surplus").await;
+}
+
+/// P6-V37 (finding 029 item 5): 100,193 alone pays 100,000 + the 192-sat
+/// one-output fee; the 1,000 coin is not added for a change output.
+#[tokio::test]
+async fn send_one_coin_pays_without_top_up() {
+    let mut fx = Fx::hd("send_one_coin_pays_without_top_up").await;
+    let a = fx.addr().await;
+    fx.fund(&a, &[100_193, 1_000]);
+    fx.mark();
+    let d = fx
+        .send("draft", foreign(), SendAmount::Sats(100_000), Some(1))
+        .await;
+    fx.confirm("confirm", d).await;
+    fx.finish("send_one_coin_pays_without_top_up").await;
+}
+
+/// P6-V37 (finding 029 item 3): of the two exact subsets for a 4,000 sat
+/// fee-included total at 8 sat/vB, 2,700 + 700 + 600 would leave the
+/// recipient 96 sat (under dust); 2,100 + 1,900 leaves 1,280.
+#[tokio::test]
+async fn send_fee_included_exact_that_pays() {
+    let mut fx = Fx::hd("send_fee_included_exact_that_pays").await;
+    let a = fx.addr().await;
+    fx.fund(&a, &[2_700, 2_100, 1_900, 700, 600]);
+    fx.mark();
+    let d = fx
+        .send("draft", foreign(), SendAmount::FeeIncluded(4_000), Some(8))
+        .await;
+    fx.confirm("confirm", d).await;
+    fx.finish("send_fee_included_exact_that_pays").await;
+}
+
+/// P6-V37 (Addendum-1 B): fourteen small coins sum to the 10,000 sat
+/// total exactly, but their fee at 5 sat/vB (10,580) is more than the
+/// total; the 20,000 coin pays 1,130 with 10,000 change.
+#[tokio::test]
+async fn send_fee_included_one_coin_beats_many() {
+    let mut fx = Fx::hd("send_fee_included_one_coin_beats_many").await;
+    let a = fx.addr().await;
+    let mut amounts = vec![20_000, 3_500];
+    amounts.extend([500u64; 13]);
+    fx.fund(&a, &amounts);
+    fx.mark();
+    let d = fx
+        .send("draft", foreign(), SendAmount::FeeIncluded(10_000), Some(5))
+        .await;
+    fx.confirm("confirm", d).await;
+    fx.finish("send_fee_included_one_coin_beats_many").await;
+}
+
 #[tokio::test]
 async fn send_many_inputs() {
     let mut fx = Fx::hd("send_many_inputs").await;
@@ -1315,6 +1381,26 @@ async fn max_skips_unspendable_coins() {
     let d = fx.send("draft", foreign(), SendAmount::Max, Some(1)).await;
     fx.confirm("confirm", d).await;
     fx.finish("max_skips_unspendable_coins").await;
+}
+
+/// P6-V37 (Addendum-1 F): at 5 sat/vB an input costs 740 sat, so the 600
+/// and 700 coins would lower the amount sent; Send all leaves them and
+/// says how many. When every coin is that small, none is left out (the
+/// usual refusal names the shortfall).
+#[tokio::test]
+async fn max_leaves_coins_too_small_to_move() {
+    let mut fx = Fx::hd("max_leaves_coins_too_small_to_move").await;
+    let (a, b) = (fx.addr().await, fx.addr().await);
+    fx.fund(&a, &[RTM, 600]);
+    fx.fund(&b, &[700]);
+    fx.mark();
+    let d = fx.send("draft", foreign(), SendAmount::Max, Some(5)).await;
+    fx.confirm("confirm", d).await;
+    // The confirmed send holds the large coin: only the two small ones
+    // are left, and Send all no longer leaves them out.
+    fx.send("all too small", foreign(), SendAmount::Max, Some(5))
+        .await;
+    fx.finish("max_leaves_coins_too_small_to_move").await;
 }
 
 #[tokio::test]
@@ -1890,6 +1976,24 @@ async fn sweep_skips_unspendable_coins() {
     let d = fx.sweep("draft", false).await;
     fx.confirm("confirm", d).await;
     fx.finish("sweep_skips_unspendable_coins").await;
+}
+
+/// P6-V37 (Addendum-1 F): the sweep leaves the imported coins worth no
+/// more than their own input fee (740 sat at 5 sat/vB) and says how many.
+#[tokio::test]
+async fn sweep_leaves_coins_too_small_to_move() {
+    let (mut fx, imp) = Fx::mixed(
+        "sweep_leaves_coins_too_small_to_move",
+        &[(0x35, true), (0x36, true)],
+    )
+    .await;
+    fx.fund(&imp[0], &[3 * RTM, 740]);
+    fx.fund(&imp[1], &[650]);
+    fx.set_fee(Some(5)).await;
+    fx.mark();
+    let d = fx.sweep("draft", false).await;
+    fx.confirm("confirm", d).await;
+    fx.finish("sweep_leaves_coins_too_small_to_move").await;
 }
 
 #[tokio::test]

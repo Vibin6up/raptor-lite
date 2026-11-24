@@ -5,6 +5,15 @@ crates/rl-wallet/tests/it/main.rs
 crates/rl-wallet/tests/it/coinselect.rs
 crates/rl-core/src/send.rs
 crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/golden/send/send_subdust_change.txt
+crates/rl-core/tests/golden/send/max_refusals.txt
+crates/rl-core/tests/golden/send/sweep_refusals.txt
+crates/rl-core/tests/golden/send/send_subdust_change_zero_surplus.txt
+crates/rl-core/tests/golden/send/send_one_coin_pays_without_top_up.txt
+crates/rl-core/tests/golden/send/send_fee_included_exact_that_pays.txt
+crates/rl-core/tests/golden/send/send_fee_included_one_coin_beats_many.txt
+crates/rl-core/tests/golden/send/max_leaves_coins_too_small_to_move.txt
+crates/rl-core/tests/golden/send/sweep_leaves_coins_too_small_to_move.txt
 .cards/P6-V37.*
 .cards/P6-V37.owns
 # carried from P6-V36 (stack base; includes its W18 lines)
