@@ -64,7 +64,7 @@ fn hex_of(c: slint::Color) -> String {
 /// dark value). Index = the `Theme.scheme` value. Raptoreum Classic is the raptoreum.com
 /// palette (P5-B0-1, Michael 11-07); Blue and Ink are Fable P6's palette A and B (P6-THEMES,
 /// Michael 11-19). The getter calls in `assert_palette` must stay in this same order.
-type Palette = [(&'static str, &'static str, &'static str); 13];
+type Palette = [(&'static str, &'static str, &'static str); 14];
 const PALETTES: [(&str, Palette); 3] = [
     (
         "classic",
@@ -72,6 +72,7 @@ const PALETTES: [(&str, Palette); 3] = [
             ("bg", "F7F6F4", "0F0F0F"),
             ("surface", "FFFFFF", "1C1C1C"),
             ("border", "E9E8E6", "353534"),
+            ("control-border", "8A8783", "70706F"),
             ("text", "1A1A1A", "F2F1EF"),
             ("muted", "69727D", "9AA1AA"),
             ("accent", "B64225", "B64225"),
@@ -90,6 +91,7 @@ const PALETTES: [(&str, Palette); 3] = [
             ("bg", "F8FAFD", "131314"),
             ("surface", "FFFFFF", "1E1F20"),
             ("border", "DADCE0", "3C4043"),
+            ("control-border", "80868D", "70767E"),
             ("text", "1F1F1F", "E3E3E3"),
             ("muted", "5F6368", "9AA0A6"),
             ("accent", "0B57D0", "A8C7FA"),
@@ -108,6 +110,7 @@ const PALETTES: [(&str, Palette); 3] = [
             ("bg", "F6F5F2", "0E0F11"),
             ("surface", "FFFFFF", "1A1B1E"),
             ("border", "E4E2DD", "33353A"),
+            ("control-border", "8A8782", "727170"),
             ("text", "17181A", "F1F0ED"),
             ("muted", "5E6470", "9BA1AC"),
             ("accent", "1F2328", "ECEAE6"),
@@ -135,6 +138,7 @@ fn assert_palette(theme: &Theme, scheme: &str, palette: &Palette, dark: bool) {
         hex_of(theme.get_bg()),
         hex_of(theme.get_surface()),
         hex_of(theme.get_border()),
+        hex_of(theme.get_control_border()),
         hex_of(theme.get_text()),
         hex_of(theme.get_muted()),
         hex_of(theme.get_accent()),
@@ -343,6 +347,33 @@ fn theme_contrast_meets_wcag_aa() {
     }
 }
 
+/// P6-G34 (finding 062 item 2): the control boundary of a control needs 3:1 (WCAG 1.4.11,
+/// non-text contrast). `control-border` is that token — it is ≥ 3.0:1 against both `bg` and
+/// `surface` in every palette, in both modes. (The old `border` token sat at 1.13-1.77:1,
+/// so text fields, secondary buttons, unselected chips and the off switch track read as
+/// invisible boundaries.)
+fn control_border_contrast_meets_wcag_1_4_11() {
+    let app = App::new().expect("new App");
+    let theme = app.global::<Theme>();
+
+    for (i, (scheme, _)) in PALETTES.iter().enumerate() {
+        theme.set_scheme(i as i32);
+        for dark in [false, true] {
+            theme.set_dark(dark);
+            let bases = [("bg", theme.get_bg()), ("surface", theme.get_surface())];
+            for (base_name, base) in bases {
+                let ratio = contrast(theme.get_control_border(), base);
+                assert!(
+                    ratio >= 3.0,
+                    "{scheme}: control-border on {base_name} in {} mode: {:.2}:1 < 3.0:1",
+                    if dark { "dark" } else { "light" },
+                    ratio
+                );
+            }
+        }
+    }
+}
+
 // ── entry point ──────────────────────────────────────────────────────────────────────────
 
 /// One sequential pass over every app-shell UI behaviour: the platform is set exactly once
@@ -358,4 +389,5 @@ fn ui_theme() {
     minimum_size_holds(&window);
     non_color_tokens();
     theme_contrast_meets_wcag_aa();
+    control_border_contrast_meets_wcag_1_4_11();
 }

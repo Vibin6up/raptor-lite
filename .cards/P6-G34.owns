@@ -1,0 +1,15 @@
+# P6-G34 (control outlines at 3:1, a visible disabled switch knob, the long label wraps)
+crates/rl-gui/ui/theme.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/button.slint
+crates/rl-gui/ui/components/chip.slint
+crates/rl-gui/ui/components/toggle.slint
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/tests/ui_theme.rs
+crates/rl-gui/tests/it/ui_components.rs
+# P6-G34: two frozen click-rule entries (P6-W6c) for the new pixel test's
+# theme hooks — same removal card (P6-W6d) as the existing set_dark sites.
+xtask/rl-gui-click-rule.allowlist
+RETRY-NOTES-p6-g34-contrast.md
+.cards/P6-G34.*
+.cards/P6-G34.owns

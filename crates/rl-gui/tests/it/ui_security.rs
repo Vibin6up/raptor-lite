@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::core_guard::StopOnDrop;
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
@@ -167,6 +168,10 @@ fn by_label(app: &rl_gui::App, label: &str, role: AccessibleRole) -> ElementHand
 #[test]
 fn show_words_and_change_password_round_trip() {
     let (handle, dir) = real_core("security-core");
+    // P6-G32: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (this test
+    // has no explicit stop; the guard is the stop).
+    let _stop_guard = StopOnDrop::new(&handle);
     let (app, vm) = app_on(
         Screen::SettingsSecurity,
         Some(handle),

@@ -33,6 +33,8 @@ invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_
 invoke crates/rl-gui/tests/it/ui_address_book.rs edit_prefills_and_relabels_the_row_in_place save_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs picking_a_row_fills_send_and_navigates use_clicked removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_address_book.rs the_book_lists_only_the_contacts_core_returned use_clicked removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs disabled_switch_knob_differs_from_track_in_light_schemes set_dark removed-by P6-W6d
+invoke crates/rl-gui/tests/it/ui_components.rs disabled_switch_knob_differs_from_track_in_light_schemes set_scheme removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_address_input_paste_error_disabled set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_amount_input_value_typing_error_disabled set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_amount_text_render_parts_and_themes set_dark removed-by P6-W6d

@@ -5,13 +5,16 @@
 //
 // In every scheme, every text token is ≥ 4.5:1 (WCAG AA) against `bg` and against `surface` in
 // both modes, and `on-accent` is ≥ 4.5:1 against `accent`; tests/ui_theme.rs recomputes the
-// contrast for every scheme, mode and pair on each run.
+// contrast for every scheme, mode and pair on each run. P6-G34: `control-border` is ≥ 3:1
+// (WCAG 1.4.11, the non-text contrast of a control's boundary) against both `bg` and `surface`
+// in every palette; the test recomputes it too.
 
 // One complete colour set (P6-THEMES): every scheme has a light and a dark one.
 export struct Palette {
     bg: color,
     surface: color,
     border: color,
+    control-border: color,
     text: color,
     muted: color,
     accent: color,
@@ -37,12 +40,12 @@ export global Theme {
     // scheme is two literals here, one branch in `p`, its rows in tests/ui_theme.rs and its
     // name in the Settings chips and `config::Scheme`.
     in-out property<int> scheme: 0;
-    out property<Palette> classic-light: { bg: #F7F6F4, surface: #FFFFFF, border: #E9E8E6, text: #1A1A1A, muted: #69727D, accent: #B64225, accent-text: #B64225, on-accent: #FFFFFF, success: #2E7D32, final: #1B5E20, instant: #1275B1, warning: #9A5B00, danger: #C2185B, scrollbar-thumb: #BDBDBD };
-    out property<Palette> classic-dark: { bg: #0F0F0F, surface: #1C1C1C, border: #353534, text: #F2F1EF, muted: #9AA1AA, accent: #B64225, accent-text: #E2734F, on-accent: #FFFFFF, success: #66BB6A, final: #81C784, instant: #4FA3D9, warning: #FFB74D, danger: #F06292, scrollbar-thumb: #4B4B4B };
-    out property<Palette> blue-light: { bg: #F8FAFD, surface: #FFFFFF, border: #DADCE0, text: #1F1F1F, muted: #5F6368, accent: #0B57D0, accent-text: #0B57D0, on-accent: #FFFFFF, success: #188038, final: #0D652D, instant: #6B2FB3, warning: #9A5B00, danger: #B3261E, scrollbar-thumb: #BDC1C6 };
-    out property<Palette> blue-dark: { bg: #131314, surface: #1E1F20, border: #3C4043, text: #E3E3E3, muted: #9AA0A6, accent: #A8C7FA, accent-text: #A8C7FA, on-accent: #062E6F, success: #5BB974, final: #A8DAB5, instant: #C58AF9, warning: #FDD663, danger: #F28B82, scrollbar-thumb: #5F6368 };
-    out property<Palette> ink-light: { bg: #F6F5F2, surface: #FFFFFF, border: #E4E2DD, text: #17181A, muted: #5E6470, accent: #1F2328, accent-text: #A2391B, on-accent: #FFFFFF, success: #1F7A3A, final: #14532D, instant: #1D5FA8, warning: #8A5200, danger: #C2185B, scrollbar-thumb: #BDBBB6 };
-    out property<Palette> ink-dark: { bg: #0E0F11, surface: #1A1B1E, border: #33353A, text: #F1F0ED, muted: #9BA1AC, accent: #ECEAE6, accent-text: #F0906C, on-accent: #17181A, success: #6CC788, final: #A6E3B8, instant: #7DB3F2, warning: #F2B84B, danger: #F07A9F, scrollbar-thumb: #4B4D52 };
+    out property<Palette> classic-light: { bg: #F7F6F4, surface: #FFFFFF, border: #E9E8E6, control-border: #8A8783, text: #1A1A1A, muted: #69727D, accent: #B64225, accent-text: #B64225, on-accent: #FFFFFF, success: #2E7D32, final: #1B5E20, instant: #1275B1, warning: #9A5B00, danger: #C2185B, scrollbar-thumb: #BDBDBD };
+    out property<Palette> classic-dark: { bg: #0F0F0F, surface: #1C1C1C, border: #353534, control-border: #70706F, text: #F2F1EF, muted: #9AA1AA, accent: #B64225, accent-text: #E2734F, on-accent: #FFFFFF, success: #66BB6A, final: #81C784, instant: #4FA3D9, warning: #FFB74D, danger: #F06292, scrollbar-thumb: #4B4B4B };
+    out property<Palette> blue-light: { bg: #F8FAFD, surface: #FFFFFF, border: #DADCE0, control-border: #80868D, text: #1F1F1F, muted: #5F6368, accent: #0B57D0, accent-text: #0B57D0, on-accent: #FFFFFF, success: #188038, final: #0D652D, instant: #6B2FB3, warning: #9A5B00, danger: #B3261E, scrollbar-thumb: #BDC1C6 };
+    out property<Palette> blue-dark: { bg: #131314, surface: #1E1F20, border: #3C4043, control-border: #70767E, text: #E3E3E3, muted: #9AA0A6, accent: #A8C7FA, accent-text: #A8C7FA, on-accent: #062E6F, success: #5BB974, final: #A8DAB5, instant: #C58AF9, warning: #FDD663, danger: #F28B82, scrollbar-thumb: #5F6368 };
+    out property<Palette> ink-light: { bg: #F6F5F2, surface: #FFFFFF, border: #E4E2DD, control-border: #8A8782, text: #17181A, muted: #5E6470, accent: #1F2328, accent-text: #A2391B, on-accent: #FFFFFF, success: #1F7A3A, final: #14532D, instant: #1D5FA8, warning: #8A5200, danger: #C2185B, scrollbar-thumb: #BDBBB6 };
+    out property<Palette> ink-dark: { bg: #0E0F11, surface: #1A1B1E, border: #33353A, control-border: #727170, text: #F1F0ED, muted: #9BA1AC, accent: #ECEAE6, accent-text: #F0906C, on-accent: #17181A, success: #6CC788, final: #A6E3B8, instant: #7DB3F2, warning: #F2B84B, danger: #F07A9F, scrollbar-thumb: #4B4D52 };
     property<Palette> p: scheme == 1 ? (dark ? blue-dark : blue-light)
         : scheme == 2 ? (dark ? ink-dark : ink-light)
         : (dark ? classic-dark : classic-light);
@@ -51,6 +54,11 @@ export global Theme {
     in property<color> bg: p.bg;
     in property<color> surface: p.surface;
     in property<color> border: p.border;
+    // P6-G34 (finding 062 item 2): the boundary colour of a CONTROL — the outline of text
+    // fields, secondary buttons, unselected chips and the switch's off track. ≥ 3:1
+    // (WCAG 1.4.11) against both `bg` and `surface` in every palette; `border` stays the
+    // lighter divider/card line and is NOT a control boundary.
+    in property<color> control-border: p.control-border;
     in property<color> text: p.text;
     in property<color> muted: p.muted;
     // Fills (buttons, chips); text/icons on it use `on-accent`.
