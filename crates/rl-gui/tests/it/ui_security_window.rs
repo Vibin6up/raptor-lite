@@ -165,7 +165,13 @@ fn wrong_code(key: &[u8], step: u64) -> String {
 /// S + 1, and S replayed is Core's "already used" wait.
 fn two_step_wallet(
     tag: &str,
-) -> (CoreHandle, StopOnDrop, PathBuf, zeroize::Zeroizing<Vec<u8>>, u64) {
+) -> (
+    CoreHandle,
+    StopOnDrop,
+    PathBuf,
+    zeroize::Zeroizing<Vec<u8>>,
+    u64,
+) {
     let (handle, stop, dir) = new_wallet(tag);
     let setup = core_call(&handle, |core, rt| {
         rt.block_on(core.begin_second_factor_setup())
@@ -314,8 +320,14 @@ fn confirm(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, text: &str) {
 
 /// Both prompt boxes are empty.
 fn assert_ask_boxes_empty(app: &rl_gui::App, when: &str) {
-    assert!(sec(app).get_ask_password().is_empty(), "{when}: the prompt's password box is empty");
-    assert!(sec(app).get_ask_code().is_empty(), "{when}: the prompt's code box is empty");
+    assert!(
+        sec(app).get_ask_password().is_empty(),
+        "{when}: the prompt's password box is empty"
+    );
+    assert!(
+        sec(app).get_ask_code().is_empty(),
+        "{when}: the prompt's code box is empty"
+    );
 }
 
 /// Every password and code box of the page is empty.
@@ -386,7 +398,11 @@ fn switch_moves_only_with_the_right_password_and_code() {
     let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0);
     open_security(&app, &vm);
     assert!(status(&handle).ask_again, "Core: on by default");
-    assert_eq!(switch(&app).accessible_checked(), Some(true), "the switch shows on");
+    assert_eq!(
+        switch(&app).accessible_checked(),
+        Some(true),
+        "the switch shows on"
+    );
     let _ = by_label(&app, NOTE, AccessibleRole::Text);
     let wrong = wrong_code(&key, step);
 
@@ -401,7 +417,10 @@ fn switch_moves_only_with_the_right_password_and_code() {
 
     // Empty: refused before any Core call.
     confirm(&app, &vm, "Turn off");
-    assert_eq!(sec(&app).get_ask_error().as_str(), "Enter your password first");
+    assert_eq!(
+        sec(&app).get_ask_error().as_str(),
+        "Enter your password first"
+    );
 
     // A wrong password (with a wrong code): the password line, not changed.
     type_into(&*app, &input(&app, "Password"), WRONG_PW);
@@ -410,8 +429,14 @@ fn switch_moves_only_with_the_right_password_and_code() {
     assert_eq!(sec(&app).get_ask_error().as_str(), "Wrong password");
     let _ = by_label(&app, NOT_CHANGED, AccessibleRole::Text);
     assert_ask_boxes_empty(&app, "wrong password");
-    assert!(sec(&app).get_ask_prompt_open(), "the prompt stays for another try");
-    assert!(sec(&app).get_ask_again() && status(&handle).ask_again, "still on; Core agrees");
+    assert!(
+        sec(&app).get_ask_prompt_open(),
+        "the prompt stays for another try"
+    );
+    assert!(
+        sec(&app).get_ask_again() && status(&handle).ask_again,
+        "still on; Core agrees"
+    );
 
     // The right password, no code: Core asks for it.
     type_into(&*app, &input(&app, "Password"), PW);
@@ -419,7 +444,10 @@ fn switch_moves_only_with_the_right_password_and_code() {
     assert_eq!(sec(&app).get_ask_error().as_str(), "");
     assert_eq!(sec(&app).get_ask_code_error().as_str(), CODE_REQUIRED);
     let _ = by_label(&app, CODE_REQUIRED, AccessibleRole::Text);
-    assert!(sec(&app).get_ask_again() && status(&handle).ask_again, "still on; Core agrees");
+    assert!(
+        sec(&app).get_ask_again() && status(&handle).ask_again,
+        "still on; Core agrees"
+    );
 
     // A wrong code.
     type_into(&*app, &input(&app, "Password"), PW);
@@ -428,7 +456,10 @@ fn switch_moves_only_with_the_right_password_and_code() {
     assert_eq!(sec(&app).get_ask_code_error().as_str(), CODE_WRONG);
     let _ = by_label(&app, NOT_CHANGED, AccessibleRole::Text);
     assert_ask_boxes_empty(&app, "wrong code");
-    assert!(sec(&app).get_ask_again() && status(&handle).ask_again, "still on; Core agrees");
+    assert!(
+        sec(&app).get_ask_again() && status(&handle).ask_again,
+        "still on; Core agrees"
+    );
 
     // The setup's code again: used already — V19a's countdown, and the
     // confirm button waits.
@@ -442,13 +473,20 @@ fn switch_moves_only_with_the_right_password_and_code() {
     );
     assert!(sec(&app).get_ask_waiting());
     assert_eq!(button(&app, "Turn off").accessible_enabled(), Some(false));
-    assert!(sec(&app).get_ask_again() && status(&handle).ask_again, "still on; Core agrees");
+    assert!(
+        sec(&app).get_ask_again() && status(&handle).ask_again,
+        "still on; Core agrees"
+    );
     // The page's clock passes the wait (Core's replay wait is not stored).
     vm.lock()
         .expect("vm lock")
         .on_security_tick(Instant::now() + Duration::from_secs(61));
     pump();
-    assert_eq!(sec(&app).get_ask_code_error().as_str(), "", "the wait ended");
+    assert_eq!(
+        sec(&app).get_ask_code_error().as_str(),
+        "",
+        "the wait ended"
+    );
     assert_eq!(button(&app, "Turn off").accessible_enabled(), Some(true));
 
     // The right password and a fresh code: off, and Core agrees.
@@ -457,23 +495,37 @@ fn switch_moves_only_with_the_right_password_and_code() {
     confirm(&app, &vm, "Turn off");
     assert!(!sec(&app).get_ask_prompt_open(), "the prompt closes");
     assert_ask_boxes_empty(&app, "turned off");
-    assert_eq!(switch(&app).accessible_checked(), Some(false), "the switch shows off");
+    assert_eq!(
+        switch(&app).accessible_checked(),
+        Some(false),
+        "the switch shows off"
+    );
     assert!(!status(&handle).ask_again, "Core: off");
 
     // Back on: the password only (no code box).
     flip(&app, false);
     let _ = by_label(&app, BACK_ON, AccessibleRole::Text);
-    assert!(find(&app, "Code", AccessibleRole::TextInput).is_none(), "no code to turn it on");
+    assert!(
+        find(&app, "Code", AccessibleRole::TextInput).is_none(),
+        "no code to turn it on"
+    );
     type_into(&*app, &input(&app, "Password"), WRONG_PW);
     confirm(&app, &vm, "Turn on");
     assert_eq!(sec(&app).get_ask_error().as_str(), "Wrong password");
     assert_ask_boxes_empty(&app, "wrong password (on)");
-    assert!(!sec(&app).get_ask_again() && !status(&handle).ask_again, "still off; Core agrees");
+    assert!(
+        !sec(&app).get_ask_again() && !status(&handle).ask_again,
+        "still off; Core agrees"
+    );
     type_into(&*app, &input(&app, "Password"), PW);
     confirm(&app, &vm, "Turn on");
     assert!(!sec(&app).get_ask_prompt_open(), "the prompt closes");
     assert_ask_boxes_empty(&app, "turned on");
-    assert_eq!(switch(&app).accessible_checked(), Some(true), "the switch shows on");
+    assert_eq!(
+        switch(&app).accessible_checked(),
+        Some(true),
+        "the switch shows on"
+    );
     assert!(status(&handle).ask_again, "Core: on");
 
     drop(vm);
@@ -491,7 +543,10 @@ fn switch_state_survives_a_restart() {
     open_security(&app, &vm);
     flip(&app, true);
     let _ = by_label(&app, OFF_NO_CODE, AccessibleRole::Text);
-    assert!(find(&app, "Code", AccessibleRole::TextInput).is_none(), "no code box without two-step");
+    assert!(
+        find(&app, "Code", AccessibleRole::TextInput).is_none(),
+        "no code box without two-step"
+    );
     type_into(&*app, &input(&app, "Password"), PW);
     confirm(&app, &vm, "Turn off");
     assert!(!sec(&app).get_ask_again(), "off");
@@ -512,7 +567,11 @@ fn switch_state_survives_a_restart() {
     let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0);
     open_security(&app, &vm);
     assert!(!sec(&app).get_ask_again(), "the page shows Core's value");
-    assert_eq!(switch(&app).accessible_checked(), Some(false), "the switch shows off");
+    assert_eq!(
+        switch(&app).accessible_checked(),
+        Some(false),
+        "the switch shows off"
+    );
 
     drop(vm);
     drop(app);
@@ -532,7 +591,11 @@ fn lock_now_locks_the_wallet() {
     let before = vm.lock().expect("vm lock").core_lock_requests();
     click(&*app, &button(&app, "Lock now"));
     pump_until(&vm, |v| v.route() == Screen::Lock);
-    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant(), "the lock screen shows");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "the lock screen shows"
+    );
     assert_eq!(
         vm.lock().expect("vm lock").core_lock_requests() - before,
         1,
@@ -600,7 +663,10 @@ fn change_password_takes_the_code_with_two_step() {
     let _ = input(&app, "Authenticator code");
     let unchanged = |handle: &CoreHandle| {
         assert!(
-            matches!(words_answer(handle, PW), Err(CoreError::SecondFactorRequired)),
+            matches!(
+                words_answer(handle, PW),
+                Err(CoreError::SecondFactorRequired)
+            ),
             "Core: the old password still opens"
         );
         assert!(
@@ -619,7 +685,11 @@ fn change_password_takes_the_code_with_two_step() {
     fill_change(&app, PW, NEW_PW, Some(&wrong_code(&key, step)));
     press_change(&app, &vm);
     assert_eq!(sec(&app).get_change_code_error().as_str(), CODE_WRONG);
-    assert_eq!(sec(&app).get_change_error().as_str(), "", "a code answer is not a password line");
+    assert_eq!(
+        sec(&app).get_change_error().as_str(),
+        "",
+        "a code answer is not a password line"
+    );
     assert_all_boxes_empty(&app, "wrong code");
     unchanged(&handle);
 
@@ -629,7 +699,10 @@ fn change_password_takes_the_code_with_two_step() {
     assert_eq!(sec(&app).get_change_error().as_str(), "");
     assert_all_boxes_empty(&app, "done");
     assert!(
-        matches!(words_answer(&handle, NEW_PW), Err(CoreError::SecondFactorRequired)),
+        matches!(
+            words_answer(&handle, NEW_PW),
+            Err(CoreError::SecondFactorRequired)
+        ),
         "Core: the new password opens"
     );
     assert!(
@@ -661,11 +734,17 @@ fn a_wallet_without_two_step_shows_no_code_boxes() {
     press_change(&app, &vm);
     assert_eq!(sec(&app).get_change_error().as_str(), "");
     assert_eq!(sec(&app).get_change_code_error().as_str(), "");
-    assert!(words_answer(&handle, NEW_PW).is_ok(), "Core: the new password opens");
+    assert!(
+        words_answer(&handle, NEW_PW).is_ok(),
+        "Core: the new password opens"
+    );
 
     type_into(&*app, &input(&app, "Your password"), NEW_PW);
     press_show(&app, &vm);
-    assert!(sec(&app).get_has_words(), "the password alone shows the words");
+    assert!(
+        sec(&app).get_has_words(),
+        "the password alone shows the words"
+    );
     assert_eq!(sec(&app).get_words_code_error().as_str(), "");
 
     drop(vm);
@@ -701,17 +780,27 @@ fn every_new_box_is_empty_after_each_exit_path() {
     pump();
     assert!(!sec(&app).get_ask_prompt_open(), "cancel closes the prompt");
     assert_ask_boxes_empty(&app, "cancel");
-    assert!(sec(&app).get_ask_again() && status(&handle).ask_again, "still on; Core agrees");
+    assert!(
+        sec(&app).get_ask_again() && status(&handle).ask_again,
+        "still on; Core agrees"
+    );
 
     // Leaving the screen (Back): every box empties; back in, still empty.
     flip(&app, true);
     fill_every_box(&app, &wrong);
     click(&*app, &button(&app, "Back"));
     pump();
-    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant(), "back on Settings");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Settings.discriminant(),
+        "back on Settings"
+    );
     assert_all_boxes_empty(&app, "leave");
     open_security(&app, &vm);
-    assert!(!sec(&app).get_ask_prompt_open(), "a new visit starts with the prompt closed");
+    assert!(
+        !sec(&app).get_ask_prompt_open(),
+        "a new visit starts with the prompt closed"
+    );
     assert_all_boxes_empty(&app, "back in");
 
     // Lock: every box empties; after the unlock the page is back, empty,
@@ -721,7 +810,10 @@ fn every_new_box_is_empty_after_each_exit_path() {
     click(&*app, &button(&app, "Lock now"));
     pump_until(&vm, |v| v.route() == Screen::Lock);
     assert_all_boxes_empty(&app, "lock");
-    assert!(!sec(&app).get_ask_prompt_open(), "the lock closes the prompt");
+    assert!(
+        !sec(&app).get_ask_prompt_open(),
+        "the lock closes the prompt"
+    );
     let lock = || app.global::<rl_gui::Lock>();
     pump_until(&vm, |_| lock().get_code_shown());
     type_into(&*app, &input(&app, "Password"), PW);
@@ -790,7 +882,10 @@ fn assert_controls_fit(app: &rl_gui::App, w: f32, h: f32, want: &[(&str, Accessi
         pump();
     }
     for (i, (label, role)) in want.iter().enumerate() {
-        assert!(seen[i], "{label:?} ({role:?}) shows at {w}x{h} when scrolled to");
+        assert!(
+            seen[i],
+            "{label:?} ({role:?}) shows at {w}x{h} when scrolled to"
+        );
     }
 }
 

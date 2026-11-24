@@ -3812,7 +3812,11 @@ impl AppVm {
     fn read_code(&self, get: impl Fn(&SecurityGlobal<'_>) -> SharedString) -> Option<SecretString> {
         let g = self.app.global::<SecurityGlobal>();
         let code: SecretString = Zeroizing::new(get(&g).to_string());
-        if code.trim().is_empty() { None } else { Some(code) }
+        if code.trim().is_empty() {
+            None
+        } else {
+            Some(code)
+        }
     }
 
     /// The "Change password" button fired (P5-B3-2 decision 2: old, then
@@ -6411,21 +6415,25 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // P6-V19c: the "Ask again before sending" switch, its prompt, and
     // "Lock now".
     let v = vm.clone();
-    app.global::<SecurityGlobal>().on_ask_again_changed(move || {
-        with_vm(&v, |vm| vm.on_ask_again_changed());
-    });
+    app.global::<SecurityGlobal>()
+        .on_ask_again_changed(move || {
+            with_vm(&v, |vm| vm.on_ask_again_changed());
+        });
     let v = vm.clone();
-    app.global::<SecurityGlobal>().on_ask_confirm_requested(move || {
-        with_vm(&v, |vm| vm.request_set_ask_again());
-    });
+    app.global::<SecurityGlobal>()
+        .on_ask_confirm_requested(move || {
+            with_vm(&v, |vm| vm.request_set_ask_again());
+        });
     let v = vm.clone();
-    app.global::<SecurityGlobal>().on_ask_cancel_requested(move || {
-        with_vm(&v, |vm| vm.cancel_ask_prompt());
-    });
+    app.global::<SecurityGlobal>()
+        .on_ask_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_ask_prompt());
+        });
     let v = vm.clone();
-    app.global::<SecurityGlobal>().on_lock_now_requested(move || {
-        with_vm(&v, |vm| vm.security_lock_now());
-    });
+    app.global::<SecurityGlobal>()
+        .on_lock_now_requested(move || {
+            with_vm(&v, |vm| vm.security_lock_now());
+        });
     let v = vm.clone();
     app.global::<SecurityGlobal>()
         .on_auto_lock_edited(move |t: SharedString| {

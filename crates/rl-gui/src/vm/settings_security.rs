@@ -389,7 +389,11 @@ impl SettingsSecurityVm {
     /// password and code fields are cleared (the sync consumes
     /// [`Self::take_clear_words_password`]). A two-step answer goes to the
     /// code box (P6-V19c), which shows from then on.
-    pub fn apply_show_words_at(&mut self, res: Result<Zeroizing<Vec<String>>, CoreError>, now: Instant) {
+    pub fn apply_show_words_at(
+        &mut self,
+        res: Result<Zeroizing<Vec<String>>, CoreError>,
+        now: Instant,
+    ) {
         self.words_in_flight = false;
         match res {
             Ok(mut words) => {
@@ -709,7 +713,11 @@ impl SettingsSecurityVm {
         let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
         if secs == 0 {
             self.code_wait_until = None;
-            for b in [&mut self.words_code, &mut self.change_code, &mut self.ask_code] {
+            for b in [
+                &mut self.words_code,
+                &mut self.change_code,
+                &mut self.ask_code,
+            ] {
                 b.waiting = false;
             }
         }
@@ -830,7 +838,11 @@ impl SettingsSecurityVm {
     /// The prompt's note: the switch stayed where it was ("" = none).
     #[must_use]
     pub const fn ask_note(&self) -> &'static str {
-        if self.ask_refused { ASK_NOT_CHANGED } else { "" }
+        if self.ask_refused {
+            ASK_NOT_CHANGED
+        } else {
+            ""
+        }
     }
 
     /// Core's code wait runs on the prompt: its confirm button is disabled.
@@ -1263,13 +1275,23 @@ mod tests {
             v.words_code_error(),
             "Wait 30 seconds, then enter a new code."
         );
-        assert!(!v.begin_show_words("pw-typed-here"), "refused while waiting");
+        assert!(
+            !v.begin_show_words("pw-typed-here"),
+            "refused while waiting"
+        );
         assert!(!v.change_waiting(), "the other boxes keep their buttons");
         assert!(v.tick(t0 + Duration::from_millis(29_500)));
-        assert_eq!(v.words_code_error(), "Wait 1 second, then enter a new code.");
+        assert_eq!(
+            v.words_code_error(),
+            "Wait 1 second, then enter a new code."
+        );
         assert!(v.tick(t0 + Duration::from_secs(30)));
         assert!(!v.words_waiting());
-        assert_eq!(v.words_code_error(), "", "the line clears for the next code");
+        assert_eq!(
+            v.words_code_error(),
+            "",
+            "the line clears for the next code"
+        );
         assert!(v.begin_show_words("pw-typed-here"));
     }
 
