@@ -16,6 +16,7 @@
 // `list-row.slint` is not this card's file, so the fix lives in the screen.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 // The empty-state "Send a future" link opens Send through the rail's pick
 // (Nav.item-selected; Screen::Send = 9 — src/vm/router.rs).
 import { Nav } from "../components/nav-rail.slint";
@@ -216,6 +217,9 @@ export component FuturesScreen inherits Rectangle {
     // size it fills the width with Theme padding instead of overflowing and
     // centring (P5-B1-F1 blocker 1).
     flick := Flickable {
+        // P6-V34 (finding 063): a wheel or drag scroll by the user is input
+        // (`flicked` never fires for a programmatic viewport write).
+        flicked => { AutoLock.activity(); }
         width: parent.width;
         height: parent.height;
 

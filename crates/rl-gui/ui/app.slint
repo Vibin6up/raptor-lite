@@ -69,18 +69,12 @@ export global Toasts {
     callback dismissed;
 }
 
-/// The auto-lock idle tick (one per Theme.m-normal) + the real-input signal.
-/// The VM compares last-activity against gui.toml's `auto_lock_minutes`
-/// (decision 3) and calls `Core::lock` when the wallet is unlocked and idle
-/// past the limit. `activity` fires on REAL user input only — the window-level
-/// key and pointer hooks below (plus the Send-form mirrors) call it; toasts,
-/// programmatic navigation and pump results never do (P5-FX-007, Fable 007).
-export global AutoLock {
-    callback tick;
-    // A real user input happened (a key press anywhere in the window, a
-    // pointer press no widget handled, or a Send-form field edit).
-    callback activity;
-}
+// The auto-lock global (P6-V34: its own file — see components/auto-lock.slint
+// for what counts as activity). The VM compares last-activity against gui.toml's
+// `auto_lock_minutes` (decision 3) and calls `Core::lock` when the wallet is
+// unlocked and idle past the limit.
+import { AutoLock } from "components/auto-lock.slint";
+export { AutoLock } from "components/auto-lock.slint";
 
 export component App inherits Window {
     title: "Raptor Lite";
@@ -180,22 +174,10 @@ export component App inherits Window {
     out property<length> services-scroll-content-height:
         onboarding-services-screen.scroll-content-height;
 
-    // P5-FX-007 (Fable 007): mirrors of the Send form's two editable fields.
-    // Their VM handlers live in vm/send.rs (not this card), so a field edit
-    // does not pass through an AppVm user-action callback — but the value
-    // change lands in the global, and each mirror's change handler below is
-    // the real-input signal for them (typing is also counted by the key hook
-    // in the scope; the mirrors additionally cover non-keyboard edits, e.g.
-    // a programmatic/accessible value set). Reading the text values is
-    // secret-free (address + amount only).
-    in property<string> send-amount-mirror: SendForm.amount-value;
-    changed send-amount-mirror => {
-        AutoLock.activity();
-    }
-    in property<string> send-address-mirror: SendForm.address-value;
-    changed send-address-mirror => {
-        AutoLock.activity();
-    }
+    // P6-V34 (finding 063): the Send form's two window mirrors (their `changed`
+    // handlers called AutoLock.activity()) are gone — they also fired on app
+    // writes (Send all's amount after every balance flush). The kit inputs'
+    // own edit hooks count the user's typing and paste now.
 
     // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
     // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses

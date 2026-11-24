@@ -17,16 +17,17 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
-use rl_core::api::{CoreConfig, CoreWarning, CreateWallet, SecretString, WalletInfo};
+use rl_core::api::{Balances, CoreConfig, CoreWarning, CreateWallet, SecretString, WalletInfo};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::events::UiFlush;
 use rl_gui::vm::router::Screen;
+use rl_gui::vm::send::{self, SendVm};
 use rl_gui::vm::{self, AppVm, Toast, ToastKind};
 use slint::ComponentHandle;
 use slint::Model;
@@ -424,11 +425,9 @@ fn lock_button_locks_at_once_through_the_core() {
 }
 
 /// P5-FX-007 (Fable 007): typing in the Send amount field at limit−1 s
-/// postpones the lock by exactly one interval. The field's VM handler
-/// lives in vm/send.rs, so the real-input signal here is the window's
-/// `send-amount-mirror` change hook (its `changed` handler runs in the
-/// update pass). Before the fix no input path counted this edit, so the
-/// 2 s limit fired regardless.
+/// postpones the lock by exactly one interval. P6-V34 (finding 063): the
+/// signal is the kit amount input's edit hook (the window's old
+/// `send-amount-mirror` change hook also counted app writes, so it went).
 #[test]
 fn typing_in_send_amount_postpones_auto_lock() {
     init_no_event_loop();
@@ -468,22 +467,27 @@ fn typing_in_send_amount_postpones_auto_lock() {
     while t0.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(50));
     }
+    // P6-V34 (finding 063): the kit input's own edit hook (typing, paste,
+    // the headless set-value action) is the real-input signal now — the
+    // signal lands in the VM's idle clock here, with no window mirror.
     amt.set_accessible_value("1");
-    slint::platform::update_timers_and_animations();
-    // The mirror re-evaluates and its `changed` handler fires inside the
-    // update pass (ChangeTracker::run_change_handlers): the real-input
-    // signal lands in the VM's idle clock here.
-    let _ = app.get_send_amount_mirror();
     slint::platform::update_timers_and_animations();
 
     // 0.2 s past the original limit: still unlocked — the keystroke
     // postponed the interval instead of the lock firing anyway.
     let recheck = t0 + Duration::from_millis(2200);
     while Instant::now() < recheck {
-        {
+        let requests = {
             let mut v = vm.lock().expect("vm lock");
             v.on_auto_lock_tick();
-        }
+            v.core_lock_requests()
+        };
+        // P6-V34: the request count, not only the screen — the lock screen
+        // waits for the Core round trip, which could hide a lock that fired.
+        assert_eq!(
+            requests, 0,
+            "the auto-lock fired before the postponed interval"
+        );
         assert_ne!(
             app.get_route_mirror(),
             Screen::Lock.discriminant(),
@@ -513,6 +517,190 @@ fn typing_in_send_amount_postpones_auto_lock() {
         "the postponed interval still ends in a lock"
     );
 
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V34: tick the idle clock (and the UI timers) until `until`; true as
+/// soon as the auto-lock fired. It reads the VM's `Core::lock` request count
+/// (bumped the moment the idle limit is reached), not the lock screen, which
+/// waits for the Core round trip and would blur the timing. The wallets here
+/// are unlocked through the VM and locked by nothing else, so any request is
+/// the auto-lock's.
+fn idle_until(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, until: Instant) -> bool {
+    loop {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_auto_lock_tick();
+        let fired = v.core_lock_requests() > 0;
+        drop(v);
+        slint::platform::update_timers_and_animations();
+        if fired || app.get_route_mirror() == Screen::Lock.discriminant() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// P6-V34: one real key press (Shift: no field or shortcut reacts to it) —
+/// the window's key hook counts it, so the idle clock starts here.
+fn user_key_press(app: &Rc<rl_gui::App>) {
+    key(app, Key::Shift);
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+fn balance(sats: u64) -> UiFlush {
+    UiFlush {
+        balances: Some(Balances {
+            confirmed_sats: sats,
+            unconfirmed_sats: 0,
+            future_locked_sats: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+/// P6-V34 (finding 063 gap 1): with Send all on, a balance flush rewrites the
+/// read-only amount box (`send::sync` pushes the new after-fee amount). That
+/// is an app write, not input: before the fix the window's amount mirror
+/// called `AutoLock.activity()` on it, so a wallet receiving payouts never
+/// locked. Now the 3 s limit still fires on time.
+#[test]
+fn send_all_balance_flush_does_not_postpone_auto_lock() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(3));
+    let send_vm = Arc::new(Mutex::new(SendVm::new(Chain::Regtest)));
+    vm.lock().expect("vm lock").set_send_vm(send_vm.clone());
+    send::wire(&app, &send_vm);
+    vm.lock().expect("vm lock").navigate(Screen::Send);
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&balance(500_000_000));
+    slint::platform::update_timers_and_animations();
+
+    // The user turns Send all on (the real switch), then Core's sweep
+    // preview lands and the box shows the after-fee amount.
+    ElementHandle::find_by_accessible_label(app.as_ref(), "Send all")
+        .next()
+        .expect("the Send all switch")
+        .mock_single_click(PointerEventButton::Left);
+    assert!(app.global::<rl_gui::SendForm>().get_max(), "Send all is on");
+    {
+        let mut s = send_vm.lock().expect("send vm lock");
+        s.begin_sweep_preview();
+        s.apply_sweep_preview(3_840, 499_996_160);
+        send::sync(&app, &mut s);
+    }
+    slint::platform::update_timers_and_animations();
+    let shown = app.global::<rl_gui::SendForm>().get_amount_value();
+    assert!(!shown.is_empty(), "the box shows the sweep amount");
+
+    // The user's last input; then nobody touches the window.
+    user_key_press(&app);
+    let t0 = Instant::now();
+    assert!(
+        !idle_until(&app, &vm, t0 + Duration::from_millis(2200)),
+        "locked before the limit"
+    );
+
+    // A payment arrives just before the limit: the flush rewrites the box.
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&balance(600_000_000));
+    slint::platform::update_timers_and_animations();
+    assert_ne!(
+        app.global::<rl_gui::SendForm>().get_amount_value(),
+        shown,
+        "the flush rewrote the amount box"
+    );
+
+    // It still locks at the limit (3 s, plus tick slack; a restarted clock
+    // would hold until 5.2 s) — the app's own write did not count.
+    assert!(
+        idle_until(&app, &vm, t0 + Duration::from_millis(3600)),
+        "a balance flush into Send all's amount postponed the auto-lock"
+    );
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V34 (finding 063 gap 2): reading with the mouse wheel is use. The test
+/// scrolls the About page (it overflows the 480x360 minimum window; a
+/// node-less wallet's Activity list is empty and has nothing to scroll)
+/// every 250 ms through a 1 s limit for 3.5 s — the scaled-down shape of
+/// "every 10 s through a 1-minute limit". Before the fix a wheel event never
+/// reached an activity hook and the wallet locked after 1 s.
+#[test]
+fn wheel_scrolling_postpones_auto_lock() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(1));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    vm.lock().expect("vm lock").navigate(Screen::About);
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+    }
+    let flick = ElementHandle::find_by_element_id(app.as_ref(), "AboutScreen::about-flick")
+        .next()
+        .expect("the About page's Flickable");
+    let (p, s) = (flick.absolute_position(), flick.size());
+    let over = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+
+    let t0 = Instant::now();
+    let mut down = true;
+    while t0.elapsed() < Duration::from_millis(3500) {
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: over,
+            delta_x: 0.0,
+            delta_y: if down { -60.0 } else { 60.0 },
+        });
+        down = !down;
+        assert!(
+            !idle_until(&app, &vm, Instant::now() + Duration::from_millis(250)),
+            "locked while the user was scrolling ({} ms in)",
+            t0.elapsed().as_millis()
+        );
+    }
+    // Scrolling stops: the limit still applies.
+    assert!(
+        idle_until(&app, &vm, Instant::now() + Duration::from_millis(2000)),
+        "idle after the last scroll still locks"
+    );
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V34 (finding 063 must-not-change): a toast and an app-driven route
+/// change (the app writes the router, as a pump result does) at 1.2 s are not
+/// input — the 2 s limit still fires on time (counted, they would hold it to
+/// 3.2 s).
+#[test]
+fn toast_and_app_navigation_do_not_postpone_auto_lock() {
+    init_no_event_loop();
+    let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(2));
+    user_key_press(&app);
+    let t0 = Instant::now();
+    assert!(!idle_until(&app, &vm, t0 + Duration::from_millis(1200)));
+    vm.lock().expect("vm lock").push_toast(Toast {
+        kind: ToastKind::Success,
+        message: "Payment received".to_owned(),
+        sticky: false,
+    });
+    app.global::<rl_gui::Router>()
+        .set_route(Screen::About.discriminant());
+    slint::platform::update_timers_and_animations();
+    assert!(
+        idle_until(&app, &vm, t0 + Duration::from_millis(2600)),
+        "a toast or an app navigation postponed the auto-lock"
+    );
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

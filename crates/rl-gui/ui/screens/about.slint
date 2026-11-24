@@ -8,6 +8,7 @@
 // src/vm/about.rs (the VM re-checks the URL before the link renders).
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint"; // P6-MT1c
 import { KitMark } from "../components/title-bar.slint"; // P6-BRAND
@@ -62,6 +63,9 @@ export component AboutScreen inherits Rectangle {
         // root, never the content; the column exactly its content) with the
         // kit scrollbar beside it; at 1024x700 it fits and the bar hides.
         about-flick := Flickable {
+            // P6-V34 (finding 063): a wheel or drag scroll by the user is input
+            // (`flicked` never fires for a programmatic viewport write).
+            flicked => { AutoLock.activity(); }
             vertical-stretch: 1;
             width: parent.width - 2 * Theme.s4;
 
