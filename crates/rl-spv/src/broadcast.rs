@@ -142,7 +142,9 @@ async fn open(
 /// `net_processing.cpp:4540`) and could never echo, and the echo listener
 /// is chosen randomly among them (`pick_listener`). The tx is written to
 /// all of them (a failed write is skipped, one stderr line); at least one
-/// successful write is required for the send to count as out.
+/// successful write is required for the send to count as out, and a send
+/// written to one sender only carries the one-peer note ([`SendNotes`],
+/// P6-V40b).
 ///
 /// All three written connections are read — one reader task per transport
 /// feeding a shared channel. `read_frame` is not cancel-safe, so there is no
@@ -161,10 +163,11 @@ async fn open(
 ///   quorum signature; the mempool watcher confirms locks later.
 ///
 /// If the budget expires with no listener echo (one reject or none), the
-/// outcome is `Unconfirmed`: the txid is flagged ([`mark_unconfirmed`]) and
+/// outcome is `Unconfirmed`: the txid is flagged ([`SendNotes`]) and
 /// returned `Ok` so the recording layer stores it like a success and
 /// surfaces "waiting for confirmation" — never "failed"; a reject seen on
-/// the way is one stderr line.
+/// the way is one stderr line and rides the notes as the reason the user
+/// is shown (P6-V40b).
 ///
 /// `socks5` routes every open through the SOCKS5 proxy (PLAN §5.3 /
 /// P4F-12): `None` connects direct; with a proxy set a refused tunnel is
@@ -269,6 +272,10 @@ async fn send_and_watch(
             reason: "no sender accepted the tx".into(),
         });
     }
+    // P6-V40b (finding 040): one sender of the two took the write. The send
+    // is out, but never as a silent success: the notes say "sent to one
+    // peer only" on every `Ok` below.
+    let one_peer = senders_ok == 1;
     // P6-G03: a reject ends the send only once every written sender
     // (distinct endpoints) has rejected our txid.
     let written: std::collections::HashSet<String> = peers
@@ -325,11 +332,22 @@ async fn send_and_watch(
                         "rl-spv broadcast: {endpoint} rejected the tx ({reason}); no echo yet, unconfirmed"
                     );
                 }
-                mark_unconfirmed(txid);
+                // P6-V40b: the reject reason reaches the user as a warning
+                // (not a failure), beside the one-peer note.
+                note(txid, |n| {
+                    n.unconfirmed = true;
+                    n.one_peer = one_peer;
+                    n.reject_reason = first_reject.map(|(_, reason)| reason);
+                });
                 return Ok(txid);
             }
             Some((role, endpoint, obs)) = obs_rx.recv() => match (obs, role) {
-                (Obs::Echo, Role::Listener) => return Ok(txid),
+                (Obs::Echo, Role::Listener) => {
+                    if one_peer {
+                        note(txid, |n| n.one_peer = true);
+                    }
+                    return Ok(txid);
+                }
                 (Obs::Echo, _) => {
                     eprintln!("rl-spv broadcast: ignoring inv from sender {endpoint} (not an independent echo)");
                 }
@@ -467,30 +485,62 @@ fn pick_listener(endpoints: &[Endpoint]) -> usize {
     rand::random_range(0..n)
 }
 
-/// Txids sent but not echoed within the budget (Unconfirmed). Set by
-/// [`broadcast_tx`], consumed by the recording layer (`take_unconfirmed`).
-/// A process-global because the frozen `Broadcaster` seam flattens the
-/// outcome to `Result<Txid, CoreError>` — the Unconfirmed-vs-Accepted
-/// distinction cannot ride the return value, so it rides this flag. One
+/// What the recording layer must tell the user about a send that went out
+/// (`Ok` from [`broadcast_tx`]): the typed side of its outcome (P6-F002,
+/// P6-V40b finding 040). All `false` / `None` is a plain Accepted send.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendNotes {
+    /// No listener echo within the budget: Unconfirmed (P6-F002).
+    pub unconfirmed: bool,
+    /// Only one of the two senders took the write: "sent to one peer
+    /// only" (P6-V40b). A warning, never a failure.
+    pub one_peer: bool,
+    /// The first written sender's reject reason (node-side text) on an
+    /// Unconfirmed send — one reject and no echo (P6-G03). A warning, not
+    /// a failure: the other sender may have relayed the tx.
+    pub reject_reason: Option<String>,
+}
+
+/// Notes per sent txid. Set by [`broadcast_tx`], consumed by the recording
+/// layer ([`take_send_notes`]). A process-global because the frozen
+/// `Broadcaster` seam flattens the outcome to `Result<Txid, CoreError>` —
+/// the notes cannot ride the return value, so they ride this map. One
 /// confirm runs per process at a time (the wallet confirms sequentially).
-static UNCONFIRMED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Hash256>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+static SEND_NOTES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<Hash256, SendNotes>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Edit the notes of `txid` (created empty on first use).
+fn note(txid: Hash256, edit: impl FnOnce(&mut SendNotes)) {
+    if let Ok(mut m) = SEND_NOTES.lock() {
+        edit(m.entry(txid).or_default());
+    }
+}
 
 /// Flag `txid` as sent-but-unconfirmed; the recorder surfaces a "waiting
 /// for confirmation" warning for it (and records it like a success). Set by
 /// [`broadcast_tx`] on the deadline path; `pub` so the recording layer
 /// (`rl-core`) and its tests drive the same flag the broadcaster sets.
 pub fn mark_unconfirmed(txid: Hash256) {
-    if let Ok(mut s) = UNCONFIRMED.lock() {
-        s.insert(txid);
-    }
+    note(txid, |n| n.unconfirmed = true);
 }
 
-/// Consume the unconfirmed flag for `txid`: `true` if it was set (the
-/// recorder then emits the warning), `false` otherwise (a confirmed send).
+/// Consume every note of `txid` (default = a plain Accepted send). The
+/// recorder reads it exactly once per broadcast.
+#[must_use]
+pub fn take_send_notes(txid: Hash256) -> SendNotes {
+    SEND_NOTES
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&txid))
+        .unwrap_or_default()
+}
+
+/// Consume the notes of `txid` ([`take_send_notes`]) and return its
+/// unconfirmed flag: `true` if it was set, `false` otherwise.
 #[must_use]
 pub fn take_unconfirmed(txid: Hash256) -> bool {
-    UNCONFIRMED.lock().is_ok_and(|mut s| s.remove(&txid))
+    take_send_notes(txid).unconfirmed
 }
 
 #[cfg(test)]
@@ -847,17 +897,44 @@ mod tests {
         tx: &RawTx,
         pick: fn(&[Endpoint]) -> usize,
     ) -> Result<Hash256, BroadcastError> {
+        send_fixed_broken(magic, endpoints, tx, pick, &[]).await
+    }
+
+    /// [`send_fixed`] where the peers at `broken` lose their write half
+    /// before the send (our side shuts it down), so the tx write to them
+    /// fails (EPIPE) while their reads still work (P6-V40b).
+    async fn send_fixed_broken(
+        magic: [u8; 4],
+        endpoints: &[(String, u16)],
+        tx: &RawTx,
+        pick: fn(&[Endpoint]) -> usize,
+        broken: &[usize],
+    ) -> Result<Hash256, BroadcastError> {
+        use tokio::io::AsyncWriteExt;
         let mut enc = Encoder::new();
         tx.encode(&mut enc).expect("encode tx");
         let frame =
             Frame::new(magic, Command::new("tx").expect("cmd"), enc.finish()).expect("frame");
         let mut peers = Vec::new();
-        for (h, p) in endpoints {
+        for (i, (h, p)) in endpoints.iter().enumerate() {
             let ep = Endpoint::new(h.clone(), *p);
-            let t = open(magic, &ep, true, Proxy::None).await.expect("open");
+            let mut t = open(magic, &ep, true, Proxy::None).await.expect("open");
+            if broken.contains(&i) {
+                t.shutdown().await.expect("shut the write half");
+            }
             peers.push((ep, t));
         }
         send_and_watch(peers, &frame, tx.txid(), pick).await
+    }
+
+    /// A test tx of its own (`nlocktime` = `n`): the notes are a
+    /// process-global map keyed by txid, so tests that read them use a
+    /// txid no parallel test touches.
+    fn test_tx_n(n: u32) -> (RawTx, Hash256) {
+        let (mut tx, _) = test_tx();
+        tx.nlocktime = n;
+        let id = tx.txid();
+        (tx, id)
     }
 
     fn reject_frame(magic: [u8; 4], txid: Hash256, reason: &str) -> Vec<u8> {
@@ -956,18 +1033,87 @@ mod tests {
 
     /// P6-G03: one sender rejects, no echo by the deadline → Unconfirmed
     /// (`Ok` + flag), not Rejected (the other sender may have relayed it).
+    /// P6-V40b: the reject reason rides the notes, so the user is shown it
+    /// as a warning (main left it on stderr only).
     #[tokio::test]
     async fn one_reject_and_no_echo_is_unconfirmed() {
         let magic = Params::REGTEST.magic;
-        let (tx, txid) = test_tx();
-        let _ = take_unconfirmed(txid);
+        let (tx, txid) = test_tx_n(40_002);
         let p0 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
         let p1 = spawn_mock_peer(magic, vec![]).await;
         let p2 = spawn_mock_peer(magic, vec![]).await;
 
         let r = send_fixed(magic, &[p0, p1, p2], &tx, third).await;
         assert_eq!(r, Ok(txid));
-        assert!(take_unconfirmed(txid), "one reject alone is Unconfirmed");
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                unconfirmed: true,
+                one_peer: false,
+                reject_reason: Some("tx: bad-txns".into()),
+            },
+            "one reject alone is Unconfirmed, with the reason"
+        );
+    }
+
+    /// P6-V40b (finding 040, "require both writes"): one sender's write
+    /// fails, the other's succeeds, the listener echoes → Accepted WITH the
+    /// one-peer note (main: a silent Accepted).
+    #[tokio::test]
+    async fn one_write_ok_and_listener_echo_is_accepted_with_the_one_peer_note() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_000);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![inv_frame(magic, txid)]).await;
+
+        let r = send_fixed_broken(magic, &[p0, p1, p2], &tx, third, &[0]).await;
+        assert_eq!(r, Ok(txid), "one written sender is enough to send");
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                one_peer: true,
+                ..SendNotes::default()
+            },
+            "a send written to one peer only says so"
+        );
+    }
+
+    /// P6-V40b: both writes succeed, the listener echoes → Accepted with no
+    /// note at all (nothing left in the map either).
+    #[tokio::test]
+    async fn both_writes_ok_and_listener_echo_has_no_note() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_001);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![inv_frame(magic, txid)]).await;
+
+        let r = send_fixed(magic, &[p0, p1, p2], &tx, third).await;
+        assert_eq!(r, Ok(txid));
+        assert_eq!(take_send_notes(txid), SendNotes::default(), "no note");
+    }
+
+    /// P6-V40b: one sender's write fails and nothing echoes by the deadline
+    /// → Unconfirmed AND the one-peer note.
+    #[tokio::test]
+    async fn one_write_ok_and_no_echo_is_unconfirmed_with_the_one_peer_note() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_003);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+
+        let r = send_fixed_broken(magic, &[p0, p1, p2], &tx, third, &[1]).await;
+        assert_eq!(r, Ok(txid));
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                unconfirmed: true,
+                one_peer: true,
+                reject_reason: None,
+            }
+        );
     }
 
     /// P6-G03: the listener's `inv` of our txid → Accepted (happy path).

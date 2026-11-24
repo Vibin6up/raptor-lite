@@ -7,7 +7,7 @@ special_fee_sats: -
 size_bytes: 192
 change_index: -
 asset_change_index: -
-warning: sub-dust change 274 sats absorbed into the fee
+warning: sub-dust change 308 sats absorbed into the fee
 persisted: unchanged
 
 == confirm

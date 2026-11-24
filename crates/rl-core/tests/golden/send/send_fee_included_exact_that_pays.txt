@@ -1,0 +1,19 @@
+== draft
+draft id: 1
+input 0: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=2100 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+input 1: address=yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt value=1900 ours=true asset=- script=76a9143a2d4145a4f098523b3e8127f1da87cfc55b8e7988ac
+output 0: address=yR3KEFpC81oRoWPcPz2bU4NKgwumGs47Rf value=1280 ours=false asset=- script=76a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac
+miner_fee_sats: 2720
+special_fee_sats: -
+size_bytes: 340
+change_index: -
+asset_change_index: -
+warning: fee included: total 4000 sat = recipient 1280 sat + fee 2720 sat (the fee comes out of the recipient's output)
+persisted: unchanged
+
+== confirm
+txid: 6e59ea8a40f189e9e30c442a3a718ea94d7be8bf2be7777e378b254b9091722c
+signed size: 339
+tx type: 0
+raw: 0200000002d30ebc051a2576c6a6e1dcc63a0e16c4a0045c1ccbffa741c657a41897e3de5f010000006b483045022100f2f7c10a467e537c467c77672b0a76b00158f13c2c867a944f7b6a0ebe68caae022058321d871dc9685e0f4f6690efeb5a4c91a5c6cecad3761812ac2c5a24201ba0012102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6ffffffffd30ebc051a2576c6a6e1dcc63a0e16c4a0045c1ccbffa741c657a41897e3de5f020000006a473044022023ba76890a4ef45f6b3e7537ddea88a619d9ec75e2a8ecb4e98093406d43336402205c6591eacabc36c70f7443a9a1fc89a0fa3736ac0e8ecd5ca35451a850fdfec6012102a7451395735369f2ecdfc829c0f774e88ef1303dfe5b2f04dbaab30a535dfdd6ffffffff0100050000000000001976a91433cb9ce4a98afc70e0ee5a36c3fabe08d144103088ac00000000
+persisted: unchanged
