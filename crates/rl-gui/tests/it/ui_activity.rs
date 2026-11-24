@@ -482,7 +482,9 @@ fn activity_filters_switch() {
     let all = activity(&app).get_rows();
     assert_eq!(all.row_count(), 5, "All shows the wallet history");
 
-    // Received (chip 1): only the positive-net rows.
+    // Received (chip 1): only the positive-net rows. P6-V35 (Fable 059): a
+    // chip is a new question — the old rows go and Core's answer (the
+    // server-filtered page) is what shows.
     ElementHandle::find_by_accessible_label(app.as_ref(), "Received filter")
         .next()
         .expect("the Received chip")
@@ -491,6 +493,14 @@ fn activity_filters_switch() {
         activity(&app).get_selected_filter(),
         1,
         "the chip selects itself"
+    );
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx(1, 900, TxStatus::Final, 50_000_000),
+            tx(3, 700, TxStatus::Final, 30_000_000),
+            tx(4, 600, TxStatus::Unconfirmed, 20_000_000),
+        ],
     );
     let recv = activity(&app).get_rows();
     assert_eq!(
@@ -505,6 +515,9 @@ fn activity_filters_switch() {
         .next()
         .expect("the Futures chip")
         .mock_single_click(PointerEventButton::Left);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[tx(90, 450, TxStatus::Confirmed, -2_000_000_000)]);
     let fut = activity(&app).get_rows();
     assert_eq!(fut.row_count(), 1, "Futures shows the lock row");
     assert!(
@@ -522,6 +535,10 @@ fn activity_filters_switch() {
         .next()
         .expect("the Assets chip")
         .mock_single_click(PointerEventButton::Left);
+    vm.lock().expect("vm lock").apply_activity_page(
+        Some("aaaa1111".to_owned()),
+        &[tx(5, 500, TxStatus::Final, -1_000_000)],
+    );
     let assets = activity(&app).get_rows();
     assert_eq!(assets.row_count(), 1, "Assets shows the coin's history");
     assert_eq!(
@@ -535,6 +552,16 @@ fn activity_filters_switch() {
         .next()
         .expect("the All chip")
         .mock_single_click(PointerEventButton::Left);
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx(1, 900, TxStatus::Final, 50_000_000),
+            tx(2, 800, TxStatus::Final, -40_000_000),
+            tx(3, 700, TxStatus::Final, 30_000_000),
+            tx(4, 600, TxStatus::Unconfirmed, 20_000_000),
+            tx(90, 450, TxStatus::Confirmed, -2_000_000_000),
+        ],
+    );
     assert_eq!(activity(&app).get_rows().row_count(), 5);
 }
 
@@ -676,6 +703,15 @@ fn activity_label_search() {
     vm.lock()
         .expect("vm lock")
         .on_activity_label("ali".to_owned());
+    // P6-V35 (Fable 059): a search is a new question — Core's answer shows.
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx_label(1, 300, TxStatus::Final, 1, "alice"),
+            tx_label(3, 100, TxStatus::Final, 1, "alice"),
+            tx_label(4, 50, TxStatus::Final, 1, "Alice Smith"),
+        ],
+    );
     let rows = activity(&app).get_rows();
     assert_eq!(
         rows.row_count(),
@@ -696,6 +732,15 @@ fn activity_label_search() {
     // pump_results trailing edge — the P5-FX-014 check_words shape).
     std::thread::sleep(rl_gui::vm::activity::LABEL_DEBOUNCE + Duration::from_millis(10));
     let _ = vm.lock().expect("vm lock").pump_results();
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx_label(1, 300, TxStatus::Final, 1, "alice"),
+            tx_label(2, 200, TxStatus::Final, 1, "bob"),
+            tx_label(3, 100, TxStatus::Final, 1, "alice"),
+            tx_label(4, 50, TxStatus::Final, 1, "Alice Smith"),
+        ],
+    );
     assert_eq!(
         activity(&app).get_rows().row_count(),
         4,
@@ -863,77 +908,80 @@ fn activity_filter_chips_match_the_kit_chip() {
     }
 }
 
-/// P6-UI2c: a long label ends in an ellipsis BEFORE the amount column — the
-/// title box is constrained to the space before the fixed 112 px column
-/// (before, the long labels clipped hard at the row edge — P6-FSHOTS-R:
-/// activity-long). The rendered "…" glyph itself is pinned by the
-/// activity-long scene's shot; headless, this pins the geometry that makes
-/// the elide room exist: the title box ends before the column, the column is
-/// 112 px wide, right-aligned in the row. The row ids (`row-title`,
-/// `row-amount`) exist for exactly this test.
+/// P6-UI2c, reworked by P6-V35 (Fable 036): a long label ends in an ellipsis
+/// BEFORE the amount, and every row's amount ends on ONE right edge — the
+/// row's s3 padding — without the old fixed 112 px column (which cut the
+/// amounts off). The rendered "…" glyph itself is pinned by the
+/// activity-long scene's shot; headless, this pins the geometry: the title
+/// box ends before the amount starts, a short and a long amount share the
+/// right edge, and that edge is the row's right edge minus its padding.
 #[test]
-fn activity_long_label_elides_before_the_amount_column() {
+fn activity_long_label_elides_and_amounts_share_one_right_edge() {
     let (app, vm) = app_on_activity();
-
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
     let long = "AlphaBetaGammaDeltaEpsilonZetaEtaThetaIotaKappaLambdaMuNuXiOmicronPiRho";
-    vm.lock()
-        .expect("vm lock")
-        .apply_activity_page(None, &[tx_label(7, 1_000, TxStatus::Final, 10, long)]);
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx_label(7, 1_000, TxStatus::Final, -89_999_999_774, long),
+            tx(8, 900, TxStatus::Final, 1),
+        ],
+    );
     vm.lock().expect("vm lock").handle_flush(&tip_flush(50));
     settle();
 
-    // The title text carries the FULL label (no truncation of the data —
-    // the elide is render-side only; a Text exposes its text as its
-    // accessible label). The match itself is the check.
-    let _title_data = ElementHandle::find_by_accessible_label(app.as_ref(), long)
+    // The title text carries the FULL label (the elide is render-side only;
+    // a Text exposes its text as its accessible label).
+    let title = ElementHandle::find_by_accessible_label(app.as_ref(), long)
         .next()
         .expect("the row renders, full label intact");
-
-    // The row's rectangle (by id — the cell's accessible label is the
-    // concatenated readout, so the exact-title lookup above lands on the
-    // title text, not the row).
-    let cell = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::cell")
+    let long_amount = ElementHandle::find_by_accessible_label(app.as_ref(), "-899.99999774 RTM")
         .next()
-        .expect("the row's cell (by id)");
-
-    let title = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::row-title")
+        .expect("the long amount");
+    let short_amount = ElementHandle::find_by_accessible_label(app.as_ref(), "+0.00000001 RTM")
         .next()
-        .expect("the row's title text (by id)");
-    let amount = ElementHandle::find_by_element_id(app.as_ref(), "ActivityScreen::row-amount")
+        .expect("the short amount");
+    // The row: its full-row tap area (KitHistoryRow's `touch`).
+    let row = ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
         .next()
-        .expect("the row's amount column (by id — its role is none)");
+        .expect("the row's tap area");
 
     let t = title.absolute_position();
     let ts = title.size();
-    let a = amount.absolute_position();
-    let as_ = amount.size();
+    let a = long_amount.absolute_position();
+    let as_ = long_amount.size();
+    let s = short_amount.absolute_position();
+    let ss = short_amount.size();
+    let r = row.absolute_position();
+    let rs = row.size();
 
-    // 1. The title box ends BEFORE the amount column — no overlap.
+    // 1. The title box ends BEFORE the amount starts — no overlap.
     assert!(
         t.x + ts.width <= a.x + 1.0,
-        "the title ({:.1}..{:.1}) must end before the amount column starts ({:.1}) — the label elides, it does not overlap the column",
+        "the title ({:.1}..{:.1}) must end before the amount starts ({:.1})",
         t.x,
         t.x + ts.width,
         a.x
     );
-    // 2. The column is 112 px wide (the fixed amount column).
+    // 2. One right edge for both amounts (no fixed column needed).
     assert!(
-        (as_.width - 112.0).abs() <= 1.0,
-        "the amount column is 112 px wide (got {:.1})",
-        as_.width
-    );
-    // 3. Right-aligned: the column's right edge sits at the row content's
-    // right edge (cell minus its s3 padding).
-    let c = cell.absolute_position();
-    let cs = cell.size();
-    assert!(
-        (a.x + as_.width - (c.x + cs.width - 12.0)).abs() <= 1.0,
-        "the amount column is right-aligned in the row (column right edge {:.1} vs row content right edge {:.1})",
+        (a.x + as_.width - (s.x + ss.width)).abs() <= 0.5,
+        "the right edges differ: {:.1} vs {:.1}",
         a.x + as_.width,
-        c.x + cs.width - 12.0
+        s.x + ss.width
     );
-    // 4. The long label actually filled its constrained box (a short label
-    //    would leave it empty — this is the long-label case).
+    // 3. That edge is the row's right edge minus its s3 padding.
+    assert!(
+        (a.x + as_.width - (r.x + rs.width - 12.0)).abs() <= 1.0,
+        "amount right edge {:.1} vs row content right edge {:.1}",
+        a.x + as_.width,
+        r.x + rs.width - 12.0
+    );
+    // 4. The long label filled its constrained box (it elides).
     assert!(
         ts.width >= 80.0,
         "the title box took its constrained space (got {:.1})",
@@ -992,6 +1040,15 @@ fn quick_backspaces_in_the_search_leave_no_stale_filter() {
     // Read now, asserted at the end (the stale filter is the main check).
     let active_at_once = activity(&app).get_label_active();
     wait_window();
+    // P6-V35 (Fable 059): the cleared search is a new question — All's page.
+    vm.lock().expect("vm lock").apply_activity_page(
+        None,
+        &[
+            tx_label(1, 300, TxStatus::Final, 1, "alice"),
+            tx_label(2, 200, TxStatus::Final, 1, "bob"),
+            tx_label(3, 100, TxStatus::Final, 1, "carol"),
+        ],
+    );
     assert_eq!(
         search.accessible_value().as_deref(),
         Some(""),
@@ -1016,7 +1073,458 @@ fn quick_backspaces_in_the_search_leave_no_stale_filter() {
     // Fast typing commits the FINAL text, never an intermediate one.
     type_into(app.as_ref(), &search, "bo");
     wait_window();
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[tx_label(2, 200, TxStatus::Final, 1, "bob")]);
     assert_eq!(vm.lock().expect("vm lock").activity().label(), "bo");
     assert_eq!(activity(&app).get_rows().row_count(), 1, "bob");
     assert_eq!(search.accessible_value().as_deref(), Some("bo"));
+}
+
+// ── P6-V35 (Fable 059): paging per question, through the real chips ────────
+
+/// A wallet of `n` txs, newest first: alternating received / sent, every
+/// third labelled "alice".
+fn wallet_rows(n: u32) -> Vec<TxSummary> {
+    (0..n)
+        .map(|i| {
+            let net = if i % 2 == 0 { 1_000 } else { -1_000 };
+            let mut t = tx(i, 100_000 - i64::from(i), TxStatus::Final, net);
+            if i % 3 == 0 {
+                t.label = Some("alice".into());
+            }
+            t
+        })
+        .collect()
+}
+
+/// Core's answer (`queries::history`): time DESC, txid DESC, the filter,
+/// rows strictly after the keyset cursor, one 200-row page.
+fn core_page(
+    wallet: &[TxSummary],
+    keep: impl Fn(&TxSummary) -> bool,
+    before: Option<(i64, Txid)>,
+) -> Vec<TxSummary> {
+    let mut out: Vec<TxSummary> = wallet
+        .iter()
+        .filter(|t| keep(t) && before.is_none_or(|b| (t.timestamp, t.txid) < b))
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        b.timestamp
+            .cmp(&a.timestamp)
+            .then_with(|| b.txid.cmp(&a.txid))
+    });
+    out.truncate(rl_gui::vm::activity::PAGE_SIZE as usize);
+    out
+}
+
+fn cursor_of(page: &[TxSummary]) -> Option<(i64, Txid)> {
+    page.last().map(|t| (t.timestamp, t.txid))
+}
+
+fn click(app: &rl_gui::App, label: &str) {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label} renders"))
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+}
+
+/// The search box's 200 ms window passes and the app's tick commits.
+fn commit_search(vm: &Rc<Mutex<AppVm>>) {
+    std::thread::sleep(rl_gui::vm::activity::LABEL_DEBOUNCE + Duration::from_millis(20));
+    let _ = vm.lock().expect("vm lock").pump_results();
+    settle();
+}
+
+/// Fable 059 item 1, on screen: All → Received (two pages) → All. All's
+/// first page is 200 rows the old cache already held, so it "added nothing"
+/// and All never paged again. Now All pages on from its own 200th row.
+#[test]
+fn chip_round_trip_pages_all_from_its_own_last_row() {
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(450);
+    let all = core_page(&wallet, |_| true, None);
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+
+    click(&app, "Received filter");
+    let r1 = core_page(&wallet, |t| t.net_sats > 0, None);
+    vm.lock().expect("vm lock").apply_activity_page(None, &r1);
+    let r2 = core_page(&wallet, |t| t.net_sats > 0, cursor_of(&r1));
+    vm.lock().expect("vm lock").apply_activity_page(None, &r2);
+
+    click(&app, "All filter");
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+    assert_eq!(plan.len(), 1, "All may page again after the round trip");
+    assert_eq!(plan[0].1, cursor_of(&all), "from All's own last row");
+    assert_eq!(activity(&app).get_rows().row_count(), 200, "All's own rows");
+}
+
+/// Fable 059 item 1, the search: a search, then the box cleared. All's
+/// first page lands again and All pages on from its own last row.
+#[test]
+fn search_then_clear_pages_all_from_its_own_last_row() {
+    use crate::support::input::{backspace_in, type_into};
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(450);
+    let all = core_page(&wallet, |_| true, None);
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "ali");
+    commit_search(&vm);
+    let found = core_page(&wallet, |t| t.label.as_deref() == Some("alice"), None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &found);
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        150,
+        "every alice row"
+    );
+
+    backspace_in(app.as_ref(), &search, 3);
+    commit_search(&vm);
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+    assert_eq!(plan.len(), 1, "All may page again after the search");
+    assert_eq!(plan[0].1, cursor_of(&all), "from All's own last row");
+    assert_eq!(activity(&app).get_rows().row_count(), 200);
+}
+
+/// Fable 059 item 3, on screen: the Futures page is still in flight when the
+/// user taps All; it lands after All's page and is dropped (an older
+/// generation): All's rows and paging state stay as they were.
+#[test]
+fn a_late_page_of_the_previous_chip_is_dropped() {
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(450);
+    let all = core_page(&wallet, |_| true, None);
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+
+    click(&app, "Futures filter");
+    let stale_gen = vm.lock().expect("vm lock").activity().generation();
+    // Futures' answer: three old rows the All page does not hold.
+    let futures: Vec<TxSummary> = wallet[300..303].to_vec();
+
+    click(&app, "All filter");
+    vm.lock().expect("vm lock").apply_activity_page(None, &all);
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page_at(stale_gen, None, &futures);
+    assert_eq!(
+        activity(&app).get_rows().row_count(),
+        200,
+        "the late Futures rows never show under All"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().next_page_plan(),
+        plan,
+        "All's paging state is untouched"
+    );
+}
+
+/// Fable 059 item 4, on screen: one asset transfer listed under two held
+/// assets, loaded unconfirmed; its `TxChanged` (a zero-net flush — it moves
+/// no RTM) confirms BOTH rows.
+#[test]
+fn asset_rows_sharing_a_txid_both_confirm_on_a_zero_net_flush() {
+    let (app, vm) = app_on_activity();
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").apply_aux(
+        Vec::new(),
+        vec![coin("aaaa1111", "Coin A"), coin("bbbb2222", "Coin B")],
+    );
+    click(&app, "Assets filter");
+    let mut t = tx(7, 500, TxStatus::Unconfirmed, 0);
+    t.height = None;
+    for id in ["aaaa1111", "bbbb2222"] {
+        vm.lock()
+            .expect("vm lock")
+            .apply_activity_page(Some(id.into()), std::slice::from_ref(&t));
+    }
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 2);
+    assert!(
+        rows.iter()
+            .all(|r| r.badge_status != rl_gui::BadgeStatus::Confirmed),
+        "both start unconfirmed"
+    );
+
+    t.status = TxStatus::Final;
+    t.height = Some(1_990);
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![t],
+        ..Default::default()
+    });
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 2, "updated in place, nothing added");
+    for r in rows.iter() {
+        assert_eq!(
+            r.badge_status,
+            rl_gui::BadgeStatus::Confirmed,
+            "{} takes the new status",
+            r.title
+        );
+    }
+}
+
+/// Fable 059 item 5: a label saved on a transaction past page one (row 501
+/// of 600 loaded). The by-id re-read relabels that row; the three loaded
+/// pages and the paging state stay.
+#[test]
+fn a_label_save_relabels_a_row_past_page_one_and_keeps_the_pages() {
+    let (app, vm) = app_on_activity();
+    let wallet = wallet_rows(800);
+    let mut before = None;
+    for _ in 0..3 {
+        let page = core_page(&wallet, |_| true, before);
+        before = cursor_of(&page);
+        vm.lock().expect("vm lock").apply_activity_page(None, &page);
+    }
+    assert_eq!(activity(&app).get_rows().row_count(), 600);
+    let plan = vm.lock().expect("vm lock").activity().next_page_plan();
+
+    let target = wallet[500].clone();
+    let hex = target.txid.to_display_hex();
+    let detail = |summary: TxSummary| rl_core::api::TxDetail {
+        summary,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        miner_fee_sats: None,
+        special_fee_sats: None,
+    };
+    vm.lock().expect("vm lock").open_tx_detail(hex.clone());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(target.clone())));
+    vm.lock().expect("vm lock").apply_tx_label(Ok(()));
+    let mut reread = target;
+    reread.label = Some("Rent".into());
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(detail(reread)));
+
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    let rows = activity(&app).get_rows();
+    assert_eq!(rows.row_count(), 600, "no loaded page is dropped");
+    let row = rows
+        .iter()
+        .find(|r| r.txid.as_str() == hex)
+        .expect("the row stays loaded");
+    assert_eq!(row.title.as_str(), "Rent", "the re-read relabels the row");
+    assert_eq!(
+        vm.lock().expect("vm lock").activity().next_page_plan(),
+        plan,
+        "the paging state is untouched"
+    );
+}
+
+// ── P6-V35 (Fable 036): amounts are never cut off ──────────────────────────
+
+/// The natural width of `text` at the row amount's font (body 600, Inter).
+fn amount_natural_width(text: &str) -> f32 {
+    let probe = rl_gui::AmountProbeHost::new().expect("probe builds");
+    probe.set_text(text.into());
+    probe.get_natural_width()
+}
+
+/// Reach `label`'s page the way a user does (the rail row at ≥720 px, the
+/// menu panel's row below).
+fn go_to(app: &rl_gui::App, label: &str, want: Screen, narrow: bool) {
+    if app.get_route_mirror() == want.discriminant() {
+        return;
+    }
+    if narrow && !app.global::<rl_gui::Nav>().get_open() {
+        click(app, "Menu");
+    }
+    ElementHandle::find_by_accessible_label(app, label)
+        .find(|e| e.accessible_role() == Some(AccessibleRole::ListItem))
+        .unwrap_or_else(|| panic!("no {label} row renders"))
+        .mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(
+        app.get_route_mirror(),
+        want.discriminant(),
+        "{label} reached"
+    );
+}
+
+/// Every rendered `amount` text is at least its natural width (nothing
+/// clipped) and ends inside the window's row padding.
+fn assert_amount_whole(app: &rl_gui::App, amount: &str, window_w: f32, at: &str) {
+    let natural = amount_natural_width(amount);
+    let hits: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(app, amount).collect();
+    assert!(!hits.is_empty(), "{at}: {amount} renders");
+    for e in hits {
+        let x = e.absolute_position().x;
+        let w = e.size().width;
+        assert!(
+            w >= natural - 0.5,
+            "{at}: {amount} is {w:.1} px wide, its text needs {natural:.1} px (clipped)"
+        );
+        assert!(
+            x >= 0.0 && x + w <= window_w - 12.0 + 0.5,
+            "{at}: {amount} spans {x:.1}..{:.1}, past the row (window {window_w})",
+            x + w
+        );
+    }
+}
+
+/// Fable 036: the longest amount an i64 can carry, on a long-labelled row,
+/// shows whole on Home and Activity at 1024×700, 785×700 and 480×360.
+#[test]
+fn the_longest_amount_shows_whole_on_home_and_activity() {
+    let (app, vm) = app_on_activity();
+    let long = "Transfer to the long-named cold-storage vault account";
+    let big = tx_label(9, 5_000, TxStatus::Final, -i64::MAX, long);
+    let small = tx(8, 4_000, TxStatus::Final, 1);
+    let amount = rl_gui::vm::format::net_amount(-i64::MAX);
+    assert_eq!(amount, "-92,233,720,368.54775807 RTM");
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![big.clone(), small.clone()],
+        ..Default::default()
+    });
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[big, small]);
+    for (w, h) in [(1024.0_f32, 700.0), (785.0, 700.0), (480.0, 360.0)] {
+        app.window()
+            .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+                width: w,
+                height: h,
+            }));
+        settle();
+        for (label, screen) in [("Activity", Screen::Activity), ("Home", Screen::Home)] {
+            go_to(&app, label, screen, w < 720.0);
+            assert_amount_whole(&app, &amount, w, &format!("{label} at {w}x{h}"));
+        }
+    }
+}
+
+/// Fable 036's property: random amounts up to 21 billion RTM with eight
+/// decimals are never clipped on Activity at 480×360.
+#[test]
+fn random_amounts_never_clip_at_480() {
+    let (app, vm) = app_on_activity();
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    settle();
+    let mut s = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    const MAX_SATS: u64 = 2_100_000_000_000_000_000; // 21 billion RTM
+    for round in 0..12u32 {
+        let rows: Vec<TxSummary> = (0..2)
+            .map(|k| {
+                let id = 100 + round * 2 + k;
+                let mag = (next() % MAX_SATS) as i64;
+                let net = if next() & 1 == 0 { mag } else { -mag };
+                tx(id, 10_000 + i64::from(id), TxStatus::Final, net)
+            })
+            .collect();
+        vm.lock().expect("vm lock").apply_activity_page(None, &rows);
+        settle();
+        for t in &rows {
+            let amount = rl_gui::vm::format::net_amount(t.net_sats);
+            assert_amount_whole(&app, &amount, 480.0, &format!("round {round}"));
+        }
+    }
+}
+
+// ── P6-V35 (Fable 062 item 7): the search's empty line and chips ───────────
+
+/// An empty search result names the search, not an empty wallet.
+#[test]
+fn an_empty_search_says_no_transaction_matches() {
+    use crate::support::input::type_into;
+    let (app, vm) = app_on_activity();
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &wallet_rows(5));
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "zzz");
+    commit_search(&vm);
+    vm.lock().expect("vm lock").apply_activity_page(None, &[]);
+    settle();
+    assert_eq!(activity(&app).get_rows().row_count(), 0);
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No transactions match this search")
+            .next()
+            .is_some(),
+        "the empty line names the search"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "No activity yet")
+            .next()
+            .is_none(),
+        "not the empty-wallet line"
+    );
+}
+
+/// The chips do not apply while a search is active (a search covers every
+/// transaction): they dim, report disabled, and a tap changes nothing.
+#[test]
+fn chips_dim_and_ignore_taps_while_searching() {
+    use crate::support::input::{backspace_in, type_into};
+    let (app, vm) = app_on_activity();
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &wallet_rows(5));
+    let chip = || {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Sent filter")
+            .next()
+            .expect("the Sent chip")
+    };
+    assert_eq!(
+        chip().accessible_enabled(),
+        Some(true),
+        "live before a search"
+    );
+
+    let search = ElementHandle::find_by_accessible_label(app.as_ref(), "field")
+        .next()
+        .expect("the search box");
+    type_into(app.as_ref(), &search, "ali");
+    commit_search(&vm);
+    assert!(activity(&app).get_label_active());
+    assert!(
+        chip().computed_opacity() < 1.0,
+        "the chip dims (opacity {})",
+        chip().computed_opacity()
+    );
+    assert_eq!(
+        chip().accessible_enabled(),
+        Some(false),
+        "reported disabled"
+    );
+    chip().mock_single_click(PointerEventButton::Left);
+    settle();
+    assert_eq!(
+        activity(&app).get_selected_filter(),
+        0,
+        "the tap changes nothing"
+    );
+
+    backspace_in(app.as_ref(), &search, 3);
+    commit_search(&vm);
+    assert_eq!(chip().accessible_enabled(), Some(true), "live again");
+    assert!((chip().computed_opacity() - 1.0).abs() < 0.01);
 }
