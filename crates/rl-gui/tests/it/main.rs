@@ -37,6 +37,7 @@ mod ui_brand;
 mod ui_components;
 mod ui_cookbook;
 mod ui_dirty_flags;
+mod ui_focus;
 mod ui_futures;
 mod ui_home;
 mod ui_lock;

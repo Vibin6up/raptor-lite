@@ -7,6 +7,7 @@
 // Keyboard: Space/Return while focused (material StateLayer pattern).
 
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitToggle inherits FocusScope {
     in property<string> label: "";
@@ -28,6 +29,8 @@ export component KitToggle inherits FocusScope {
     // P6-G34: the knob's colour (the disabled-switch test reads it against the
     // track's, in every light scheme).
     out property<color> knob-color: knob.background;
+    // P6-V28: the keyboard focus ring is on screen.
+    out property<bool> focus-ring-shown: focus-ring.visible;
 
     // Label + an 8px gap + the track zone (s7 + s4): the track sits at
     // root.width - s7 - s4, so without the gap the label's last glyph lands under
@@ -47,12 +50,27 @@ export component KitToggle inherits FocusScope {
     accessible-label: root.label == "" ? "toggle" : root.label;
     accessible-enabled: !root.disabled;
 
+    // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
     key-pressed(event) => {
         if (event.text == Key.Space || event.text == Key.Return) {
             root.do-toggle();
             return accept;
         }
         return reject;
+    }
+
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
     }
 
     label-t := Text {
@@ -104,6 +122,11 @@ export component KitToggle inherits FocusScope {
         width: parent.width;
         height: parent.height;
         enabled: !root.disabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             root.do-toggle();
         }

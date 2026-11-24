@@ -43,6 +43,8 @@ pub struct Row {
     pub subtitle: String,
     /// The signed net amount ([`format::net_amount`]).
     pub trailing: String,
+    /// P6-V28: the txid (display hex) the row opens.
+    pub txid: String,
 }
 
 /// The home view model: the latest balances + sync progress, the last known
@@ -281,6 +283,7 @@ impl HomeVm {
                     title: format::row_title(t, None),
                     subtitle: format::relative_time(t.timestamp, now),
                     trailing: format::net_amount(t.net_sats),
+                    txid: t.txid.to_display_hex(),
                 }
             })
             .collect()
@@ -362,6 +365,7 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
             title: SharedString::from(r.title),
             subtitle: SharedString::from(r.subtitle),
             trailing: SharedString::from(r.trailing),
+            txid: SharedString::from(r.txid),
         })
         .collect();
     g.set_rows(ModelRc::new(VecModel::from(rows)));
