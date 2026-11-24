@@ -23,6 +23,9 @@
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
+use rl_core::Txid;
+use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::{
     AddressInputHost, AmountInputHost, AmountTextHost, App, BadgeHost, BadgeStatus, ButtonHost,
     CardHost, ChipHost, CountdownHost, FieldHost, IconButtonHost, ListRowHost, LockButtonHost,
@@ -98,16 +101,16 @@ fn kit_button_render_click_keyboard_disabled() {
     });
     assert_eq!(host.get_clicks(), 3); // unchanged
 
-    // P5-V F3 secondary: surface fill + border outline + text label — not an
+    // P5-V F3 secondary: surface fill + control-border outline + text label — not an
     // accent call-to-action — in both themes.
     host.set_disabled(false);
     host.set_secondary(true);
     assert_eq!(hex_of(host.get_fill()), "FFFFFF"); // surface (light)
-    assert_eq!(hex_of(host.get_outline()), "E9E8E6"); // border (light)
+    assert_eq!(hex_of(host.get_outline()), "8A8783"); // control-border (light)
     assert_eq!(hex_of(host.get_label_color()), "1A1A1A"); // text (light)
     host.invoke_set_dark(true);
     assert_eq!(hex_of(host.get_fill()), "1C1C1C"); // surface (dark)
-    assert_eq!(hex_of(host.get_outline()), "353534"); // border (dark)
+    assert_eq!(hex_of(host.get_outline()), "70706F"); // control-border (dark)
     assert_eq!(hex_of(host.get_label_color()), "F2F1EF"); // text (dark)
     host.invoke_set_dark(false);
 
@@ -446,8 +449,9 @@ fn kit_toggle_click_keyboard_disabled() {
     let host = ToggleHost::new().expect("new");
     host.show().expect("show");
 
-    // Render: unchecked — the track is the border token.
-    assert_eq!(hex_of(host.get_track_color()), "E9E8E6"); // border, light
+    // Render: unchecked — the track is the control-border token (P6-G34: ≥ 3:1,
+    // the old `border` divider was invisible at 1.1-1.8:1).
+    assert_eq!(hex_of(host.get_track_color()), "8A8783"); // control-border, light
     let unchecked_knob_x = host.get_knob_x();
 
     // Interaction: pointer click on the switch flips it on.
@@ -492,9 +496,9 @@ fn kit_field_value_typing_error_disabled() {
     let host = FieldHost::new().expect("new");
     host.show().expect("show");
 
-    // Render: surface input, neutral border.
+    // Render: surface input, neutral control-border outline (P6-G34).
     assert_eq!(hex_of(host.get_input_background()), "FFFFFF"); // surface, light
-    assert_eq!(hex_of(host.get_input_border()), "E9E8E6"); // border, light
+    assert_eq!(hex_of(host.get_input_border()), "8A8783"); // control-border, light
     assert_eq!(hex_of(host.get_input_text_color()), "1A1A1A"); // text, light
 
     let input = ElementHandle::find_by_accessible_label(&host, "Address")
@@ -2451,4 +2455,277 @@ fn top_strip_clears_menu_title_bar_and_resize_bands() {
             }
         }
     }
+}
+
+// ── P6-G34: a visible disabled switch knob (finding 062 item 3) ─────────────
+
+/// P6-G34 (finding 062 item 3): a disabled switch — on or off — renders a `muted`
+/// knob on the `border` track in every scheme. In the three light schemes the old
+/// locked-on look (an accent track at half opacity) put the white `on-accent` knob
+/// on a near-white track, so the knob must differ from the track there. Software
+/// renderer (the real pixels — the bug was visual), on a thread of its own
+/// (the platform is thread-local, so the rest of this binary keeps the testing
+/// backend). Sample points are calibrated from the rendered row itself (track
+/// extent, knob extent) rather than a guessed layout, and the knob's slide
+/// animation settles under a bounded poll on the platform clock.
+#[test]
+fn disabled_switch_knob_differs_from_track_in_light_schemes() {
+    std::thread::spawn(|| {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(IconSoftwarePlatform(window.clone())))
+            .expect("software platform on a fresh thread");
+        let host = ToggleHost::new().expect("new");
+        host.set_label(SharedString::from(""));
+        host.set_disabled(true);
+        host.set_checked(true); // the locked-on shape: the old bug's state
+        host.show().expect("show");
+        window.set_size(slint::PhysicalSize::new(120, 80));
+        host.window().request_redraw();
+
+        // Settle the knob's slide animation at its checked x (bounded poll on the
+        // platform clock; the unchecked x is small, the checked x is ≥ 30).
+        for _ in 0..200 {
+            slint::platform::update_timers_and_animations();
+            if host.get_knob_x() >= 30.0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            host.get_knob_x() >= 30.0,
+            "the knob settles at its checked position (x={:.1})",
+            host.get_knob_x()
+        );
+
+        // (scheme, bg, knob = muted, track = border) — the three light palettes in
+        // theme.slint.
+        let schemes = [
+            (
+                0,
+                (0xF7, 0xF6, 0xF4),
+                (0x69, 0x72, 0x7D),
+                (0xE9, 0xE8, 0xE6),
+            ),
+            (
+                1,
+                (0xF8, 0xFA, 0xFD),
+                (0x5F, 0x63, 0x68),
+                (0xDA, 0xDC, 0xE0),
+            ),
+            (
+                2,
+                (0xF6, 0xF5, 0xF2),
+                (0x5E, 0x64, 0x70),
+                (0xE4, 0xE2, 0xDD),
+            ),
+        ];
+        for (scheme, bg, muted, border) in schemes {
+            host.invoke_set_scheme(scheme);
+            host.invoke_set_dark(false);
+            host.window().request_redraw();
+            let mut buf = vec![PremultipliedRgbaColor::default(); (120 * 80) as usize];
+            assert!(
+                window.draw_if_needed(|r| {
+                    let _ = r.render(&mut buf, 120);
+                }),
+                "scheme {scheme}: the window must repaint"
+            );
+            // The row through the switch's centre (the host pins the toggle at
+            // (s4, s4); the 40 px-tall root centres the 16 px track there).
+            let px = |x: u32| -> (u8, u8, u8) {
+                let p = &buf[(36 * 120 + x) as usize];
+                (p.red, p.green, p.blue)
+            };
+            let non_bg: Vec<u32> = (0..120).filter(|&x| px(x) != bg).collect();
+            assert!(!non_bg.is_empty(), "scheme {scheme}: the track must render");
+            let (t0, t1) = (
+                non_bg.first().copied().unwrap(),
+                non_bg.last().copied().unwrap(),
+            );
+            // The knob is the muted run inside that row.
+            let knob: Vec<u32> = non_bg.into_iter().filter(|&x| px(x) == muted).collect();
+            assert!(
+                !knob.is_empty(),
+                "scheme {scheme}: no muted knob pixels on the row — the disabled \
+                 knob does not read as Theme.muted"
+            );
+            let (k0, k1) = (
+                knob.first().copied().unwrap(),
+                knob.last().copied().unwrap(),
+            );
+            assert!(
+                k0 >= t0 && k1 <= t1,
+                "scheme {scheme}: the knob ({k0}..{k1}) sits outside the track \
+                 ({t0}..{t1})"
+            );
+            // Sample the track on the side away from the knob.
+            let track_sample = if (k0 + k1) / 2 >= (t0 + t1) / 2 {
+                t0 + 2
+            } else {
+                t1 - 2
+            };
+            assert_eq!(
+                px(track_sample),
+                border,
+                "scheme {scheme}: the track renders Theme.border"
+            );
+            assert_eq!(
+                px((k0 + k1) / 2),
+                muted,
+                "scheme {scheme}: the knob renders Theme.muted"
+            );
+            assert_ne!(
+                px((k0 + k1) / 2),
+                px(track_sample),
+                "scheme {scheme}: the disabled knob must be visible against the track"
+            );
+        }
+    })
+    .join()
+    .expect("the render thread")
+}
+
+// ── P6-G34: the long transaction label wraps (finding 062 item 4) ───────────
+
+/// The tip-flush the label-wrap test needs (tip 102, chainlocked).
+fn g34_tip(height: u32) -> UiFlush {
+    UiFlush {
+        tip: Some(TipInfo {
+            height,
+            hash: rl_core::BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        ..Default::default()
+    }
+}
+
+/// A confirmed detail (height 100) whose summary carries the 200-character `label`.
+fn g34_detail_200(label: String) -> TxDetail {
+    let mut b = [0u8; 32];
+    b[31] = 1;
+    TxDetail {
+        summary: TxSummary {
+            txid: Txid::from_stored(b),
+            status: TxStatus::Confirmed,
+            net_sats: 50_000_000,
+            height: Some(100),
+            timestamp: 1_700_000_000,
+            label: Some(label),
+            instant_locked: false,
+        },
+        inputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: None,
+            is_ours: false,
+            asset: None,
+        }],
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: Some(50_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: None,
+        special_fee_sats: None,
+    }
+}
+
+/// Scroll the detail page's Flickable (small steps; a negative delta scrolls down
+/// in 1.18) until `label` sits fully inside the viewport and the window. At
+/// 480x360 the label row is below the fold (P6-V10's top strip), and the testing
+/// backend skips below-the-fold content, so this is a precondition for the
+/// measurement, not a nicety.
+fn g34_scroll_to(app: &Rc<rl_gui::App>, label: &str, window_h: f32) {
+    let flick = ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::flick")
+        .next()
+        .expect("the detail page's Flickable");
+    assert!(
+        ElementHandle::find_by_element_id(app.as_ref(), "TxDetailScreen::scroll-bar")
+            .next()
+            .is_some(),
+        "the bar shows (the page scrolls at this size)"
+    );
+    let (fp, fs) = (flick.absolute_position(), flick.size());
+    for _ in 0..80 {
+        if let Some(e) = ElementHandle::find_by_accessible_label(app.as_ref(), label).next() {
+            let (p, s) = (e.absolute_position(), e.size());
+            if s.height > 0.0
+                && p.y >= fp.y - 0.5
+                && p.y + s.height <= fp.y + fs.height + 0.5
+                && p.y + s.height <= window_h + 0.5
+            {
+                return;
+            }
+        }
+        flick.scroll(0.0, -24.0);
+        flush();
+    }
+    panic!("{label:?} never scrolled fully into the detail page's viewport");
+}
+
+/// P6-G34 (finding 062 item 4): the transaction label on the detail screen
+/// word-wraps — at the narrowest window the app allows (480x360), a 200-character
+/// label keeps the row inside the window (before, neither wrap nor elide: the
+/// long value widened the row past the edge). Node-less: the detail arrives
+/// through the pump's VmResult, fed straight into the app VM (the ui_tx_detail
+/// pattern). Geometry from the testing backend, never a screenshot.
+#[test]
+fn tx_detail_label_wraps_inside_the_window_at_minimum_size() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window().set_size(WindowSize::Logical(LogicalSize {
+        width: 480.0,
+        height: 360.0,
+    }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::TxDetail,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+
+    let label = "word ".repeat(40); // exactly 200 characters
+    assert_eq!(label.len(), 200);
+
+    vm.lock()
+        .expect("vm lock")
+        .handle_flush(&UiFlush::default());
+    vm.lock().expect("vm lock").handle_flush(&g34_tip(102));
+    vm.lock()
+        .expect("vm lock")
+        .apply_tx_detail(Some(g34_detail_200(label)));
+    for _ in 0..10 {
+        flush();
+    }
+
+    g34_scroll_to(&app, "Transaction label", 360.0);
+
+    let label = ElementHandle::find_by_accessible_label(app.as_ref(), "Transaction label")
+        .next()
+        .expect("the label value element");
+    let (p, s) = (label.absolute_position(), label.size());
+    let right = p.x + s.width;
+    assert!(
+        right <= 480.0 - 16.0 + 0.5,
+        "200-char label right edge {right:.1} exceeds window − Theme.s4 (464)"
+    );
+    assert!(
+        p.x >= 15.5,
+        "200-char label left edge {:.1} clipped inside the window padding",
+        p.x
+    );
+    assert!(
+        s.height >= 30.0,
+        "200-char label is only {:.1} px tall — one line (it must wrap to at least \
+         two)",
+        s.height
+    );
 }

@@ -96,8 +96,10 @@ export component KitField inherits FocusScope {
         border-radius: Theme.r-md;
         background: Theme.surface;
         // P6-UI1: a focus ring (the accent as text colour) shows which field is active.
+        // P6-G34: the resting outline is `control-border` (≥ 3:1 on the surface), not the
+        // lighter `border` divider token (finding 062 item 2).
         border-color: root.error != "" ? Theme.danger
-            : (input.has-focus ? Theme.accent-text : Theme.border);
+            : (input.has-focus ? Theme.accent-text : Theme.control-border);
         border-width: Theme.s1 / 2;
     }
 
