@@ -141,6 +141,15 @@ pub(crate) struct CoreRuntime {
     /// stored runtime (gap window + watch set) and `extend_watch`ed when it
     /// is back. FIFO: drained in the order they queued.
     pub(crate) pending_used: Vec<(bool, u32)>,
+    /// P6-V41a (finding 057 item 1): bumped by [`Self::watch_changed`]
+    /// wherever the watch set's inputs change in memory — a new or dropped
+    /// watch-only xpub, the imported keys, the wallet db. The sync driver's
+    /// cached watch set keys on it (with the derived index extent, the
+    /// imported rows and the ledger change counter, which catch the rest).
+    pub(crate) watch_rev: u64,
+    /// P6-V41a: the last watch set built and the key it was built under
+    /// ([`crate::spv::cached_watch_set`]).
+    pub(crate) watch_cache: Option<crate::spv::WatchCache>,
 }
 
 impl fmt::Debug for CoreRuntime {
@@ -216,6 +225,8 @@ impl CoreRuntime {
             spv_out: false,
             pending_own: Vec::new(),
             pending_used: Vec::new(),
+            watch_rev: 0,
+            watch_cache: None,
         };
         // PLAN §3.13: the persisted counters give the exact scan range —
         // seed the gap window so a reopened wallet watches its allocated
@@ -635,6 +646,14 @@ impl CoreRuntime {
         self.secrets = None;
         self.keychain = None;
         self.imported = None;
+        self.watch_changed();
+    }
+
+    /// P6-V41a (finding 057 item 1): the watch set's in-memory inputs
+    /// changed — the next [`crate::spv::cached_watch_set`] rebuilds.
+    pub(crate) fn watch_changed(&mut self) {
+        self.watch_rev = self.watch_rev.wrapping_add(1);
+        self.watch_cache = None;
     }
 
     /// Export the BIP39 mnemonic words of the active wallet (P5-C1-2,
@@ -722,6 +741,7 @@ impl CoreRuntime {
                 if matches!(e, CoreError::WalletFileChanged) {
                     self.watch_only = None;
                     self.file_changed = true;
+                    self.watch_changed();
                 }
                 return Err(e);
             }
@@ -746,6 +766,7 @@ impl CoreRuntime {
         self.keychain = keychain;
         self.imported = imported;
         self.secrets = Some(secrets);
+        self.watch_changed();
         Ok(bind)
     }
 
@@ -1215,6 +1236,7 @@ impl CoreRuntime {
         self.keychain = keychain;
         self.imported = imported;
         self.db = Some(db);
+        self.watch_changed();
         self.wallet_name = Some(name.to_string());
         // P6-V17a: a create or a restore presents the password, like an
         // unlock — the spending window opens.
