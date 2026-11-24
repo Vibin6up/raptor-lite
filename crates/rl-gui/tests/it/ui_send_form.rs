@@ -513,7 +513,7 @@ fn the_fee_chips_are_minimum_priority_custom() {
     absent(&app, "Custom fee (sat/vB)");
     click(app.as_ref(), &find(&app, "Custom"));
     assert_eq!(app.global::<SendForm>().get_preset_index(), 2);
-    find(&app, "Custom fee (sat/vB)").set_accessible_value("7");
+    type_into(app.as_ref(), &find(&app, "Custom fee (sat/vB)"), "7");
     assert_eq!(vm.lock().unwrap().request_fee_rate(), Some(7));
 }
 

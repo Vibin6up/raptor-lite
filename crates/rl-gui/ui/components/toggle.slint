@@ -25,6 +25,9 @@ export component KitToggle inherits FocusScope {
     // Test mirrors.
     out property<color> track-color: track.background;
     out property<length> knob-x: knob.x;
+    // P6-G34: the knob's colour (the disabled-switch test reads it against the
+    // track's, in every light scheme).
+    out property<color> knob-color: knob.background;
 
     // Label + an 8px gap + the track zone (s7 + s4): the track sits at
     // root.width - s7 - s4, so without the gap the label's last glyph lands under
@@ -68,12 +71,14 @@ export component KitToggle inherits FocusScope {
         width: Theme.s7;
         height: Theme.s4;
         border-radius: Theme.s4;
-        // P6-V05 (Fable 003): a LOCKED-ON switch (disabled and checked —
-        // Fee included while Send all is on) still reads as on: the accent
-        // track at half opacity, not the grey disabled track.
+        // P6-G34 (finding 062 items 2-3): a disabled switch draws a `border` track in
+        // every state (before: an accent track at half opacity when checked — in the
+        // three light schemes that was a near-white track, and the `on-accent` knob on
+        // it read as white on white; or a bare `surface` track when unchecked). The
+        // knob position still reads on/off. Supersedes P6-V05's locked-on accent@50 %.
         background: root.disabled
-            ? (root.checked ? Theme.accent.with-alpha(0.5) : Theme.surface)
-            : (root.checked ? Theme.accent : Theme.border);
+            ? Theme.border
+            : (root.checked ? Theme.accent : Theme.control-border);
         border-color: Theme.border;
         border-width: Theme.s1 / 2;
     }
@@ -86,7 +91,12 @@ export component KitToggle inherits FocusScope {
         border-radius: Theme.s3 / 2;
         // On the accent track the knob is `on-accent` (≥ 4.5:1 in every scheme; `text` on
         // the track was ~2.6:1 in Classic and invisible in Ink and Blue dark). Off, `text`.
-        background: root.checked ? Theme.on-accent : Theme.text;
+        // P6-G34: a disabled switch takes `muted` on the `border` track in every scheme —
+        // on the old locked-on track (accent at half opacity) the `on-accent` knob was
+        // white on near-white in the three light schemes.
+        background: root.disabled
+            ? Theme.muted
+            : (root.checked ? Theme.on-accent : Theme.text);
         animate x { duration: Theme.m-normal; easing: ease-in-out; }
     }
 
