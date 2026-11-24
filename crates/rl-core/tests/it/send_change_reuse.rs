@@ -838,3 +838,65 @@ async fn no_priority_redraft_when_an_input_is_spent() {
     );
     release(&mut guard).await;
 }
+
+#[tokio::test]
+async fn the_priority_redraft_never_takes_a_better_coin() {
+    // P6-V06-R: a coin that arrives after the refusal — one the free
+    // selection prefers — never enters the re-draft, so the re-draft and
+    // the refused transaction always conflict.
+    let (mut guard, dir, refuser) = two_coin_wallet("v06-third").await;
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    let refused = refuser.seen()[0].clone();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 5 * RTM, 2),
+        102,
+        Hash256::of(b"v06-4"),
+    );
+    let free = core
+        .draft_send(SendRequest {
+            fee_rate_sats_per_vb: Some(2),
+            ..send_req(foreign_addr(), RTM)
+        })
+        .await
+        .unwrap();
+    assert_ne!(free.inputs, d.inputs, "a free selection picks other coins");
+    let r = core
+        .redraft_at_priority(d.id)
+        .await
+        .unwrap_or_else(|e| panic!("redraft_at_priority: {e}"));
+    assert_eq!(r.inputs, d.inputs, "the refused coins only, in order");
+    assert_eq!(r.outputs[0].value_sats, Some(RTM));
+    assert_eq!(r.miner_fee_sats, 2 * u64::from(r.size_bytes), "{r:?}");
+    refuser.refuse(None);
+    core.confirm(r.id, pw())
+        .await
+        .unwrap_or_else(|e| panic!("confirm the re-draft: {e}"));
+    assert_eq!(prev_outs(&refuser.seen()[1]), prev_outs(&refused));
+    release(&mut guard).await;
+}
+
+#[tokio::test]
+async fn a_lock_forgets_the_refused_send() {
+    // P6-V06-R: the remembered refusal is cleared on lock, like the drafts.
+    let (mut guard, _dir, _refuser) = two_coin_wallet("v06-lock").await;
+    let core = guard.as_ref().unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    core.lock().await;
+    core.unlock(pw()).await.unwrap();
+    assert!(matches!(
+        core.redraft_at_priority(d.id).await,
+        Err(CoreError::UnknownDraft)
+    ));
+    release(&mut guard).await;
+}

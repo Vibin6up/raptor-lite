@@ -633,6 +633,9 @@ impl CoreRuntime {
         self.clear_keys();
         self.spend_window = None;
         self.drafts.clear();
+        // P6-V06-R: the remembered fee refusal goes with the drafts — a
+        // "Send again at Priority" is never built from before a lock.
+        self.refused_for_fee = None;
         // P6-V24a: the pending consolidation plan goes with the drafts (it
         // is reviewed again after the unlock); a confirmed run holds signed
         // transactions only and keeps going.
