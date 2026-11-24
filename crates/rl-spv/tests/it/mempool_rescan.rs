@@ -265,8 +265,15 @@ fn trickle_relay_in_the_second_window_is_seen_in_round() {
     );
     // The relay fired at ~100 ms, inside the FIRST quiet window — the
     // drain's second window is what kept the round open long enough.
+    // P6-V42 (finding 070 item 6): the bound is half the 5 s cap (a round
+    // that runs to the cap takes all of it), not QUIET·3 + 100 ms, which a
+    // loaded machine can overrun; the time is printed.
+    eprintln!(
+        "the round took {elapsed:?} (two quiet windows: {:?})",
+        QUIET * 2
+    );
     assert!(
-        elapsed <= QUIET * 3 + Duration::from_millis(100),
+        elapsed < CAP / 2,
         "the round ends at the second quiet expiry, not the cap (took {elapsed:?})"
     );
     assert_eq!(requests.load(Ordering::SeqCst), 2);

@@ -79,12 +79,12 @@ fn corpus() -> Vec<(String, String, PathBuf)> {
 #[test]
 fn wire_corpus_decodes_and_roundtrips() {
     let files = corpus();
-    if files.is_empty() {
-        eprintln!(
-            "SKIP wire_corpus_decodes_and_roundtrips: test-vectors/wire is empty — run wire_capture (regtest env + RL_WIRE_MAINNET=1) first"
-        );
-        return;
-    }
+    // P6-V42 (finding 070 item 5): the corpus is committed and LOCKed, so an
+    // empty one is a broken checkout — fail instead of passing unchecked.
+    assert!(
+        !files.is_empty(),
+        "test-vectors/wire is empty — the committed corpus is missing (re-capture with wire_capture: regtest env + RL_WIRE_CAPTURE=1, RL_WIRE_MAINNET=1)"
+    );
 
     let mut regtest_cmds = BTreeSet::new();
     let mut mainnet_cmds = BTreeSet::new();

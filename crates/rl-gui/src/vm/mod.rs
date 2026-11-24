@@ -649,6 +649,9 @@ pub struct AppVm {
     /// links, the theme (the settings root) and the network & peers screen
     /// (peers line, SOCKS5, Electrum, the restart in flight).
     settings: settings::SettingsVm,
+    /// P6-V31: Settings → Network's refused-certificate line and its
+    /// "Trust the new certificate" confirm step (the data dir's pin file).
+    cert_pins: settings_network::CertPinVm,
     /// The security screen state (P5-B3-2): show words (the backup) and the
     /// password change (decisions 1–2).
     security: settings_security::SettingsSecurityVm,
@@ -970,6 +973,7 @@ impl AppVm {
             tx_detail: tx_detail::TxDetailVm::new(),
             futures: futures::FuturesVm::new(),
             settings: settings::SettingsVm::new(),
+            cert_pins: settings_network::CertPinVm::default(),
             security: settings_security::SettingsSecurityVm::new(),
             about: about::AboutVm::new(),
             receive: receive::ReceiveVm::new(),
@@ -1330,6 +1334,14 @@ impl AppVm {
             // per transaction.
             if self.tools_fold_warning(w) {
                 continue;
+            }
+            // P6-V31: a refused Electrum server — Settings → Network re-reads
+            // the pin file so its line and trust action follow.
+            if let CoreWarning::Message(m) = w
+                && rl_core::electrum_pins::is_refusal_message(m)
+            {
+                self.cert_pins.refresh();
+                self.sections.settings.dirty = true;
             }
             self.push_toast(warning_toast(w));
         }
@@ -3516,6 +3528,8 @@ impl AppVm {
         // P6-V13 (finding 019): whether the explorer notice was accepted.
         self.tx_detail
             .set_explorer_notice_seen(cfg.explorer_notice_seen);
+        // P6-V31: the Electrum pin file lives in the same data dir.
+        self.cert_pins.set_data_dir(cfg.data_dir.clone());
         self.settings.apply_gui_config(cfg);
         // P6-V15 (finding 024): Home's peers pill follows the loaded switch.
         self.home.set_show_peers(self.settings.show_peers_on_home());
@@ -3910,6 +3924,9 @@ impl AppVm {
         let a = self.app.global::<AboutGlobal>();
         let about = &self.about;
         a.set_version(about.version().into());
+        // The one publisher (P6-G19): the maker line, the logo's label and
+        // the copyright caption all read it.
+        a.set_publisher(about::AboutVm::publisher().into());
         a.set_update_tag(about.update_tag().into());
         a.set_release_notes_url(about.release_notes_url().into());
         a.set_update_newer(about.update_newer());
@@ -4191,6 +4208,43 @@ impl AppVm {
             g.set_electrum_value(electrum.into());
             self.net_pushed.1 = Some(electrum.to_owned());
         }
+        // P6-V31: the refused-certificate line and its confirm step.
+        let c = &self.cert_pins;
+        g.set_cert_refused_text(c.refused_text().into());
+        g.set_cert_can_trust(c.can_trust());
+        g.set_cert_confirm_open(c.confirm_open());
+        g.set_cert_confirm_question(c.confirm_question().into());
+        g.set_cert_old_short(c.old_short().into());
+        g.set_cert_new_short(c.new_short().into());
+    }
+
+    /// P6-V31: "Trust the new certificate" clicked — open the confirm step
+    /// (old and new short fingerprints); nothing is written yet.
+    pub fn on_trust_cert_clicked(&mut self) {
+        self.note_activity();
+        self.cert_pins.open_confirm();
+        self.sync_network();
+    }
+
+    /// P6-V31: the confirm step's Cancel — the old pin stays.
+    pub fn on_trust_cert_cancelled(&mut self) {
+        self.note_activity();
+        self.cert_pins.cancel();
+        self.sync_network();
+    }
+
+    /// P6-V31: the confirm step's Trust — the pin becomes the key the step
+    /// showed (the next connection to that server uses it).
+    pub fn on_trust_cert_confirmed(&mut self) {
+        self.note_activity();
+        if let Err(e) = self.cert_pins.confirm() {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: format!("The new certificate wasn't saved: {e}"),
+                sticky: false,
+            });
+        }
+        self.sync_network();
     }
     /// Entering the receive screen (P5-B2-1 decision 1): ask Core for the
     /// CURRENT unused address (P5-FX-019a: the passive read — it allocates
@@ -5248,6 +5302,12 @@ impl AppVm {
         if cur != self.synced_route {
             let left = std::mem::replace(&mut self.synced_route, cur);
             self.wipe_left_route_secrets(left, cur);
+            // P6-V31: each visit to Settings → Network re-reads the pin
+            // file, with the confirm step closed.
+            if cur == Screen::SettingsNetwork {
+                self.cert_pins.cancel();
+                self.cert_pins.refresh();
+            }
         }
         self.app.global::<RouterGlobal>().set_route(cur as i32);
         // P6-BADGE-2-F1 (BADGE-2-R F1): the status legend is an overlay ON the
@@ -6111,6 +6171,22 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsNetworkGlobal>()
         .on_save_network(move || {
             with_vm(&v, |vm| vm.on_save_network());
+        });
+    // P6-V31: "Trust the new certificate" and its confirm step.
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_trust_cert_clicked(move || {
+            with_vm(&v, |vm| vm.on_trust_cert_clicked());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_trust_cert_cancelled(move || {
+            with_vm(&v, |vm| vm.on_trust_cert_cancelled());
+        });
+    let v = vm.clone();
+    app.global::<SettingsNetworkGlobal>()
+        .on_trust_cert_confirmed(move || {
+            with_vm(&v, |vm| vm.on_trust_cert_confirmed());
         });
 
     // Security screen (P5-B3-2): the two closed-lane password actions, the

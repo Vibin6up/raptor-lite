@@ -168,10 +168,11 @@ pub struct ServerInfo {
     /// The `server.version` banner (e.g. `"ElectrumX 1.16.0"`); `None`
     /// until [`ElectrumClient::server_version`] is called.
     pub version: Option<String>,
-    /// SHA-256 fingerprint (lowercase 64-hex) of the TLS leaf certificate;
-    /// `None` on plain-TCP endpoints. The certificate is accepted
-    /// untrusted (every fact is proven — A1-2), so the fingerprint is
-    /// provenance for a human / oracle mode, not a trust anchor.
+    /// SHA-256 fingerprint (lowercase 64-hex) of the whole TLS leaf
+    /// certificate; `None` on plain-TCP endpoints. Provenance for a human /
+    /// oracle mode: the pin (P6-V31) is over the leaf's key instead
+    /// ([`crate::spki_fingerprint`]), so a renewal that keeps the key still
+    /// matches.
     pub cert_fingerprint: Option<String>,
 }
 
@@ -282,11 +283,31 @@ impl fmt::Debug for ElectrumClient {
 
 impl ElectrumClient {
     /// Connect to `endpoint` (TCP / TLS / SOCKS5, see [`Endpoint`]) within
-    /// the transport's connect timeout. TLS connections accept any
-    /// certificate untrusted and record its fingerprint in
-    /// [`ServerInfo::cert_fingerprint`].
+    /// the transport's connect timeout, with **no** key pin: TLS
+    /// connections accept any certificate and record its fingerprint in
+    /// [`ServerInfo::cert_fingerprint`]. For probes and tests; the wallet's
+    /// own paths use [`Self::connect_pinned`] (P6-V31).
     pub async fn connect(endpoint: &Endpoint) -> Result<Self, ElectrumError> {
-        let c = crate::transport::connect(endpoint).await?;
+        Self::connect_with(endpoint, None).await
+    }
+
+    /// [`Self::connect`] with a TLS key pin (P6-V31, trust on first use):
+    /// on the TLS routes the leaf's [`crate::spki_fingerprint`] goes to
+    /// `pins` after the handshake and before any request. A refusal is
+    /// [`ElectrumError::Tls`] carrying a [`crate::CertRefused`], which the
+    /// caller treats like an unreachable server. Plain TCP is unchanged.
+    pub async fn connect_pinned(
+        endpoint: &Endpoint,
+        pins: &dyn crate::TlsPins,
+    ) -> Result<Self, ElectrumError> {
+        Self::connect_with(endpoint, Some(pins)).await
+    }
+
+    async fn connect_with(
+        endpoint: &Endpoint,
+        pins: Option<&dyn crate::TlsPins>,
+    ) -> Result<Self, ElectrumError> {
+        let c = crate::transport::connect(endpoint, pins).await?;
         Ok(Self {
             info: ServerInfo {
                 host: endpoint.host().to_string(),

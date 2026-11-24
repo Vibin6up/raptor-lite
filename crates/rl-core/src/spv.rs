@@ -911,6 +911,15 @@ pub struct SpvRuntime {
     /// when `CoreConfig.electrum_enabled`, or by [`Self::with_electrum`]
     /// in tests. `None` keeps the P2P-only scan.
     electrum: Option<ElectrumConfig>,
+    /// P6-V31 (Michael 11-22): the TLS key pin policy every Electrum
+    /// connection of this runtime uses (trust on first use per server,
+    /// PLAN §5.11). `ensure_spv` opens the data dir's pin file; the default
+    /// keeps the same rule in memory (test runtimes without a data dir).
+    electrum_pins: Arc<crate::electrum_pins::ElectrumPins>,
+    /// P6-V31: servers whose refused-key sentence this runtime already
+    /// emitted (one per server per runtime; a refused server is otherwise
+    /// handled exactly like an unreachable one).
+    cert_refusals_warned: std::sync::Mutex<BTreeSet<String>>,
     /// P5-FX-016e (RESTORE-R F1): this runtime's Electrum fast restore
     /// was attempted once and failed — from now on the scan phase runs
     /// the P2P fallback as 016b designed it without re-running the
@@ -1113,6 +1122,8 @@ impl SpvRuntime {
             wallet_db: None,
             chain_dir: None,
             electrum: None,
+            electrum_pins: Arc::new(crate::electrum_pins::ElectrumPins::in_memory()),
+            cert_refusals_warned: std::sync::Mutex::new(BTreeSet::new()),
             fast_restore_failed: false,
             assets_resolved: 0,
             asset_resolve_last: HashMap::new(),
@@ -1200,6 +1211,15 @@ impl SpvRuntime {
         self
     }
 
+    /// P6-V31: the TLS key pin policy for this runtime's Electrum
+    /// connections (`ensure_spv` passes the data dir's pin file; the
+    /// default is the same rule in memory).
+    #[must_use]
+    pub fn with_electrum_pins(mut self, pins: Arc<crate::electrum_pins::ElectrumPins>) -> Self {
+        self.electrum_pins = pins;
+        self
+    }
+
     /// P4-B1-F5 decision 3: attach the full-block provider. Unit tests
     /// pass a fake; `ensure_spv` attaches the production fetcher from the
     /// wired slot (see [`set_hidden_fetcher`]).
@@ -1260,6 +1280,26 @@ impl SpvRuntime {
     fn set_watch(&mut self, watch: WatchSet) {
         self.watch_members = watch.hash160s.iter().copied().collect();
         self.watch = watch;
+    }
+
+    /// P6-V31: a connect error that is a pin refusal emits its plain
+    /// sentence once per server (Settings → Network offers the trust step;
+    /// the CLI prints it). The caller has already moved on to the next
+    /// server, exactly as for an unreachable one.
+    fn note_cert_refusal(&self, e: &rl_electrum::ElectrumError) {
+        let Some(refused) = rl_electrum::CertRefused::from_error(e) else {
+            return;
+        };
+        let first = self
+            .cert_refusals_warned
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(refused.server().to_string());
+        if first {
+            self.emit(Event::Warning(CoreWarning::Message(
+                crate::electrum_pins::refusal_sentence(refused),
+            )));
+        }
     }
 
     /// Emit one event: through the attached bus (cache + broadcast) or,
@@ -3261,9 +3301,16 @@ impl SpvRuntime {
                         continue;
                     }
                 };
-                let mut client = match ElectrumClient::connect(&endpoint).await {
+                // P6-V31: a refused TLS key is an unreachable server.
+                let mut client = match ElectrumClient::connect_pinned(
+                    &endpoint,
+                    self.electrum_pins.as_ref(),
+                )
+                .await
+                {
                     Ok(c) => c,
                     Err(e) => {
+                        self.note_cert_refusal(&e);
                         last_error = Some(FastRestoreError::Unreachable(format!(
                             "{server}: {e}"
                         )));
@@ -3420,9 +3467,19 @@ impl SpvRuntime {
             let Some(endpoint) = Self::electrum_endpoint(other, cfg.socks5.as_deref()) else {
                 continue; // not a host:port — unreachable
             };
-            let mut client = match ElectrumClient::connect(&endpoint).await {
+            let mut client = match ElectrumClient::connect_pinned(
+                &endpoint,
+                self.electrum_pins.as_ref(),
+            )
+            .await
+            {
                 Ok(c) => c,
-                Err(_) => continue, // unreachable — try the next
+                Err(e) => {
+                    // Unreachable, or its TLS key refused (P6-V31) —
+                    // try the next.
+                    self.note_cert_refusal(&e);
+                    continue;
+                }
             }
             .with_read_timeout(ELECTRUM_CROSS_READ_TIMEOUT)
             .with_read_deadline(deadline);
@@ -3595,10 +3652,16 @@ impl SpvRuntime {
                 let Some(endpoint) = Self::electrum_endpoint(server, cfg.socks5.as_deref()) else {
                     continue;
                 };
-                let mut client = match ElectrumClient::connect(&endpoint).await {
-                    Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
-                    Err(_) => continue,
-                };
+                let mut client =
+                    match ElectrumClient::connect_pinned(&endpoint, self.electrum_pins.as_ref())
+                        .await
+                    {
+                        Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
+                        Err(e) => {
+                            self.note_cert_refusal(&e); // P6-V31: as unreachable
+                            continue;
+                        }
+                    };
                 // The first reachable server answers every id (the
                 // fast-restore policy); the others are fallbacks.
                 for id in &pending {
@@ -5711,6 +5774,10 @@ fn ensure_spv(rt: &mut CoreRuntime) -> Result<(), CoreError> {
             servers: rt.cfg.electrum_servers.clone(),
             socks5: rt.cfg.socks5.clone(),
         }))
+        // P6-V31: TLS keys pinned per server in the data dir's pin file.
+        .with_electrum_pins(Arc::new(crate::electrum_pins::ElectrumPins::open(
+            &rt.cfg.data_dir,
+        )))
         // P4-B1-F5 decision 3: the production full-block fetcher, wired by
         // `wire_live_side` next to the SPV side (None when the test seams
         // built the runtime directly).
@@ -6296,7 +6363,7 @@ pub fn spv_assets_resolved() -> Result<u32, CoreError> {
 /// without metadata, and a later `sync --electrum` (with the store in
 /// place) verifies it for real.
 pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta, CoreError> {
-    let (servers, socks5, db_path, chain_dir, chain) = crate::core::with_runtime(|rt| {
+    let (servers, socks5, db_path, chain_dir, chain, data_dir) = crate::core::with_runtime(|rt| {
         if rt.cfg.electrum_servers.is_empty() {
             return Err(CoreError::NoElectrumServers);
         }
@@ -6307,8 +6374,11 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
             db.path().to_path_buf(),
             rt.cfg.data_dir.join(rt.cfg.network.name()),
             rt.cfg.network,
+            rt.cfg.data_dir.clone(),
         ))
     })?;
+    // P6-V31: the same pin file the runtime's connections use.
+    let pins = crate::electrum_pins::ElectrumPins::open(&data_dir);
     let db = match open_wallet_db(&db_path) {
         Ok(d) => d,
         Err(e) => return Err(CoreError::Io(format!("wallet db open: {e}"))),
@@ -6353,10 +6423,14 @@ pub fn spv_resolve_asset(asset_id: &str) -> Result<crate::asset_meta::CachedMeta
                     continue;
                 }
             };
-            let mut client = match ElectrumClient::connect(&endpoint).await {
+            let mut client = match ElectrumClient::connect_pinned(&endpoint, &pins).await {
                 Ok(c) => c.with_read_timeout(Duration::from_secs(30)),
                 Err(e) => {
-                    last_err = format!("{server}: {e}");
+                    // P6-V31: a refused key reads as its plain sentence.
+                    last_err = match rl_electrum::CertRefused::from_error(&e) {
+                        Some(r) => crate::electrum_pins::refusal_sentence(r),
+                        None => format!("{server}: {e}"),
+                    };
                     continue;
                 }
             };

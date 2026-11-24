@@ -1,13 +1,17 @@
 //! Socket construction for the three routes (PLAN §5.11): plain TCP, TLS
-//! (an untrusted certificate whose SHA-256 fingerprint is recorded), and
-//! SOCKS5 (the target hostname is passed to the proxy, so DNS resolves
-//! there — the same shape `rl-p2p` uses for peers).
+//! (no public CA is consulted; the leaf's key is pinned per server when the
+//! caller passes a [`TlsPins`] policy, P6-V31), and SOCKS5 (the target
+//! hostname is passed to the proxy, so DNS resolves there — the same shape
+//! `rl-p2p` uses for peers).
 //!
-//! The TLS path accepts *any* server certificate: PLAN §5.11 does not
-//! trust the certificate for integrity because every fact the server
-//! returns is proven against headers/checkpoints we hold (A1-2). Instead
-//! of pinning PKI, the leaf certificate's SHA-256 fingerprint is recorded
-//! in [`crate::ServerInfo`] for provenance.
+//! The TLS path accepts any certificate *chain*: PLAN §5.11 does not trust
+//! the certificate for integrity because every fact the server returns is
+//! proven against headers/checkpoints we hold (A1-2). What it checks
+//! (P6-V31, trust on first use) is the leaf's SubjectPublicKeyInfo against
+//! the caller's pin policy, after the handshake and before any request; a
+//! refused key fails the connect with [`ElectrumError::Tls`] carrying a
+//! [`crate::CertRefused`]. The leaf's whole-certificate SHA-256 is still
+//! recorded in [`crate::ServerInfo`] for provenance.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +32,7 @@ use tokio_socks::tcp::Socks5Stream;
 
 use crate::endpoint::{Endpoint, TransportKind};
 use crate::error::ElectrumError;
+use crate::pin::{TlsPins, spki_fingerprint};
 
 /// TCP/SOCKS/TLS-connect timeout for a new Electrum connection (the same
 /// bound the gen_checkpoints client uses, `rl-spv::electrumx::CONNECT_TIMEOUT`).
@@ -56,8 +61,13 @@ pub(crate) struct Connected {
 }
 
 /// Build the socket for `endpoint` (connect + optional handshake), within
-/// [`CONNECT_TIMEOUT`].
-pub(crate) async fn connect(endpoint: &Endpoint) -> Result<Connected, ElectrumError> {
+/// [`CONNECT_TIMEOUT`]. On the two TLS routes a `Some(pins)` policy checks
+/// the leaf's key before the socket is handed back (P6-V31); plain TCP and
+/// SOCKS5-TCP carry no certificate, so `pins` doesn't apply to them.
+pub(crate) async fn connect(
+    endpoint: &Endpoint,
+    pins: Option<&dyn TlsPins>,
+) -> Result<Connected, ElectrumError> {
     match endpoint {
         Endpoint::Tcp { host, port } => {
             let stream = tcp_connect(host, *port).await?;
@@ -72,7 +82,7 @@ pub(crate) async fn connect(endpoint: &Endpoint) -> Result<Connected, ElectrumEr
         }
         Endpoint::Tls { host, port } => {
             let stream = tcp_connect(host, *port).await?;
-            let (tls, fingerprint) = tls_handshake(host, *port, stream).await?;
+            let (tls, fingerprint) = tls_handshake(host, *port, stream, pins).await?;
             let (r, w) = split(tls);
             Ok(Connected {
                 reader: BufReader::new(r),
@@ -104,7 +114,7 @@ pub(crate) async fn connect(endpoint: &Endpoint) -> Result<Connected, ElectrumEr
             port,
         } => {
             let stream = socks5_connect(proxy_host, *proxy_port, host, *port).await?;
-            let (tls, fingerprint) = tls_handshake(host, *port, stream).await?;
+            let (tls, fingerprint) = tls_handshake(host, *port, stream, pins).await?;
             let (r, w) = split(tls);
             Ok(Connected {
                 reader: BufReader::new(r),
@@ -159,13 +169,16 @@ async fn socks5_connect(
 }
 
 /// Complete the TLS handshake over `stream`, accepting any server
-/// certificate (see [`UntrustedServerCert`]) and recording the leaf
-/// certificate's [`cert_fingerprint`]. The returned stream is type-erased
-/// ([`ErasedStream`]).
+/// certificate chain (see [`UntrustedServerCert`]) and recording the leaf
+/// certificate's [`cert_fingerprint`]. With `Some(pins)` the leaf's
+/// [`spki_fingerprint`] must pass [`TlsPins::check`] (P6-V31): a refusal,
+/// or a leaf whose key can't be read, drops the connection before any
+/// request is written. The returned stream is type-erased ([`ErasedStream`]).
 async fn tls_handshake<S>(
     host: &str,
     port: u16,
     stream: S,
+    pins: Option<&dyn TlsPins>,
 ) -> Result<(ErasedStream, Option<String>), ElectrumError>
 where
     S: AsyncRead + AsyncWrite + Unpin + 'static,
@@ -186,15 +199,29 @@ where
             reason: "tls handshake timeout".to_string(),
         })?
         .map_err(|e: std::io::Error| ElectrumError::Tls(Box::new(e)))?;
-    // Record the fingerprint *before* boxing: `get_ref` borrows the
+    // Record the fingerprints *before* boxing: `get_ref` borrows the
     // whole stream.
-    let fingerprint = {
+    let (fingerprint, spki) = {
         let (_, state) = tls.get_ref();
-        state
-            .peer_certificates()
-            .and_then(|certs| certs.first())
-            .map(|leaf| cert_fingerprint(leaf.as_ref()))
+        let leaf = state.peer_certificates().and_then(|certs| certs.first());
+        (
+            leaf.map(|l| cert_fingerprint(l.as_ref())),
+            leaf.and_then(|l| spki_fingerprint(l.as_ref())),
+        )
     };
+    if let Some(pins) = pins {
+        // P6-V31: the key check runs before anything is sent; a refusal
+        // returns here and the dropped stream closes the connection.
+        let Some(spki) = spki else {
+            return Err(ElectrumError::Tls(Box::new(
+                tokio_rustls::rustls::Error::General(format!(
+                    "{host}:{port}: the TLS certificate's public key can't be read"
+                )),
+            )));
+        };
+        pins.check(host, port, &spki)
+            .map_err(|refused| ElectrumError::Tls(Box::new(refused)))?;
+    }
     let erased: ErasedStream = Box::new(tls);
     Ok((erased, fingerprint))
 }
@@ -212,7 +239,7 @@ pub fn cert_fingerprint(der: &[u8]) -> String {
     s
 }
 
-/// A `ServerCertVerifier` that accepts **any** server certificate:
+/// A `ServerCertVerifier` that accepts **any** server certificate chain:
 /// `verify_server_cert` returns an assertion without consulting the chain
 /// or the hostname, while the TLS handshake *signature* checks are still
 /// delegated to a `WebPkiServerVerifier` (so a hand-shake impersonation
@@ -220,8 +247,10 @@ pub fn cert_fingerprint(der: &[u8]) -> String {
 /// checked is whether the certificate is publicly trusted).
 ///
 /// PLAN §5.11: the certificate is not trusted for integrity — every fact
-/// is proven (A1-2) — so the trust decision is "accept and record the
-/// fingerprint", not "validate against the system store".
+/// is proven (A1-2) — so no public CA is consulted. The key itself is
+/// pinned per server after the handshake (P6-V31, [`crate::TlsPins`]): the
+/// signature checks above prove the server holds the leaf's private key,
+/// so a matching SPKI means the same key as at first use.
 #[derive(Debug)]
 pub struct UntrustedServerCert {
     /// Signature-check delegate. Its root anchor is a syntactic dummy

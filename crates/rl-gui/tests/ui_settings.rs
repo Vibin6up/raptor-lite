@@ -573,7 +573,9 @@ fn show_peers_switch_changes_home_without_a_restart() {
 
     switch().mock_single_click(PointerEventButton::Left);
     pump();
-    assert!(home().get_peers_visible(), "Home follows at once");
+    // P6-W25: since P6-V41b, Home's global is written only while Home is
+    // shown (in the pass that enters it), so Home is checked after the
+    // Home click below, the way a user sees it.
     assert!(GuiConfig::load(&dir).expect("reload").show_peers_on_home);
     assert!(
         vm.lock().expect("vm lock").restart_config().is_none(),
@@ -585,6 +587,10 @@ fn show_peers_switch_changes_home_without_a_restart() {
         .mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert!(
+        home().get_peers_visible(),
+        "Home follows at once, no restart"
+    );
     assert!(
         ElementHandle::find_by_accessible_label(app.as_ref(), "Connecting to peers")
             .next()
@@ -843,5 +849,101 @@ fn services_toggles_round_trip_and_match_onboarding() {
 
     pump_until(&vm, |_| true); // drain any remaining results
     handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V31 (Michael 11-22): a refused Electrum server on Settings → Network,
+/// through the real controls. The pin file holds only a refusal for
+/// x1.raptoreum.com:50002, so the pin it is held to is the shipped
+/// fingerprint. The plain sentence shows; "Trust the new certificate" asks
+/// first (the confirm step with the old and new short fingerprints; the
+/// file is unchanged); Cancel keeps the old pin; Trust replaces it and the
+/// line goes.
+#[test]
+fn refused_server_certificate_asks_before_trusting_the_new_one() {
+    use rl_core::electrum_pins;
+    const SERVER: &str = "x1.raptoreum.com:50002";
+    const NEW: &str = "9a66a77eb6d7338f5f81d8d140eb8b6c0fb6d4c5f044ec7766978b1f30a9184a";
+    let shipped = electrum_pins::shipped_pin(SERVER).expect("x1 ships a fingerprint");
+    let dir = temp_dir("cert-pin");
+    let pin_file = electrum_pins::pin_path(&dir);
+    let before = format!("refused {SERVER} {NEW} 2026-11-24\n");
+    std::fs::write(&pin_file, &before).unwrap();
+    let (app, _vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let network = || app.global::<rl_gui::SettingsNetwork>();
+
+    // The refused message is visible, in plain words.
+    let line = by_label(&app, "Refused server certificate", AccessibleRole::Text);
+    let sentence = line.accessible_description().unwrap_or_default();
+    assert_eq!(
+        sentence.as_str(),
+        "The certificate of x1.raptoreum.com:50002 changed, so the wallet doesn't use this server: the server may have a new key, or someone may be intercepting the connection"
+    );
+    assert!(line.absolute_position().y >= 0.0, "the line renders");
+
+    // Trust asks first: the confirm step opens with both short
+    // fingerprints, and nothing is written yet.
+    by_label(&app, "Trust the new certificate", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(network().get_cert_confirm_open(), "the confirm step opened");
+    let old_short = electrum_pins::short_fingerprint(shipped);
+    assert_eq!(
+        by_label(&app, "Old key", AccessibleRole::Text)
+            .accessible_value()
+            .unwrap_or_default()
+            .as_str(),
+        old_short
+    );
+    assert_eq!(
+        by_label(&app, "New key", AccessibleRole::Text)
+            .accessible_value()
+            .unwrap_or_default()
+            .as_str(),
+        "9a66 a77e b6d7 338f"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pin_file).unwrap(),
+        before,
+        "asking writes nothing"
+    );
+
+    // Cancel keeps the old pin (and the refusal line).
+    by_label(&app, "Cancel", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(!network().get_cert_confirm_open());
+    assert_eq!(
+        std::fs::read_to_string(&pin_file).unwrap(),
+        before,
+        "cancel writes nothing"
+    );
+    let file = electrum_pins::load(&dir).unwrap();
+    assert_eq!(
+        file.effective_pin(SERVER).as_deref(),
+        Some(shipped),
+        "the old pin stays"
+    );
+    let _ = by_label(&app, "Refused server certificate", AccessibleRole::Text);
+
+    // Confirm replaces it: the new key is the pin and the line goes.
+    by_label(&app, "Trust the new certificate", AccessibleRole::Button)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    by_label(&app, "Trust", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    pump();
+    let file = electrum_pins::load(&dir).unwrap();
+    assert_eq!(
+        file.effective_pin(SERVER).as_deref(),
+        Some(NEW),
+        "the pin is the new key"
+    );
+    assert!(file.refused.is_empty(), "{file:?}");
+    assert!(!network().get_cert_confirm_open());
+    assert_eq!(network().get_cert_refused_text().as_str(), "");
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Refused server certificate").count(),
+        0,
+        "the refused line is gone"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
