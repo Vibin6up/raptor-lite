@@ -1598,7 +1598,15 @@ impl Core {
     /// inside it finishes. Sends never extend the window.
     pub async fn confirm_unlocked(&self, draft: DraftId) -> Result<Txid, CoreError> {
         let (tx, b) = crate::core::with_runtime(|rt| rt.confirm_gate(draft))?;
-        b.broadcast(&tx).await
+        let sent = b.broadcast(&tx).await;
+        // P6-V33 (addition G), as in `confirm`: release the hold
+        // `prepare_confirm` left across the broadcast (P6-V24a: the V17/V33
+        // merge missed this path).
+        let _ = crate::core::with_runtime(|rt| {
+            crate::send::release_confirmed(rt, draft);
+            Ok(())
+        });
+        sent
     }
 
     /// The lock state for the lock screen, the review sheet and the lock
@@ -2054,7 +2062,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await

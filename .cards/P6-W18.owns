@@ -1,0 +1,9 @@
+# P6-W18 (Claude 11-23): main-level reds: confirm_unlocked releases its hold; test passwords meet V09's 12-char rule (rl-core + rl-cli); carries P6-W17
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
