@@ -198,12 +198,17 @@ fn thumb_of(bar: &ElementHandle) -> ElementHandle {
 /// and brings the last element fully into view (inside the viewport AND the
 /// window).
 fn assert_bar_scrolls_to_last(p: Page) {
-    let (w, h) = (480.0, 360.0);
+    assert_bar_scrolls_to_last_at(p, 480.0, 360.0);
+}
+
+/// The same check at any window size (P6-V20: Import, Restore and Security
+/// overflow at 1024x700 too once the password checklist is there).
+fn assert_bar_scrolls_to_last_at(p: Page, w: f32, h: f32) {
     let (app, _vm) = app_at(p.screen, w, h);
     let flick = by_id(&app, p.flick);
     let bar = find_id(&app, p.bar).unwrap_or_else(|| {
         panic!(
-            "{}: the bar shows at 480x360 (the content is taller than the viewport)",
+            "{}: the bar shows at {w}x{h} (the content is taller than the viewport)",
             p.bar
         )
     });
@@ -349,8 +354,10 @@ fn settings_security_shows_the_bar_and_scrolls_to_show_words_at_480x360() {
 }
 
 #[test]
-fn settings_security_fits_1024x700_without_the_bar() {
-    assert_fits_without_bar(SECURITY);
+fn settings_security_shows_the_bar_and_scrolls_to_show_words_at_1024x700() {
+    // P6-V20: the password checklist made the form taller than 1024x700
+    // (M1/M7: a bar whenever the content is taller; scrolling reaches the end).
+    assert_bar_scrolls_to_last_at(SECURITY, 1024.0, 700.0);
 }
 
 #[test]
@@ -385,8 +392,9 @@ fn import_shows_the_bar_and_scrolls_to_import_wallet_at_480x360() {
 }
 
 #[test]
-fn import_fits_1024x700_without_the_bar() {
-    assert_fits_without_bar(IMPORT);
+fn import_shows_the_bar_and_scrolls_to_import_wallet_at_1024x700() {
+    // P6-V20: the checklist and the no-words sentence overflow 1024x700.
+    assert_bar_scrolls_to_last_at(IMPORT, 1024.0, 700.0);
 }
 
 #[test]
@@ -395,8 +403,9 @@ fn restore_shows_the_bar_and_scrolls_to_the_mode_cards_at_480x360() {
 }
 
 #[test]
-fn restore_fits_1024x700_without_the_bar() {
-    assert_fits_without_bar(RESTORE);
+fn restore_shows_the_bar_and_scrolls_to_the_mode_cards_at_1024x700() {
+    // P6-V20: the checklist overflows 1024x700.
+    assert_bar_scrolls_to_last_at(RESTORE, 1024.0, 700.0);
 }
 
 #[test]

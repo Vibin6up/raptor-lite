@@ -1,6 +1,6 @@
 //! The Onboarding — create wallet screen view model (P5-A2-1, PLAN §7.2/§4.7).
 //!
-//! Flow (decision 1): name + password (twice, strength hint) →
+//! Flow (decision 1): name + password (twice, password checklist) →
 //! `Core::create_wallet` → the words grid, shown once → verify 3 words picked
 //! at random positions → done (the route goes Home). Back works on every step
 //! until the words are shown; after that, back ASKS before leaving — the
@@ -25,6 +25,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use rl_core::api::{CoreError, SecretString, WalletInfo};
 
+use super::password_checklist::{self, PasswordChecklist};
+
 /// The verify slots (decision 1: verify 3 words).
 pub const VERIFY_SLOTS: usize = 3;
 
@@ -33,7 +35,7 @@ pub const VERIFY_SLOTS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Step {
-    /// Step 1: name + password (twice, strength hint).
+    /// Step 1: name + password (twice, password checklist).
     NamePassword = 0,
     /// Step 2: the words grid with "I wrote them down".
     Words = 1,
@@ -48,41 +50,6 @@ impl Step {
     #[must_use]
     pub const fn discriminant(self) -> i32 {
         self as i32
-    }
-}
-
-/// The password strength hint (decision 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Strength {
-    /// Fewer than 8 characters.
-    Weak,
-    /// 8–15 characters.
-    Medium,
-    /// 16 or more characters.
-    Strong,
-}
-
-impl Strength {
-    /// Classify a password (`None` = empty → no hint line).
-    #[must_use]
-    pub fn of(password: &str) -> Option<Self> {
-        match password.chars().count() {
-            0 => None,
-            1..=7 => Some(Self::Weak),
-            8..=15 => Some(Self::Medium),
-            _ => Some(Self::Strong),
-        }
-    }
-
-    /// The hint line the screen shows under the password field.
-    #[must_use]
-    pub fn hint(self) -> &'static str {
-        match self {
-            Self::Weak => "Short — use at least 8 characters",
-            Self::Medium => "OK — 16 or more characters is stronger",
-            Self::Strong => "Strong",
-        }
     }
 }
 
@@ -124,8 +91,8 @@ pub struct OnboardingCreateVm {
     name_error: String,
     password_error: String,
     confirm_error: String,
-    /// The live strength hint for the password field (empty = no hint).
-    strength_hint: String,
+    /// The live password checklist (P6-V20: rl-core's rule, every edit).
+    checklist: PasswordChecklist,
     /// The wrong slot (0..`VERIFY_SLOTS`) from the last failed verify
     /// (decision 3), or none.
     wrong_slot: Option<usize>,
@@ -220,7 +187,7 @@ impl OnboardingCreateVm {
             name_error: String::new(),
             password_error: String::new(),
             confirm_error: String::new(),
-            strength_hint: String::new(),
+            checklist: PasswordChecklist::default(),
             wrong_slot: None,
             // No words yet (nothing created) — the model is empty and not
             // stale until a create result lands.
@@ -229,7 +196,7 @@ impl OnboardingCreateVm {
         }
     }
 
-    // ── Step 1: name + password (twice, strength hint) ────────────────────
+    // ── Step 1: name + password (twice, password checklist) ────────────────────
 
     /// The current step.
     #[must_use]
@@ -259,19 +226,18 @@ impl OnboardingCreateVm {
         out
     }
 
-    /// The strength hint for the CURRENT password field content (live-updated
+    /// The checklist for the CURRENT password field content (live-updated
     /// by [`Self::password_edited`]).
     #[must_use]
-    pub fn strength_hint(&self) -> &str {
-        &self.strength_hint
+    pub const fn checklist(&self) -> &PasswordChecklist {
+        &self.checklist
     }
 
-    /// The password field was edited: recompute the strength hint.
-    pub fn password_edited(&mut self, password: &str) {
-        self.strength_hint = Strength::of(password)
-            .map(Strength::hint)
-            .unwrap_or_default()
-            .to_owned();
+    /// The password or the name field was edited: judge the password again
+    /// with rl-core's rule (P6-V20; the name matters: a password containing
+    /// the wallet's name is refused).
+    pub fn password_edited(&mut self, password: &str, name: &str) {
+        self.checklist.edited(password, name);
     }
 
     /// The confirm field was edited: a stale mismatch error is invalid.
@@ -291,7 +257,10 @@ impl OnboardingCreateVm {
         if password.is_empty() {
             self.password_error = "Choose a password".to_owned();
         } else {
-            self.password_error.clear();
+            // P6-V20: Core's rule (the button is disabled until it passes;
+            // Return still reaches here).
+            self.password_error =
+                password_checklist::problem_message(password, name).unwrap_or_default();
         }
         if confirm != password {
             self.confirm_error = "Passwords do not match".to_owned();
@@ -517,7 +486,7 @@ impl OnboardingCreateVm {
         self.name_error.clear();
         self.password_error.clear();
         self.confirm_error.clear();
-        self.strength_hint.clear();
+        self.checklist.clear();
         self.wrong_slot = None;
         self.leave_ask = false;
         self.words_shown_again = false;
@@ -640,20 +609,32 @@ mod tests {
     }
 
     #[test]
-    fn strength_hint_boundaries() {
-        assert_eq!(Strength::of(""), None, "empty → no hint");
-        assert_eq!(Strength::of("x"), Some(Strength::Weak));
-        assert_eq!(Strength::of("1234567"), Some(Strength::Weak));
-        assert_eq!(Strength::of("12345678"), Some(Strength::Medium));
-        assert_eq!(Strength::of("123456789012345"), Some(Strength::Medium));
-        assert_eq!(Strength::of("1234567890123456"), Some(Strength::Strong));
+    fn checklist_follows_the_password_and_the_name() {
         let mut vm = OnboardingCreateVm::new();
-        vm.password_edited("short");
-        assert_eq!(vm.strength_hint(), Strength::Weak.hint());
-        vm.password_edited("a-16-char-password");
-        assert_eq!(vm.strength_hint(), Strength::Strong.hint());
-        vm.password_edited("");
-        assert_eq!(vm.strength_hint(), "");
+        vm.password_edited("short", "w");
+        assert!(!vm.checklist().ok());
+        assert!(!vm.checklist().to_ui().long);
+        vm.password_edited("Kestrel#2026qz", "main");
+        assert!(vm.checklist().ok());
+        // The name field changes to a name the password contains.
+        vm.password_edited("Kestrel#2026qz", "kestrel");
+        assert!(!vm.checklist().ok());
+        assert_eq!(vm.checklist().note(), password_checklist::TOO_COMMON);
+        vm.password_edited("", "kestrel");
+        assert_eq!(vm.checklist(), &PasswordChecklist::default());
+    }
+
+    #[test]
+    fn weak_password_blocks_create() {
+        let mut vm = OnboardingCreateVm::new();
+        assert!(!vm.begin_create("w", "12345678", "12345678"));
+        assert_eq!(
+            vm.password_error(),
+            "The password needs at least 12 characters."
+        );
+        assert!(!vm.begin_create("w", "Password123!", "Password123!"));
+        assert_eq!(vm.password_error(), password_checklist::TOO_COMMON);
+        assert!(!vm.create_in_flight());
     }
 
     #[test]
@@ -720,7 +701,10 @@ mod tests {
     fn bad_names_block_create() {
         for name in ["", ".dot", "a/b"] {
             let mut vm = OnboardingCreateVm::new();
-            assert!(!vm.begin_create(name, "12345678", "12345678"), "{name:?}");
+            assert!(
+                !vm.begin_create(name, "Gu7$hYp2!kMz", "Gu7$hYp2!kMz"),
+                "{name:?}"
+            );
             assert!(!vm.name_error().is_empty(), "{name:?}");
         }
     }
@@ -728,12 +712,12 @@ mod tests {
     #[test]
     fn valid_begin_create_holds_secret_and_flags_flight() {
         let mut vm = OnboardingCreateVm::new();
-        assert!(vm.begin_create("w", "12345678", "12345678"));
+        assert!(vm.begin_create("w", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz"));
         assert!(vm.create_in_flight());
         assert_eq!(vm.name(), "w");
-        assert_eq!(vm.password.as_str(), "12345678", "SecretString held");
+        assert_eq!(vm.password.as_str(), "Gu7$hYp2!kMz", "SecretString held");
         // A second create while in flight is refused (double-send guard).
-        assert!(!vm.begin_create("w", "12345678", "12345678"));
+        assert!(!vm.begin_create("w", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz"));
     }
 
     #[test]
@@ -760,8 +744,8 @@ mod tests {
     #[test]
     fn apply_create_error_sets_line_and_clears_password() {
         let mut vm = OnboardingCreateVm::new();
-        assert!(vm.begin_create("w", "12345678", "12345678"));
-        assert_eq!(vm.password.as_str(), "12345678");
+        assert!(vm.begin_create("w", "Gu7$hYp2!kMz", "Gu7$hYp2!kMz"));
+        assert_eq!(vm.password.as_str(), "Gu7$hYp2!kMz");
         let advanced = vm.apply_create(Err(CoreError::Other(
             "a wallet already exists in this data directory (v0: one wallet per data dir)".into(),
         )));
