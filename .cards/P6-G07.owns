@@ -7,3 +7,5 @@ crates/rl-core/src/queries.rs
 crates/rl-core/src/spv.rs
 crates/rl-core/src/lock_tests.rs
 .cards/P6-G07.*
+# Claude 11-24: the held-back guard line in the V24a consolidate test (one line, cfg(test))
+crates/rl-core/src/consolidate/mod.rs

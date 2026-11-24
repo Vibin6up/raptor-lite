@@ -674,6 +674,7 @@ mod tests {
     /// failed confirm (the first pass leaves the slot "in progress").
     #[tokio::test]
     async fn a_transaction_off_its_plan_is_refused_and_frees_the_coins() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
         use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
         use rl_primitives::hash::Hash256;
         use rl_primitives::tx::TxIn;

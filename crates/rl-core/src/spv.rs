@@ -6984,6 +6984,7 @@ pub(crate) mod tests {
     /// under the 1 s throttle.
     #[test]
     fn startup_scan_counts_live_peers_and_throttles_peers_changed() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
         /// The card's scripted side: all phases no-op; the scan streams
