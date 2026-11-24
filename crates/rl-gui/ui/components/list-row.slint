@@ -8,6 +8,7 @@
 // pattern).
 
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitListRow inherits FocusScope {
     in property<string> icon: "";
@@ -22,11 +23,22 @@ export component KitListRow inherits FocusScope {
     out property<color> row-background: background.background;
     out property<color> title-color: title-t.color;
     out property<color> subtitle-color: subtitle-t.color;
+    // P6-V28: the keyboard focus ring is on screen.
+    out property<bool> focus-ring-shown: focus-ring.visible;
 
     min-width: Theme.s8 * 4;
     height: Theme.s8 + Theme.s4;
     horizontal-stretch: 1;
     enabled: !root.disabled;
+
+    // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
 
     key-pressed(event) => {
         if (root.disabled) {
@@ -46,6 +58,13 @@ export component KitListRow inherits FocusScope {
         // row outweighed the page title (and is a black block in Ink).
         background: root.selected ? Theme.surface : transparent;
         border-radius: Theme.r-md;
+    }
+
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+        gap: 0px;
     }
 
     select-bar := Rectangle {
@@ -114,6 +133,11 @@ export component KitListRow inherits FocusScope {
         accessible-checked: root.selected;
         accessible-label: root.title;
         accessible-enabled: !root.disabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
             root.clicked();
         }
