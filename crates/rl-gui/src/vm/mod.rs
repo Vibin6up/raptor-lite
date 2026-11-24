@@ -244,6 +244,9 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
 pub enum VmResult {
     /// The outcome of a `Core::unlock` attempt (the lock screen).
     Unlock(Result<(), CoreError>),
+    /// P6-V19a: `Core::lock_status`, read when the lock screen shows (the
+    /// code box's hint and a saved code wait).
+    LockStatus(rl_core::api::LockStatus),
     /// `Core::lock` finished (auto-lock or a manual lock).
     Lock,
     /// The outcome of `Core::create_wallet` (the onboarding create screen).
@@ -480,6 +483,7 @@ impl fmt::Debug for VmResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unlock(res) => write!(f, "Unlock({res:?})"),
+            Self::LockStatus(st) => write!(f, "LockStatus({st:?})"),
             Self::Lock => f.write_str("Lock"),
             Self::Create(Ok(_info)) => f.write_str("Create(Ok(WalletInfo{redacted}))"),
             Self::Create(Err(e)) => write!(f, "Create(Err({e:?}))"),
@@ -705,6 +709,11 @@ pub struct AppVm {
     /// two lets `on_auto_lock_tick` lock at once when the wall clock jumped
     /// forward past the limit between ticks.
     last_activity_wall: SystemTime,
+    /// P6-V19a (finding 011 "The timer"): both clocks at the last auto-lock
+    /// tick — a gap between two ticks that the machine slept through (over
+    /// [`RESUME_LOCK_GAP`]) locks at once, whatever the idle limit.
+    last_tick: Instant,
+    last_tick_wall: SystemTime,
     results_tx: mpsc::Sender<VmResult>,
     results_rx: mpsc::Receiver<VmResult>,
     /// P6-V01 (Fable 009): the route the last [`Self::sync_all`] wrote —
@@ -897,6 +906,11 @@ fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, 
     }
 }
 
+/// P6-V19a (finding 011 "The timer"): a sleep or hibernation between two
+/// auto-lock ticks longer than this locks an unlocked wallet at once
+/// ([`AppVm::slept_between_ticks`]).
+pub const RESUME_LOCK_GAP: Duration = Duration::from_secs(60);
+
 /// The fiat-price refresh cadence (P5-FX-012 item 2): on Home or Send entry
 /// the app VM fetches a price only when this much time passed since the
 /// previous fetch — Core caches its price for 5 min, so a faster cadence
@@ -958,6 +972,8 @@ impl AppVm {
             auto_lock,
             last_activity: Instant::now(),
             last_activity_wall: SystemTime::now(),
+            last_tick: Instant::now(),
+            last_tick_wall: SystemTime::now(),
             results_tx,
             results_rx,
             synced_route: initial,
@@ -979,6 +995,11 @@ impl AppVm {
     /// Sync every global once (call right after construction / wiring).
     pub fn start(&mut self) {
         self.sync_all();
+        // P6-V19a: an app that opens on the lock screen asks Core whether
+        // the code box shows (and whether a code wait is still running).
+        if self.router.current() == Screen::Lock {
+            self.request_lock_status();
+        }
     }
 
     /// Entering Home (P5-FX-012 items 1 + 2): seed its rows from the
@@ -1415,6 +1436,33 @@ impl AppVm {
         self.lock.begin_lock_screen();
         self.sync_all();
         self.app.invoke_focus_lock_field();
+        // P6-V19a: Core says whether the code box shows (its hint while
+        // locked) and whether a code wait is still running.
+        self.request_lock_status();
+    }
+
+    /// P6-V19a: read `Core::lock_status` through the handle (it takes the
+    /// runtime slot, so never on the UI thread); the result lands as
+    /// [`VmResult::LockStatus`]. No-op without a handle.
+    fn request_lock_status(&mut self) {
+        let Some(h) = &self.handle else { return };
+        let h = h.clone();
+        let tx = self.results_tx.clone();
+        h.call(
+            |core, _rt| core.lock_status(),
+            move |res| {
+                if let Ok(st) = res {
+                    let _ = tx.send(VmResult::LockStatus(st));
+                }
+            },
+        );
+    }
+
+    /// P6-V19a: "Lost your authenticator?" on the lock screen. TODO(V21):
+    /// open the reset form `lock_status().reset_kind` picks; until V21
+    /// builds it the press is only activity.
+    pub fn lost_authenticator(&mut self) {
+        self.note_activity();
     }
 
     /// P5-FX-014 (Fable 014): every secret-bearing Slint global, wiped in
@@ -1427,7 +1475,8 @@ impl AppVm {
     /// 3. the IMPORT WIF field — and its reveal toggle, back to masked;
     /// 4. the `SendReview` password;
     /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
-    ///    password must not wait in the box the lock screen shows).
+    ///    password must not wait in the box the lock screen shows) — and
+    ///    its code box (P6-V19a, 008/009).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1461,10 +1510,10 @@ impl AppVm {
         self.app
             .global::<SendReview>()
             .set_password(SharedString::new());
-        // 5 — the lock screen's box (P6-V01).
-        self.app
-            .global::<LockGlobal>()
-            .set_password(SharedString::new());
+        // 5 — the lock screen's boxes (P6-V01; the code box P6-V19a).
+        let lg = self.app.global::<LockGlobal>();
+        lg.set_password(SharedString::new());
+        lg.set_code(SharedString::new());
     }
 
     /// P6-V01 (Fable 009): a password box never outlives its screen. Every
@@ -1475,7 +1524,12 @@ impl AppVm {
     fn wipe_left_route_secrets(&mut self, left: Screen, now: Screen) {
         let clear = SharedString::new;
         match left {
-            Screen::Lock => self.app.global::<LockGlobal>().set_password(clear()),
+            Screen::Lock => {
+                // P6-V19a (008/009): the code box too.
+                let g = self.app.global::<LockGlobal>();
+                g.set_password(clear());
+                g.set_code(clear());
+            }
             // The plain and future sheets share one password box state;
             // moving between them is still the same review.
             Screen::SendReview | Screen::SendReviewFuture
@@ -1518,17 +1572,26 @@ impl AppVm {
     /// [`AppVm::pump_results`].
     pub fn request_unlock(&mut self) {
         self.note_activity();
-        if self.lock.unlock_in_flight() {
+        // P6-V19a: during a wait (Core's code wait, or the delay after five
+        // wrong passwords) the button is disabled — Return in a box lands
+        // here too, so the VM refuses it as well.
+        if self.lock.unlock_in_flight() || self.lock.waiting() {
             return; // the button is disabled anyway — belt and braces
         }
         // P5-FX-014 (Fable 014): the field read lands straight in a
         // `SecretString` (zeroized on drop — at the end of the command
-        // thread) instead of a plain `String`.
-        let password: SecretString =
-            Zeroizing::new(self.app.global::<LockGlobal>().get_password().to_string());
+        // thread) instead of a plain `String`. P6-V19a: the code box too,
+        // when it shows (a hidden box sends no code; Core then answers
+        // `SecondFactorRequired` on a two-step wallet).
+        let g = self.app.global::<LockGlobal>();
+        let password: SecretString = Zeroizing::new(g.get_password().to_string());
         // P6-V20: judge the typed password against today's rule now (the
         // field clears when the result lands); only a bool is kept.
         self.unlock_weak = password_checklist::fails_rule_at_unlock(&password);
+        let code: Option<SecretString> = self
+            .lock
+            .code_shown()
+            .then(|| Zeroizing::new(g.get_code().to_string()));
         self.lock.begin_unlock();
         self.sync_all();
         let tx = self.results_tx.clone();
@@ -1536,11 +1599,13 @@ impl AppVm {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.unlock(password)),
+                    move |core, rt| rt.block_on(core.unlock_with_code(password, code)),
                     move |res| {
                         // `call` wraps the Core API result in a transport
                         // result; flatten (outer error wins nothing new).
-                        let _ = tx.send(VmResult::Unlock(flatten_result(res)));
+                        // The status a success hands back is not needed
+                        // here (V19b's sheet reads its own).
+                        let _ = tx.send(VmResult::Unlock(flatten_result(res).map(|_| ())));
                     },
                 );
             }
@@ -2097,9 +2162,10 @@ impl AppVm {
                 VmResult::Unlock(res) => {
                     self.sections.lock.dirty = true;
                     let ok = self.lock.apply_unlock(res);
-                    self.app
-                        .global::<LockGlobal>()
-                        .set_password(SharedString::new());
+                    // Both boxes empty on every outcome (P6-V19a, 008/009).
+                    let lg = self.app.global::<LockGlobal>();
+                    lg.set_password(SharedString::new());
+                    lg.set_code(SharedString::new());
                     let weak = self.unlock_weak;
                     if ok {
                         self.note_unlock_password_strength(weak);
@@ -2124,6 +2190,10 @@ impl AppVm {
                         // above, focus stays in the field.
                         self.app.invoke_focus_lock_field();
                     }
+                }
+                VmResult::LockStatus(st) => {
+                    self.sections.lock.dirty = true;
+                    self.lock.apply_status(&st, Instant::now());
                 }
                 VmResult::Lock => {
                     self.sections.lock.dirty = true;
@@ -2772,6 +2842,39 @@ impl AppVm {
     /// then, when the wallet is unlocked and idle past the limit, fire
     /// `Core::lock` (decision 3). A zero `auto_lock` disables the feature.
     pub fn on_auto_lock_tick(&mut self) {
+        self.on_auto_lock_tick_at(Instant::now(), SystemTime::now());
+    }
+
+    /// P6-V19a: how long the machine slept between two ticks, from the two
+    /// clocks' gaps since the last tick (finding 011 "The timer": "on resume
+    /// after any gap over 60 s, lock"). Linux and macOS: `Instant` stops
+    /// while the machine sleeps and the wall clock does not, so the sleep is
+    /// the wall gap minus the monotonic one — a long stall of the UI thread
+    /// (or a test that runs no ticks) is not a sleep. Windows: `Instant`
+    /// (QueryPerformanceCounter) runs on through sleep, so a tick gap itself
+    /// is the sign; the 200 ms tick never stalls that long while the app
+    /// runs.
+    #[must_use]
+    pub fn slept_between_ticks(mono_gap: Duration, wall_gap: Duration) -> Duration {
+        let stopped_clock = wall_gap.saturating_sub(mono_gap);
+        if cfg!(windows) {
+            stopped_clock.max(mono_gap)
+        } else {
+            stopped_clock
+        }
+    }
+
+    /// [`Self::on_auto_lock_tick`] at the given clock readings (P6-V19a: the
+    /// clock seam the resume test drives with chosen instants, like
+    /// [`Self::on_words_tick`]). Besides the idle limit, a sleep between two
+    /// ticks over [`RESUME_LOCK_GAP`] locks an unlocked wallet at once.
+    pub fn on_auto_lock_tick_at(&mut self, now: Instant, now_wall: SystemTime) {
+        let mono_gap = now.saturating_duration_since(self.last_tick);
+        let wall_gap = now_wall
+            .duration_since(self.last_tick_wall)
+            .unwrap_or(Duration::ZERO);
+        self.last_tick = now;
+        self.last_tick_wall = now_wall;
         let _ = self.pump_results();
         // Home's relative times re-format when the minute changes (P5-FX-012
         // item 4): the 200 ms tick would otherwise rewrite the subtitles
@@ -2787,8 +2890,11 @@ impl AppVm {
         if self.security.has_words() {
             let in_front = self.window_in_front();
             self.on_window_front_changed(in_front);
-            self.on_words_tick(Instant::now());
+            self.on_words_tick(now);
         }
+        // P6-V19a: the lock screen's wait counts down (before the guards:
+        // the wallet is locked while it runs).
+        self.on_lock_tick(now);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -2799,12 +2905,26 @@ impl AppVm {
         // during suspend on Linux; the wall-clock elapsed does not. Lock if
         // EITHER has reached the limit — the wall reading is what catches a
         // machine that was suspended past the limit.
-        let mono = self.last_activity.elapsed();
-        let wall = SystemTime::now()
+        let mono = now.saturating_duration_since(self.last_activity);
+        let wall = now_wall
             .duration_since(self.last_activity_wall)
             .unwrap_or(Duration::ZERO);
-        if Self::auto_lock_due(mono, wall, self.auto_lock) {
+        // P6-V19a (finding 011): a sleep or hibernation of more than a
+        // minute locks at once, even with an hour's idle limit.
+        let slept = Self::slept_between_ticks(mono_gap, wall_gap);
+        if Self::auto_lock_due(mono, wall, self.auto_lock) || slept > RESUME_LOCK_GAP {
             self.request_core_lock();
+        }
+    }
+
+    /// P6-V19a: one lock-screen clock tick at `now` — the wait (Core's code
+    /// wait, or the delay after five wrong passwords) counts down once a
+    /// second and Unlock comes back at zero. Public as the clock seam for
+    /// tests (like [`Self::on_words_tick`]).
+    pub fn on_lock_tick(&mut self, now: Instant) {
+        if self.lock.tick(now) {
+            self.sections.lock.dirty = true;
+            self.sync_all();
         }
     }
 
@@ -2899,6 +3019,18 @@ impl AppVm {
     #[must_use]
     pub fn unlock_in_flight(&self) -> bool {
         self.lock.unlock_in_flight()
+    }
+
+    /// P6-V19a: the lock screen's code box shows (Core's hint or answer).
+    #[must_use]
+    pub fn lock_code_shown(&self) -> bool {
+        self.lock.code_shown()
+    }
+
+    /// P6-V19a: seconds left in the lock screen's wait (0 = Unlock works).
+    #[must_use]
+    pub fn lock_wait_secs(&self) -> u64 {
+        self.lock.wait_secs()
     }
 
     /// The onboarding create VM (P5-A2-1; the UI test asserts its state and
@@ -5101,6 +5233,11 @@ impl AppVm {
             let g = self.app.global::<LockGlobal>();
             g.set_error(self.lock.error().into());
             g.set_unlock_in_flight(self.lock.unlock_in_flight());
+            // P6-V19a: the code box, its line, the notice and the wait.
+            g.set_code_shown(self.lock.code_shown());
+            g.set_code_error(self.lock.code_error().into());
+            g.set_notice(self.lock.notice().into());
+            g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
         // Onboarding create (P5-A2-1): step + line state. The name /
         // password / confirm fields are the USER's input — the VM never
@@ -5508,6 +5645,10 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let v = vm.clone();
     app.global::<LockGlobal>().on_unlock_requested(move || {
         with_vm(&v, |vm| vm.request_unlock());
+    });
+    let v = vm.clone();
+    app.global::<LockGlobal>().on_lost_authenticator(move || {
+        with_vm(&v, |vm| vm.lost_authenticator());
     });
     let v = vm.clone();
     app.global::<AutoLock>().on_tick(move || {
