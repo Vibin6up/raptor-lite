@@ -22,10 +22,12 @@ pub enum ElectrumError {
     #[error("socks5 proxy error: {0}")]
     Socks(#[source] tokio_socks::Error),
     /// A TLS-layer failure: the handshake (surfaced by `tokio-rustls` as
-    /// `std::io::Error`) or setting up the untrusted-cert verifier
-    /// (`rustls::Error`). A certificate we *do* parse is accepted
-    /// untrusted — see [`crate::UntrustedServerCert`]; integrity comes
-    /// from proof (A1-2).
+    /// `std::io::Error`), setting up the untrusted-cert verifier
+    /// (`rustls::Error`), or a pin policy refusing the server's key
+    /// ([`crate::CertRefused`], P6-V31; read it back with
+    /// [`crate::CertRefused::from_error`]). No public CA is consulted —
+    /// see [`crate::UntrustedServerCert`]; integrity comes from proof
+    /// (A1-2).
     #[error("tls error: {0}")]
     Tls(Box<dyn std::error::Error + Send + Sync>),
     /// The server stopped replying within the per-request read timeout
