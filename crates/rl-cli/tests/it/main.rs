@@ -6,6 +6,7 @@
 //! name on a fresh harness.
 
 mod cli;
+mod consolidate;
 mod secrets;
 mod socks5_services;
 mod startup_stderr;

@@ -15,7 +15,10 @@ rl-core = { path = "../rl-core", version = "1.0.0-rc.1" }
 # Drives the async `Core` surface (PLAN §4.5): one current-thread runtime
 # built in `cli.rs` and `block_on`'d — no macros, no multi-thread runtime.
 # Card P2-B4-2 contract decision 2026-10-29 (approved: tokio rt only).
-tokio = { workspace = true, features = ["rt"] }
+# P6-V25: + `signal` for `consolidate`'s Ctrl-C = Stop (tokio::signal::ctrl_c
+# on a thread of its own). Allowlisted dep with no feature list; the crate it
+# brings on Unix (signal-hook-registry) is already in Cargo.lock.
+tokio = { workspace = true, features = ["rt", "signal"] }
 # P6-W2 (P3 Fable F4): secrets read from `--<name>-file` land in zeroizing
 # buffers (one trailing newline trimmed; wiped on drop). Already an
 # allowlisted workspace dep (rl-core/rl-gui/rl-store/rl-wallet) — not new.

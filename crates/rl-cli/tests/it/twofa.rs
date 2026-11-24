@@ -312,6 +312,54 @@ fn no_code_and_no_terminal_errors_without_hanging() {
     assert!(v["error"].as_str().unwrap().contains("RL_2FA_CODE"), "{v}");
 }
 
+/// P6-V25: `consolidate` signs every round at its confirm, so it follows
+/// `send`'s rule: with two-step unlock on, no code (and no terminal) and a
+/// wrong code are refused at the unlock (exit 2), before any plan.
+#[test]
+fn consolidate_follows_the_two_step_unlock_rule() {
+    let dir = TmpDir::new("consolidate");
+    let secret = wallet_with_2fa(dir.path());
+    let consolidate = |extra: &[&str]| {
+        bin()
+            .args([
+                "consolidate",
+                "--below",
+                "20000000000",
+                "--data-dir",
+                dir.s(),
+                "--network",
+                "regtest",
+                "--password",
+                PASSWORD,
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let out = consolidate(&[]);
+    let (o, e) = text(&out);
+    assert_eq!(out.status.code(), Some(2), "stdout: {o}\nstderr: {e}");
+    assert!(e.contains("--code"), "names the flag: {e}");
+    assert!(e.contains("RL_2FA_CODE"), "names the variable: {e}");
+    assert!(!o.contains("plan"), "no plan without the code: {o}");
+
+    let code = wrong_code(&secret);
+    let out = consolidate(&["--code", &code, "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let v = json_stdout(&out);
+    assert_eq!(v["ok"], Value::Bool(false));
+    assert!(v.get("plan").is_none(), "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("That code is not right"),
+        "{v}"
+    );
+    assert_code_hidden(&out, &code);
+}
+
 #[test]
 fn a_used_code_says_how_long_to_wait() {
     let dir = TmpDir::new("used");
