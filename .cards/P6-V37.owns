@@ -16,6 +16,8 @@ crates/rl-core/tests/golden/send/max_leaves_coins_too_small_to_move.txt
 crates/rl-core/tests/golden/send/sweep_leaves_coins_too_small_to_move.txt
 .cards/P6-V37.*
 .cards/P6-V37.owns
+# proptest seed file for coinselect_edges (left untracked on purpose)
+crates/rl-wallet/tests/proptest-regressions/coinselect_edges.txt
 # carried from P6-V36 (stack base; includes its W18 lines)
 crates/rl-core/src/send.rs
 crates/rl-wallet/src/coinselect/mod.rs
