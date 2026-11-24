@@ -10,6 +10,8 @@
 //   then brings the lock screen up.
 // - The hover / keyboard-focus tooltip: `detail` when set (V19 fills it with
 //   "Locks in mm:ss · Sending open for m:ss"), else the plain state line.
+//   `tooltip-showing` tells the strip when it is on screen (P6-V19b: the VM writes the
+//   countdown only then; showing it is not activity).
 //
 // Two literal KitIconButtons behind `if`, one per state: the icon grep test
 // (tests/it/ui_components.rs) checks every KitIconButton `icon:` as a literal, so the
@@ -32,6 +34,8 @@ export component KitLockButton {
     // The tooltip text (also each button's accessible description).
     out property<string> tooltip-text: root.detail != "" ? root.detail
         : root.locked ? "Wallet locked" : "Wallet unlocked — click to lock";
+    // P6-V19b: the tooltip is on screen (either branch; a branch swap starts hidden).
+    out property<bool> tooltip-showing: false;
 
     width: Theme.s6;
     height: Theme.s6;
@@ -41,6 +45,12 @@ export component KitLockButton {
         accessible-text: "Lock wallet";
         tooltip: root.tooltip-text;
         tooltip-end: true;
+        init => {
+            root.tooltip-showing = false;
+        }
+        changed tooltip-showing => {
+            root.tooltip-showing = self.tooltip-showing;
+        }
         clicked => {
             root.clicked();
         }
@@ -51,6 +61,12 @@ export component KitLockButton {
         accessible-text: "Wallet locked";
         tooltip: root.tooltip-text;
         tooltip-end: true;
+        init => {
+            root.tooltip-showing = false;
+        }
+        changed tooltip-showing => {
+            root.tooltip-showing = self.tooltip-showing;
+        }
         clicked => {
             root.clicked();
         }

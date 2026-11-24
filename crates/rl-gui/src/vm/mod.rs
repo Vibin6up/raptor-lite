@@ -44,6 +44,7 @@ pub mod send_review_future;
 pub mod settings;
 pub mod settings_network;
 pub mod settings_security;
+pub mod spend_window;
 pub mod tools;
 pub mod tx_detail;
 
@@ -449,6 +450,16 @@ pub enum VmResult {
     /// password confirm error — the router pops the sheet route (a no-op
     /// when the top isn't one) and the sheet's transient state drops.
     SendSheetClosed,
+    /// P6-V19b: Core's lock status for the review sheet and the lock
+    /// tooltip (the sheet's mode and the "Sending …" half).
+    SpendStatus(Result<rl_core::api::LockStatus, CoreError>),
+    /// P6-V19b: a confirm met a shut sending window (`SpendingWindowClosed`,
+    /// or `SecondFactorRequired` — the code is needed): the sheet shows its
+    /// box and the status is read again.
+    SpendWindowShut {
+        /// Core asked for the code (2FA on).
+        code_required: bool,
+    },
     /// A send confirmed (P5-FX-010): the completed flow leaves the form's
     /// route behind — the stack resets to `[Home]`, Home re-seeds, and the
     /// "Sent …" toast (first 8…last 8 of the txid) queues.
@@ -588,6 +599,10 @@ impl fmt::Debug for VmResult {
             Self::ReviewSheetClosed => f.write_str("ReviewSheetClosed"),
             Self::SendSheetOpen { future } => write!(f, "SendSheetOpen {{ future: {future} }}"),
             Self::SendSheetClosed => f.write_str("SendSheetClosed"),
+            Self::SpendStatus(r) => write!(f, "SpendStatus(ok: {})", r.is_ok()),
+            Self::SpendWindowShut { code_required } => {
+                write!(f, "SpendWindowShut {{ code_required: {code_required} }}")
+            }
             Self::SendConfirmed { txid } => write!(f, "SendConfirmed {{ txid: {txid} }}"),
             Self::SendErrorToast(m) => write!(f, "SendErrorToast({m})"),
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
@@ -717,6 +732,9 @@ pub struct AppVm {
     /// P6-V10: `send_sheet_cancelled` runs this run (see
     /// [`AppVm::sheet_cancel_count`]).
     sheet_cancels: u64,
+    /// P6-V19b: the sending window as the review sheet and the lock
+    /// tooltip show it (Core's lock status + a local deadline).
+    spend: spend_window::SpendWindowVm,
     /// P6-V10: `Core::lock` requests this run, timer and manual (see
     /// [`AppVm::core_lock_requests`]).
     core_lock_requests: u64,
@@ -1001,6 +1019,7 @@ impl AppVm {
             assets_stale: false,
             assets_refreshes: 0,
             sheet_cancels: 0,
+            spend: spend_window::SpendWindowVm::default(),
             core_lock_requests: 0,
             auto_lock,
             last_activity: Instant::now(),
@@ -1498,6 +1517,9 @@ impl AppVm {
     /// is the consequence of idle, not an input, and a manual lock ends the
     /// unlocked session anyway (the clock restarts on unlock).
     pub fn show_lock(&mut self) {
+        // P6-V19b: every lock (manual, timer, Core-pushed) cancels an open
+        // send sheet first — the draft drops, the boxes empty.
+        self.spend_on_lock();
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
@@ -1609,10 +1631,10 @@ impl AppVm {
         let oi = self.app.global::<OnboardingImportGlobal>();
         oi.set_wif(SharedString::new());
         oi.set_wif_revealed(false);
-        // 4 — the review-sheet password.
-        self.app
-            .global::<SendReview>()
-            .set_password(SharedString::new());
+        // 4 — the review-sheet password and (P6-V19b) code boxes.
+        let sr = self.app.global::<SendReview>();
+        sr.set_password(SharedString::new());
+        sr.set_code(SharedString::new());
         // 5 — the lock screen's boxes (P6-V01; the code box P6-V19a).
         let lg = self.app.global::<LockGlobal>();
         lg.set_password(SharedString::new());
@@ -1672,7 +1694,9 @@ impl AppVm {
             Screen::SendReview | Screen::SendReviewFuture
                 if !matches!(now, Screen::SendReview | Screen::SendReviewFuture) =>
             {
-                self.app.global::<SendReview>().set_password(clear());
+                let g = self.app.global::<SendReview>();
+                g.set_password(clear());
+                g.set_code(clear()); // P6-V19b (008/009)
             }
             // P6-V26: the Tools review sheet's password box.
             Screen::Tools => {
@@ -2765,6 +2789,14 @@ impl AppVm {
                     self.send_sheet_cancelled();
                     self.sync_all();
                 }
+                VmResult::SpendStatus(res) => {
+                    // P6-V19b: the sheet mode and the tooltip text follow.
+                    self.apply_spend_status(res);
+                }
+                VmResult::SpendWindowShut { code_required } => {
+                    // P6-V19b: the box shows, the status is read again.
+                    self.spend_window_shut(code_required);
+                }
                 VmResult::SendConfirmed { txid } => {
                     // P5-FX-010: a send confirmed — the "Sent …" toast
                     // queues (it shows the txid as first 8…last 8), and
@@ -3085,6 +3117,9 @@ impl AppVm {
         // P6-V26: the Tools card's debounced plan, its run's status poll
         // (also while locked — a lock never stops a run) and countdown.
         self.tools_tick();
+        // P6-V19b: the lock tooltip and the sheet row count down once a
+        // second (only while one of them shows).
+        self.spend_tick(now, now_wall);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -4986,6 +5021,8 @@ impl AppVm {
         // due — the form's fiat line (the spendable amount in the chosen
         // currency) rides the same fetch as Home's line.
         self.issue_price();
+        // P6-V19b: the sheet's mode is read ahead of its Confirm.
+        self.spend_sheet_opened();
         let Some(send_vm) = &self.send_vm else {
             return;
         };
@@ -5292,11 +5329,16 @@ impl AppVm {
             });
             return;
         };
-        if res.is_ok() {
+        let opened = res.is_ok();
+        if opened {
             self.router.navigate(Screen::SendReview);
         }
         let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
         assets::apply_asset_draft(&self.app, &mut self.assets, &mut rg, res);
+        drop(rg);
+        if opened {
+            self.spend_sheet_opened(); // P6-V19b
+        }
     }
 
     /// Apply an asset preview pipeline result (P5-A4-2, Fable 042; the
@@ -5362,6 +5404,8 @@ impl AppVm {
         } else {
             Screen::SendReview
         });
+        // P6-V19b: the sheet opens in Core's mode (row / code / password).
+        self.spend_sheet_opened();
     }
 
     /// A send sheet closed (P5-FX-010): its cancel, an Escape on it, or a
@@ -6007,6 +6051,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<TopStripGlobal>().on_lock_pressed(move || {
         with_vm(&v, |vm| vm.lock_pressed());
     });
+    // P6-V19b: the lock tooltip shows / hides (not activity).
+    let v = vm.clone();
+    app.global::<TopStripGlobal>()
+        .on_lock_tooltip_changed(move |showing| {
+            with_vm(&v, |vm| vm.lock_tooltip_changed(showing));
+        });
     let v = vm.clone();
     app.global::<Toasts>().on_dismissed(move || {
         with_vm(&v, |vm| vm.on_toast_dismissed());
@@ -6688,10 +6738,10 @@ pub fn wire_send(
     // picked contact (the same bootstrap point that wires the sheet's
     // close paths through `app_vm`).
     if let Some(app_vm) = app_vm {
-        app_vm
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .set_send_vm(send_vm.clone());
+        let mut g = app_vm.lock().unwrap_or_else(|p| p.into_inner());
+        g.set_send_vm(send_vm.clone());
+        // P6-V19b: the sheet's lock-status reads go through its door.
+        g.set_spend_door(door.clone(), review.clone());
     }
     send::wire(app, &send_vm);
     send::wire_next_review(app, &send_vm, &review, &door, app_vm);
