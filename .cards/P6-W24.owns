@@ -1,0 +1,3 @@
+# P6-W24 (Claude 11-24): the drift check counts an ignored test with a reason
+.cards/P6-W24.*
+xtask/src/checks.rs
