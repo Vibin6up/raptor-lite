@@ -48,6 +48,17 @@
 // allow restores that policy (same as rl-wallet/tests/keys_vectors.rs).
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -690,7 +701,7 @@ fn scan_regtest_acceptance() {
     let (nodes, mock_start) = match load_env() {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("E2E-SKIP: scan_regtest_acceptance: {e}");
+            early_return!("E2E-SKIP: scan_regtest_acceptance: {e}");
             return;
         }
     };
@@ -815,7 +826,7 @@ fn scan_session_shares_one_inbound_channel() {
     let (nodes, _mock_start) = match load_env() {
         Ok(x) => x,
         Err(e) => {
-            eprintln!("E2E-SKIP: scan_session_shares_one_inbound_channel: {e}");
+            early_return!("E2E-SKIP: scan_session_shares_one_inbound_channel: {e}");
             return;
         }
     };

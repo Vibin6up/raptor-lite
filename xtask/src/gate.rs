@@ -191,8 +191,11 @@ fn card_gate(args: &[String]) -> Result<(), String> {
             // libtest does not swallow a passing live test's `E2E-SKIP:`
             // line (P6-F005: rl-cli's G0 passed all four e2e binaries in 0 s
             // and the log showed nothing); the step tees both streams,
-            // scans them, and shows the skips it found — a skip never fails
-            // G0 (G1 already fails on any skip). P6-E2: `--crate xtask`
+            // scans them, and shows the skips it found. P6-V42: a skip
+            // fails G0 only with the harness up (`RL_REGTEST_ENV` handed to
+            // the tests, `live_skip_decision`); G1 fails on any skip, and
+            // each binary that did not run everything gets a summary line
+            // (`test_binary_summaries`). P6-E2: `--crate xtask`
             // takes a different path — xtask has no live tests, so an
             // `E2E-SKIP:` marker in its own test output is a leak, and the
             // step captures both streams and scans them
@@ -536,15 +539,21 @@ fn cargo_test_result(mut child: Child, what: &str) -> Result<String, String> {
     // Scan both buffers (stdout first, then stderr).
     let mut skipped = Vec::new();
     let mut out_text = String::new();
+    let mut so_text = String::new();
     if let Ok(b) = out_buf.lock() {
-        let t = String::from_utf8_lossy(&b);
-        out_text.push_str(&t);
-        skipped.extend(scan_e2e_skips(&t));
+        so_text = String::from_utf8_lossy(&b).into_owned();
+        out_text.push_str(&so_text);
+        skipped.extend(scan_e2e_skips(&so_text));
     }
     if let Ok(b) = err_buf.lock() {
         let t = String::from_utf8_lossy(&b);
         out_text.push_str(&t);
         skipped.extend(scan_e2e_skips(&t));
+        // P6-V42 (finding 070 item 5): one line per binary that did not
+        // run everything (informational; the skip rule is below).
+        for line in test_binary_summaries(&so_text, &t) {
+            println!("{line}");
+        }
     }
     if !skipped.is_empty() {
         return Err(format!(
@@ -972,6 +981,182 @@ fn crate_tests_skip_decision(stdout: &str, stderr: &str) -> Vec<String> {
     skipped
 }
 
+/// P6-V42 (finding 070 item 5): the env json the card gate's `tests` step
+/// hands its live tests as `RL_REGTEST_ENV`, which is also the "harness is
+/// up" signal `live_skip_decision` reads: the operator's own non-empty
+/// `RL_REGTEST_ENV` when set, else the harness default
+/// (`tools/regtest/regtest-env.json`) when `cargo xtask regtest up` wrote
+/// it. `None` means no harness: a local G0 without regtest still runs.
+fn harness_env_for_tests(var: Option<String>, default_json: &Path) -> Option<String> {
+    if let Some(v) = var.filter(|v| !v.is_empty()) {
+        return Some(v);
+    }
+    default_json
+        .is_file()
+        .then(|| default_json.display().to_string())
+}
+
+/// P6-V42 (finding 070 item 5): the card gate's live-skip rule. With the
+/// harness up (`regtest_env`: the `RL_REGTEST_ENV` the step handed its
+/// tests), a live test that still returned early did not run, so the step
+/// fails, as G1's does. With no harness the skips are only shown: the
+/// step prints each marker line and its binary's summary either way.
+fn live_skip_decision(regtest_env: Option<&str>, skipped: &[String]) -> Result<(), String> {
+    match regtest_env {
+        Some(env) if !skipped.is_empty() => Err(format!(
+            "{} live test(s) returned early with the harness up (RL_REGTEST_ENV={env}):\n{}",
+            skipped.len(),
+            skipped.join("\n")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// P6-V42 (finding 070 item 5): the marker a test prints, past libtest's
+/// capture, for a manual part it left off (`NOT-RUN: <test>: <reason>`:
+/// an opt-in capture, a probe child reached without its variable). Never
+/// a gate failure; `test_binary_summaries` reports it beside the
+/// `E2E-SKIP:` early returns.
+const NOT_RUN_MARKER: &str = "NOT-RUN:";
+
+/// The `NOT-RUN: …` portion of `line`, in the two positions
+/// `skip_marker_in_line` accepts (line start, or after libtest's
+/// `test <name> ... ` prefix).
+fn not_run_marker_in_line(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if line.starts_with(NOT_RUN_MARKER) {
+        return Some(line);
+    }
+    strip_libtest_prefix(line).filter(|after| after.starts_with(NOT_RUN_MARKER))
+}
+
+/// A cargo `Running <target> (<binary>)` or `Doc-tests <crate>` header
+/// line (stderr) naming the test binary that runs next, or `None`. A
+/// `cargo run` echo (a backticked command line, from a test that spawns
+/// cargo) and a test's own "Running …" text are not headers: the binary
+/// path in parentheses must sit under a `deps` dir.
+fn cargo_test_binary_header(line: &str) -> Option<String> {
+    let t = line.trim();
+    if let Some(rest) = t.strip_prefix("Running ") {
+        let (name, bin) = rest.rsplit_once(" (")?;
+        let bin = bin.strip_suffix(')')?;
+        if name.starts_with('`') || !bin.contains("deps") {
+            return None;
+        }
+        return Some(name.to_string());
+    }
+    let krate = t.strip_prefix("Doc-tests ")?;
+    (!krate.is_empty() && !krate.contains(' ')).then(|| format!("doc-tests {krate}"))
+}
+
+/// The count before `<word>` in a libtest `test result:` line's tail
+/// (`ok. 3 passed; 0 failed; 2 ignored; …`), 0 if absent.
+fn result_count(result: &str, word: &str) -> usize {
+    let toks: Vec<&str> = result.split_whitespace().collect();
+    toks.iter()
+        .position(|t| t.trim_end_matches(';') == word)
+        .and_then(|p| p.checked_sub(1))
+        .and_then(|i| toks[i].parse().ok())
+        .unwrap_or(0)
+}
+
+/// P6-V42 (finding 070 item 5): one summary line per test binary that did
+/// not run everything: the tests it ran, how many of them returned early
+/// (`E2E-SKIP:`) or left a manual part off (`NOT-RUN:`), how many libtest
+/// ignored, and every marker line with its reason (`E2E-SKIP:` first, then
+/// `NOT-RUN:`). A binary with no marker and nothing ignored gets no line.
+///
+/// Where the parts come from: cargo prints each binary's header on stderr
+/// just before it runs the binary, and runs one binary at a time; libtest
+/// prints exactly one `test result:` line per binary on stdout. So the
+/// i-th header pairs with the i-th result line; a marker on stderr belongs
+/// to the header above it, a marker on stdout to the next result line.
+/// When the two counts differ (a binary died before its result line) the
+/// counts are dropped and each binary's markers are still listed.
+/// Informational: the step's decision is `live_skip_decision`.
+fn test_binary_summaries(stdout: &str, stderr: &str) -> Vec<String> {
+    let marker = |line: &str| -> Option<String> {
+        skip_marker_in_line(line)
+            .or_else(|| not_run_marker_in_line(line))
+            .map(str::to_string)
+    };
+    let mut bins: Vec<(String, Vec<String>)> = Vec::new();
+    let mut orphans: Vec<String> = Vec::new();
+    for line in stderr.lines() {
+        if let Some(name) = cargo_test_binary_header(line) {
+            bins.push((name, Vec::new()));
+        } else if let Some(m) = marker(line) {
+            match bins.last_mut() {
+                Some((_, markers)) => markers.push(m),
+                None => orphans.push(m),
+            }
+        }
+    }
+    let mut results: Vec<(String, Vec<String>)> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(m) = marker(line) {
+            pending.push(m);
+        } else if let Some(rest) = line.trim_start().strip_prefix("test result:") {
+            results.push((rest.trim().to_string(), std::mem::take(&mut pending)));
+        }
+    }
+    let early = |ms: &[String]| ms.iter().filter(|m| m.starts_with(E2E_SKIP_MARKER)).count();
+    let not_run = |ms: &[String]| ms.iter().filter(|m| m.starts_with(NOT_RUN_MARKER)).count();
+    let reasons = |ms: &[String]| {
+        if ms.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", ms.join(" | "))
+        }
+    };
+    let mut lines = Vec::new();
+    if results.len() == bins.len() {
+        for ((name, mut markers), (result, out_markers)) in bins.into_iter().zip(results) {
+            markers.extend(out_markers);
+            let ignored = result_count(&result, "ignored");
+            if markers.is_empty() && ignored == 0 {
+                continue;
+            }
+            markers.sort_by_key(|m| !m.starts_with(E2E_SKIP_MARKER));
+            let ran = result_count(&result, "passed") + result_count(&result, "failed");
+            lines.push(format!(
+                "test binary {name}: {ran} ran ({} returned early, {} manual part(s) not run), {ignored} ignored{}",
+                early(&markers),
+                not_run(&markers),
+                reasons(&markers)
+            ));
+        }
+    } else {
+        lines.push(format!(
+            "test binary summary: {} binary header(s) vs {} `test result:` line(s) — counts omitted",
+            bins.len(),
+            results.len()
+        ));
+        for (name, mut markers) in bins {
+            if markers.is_empty() {
+                continue;
+            }
+            markers.sort_by_key(|m| !m.starts_with(E2E_SKIP_MARKER));
+            lines.push(format!(
+                "test binary {name}: {} returned early, {} manual part(s) not run{}",
+                early(&markers),
+                not_run(&markers),
+                reasons(&markers)
+            ));
+        }
+    }
+    if !orphans.is_empty() {
+        lines.push(format!(
+            "test binary (unnamed): {} returned early, {} manual part(s) not run{}",
+            early(&orphans),
+            not_run(&orphans),
+            reasons(&orphans)
+        ));
+    }
+    lines
+}
+
 /// P6-E7: the card gate's `tests` step for every crate except xtask —
 /// `cargo test -p <crate> -- --test-threads=1 --nocapture` (the G1 tests-
 /// step shape, scoped to one crate). `--nocapture` keeps a passing live
@@ -983,11 +1168,27 @@ fn crate_tests_skip_decision(stdout: &str, stderr: &str) -> Vec<String> {
 /// so the gate's final line can carry the count. xtask keeps its own path
 /// (`xtask_card_tests`), which still fails on a marker.
 fn crate_card_tests(root: &Path, c: &str) -> Result<usize, String> {
-    let mut child = Command::new("cargo")
-        .current_dir(root)
+    // P6-V42 (finding 070 item 5): with the harness up, the tests get its
+    // env json as RL_REGTEST_ENV and a live early return fails the step.
+    let regtest_env = harness_env_for_tests(
+        std::env::var("RL_REGTEST_ENV").ok(),
+        &root.join("tools").join("regtest").join("regtest-env.json"),
+    );
+    match &regtest_env {
+        Some(env) => {
+            println!("harness up (RL_REGTEST_ENV={env}): a live early return fails this step")
+        }
+        None => println!("no harness: live early returns are shown, not failed"),
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root)
         .args(["test", "-p", c, "--", "--test-threads=1", "--nocapture"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(env) = &regtest_env {
+        cmd.env("RL_REGTEST_ENV", env);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to run cargo: {e}"))?;
     let (so, se) = match (child.stdout.take(), child.stderr.take()) {
@@ -1030,7 +1231,11 @@ fn crate_card_tests(root: &Path, c: &str) -> Result<usize, String> {
     for line in &skipped {
         println!("{line}");
     }
+    for line in test_binary_summaries(&out, &err) {
+        println!("{line}");
+    }
     println!("live tests skipped: {}", skipped.len());
+    live_skip_decision(regtest_env.as_deref(), &skipped)?;
     Ok(skipped.len())
 }
 
@@ -2478,6 +2683,123 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
                 "test result: ok. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s"
             ),
             0
+        );
+    }
+
+    // P6-V42 (finding 070 item 5): a live test that returned early fails the
+    // card gate when the harness is up, and is only shown when it is not.
+    #[test]
+    fn a_live_skip_with_the_harness_up_fails_the_card_gate() {
+        let skipped = vec!["E2E-SKIP: follow_regtest: no harness".to_string()];
+        let err = live_skip_decision(Some("/r/tools/regtest/regtest-env.json"), &skipped)
+            .expect_err("harness up + an early return must fail the step");
+        assert!(
+            err.contains("RL_REGTEST_ENV=/r/tools/regtest/regtest-env.json"),
+            "{err}"
+        );
+        assert!(
+            err.contains("E2E-SKIP: follow_regtest: no harness"),
+            "{err}"
+        );
+        // No skip: green with the harness up.
+        assert_eq!(live_skip_decision(Some("/r/env.json"), &[]), Ok(()));
+    }
+
+    #[test]
+    fn a_live_skip_without_the_harness_is_printed_not_failed() {
+        let stderr = "   Compiling rl-cli v0.1.0
+     Running tests/follow_regtest.rs (target/debug/deps/follow_regtest-0a1b2c)
+E2E-SKIP: follow_regtest: no harness
+";
+        let stdout = "running 2 tests
+test follow_regtest ... ok
+test follow_regtest_tail ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+        let skipped = crate_tests_skip_decision(stdout, stderr);
+        assert_eq!(live_skip_decision(None, &skipped), Ok(()));
+        assert_eq!(
+            test_binary_summaries(stdout, stderr),
+            vec![
+                "test binary tests/follow_regtest.rs: 2 ran (1 returned early, 0 manual part(s) not run), 0 ignored — E2E-SKIP: follow_regtest: no harness"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_harness_env_comes_from_the_variable_or_the_default_json() {
+        let dir = scratch_dir("harness-env");
+        let json = dir.join("regtest-env.json");
+        // No variable, no env json: no harness.
+        assert_eq!(harness_env_for_tests(None, &json), None);
+        assert_eq!(harness_env_for_tests(Some(String::new()), &json), None);
+        // `regtest up` wrote the default env json: that path.
+        std::fs::write(&json, "{}").unwrap();
+        assert_eq!(
+            harness_env_for_tests(None, &json),
+            Some(json.display().to_string())
+        );
+        // The operator's own variable wins.
+        assert_eq!(
+            harness_env_for_tests(Some("/elsewhere/env.json".into()), &json),
+            Some("/elsewhere/env.json".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn binary_summaries_pair_each_binary_with_its_result_and_markers() {
+        let stderr = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.4s
+     Running unittests src/lib.rs (/t/debug/deps/rl_p2p-1111)
+     Running tests/it/main.rs (/t/debug/deps/it-2222)
+     Running `/t/debug/xtask regtest up`
+     Running tests/wire_effect.rs (/t/debug/deps/wire_effect-3333)
+E2E-SKIP: regtest_wire_effect: smartnode unreachable
+   Doc-tests rl_p2p
+";
+        let stdout = "running 40 tests
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.2s
+
+running 12 tests
+test probe::slow_case ... ignored
+test wire_capture::regtest_wire_capture ... NOT-RUN: regtest_wire_capture: set RL_WIRE_CAPTURE=1
+ok
+test result: ok. 10 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.3s
+
+running 1 test
+test regtest_wire_effect ... NOT-RUN: regtest_wire_effect: corpus/manifest write off
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s
+
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s
+";
+        assert_eq!(
+            test_binary_summaries(stdout, stderr),
+            vec![
+                "test binary tests/it/main.rs: 10 ran (0 returned early, 1 manual part(s) not run), 2 ignored — NOT-RUN: regtest_wire_capture: set RL_WIRE_CAPTURE=1".to_string(),
+                "test binary tests/wire_effect.rs: 1 ran (1 returned early, 1 manual part(s) not run), 0 ignored — E2E-SKIP: regtest_wire_effect: smartnode unreachable | NOT-RUN: regtest_wire_effect: corpus/manifest write off"
+                    .to_string(),
+            ],
+            "clean binaries get no line; a `cargo run` line is not a binary"
+        );
+    }
+
+    #[test]
+    fn binary_summaries_without_matching_results_drop_the_counts() {
+        // One header, no `test result:` line (a binary that died early):
+        // the marker is still reported, without counts.
+        let stderr = "     Running tests/live.rs (/t/debug/deps/live-4444)
+E2E-SKIP: live: no harness
+";
+        assert_eq!(
+            test_binary_summaries("", stderr),
+            vec![
+                "test binary summary: 1 binary header(s) vs 0 `test result:` line(s) — counts omitted"
+                    .to_string(),
+                "test binary tests/live.rs: 1 returned early, 0 manual part(s) not run — E2E-SKIP: live: no harness".to_string(),
+            ]
         );
     }
 }

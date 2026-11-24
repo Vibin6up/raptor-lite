@@ -470,8 +470,9 @@ mod vmpeak {
 
     /// Child half of the probe. Runs the named decode as a standalone
     /// subprocess (`<exe> vmpeak::alloc_probe_runner --exact --nocapture`
-    /// plus `RL_P2P_ALLOC_PROBE=<case>`); inside the normal suite it is a
-    /// no-op.
+    /// plus `RL_P2P_ALLOC_PROBE=<case>`); inside the normal suite it does
+    /// nothing and says so (`NOT-RUN:`, P6-V42, finding 070 item 5), so the
+    /// gates' per-binary summary shows it as not run rather than passed.
     ///
     /// VmPeak is sampled before and after the decode. The test harness
     /// itself performs a fixed one-time VA spike at startup (~64 MiB in
@@ -480,7 +481,14 @@ mod vmpeak {
     #[test]
     fn alloc_probe_runner() {
         let Ok(which) = std::env::var("RL_P2P_ALLOC_PROBE") else {
-            return; // not a probe run
+            // Not a probe run (the normal suite): say so past libtest's
+            // capture, not a silent pass.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "NOT-RUN: alloc_probe_runner: probe child (RL_P2P_ALLOC_PROBE unset)"
+            );
+            return;
         };
         let frame = hostile_frame(&which); // 4 MiB: part of the baseline
         let base_peak = proc_status_kib("VmPeak:");

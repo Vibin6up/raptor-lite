@@ -528,14 +528,20 @@ fn restart_with_unparseable_proxy_keeps_the_old_core() {
 }
 
 /// P6-A2j (Fable 022 item 6): the fast lane for local work — while a slow
-/// network call (a fake preview fetch that sleeps 5 s, the shape of
+/// network call (a fake preview fetch that blocks, the shape of
 /// `Core::asset_preview` through a slow gateway) occupies a lane worker,
 /// `Core::lock` (the auto-lock call) dispatched through the same door runs
-/// on another worker and completes within 100 ms. Before P6-A2j every call
-/// ran serially on the one command thread holding the core slot for its
-/// whole duration, so the lock queued behind the fetch for 5 s.
-/// Also proves `subscribe`/`stop_flag` read the swap slots (not the call
-/// mutex): both return promptly while the fetch is in flight.
+/// on another worker and completes while the fetch is still in flight.
+/// Before P6-A2j every call ran serially on the one command thread holding
+/// the core slot for its whole duration, so the lock queued behind the
+/// fetch. Also proves `subscribe`/`stop_flag` read the swap slots (not the
+/// call mutex): both return while the fetch is in flight.
+///
+/// P6-V42 (finding 070 item 6): ordered, not timed. The fetch blocks until
+/// the test releases it (a 20 s guard instead of a fixed 5 s sleep) and
+/// flags when it ends; the lock and the slot reads must come back before
+/// that flag is set. Work queued behind the fetch can only come back after
+/// it ends. The times are printed.
 #[test]
 fn lock_not_delayed_by_a_slow_call() {
     let _guard = core_lock();
@@ -561,23 +567,27 @@ fn lock_not_delayed_by_a_slow_call() {
         panic!("the warm-up snapshot did not arrive");
     };
 
-    // 1. The fake preview fetch: a call that sleeps 5 s. It must really be
-    //    IN FLIGHT (its worker running) before the lock below — poll its
-    //    start flag, never a fixed sleep.
+    // 1. The fake preview fetch: a call that blocks until the test
+    //    releases it (20 s guard). It must really be IN FLIGHT (its worker
+    //    running) before the lock below — poll its start flag, never a
+    //    fixed sleep.
     let fetch_running = Arc::new(AtomicBool::new(false));
+    let fetch_ended = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = mpsc::channel::<()>();
     let (fetch_tx, fetch_rx) = mpsc::channel();
-    let started = Arc::clone(&fetch_running);
+    let (started, ended) = (Arc::clone(&fetch_running), Arc::clone(&fetch_ended));
     handle.call(
         move |_core, _rt| {
             started.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_secs(5));
-            "preview"
+            let released = release_rx.recv_timeout(Duration::from_secs(20)).is_ok();
+            ended.store(true, Ordering::SeqCst);
+            if released { "preview" } else { "guard expired" }
         },
         move |res| {
             let _ = fetch_tx.send(res);
         },
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !fetch_running.load(Ordering::SeqCst) {
         assert!(
             Instant::now() < deadline,
@@ -586,9 +596,9 @@ fn lock_not_delayed_by_a_slow_call() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // 2. While the fetch sleeps: `Core::lock` (the auto-lock call — node-
+    // 2. While the fetch blocks: `Core::lock` (the auto-lock call — node-
     //    less here a no-op on key material, but the full door path) through
-    //    the same door. The fast lane: well within 100 ms.
+    //    the same door. The fast lane: back while the fetch is in flight.
     let t0 = Instant::now();
     let (lock_tx, lock_rx) = mpsc::channel();
     handle.call(
@@ -600,13 +610,14 @@ fn lock_not_delayed_by_a_slow_call() {
         },
     );
     let res: Result<(), CoreError> = lock_rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the lock result arrives");
     let lock_elapsed = t0.elapsed();
+    eprintln!("lock took {lock_elapsed:?} with the fetch in flight");
     assert!(res.is_ok(), "the lock must complete: {res:?}");
     assert!(
-        lock_elapsed < Duration::from_millis(100),
-        "lock took {lock_elapsed:?} while a 5 s fetch was in flight: \
+        !fetch_ended.load(Ordering::SeqCst),
+        "the lock came back only after the fetch ended ({lock_elapsed:?}): \
          local work queued behind the slow call"
     );
 
@@ -617,14 +628,17 @@ fn lock_not_delayed_by_a_slow_call() {
     let _rx = handle.subscribe();
     let stop_flag = handle.stop_flag();
     let slot_elapsed = t0.elapsed();
+    eprintln!("subscribe/stop_flag took {slot_elapsed:?} with the fetch in flight");
     assert!(stop_flag.is_some(), "the driver is still running");
     assert!(
-        slot_elapsed < Duration::from_millis(100),
-        "subscribe/stop_flag took {slot_elapsed:?} behind an in-flight call"
+        !fetch_ended.load(Ordering::SeqCst),
+        "subscribe/stop_flag came back only after the fetch ended \
+         ({slot_elapsed:?}): held behind the in-flight call"
     );
 
-    // 4. The slow call is not KILLED by the lane — it runs to completion
-    //    (~5 s, its own budget) and reports its result.
+    // 4. The slow call is not KILLED by the lane — released, it runs to
+    //    completion and reports its result (not the guard's).
+    release_tx.send(()).expect("the fetch is still waiting");
     let fetch_res: Result<&str, CoreError> = fetch_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("the fetch result arrives");
