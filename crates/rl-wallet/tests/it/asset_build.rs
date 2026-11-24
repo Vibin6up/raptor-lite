@@ -10,8 +10,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use proptest::prelude::*;
 use rl_primitives::address::Address;
 use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::Params;
@@ -23,7 +24,9 @@ use rl_wallet::coinselect::{
     select_asset,
 };
 use rl_wallet::keys::Keychain;
-use rl_wallet::ledger::{FLAG_ASSET, FLAG_FROZEN, TxStatus, UtxoView};
+use rl_wallet::ledger::{
+    FLAG_ASSET, FLAG_FROZEN, FLAG_FUTURE_LOCKED, FLAG_IMMATURE, TxStatus, UtxoView,
+};
 
 /// One RTM / one whole asset coin, in satoshi / base units.
 const COIN: i64 = 100_000_000;
@@ -341,6 +344,152 @@ fn select_asset_unique_exact_match_only() {
         ),
         "a target that is not a whole number of ids is refused"
     );
+}
+
+// ── P6-V36: asset selection holds to what the wallet has (028, C, D) ───────
+
+/// A unique coin of `UNIQ_ID` holding `[first, first + ids)` (selection
+/// never reads the script).
+fn uniq_coin(idx: u8, first: u64, ids: u64) -> AssetCoin {
+    asset_coin(idx, Vec::new(), UNIQ_ID, ids as i64 * COIN, Some(first))
+}
+
+/// Finding 028: a count far beyond the holdings is refused at once. The old
+/// code sized its subset-sum table by the request (10^9 ids, about 16 GB:
+/// an allocation abort) before it looked at what the wallet holds.
+#[test]
+fn unique_count_beyond_the_holdings_is_refused_at_once() {
+    let one = uniq_coin(1, 7, 1);
+    let e = select_asset(&[one], UNIQ_ID, 1_000_000_000 * COIN, Some(0)).unwrap_err();
+    assert_eq!(
+        e,
+        SelectError::UniqueInsufficient {
+            asset_id: UNIQ_ID.into(),
+            target: 1_000_000_000,
+            available: 1,
+        },
+        "both numbers are ids"
+    );
+}
+
+/// Addendum C: the "insufficient" error reports both sides in ids (the old
+/// one put the target in base units, 400,000,000, beside an id count of 8).
+#[test]
+fn unique_insufficient_reports_both_sides_in_ids() {
+    let coins = [uniq_coin(1, 20, 3), uniq_coin(2, 40, 5)];
+    let e = select_asset(&coins, UNIQ_ID, 4 * COIN, Some(0)).unwrap_err();
+    assert_eq!(
+        e,
+        SelectError::UniqueInsufficient {
+            asset_id: UNIQ_ID.into(),
+            target: 4,
+            available: 8,
+        }
+    );
+    assert_eq!(
+        e.to_string(),
+        format!("no exact unique-id match for {UNIQ_ID}: need 4 ids, 8 held")
+    );
+}
+
+/// Brute force: does any subset of `counts` add up to exactly `need`?
+fn subset_sums_to(counts: &[u64], need: u64) -> bool {
+    (0u32..(1 << counts.len())).any(|mask| {
+        counts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (mask >> i) & 1 == 1)
+            .map(|(_, c)| c)
+            .sum::<u64>()
+            == need
+    })
+}
+
+proptest! {
+    /// Finding 028's property: for random holdings and targets (mostly up to
+    /// what the wallet holds), the exact-id selection succeeds exactly when
+    /// a brute-force subset sum finds a match, a success spends whole coins
+    /// whose ids add up to the target, and a refusal reports both sides in
+    /// ids.
+    #[test]
+    fn unique_selection_matches_a_brute_force_subset_sum(
+        counts in prop::collection::vec(1u64..=12, 1..=9),
+        pick in 0u64..=500,
+    ) {
+        let mut first = 0u64;
+        let coins: Vec<AssetCoin> = counts
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let c = uniq_coin(i as u8 + 1, first, n);
+                first += n + 3; // gaps: no two ranges touch
+                c
+            })
+            .collect();
+        let available: u64 = counts.iter().sum();
+        let need = 1 + pick % (available + 2); // 1..=available + 2
+        match select_asset(&coins, UNIQ_ID, need as i64 * COIN, Some(0)) {
+            Ok(sel) => {
+                prop_assert!(subset_sums_to(&counts, need), "no subset sums to {}", need);
+                prop_assert_eq!(sel.inputs_amount, need as i64 * COIN);
+                prop_assert_eq!(sel.change_amount, 0);
+                prop_assert_eq!(sel.change_index, None);
+                let mut starts = BTreeSet::new();
+                for c in &sel.coins {
+                    prop_assert!(coins.contains(c), "a coin the wallet does not hold");
+                    prop_assert!(starts.insert(c.unique_id), "a coin taken twice");
+                }
+                prop_assert_eq!(
+                    sel.coins.iter().map(AssetCoin::unique_count).sum::<i64>(),
+                    need as i64
+                );
+            }
+            Err(e) => {
+                prop_assert!(!subset_sums_to(&counts, need), "a subset exists, refused: {}", e);
+                prop_assert_eq!(
+                    e,
+                    SelectError::UniqueInsufficient {
+                        asset_id: UNIQ_ID.into(),
+                        target: need as i64,
+                        available: available as i64,
+                    }
+                );
+            }
+        }
+    }
+}
+
+/// Addendum D: an immature or future-locked asset coin is never selected.
+/// `AssetCoin::is_selectable` refuses the same flags as `Coin::is_spendable`.
+#[test]
+fn immature_and_future_locked_asset_coins_are_never_selected() {
+    for flag in [FLAG_IMMATURE, FLAG_FUTURE_LOCKED] {
+        let mut fungible = asset_coin(1, Vec::new(), ASSET_ID, 10 * COIN, None);
+        fungible.flags |= flag;
+        assert!(!fungible.is_selectable(), "fungible, flag {flag}");
+        assert_eq!(
+            select_asset(&[fungible], ASSET_ID, COIN, Some(0)),
+            Err(SelectError::NoCoins {
+                asset_id: ASSET_ID.into()
+            }),
+            "fungible, flag {flag}"
+        );
+        let mut unique = uniq_coin(2, 42, 1);
+        unique.flags |= flag;
+        assert!(!unique.is_selectable(), "unique, flag {flag}");
+        assert_eq!(
+            select_asset(std::slice::from_ref(&unique), UNIQ_ID, COIN, Some(0)),
+            Err(SelectError::NoCoins {
+                asset_id: UNIQ_ID.into()
+            }),
+            "unique, flag {flag}"
+        );
+        // Beside a clean coin, the flagged one is passed over.
+        let clean = uniq_coin(3, 50, 1);
+        let sel =
+            select_asset(&[unique, clean.clone()], UNIQ_ID, COIN, Some(0)).expect("the clean coin");
+        assert_eq!(sel.coins, vec![clean], "flag {flag}");
+    }
 }
 
 #[test]
