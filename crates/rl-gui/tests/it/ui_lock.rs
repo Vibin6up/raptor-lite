@@ -1030,6 +1030,9 @@ fn lock_box_is_empty_after_a_typed_unlock_then_lock() {
     )
     .expect("LiveDriver starts without a node");
     let handle = CoreHandle::new(core, driver).expect("handle builds");
+    // P6-G32-R F1: the guard frees the process-wide Core slot on a panic
+    // too (the explicit `handle.stop()` at the end stays; it no-ops after).
+    let _stop_guard = StopOnDrop::new(&handle);
     let (tx, rx) = mpsc::channel();
     handle.call(
         |core, rt| {
