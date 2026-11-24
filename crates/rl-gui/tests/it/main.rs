@@ -52,6 +52,7 @@ mod ui_scrollbars_settings;
 mod ui_security;
 mod ui_send_form;
 mod ui_send_review;
+mod ui_send_window;
 mod ui_start_error;
 mod ui_tools;
 mod ui_tx_detail;

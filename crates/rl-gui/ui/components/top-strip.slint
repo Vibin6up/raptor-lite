@@ -37,6 +37,9 @@ export global TopStrip {
     callback home-pressed;
     // The lock button was pressed.
     callback lock-pressed;
+    // P6-V19b: the lock tooltip appeared (true) or went (false); the VM pushes
+    // `lock-detail` once a second only while it shows. Not activity.
+    callback lock-tooltip-changed(bool);
 }
 
 export component KitTopStrip inherits Rectangle {
@@ -101,6 +104,9 @@ export component KitTopStrip inherits Rectangle {
         y: (parent.height - self.height) / 2;
         locked: TopStrip.wallet-locked;
         detail: TopStrip.lock-detail;
+        changed tooltip-showing => {
+            TopStrip.lock-tooltip-changed(self.tooltip-showing);
+        }
         clicked => {
             TopStrip.lock-pressed();
         }

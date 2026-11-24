@@ -9,6 +9,12 @@
 // the error and a cleared field. Decision 4: double-submit impossible
 // (the button stays busy while confirming).
 //
+// P6-V19b (lock-2fa spec §5 V19): the footer follows Core's lock status
+// (the VM decides, `vm/spend_window.rs`): the sending window open, or "Ask
+// again before sending" off — the row "Unlocked m:ss · Lock now" and no
+// box; the window shut — the code box (two-step unlock on) or the password
+// box (off). Both boxes are emptied on every exit path (008/009).
+//
 // The sheet is an IN-SCREEN panel (not KitSheet's PopupWindow — the
 // software renderer captures one window per shot, so a popup would be
 // invisible in every shot): a Rectangle pinned to the bottom edge of the
@@ -101,6 +107,19 @@ export global SendReview {
     // screen's pattern); the wiring wraps it in a SecretString at the
     // confirm call and clears it after the call (closed lane).
     in-out property<string> password: "";
+    // P6-V19b: the sheet's mode, from Core's lock status (never a flag of
+    // the GUI's own). `unlocked`: the window is open or the switch is off —
+    // the row replaces the box and Confirm needs nothing. `code-shown`: two-
+    // step unlock is on and the window is shut — the code box replaces the
+    // password box.
+    in property<bool> unlocked: false;
+    // The row's text ("Unlocked 3:10": the window time, or the idle time
+    // left with the switch off).
+    in property<string> unlocked-text: "Unlocked";
+    in property<bool> code-shown: false;
+    // The code DATA (the code box two-way binds it); read into a
+    // SecretString at the press and emptied on every exit path.
+    in-out property<string> code: "";
     // A `Core::confirm` is in flight (the button stays disabled — the
     // double-submit guard, decision 4).
     in property<bool> confirming: false;
@@ -125,6 +144,9 @@ export global SendReview {
     callback build-future-pressed;
     callback confirm-pressed;
     callback cancel-pressed;
+    // P6-V19b: the row's "Lock now" — the sheet is cancelled and the wallet
+    // locks.
+    callback lock-now-pressed;
 }
 
 /// The sheet panel: a bottom-pinned surface rectangle (the kit sheet
@@ -148,13 +170,9 @@ export component SendReviewSheet inherits Rectangle {
     // back in the now-empty password box, as the lock screen does. Two
     // sheets exist (routes 10 and 11, both alive, one shown): each screen
     // passes its own visibility so only the shown sheet takes the focus.
+    // P6-V19b: each box (password, code) does it itself — the one shown —
+    // also when it appears with the error (the window shut at Confirm).
     in property<bool> shown: false;
-    property<string> confirm-error-seen: SendReview.confirm-error;
-    changed confirm-error-seen => {
-        if self.confirm-error-seen != "" && root.shown {
-            password-field.focus();
-        }
-    }
 
     // P6-V07 (Fable 034): when "Make this a Future" opens, scroll the body to
     // its end so the expander's Build button (the body's last control) is in
@@ -669,7 +687,41 @@ export component SendReviewSheet inherits Rectangle {
                 }
             }
 
-            password-field := KitField {
+            // P6-V19b: the window is open (or the switch is off) — no box;
+            // the row counts down and offers "Lock now".
+            if SendReview.unlocked : unlocked-row := HorizontalLayout {
+                height: Theme.control-h;
+                cross-axis-alignment: center;
+                spacing: Theme.s2;
+
+                Text {
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: SendReview.unlocked-text;
+                    text: SendReview.unlocked-text;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                }
+
+                Text {
+                    accessible-role: none;
+                    text: "·";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                }
+
+                lock-now := KitButton {
+                    text: "Lock now";
+                    secondary: true;
+                    disabled: SendReview.confirming;
+                    clicked => {
+                        SendReview.lock-now-pressed();
+                    }
+                }
+            }
+
+            if !SendReview.unlocked && !SendReview.code-shown : password-field := KitField {
                 label: "Password";
                 password: true;
                 value <=> SendReview.password;
@@ -679,6 +731,36 @@ export component SendReviewSheet inherits Rectangle {
                 // error line is off (its border still turns red), which also
                 // keeps the footer 20 px shorter.
                 show-error-line: false;
+                init => {
+                    if self.error != "" && root.shown {
+                        self.focus();
+                    }
+                }
+                changed error => {
+                    if self.error != "" && root.shown {
+                        self.focus();
+                    }
+                }
+            }
+
+            // P6-V19b: two-step unlock on and the window shut — the code
+            // opens the window and the send goes inside it.
+            if !SendReview.unlocked && SendReview.code-shown : code-field := KitField {
+                label: "Code";
+                value <=> SendReview.code;
+                error: SendReview.confirm-error;
+                placeholder: "6-digit code";
+                show-error-line: false;
+                init => {
+                    if self.error != "" && root.shown {
+                        self.focus();
+                    }
+                }
+                changed error => {
+                    if self.error != "" && root.shown {
+                        self.focus();
+                    }
+                }
             }
 
             if SendReview.confirm-error != "": Text {
@@ -721,9 +803,10 @@ export component SendReviewSheet inherits Rectangle {
                     text: SendReview.confirming ? "Sending…" : "Confirm and send";
                     // The double-submit guard (decision 4): disabled
                     // while confirming, after a result, when the VM
-                    // says not-armed or the password is empty.
+                    // says not-armed or the shown box is empty (P6-V19b:
+                    // the "Unlocked" row needs no box).
                     disabled: !SendReview.confirm-enabled
-                        || SendReview.password == ""
+                        || (!SendReview.unlocked && (SendReview.code-shown ? SendReview.code == "" : SendReview.password == ""))
                         || SendReview.confirming;
                     clicked => {
                         SendReview.confirm-pressed();

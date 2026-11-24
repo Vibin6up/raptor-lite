@@ -1,0 +1,688 @@
+//! P6-V19b: the review sheet and the top strip follow the spending window
+//! (lock-2fa spec §5 V19; findings 011 cards 4-6, 066 card 5).
+//!
+//! The sheet's mode comes from Core's `LockStatus` only (read through the
+//! review door): the window open, or "Ask again before sending" off — the
+//! row "Unlocked m:ss · Lock now" and Confirm calls `confirm_unlocked`; the
+//! window shut — the code box (2FA) or the password box (no 2FA). The lock
+//! tooltip's line (`TopStrip.lock-detail`) has the spec's four texts and is
+//! written once a second only while the tooltip (or the row) shows.
+//!
+//! The door is a fake whose `lock_status` answers at once with the status
+//! the test sets (the production door asks Core on the command thread);
+//! its confirms only record what they were asked (the testing backend never
+//! fires `invoke_from_event_loop`, so a test delivers a confirm's result
+//! through `send::land_confirm`, the body the event loop would run). Times
+//! go through the app VM's clock seams (`set_last_activity_at`,
+//! `on_auto_lock_tick_at`) — never sleeps. Every press and every typed box
+//! goes through `support::input` (a user click, real key events); no global
+//! is written directly.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::support::input;
+use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
+use rl_core::api::{
+    AssetSendRequest, CoreError, Draft, DraftId, LockStatus, ScriptView, SecretString, SendRequest,
+};
+use rl_core::{Address, Chain, Params, Txid};
+use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
+use rl_gui::vm::{self as vm, AppVm, VmResult, router::Screen};
+use rl_gui::{App, Router, SendReview, TopStrip};
+use slint::ComponentHandle;
+use slint::LogicalPosition;
+use slint::platform::WindowEvent;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+/// A valid regtest address (the send tests' payee).
+const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+/// A test-only password / code (never a real secret).
+const PW: &str = "Kp4!zW9#mQ2x";
+const CODE: &str = "123456";
+/// The idle limit the countdown tests use (15 minutes).
+const AUTO_LOCK: Duration = Duration::from_secs(900);
+
+fn flush() {
+    slint::platform::update_timers_and_animations();
+}
+
+thread_local! {
+    /// The testing platform is set once per thread (a test that builds
+    /// several apps — one per state or size — must not set it twice).
+    static PLATFORM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn init_platform() {
+    if !PLATFORM.with(|p| p.replace(true)) {
+        init_no_event_loop();
+    }
+}
+
+/// What the fake door was asked (secrets recorded only as non-empty).
+#[derive(Default)]
+struct Calls {
+    status_reads: usize,
+    confirm: Vec<(DraftId, bool)>,
+    unlocked: Vec<DraftId>,
+    with_code: Vec<(DraftId, bool)>,
+}
+
+/// The fake Core door: `lock_status` answers at once with `status`.
+struct FakeDoor {
+    status: Mutex<LockStatus>,
+    calls: Mutex<Calls>,
+}
+
+impl FakeDoor {
+    fn set_status(&self, st: LockStatus) {
+        *self.status.lock().unwrap() = st;
+    }
+    fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
+        self.calls.lock().unwrap()
+    }
+}
+
+impl ReviewDoor for FakeDoor {
+    fn draft_send(
+        &self,
+        _req: SendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+    }
+    fn draft_asset_send(
+        &self,
+        _req: AssetSendRequest,
+        _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+    ) {
+    }
+    fn confirm(
+        &self,
+        id: DraftId,
+        password: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.calls().confirm.push((id, !password.is_empty()));
+    }
+    fn lock_status(
+        &self,
+        on_done: Box<dyn FnOnce(Result<LockStatus, CoreError>) + Send + 'static>,
+    ) {
+        self.calls().status_reads += 1;
+        let st = *self.status.lock().unwrap();
+        on_done(Ok(st));
+    }
+    fn confirm_unlocked(
+        &self,
+        id: DraftId,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.calls().unlocked.push(id);
+    }
+    fn confirm_with_code(
+        &self,
+        id: DraftId,
+        code: SecretString,
+        _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.calls().with_code.push((id, !code.is_empty()));
+    }
+}
+
+/// Core's status for an unlocked wallet.
+fn status(second_factor: bool, ask_again: bool, window_secs: Option<u32>) -> LockStatus {
+    LockStatus {
+        exists: true,
+        unlocked: true,
+        second_factor,
+        ask_again,
+        spend_secs_left: window_secs,
+        ..LockStatus::default()
+    }
+}
+
+struct Setup {
+    app: Rc<App>,
+    send: Arc<Mutex<SendVm>>,
+    review: Arc<Mutex<ReviewVm>>,
+    door: Arc<FakeDoor>,
+    door_dyn: Arc<dyn ReviewDoor>,
+    vm: Rc<Mutex<AppVm>>,
+}
+
+impl Setup {
+    fn pump(&self) {
+        let _ = self.vm.lock().unwrap().pump_results();
+        flush();
+    }
+    fn tx(&self) -> std::sync::mpsc::Sender<VmResult> {
+        self.vm.lock().unwrap().results_sender()
+    }
+    fn route(&self) -> i32 {
+        self.app.global::<Router>().get_route()
+    }
+    fn tick(&self, now: Instant, wall: SystemTime) {
+        self.vm.lock().unwrap().on_auto_lock_tick_at(now, wall);
+    }
+}
+
+/// The production wiring (the bootstrap's `wire` then `wire_send`) on an
+/// unlocked wallet at Home, the door answering `st`.
+fn setup_sized(st: LockStatus, width: f32, height: f32) -> Setup {
+    init_platform();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width,
+            height,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    let door = Arc::new(FakeDoor {
+        status: Mutex::new(st),
+        calls: Mutex::new(Calls::default()),
+    });
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        AUTO_LOCK,
+        Screen::Home,
+    )));
+    vm.lock().unwrap().start();
+    vm::wire(&app, &vm);
+    let (send, review) = vm::wire_send(&app, Chain::Regtest, door_dyn.clone(), Some(&vm));
+    vm.lock().unwrap().set_asset_review(review.clone());
+    let s = Setup {
+        app,
+        send,
+        review,
+        door,
+        door_dyn,
+        vm,
+    };
+    // Unlocked (Core's unlock result, as the lock screen's Unlock posts it).
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    assert_eq!(s.route(), 5, "unlocked, at Home");
+    s
+}
+
+fn setup(st: LockStatus) -> Setup {
+    setup_sized(st, 1024.0, 900.0)
+}
+
+/// The draft the fake Core hands back (one 2 RTM output).
+fn draft() -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(address),
+            value_sats: Some(200_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// Open the sheet the way a landed draft does: the production closure
+/// posts `SendSheetOpen` and applies the draft (the event-loop body the
+/// testing backend never fires); the pump pushes the sheet route.
+fn open_sheet(s: &Setup) {
+    let _ = s.tx().send(VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = s.send.lock().unwrap();
+        let mut rg = s.review.lock().unwrap();
+        send::apply_plain_draft(&s.app, &mut sg, &mut rg, Ok(draft()), true);
+    }
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the review sheet is open");
+}
+
+/// Deliver a confirm's result the way the event loop would.
+fn land(s: &Setup, res: Result<Txid, CoreError>) {
+    let tx = s.tx();
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(7),
+        res,
+    );
+    s.pump();
+    flush();
+}
+
+fn find(app: &App, label: &str) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .unwrap_or_else(|| panic!("element with accessible label {label:?}"))
+}
+
+fn shown(app: &App, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(app, label)
+        .next()
+        .is_some()
+}
+
+fn id_shown(app: &App, id: &str) -> bool {
+    ElementHandle::find_by_element_id(app, id).next().is_some()
+}
+
+/// A user click (P6-V02: asserts the control is visible and enabled).
+fn click(app: &App, label: &str) {
+    input::click(app, &find(app, label));
+    flush();
+}
+
+/// A user typing into the box with this label (real key events).
+fn type_in(app: &App, label: &str, text: &str) {
+    input::type_into(app, &find(app, label), text);
+    flush();
+}
+
+const PASSWORD_BOX: &str = "SendReviewSheet::password-field";
+const CODE_BOX: &str = "SendReviewSheet::code-field";
+
+/// Which footer the sheet shows.
+fn mode(app: &App) -> (&'static str, bool, bool, bool) {
+    (
+        "row/code/password",
+        shown(app, "Lock now"),
+        id_shown(app, CODE_BOX),
+        id_shown(app, PASSWORD_BOX),
+    )
+}
+
+/// Both clocks now — the base every countdown test pins its readings to.
+fn clocks() -> (Instant, SystemTime) {
+    (Instant::now(), SystemTime::now())
+}
+
+/// Both clocks `secs` before `base`.
+fn before(base: (Instant, SystemTime), secs: u64) -> (Instant, SystemTime) {
+    let d = Duration::from_secs(secs);
+    (base.0.checked_sub(d).expect("uptime"), base.1 - d)
+}
+
+/// Window open: the row shows (window time) and Confirm sends with no
+/// password through Core's `confirm_unlocked`.
+#[test]
+fn window_open_shows_the_row_and_confirm_sends_without_a_password() {
+    let s = setup(status(false, true, Some(190)));
+    open_sheet(&s);
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", true, false, false),
+        "the row, no box"
+    );
+    assert!(shown(&s.app, "Unlocked 3:10"), "the window time");
+    assert!(shown(&s.app, "Lock now"));
+    click(&s.app, "Confirm and send");
+    assert_eq!(
+        s.door.calls().unlocked,
+        [DraftId(7)],
+        "confirm_unlocked, no password"
+    );
+    assert!(s.door.calls().confirm.is_empty(), "no password confirm");
+    assert!(s.door.calls().with_code.is_empty());
+}
+
+/// Window closed, 2FA on: the code box (no password box, no row); Confirm
+/// opens the window with the code and sends.
+#[test]
+fn window_closed_with_2fa_shows_the_code_box() {
+    let s = setup(status(true, true, None));
+    open_sheet(&s);
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, true, false),
+        "the code box"
+    );
+    assert!(!shown(&s.app, "Lock now"));
+    type_in(&s.app, "Code", CODE);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().with_code, [(DraftId(7), true)]);
+    assert!(s.door.calls().unlocked.is_empty() && s.door.calls().confirm.is_empty());
+    // 008/009: the box empties at the press.
+    assert_eq!(s.app.global::<SendReview>().get_code(), "");
+}
+
+/// Window closed, no 2FA: the password box, as today (the legacy confirm).
+#[test]
+fn window_closed_without_2fa_shows_the_password_box() {
+    let s = setup(status(false, true, None));
+    open_sheet(&s);
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, false, true),
+        "the password box"
+    );
+    type_in(&s.app, "Password", PW);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().confirm, [(DraftId(7), true)]);
+    assert_eq!(s.app.global::<SendReview>().get_password(), "");
+}
+
+/// `SpendingWindowClosed` at Confirm: the status is read again, the box
+/// shows (here the code box, 2FA on) and the draft survives — the next
+/// Confirm sends the SAME draft with the code.
+#[test]
+fn window_closed_at_confirm_brings_the_box_back_and_keeps_the_draft() {
+    let s = setup(status(true, true, Some(4)));
+    open_sheet(&s);
+    assert!(shown(&s.app, "Lock now"), "the window was open");
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)]);
+    let reads = s.door.calls().status_reads;
+    // The window shut before Core checked it.
+    s.door.set_status(status(true, true, None));
+    land(&s, Err(CoreError::SpendingWindowClosed));
+    assert!(
+        s.door.calls().status_reads > reads,
+        "the status is read again"
+    );
+    assert_eq!(s.route(), 10, "the sheet stays");
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, true, false),
+        "the code box"
+    );
+    assert!(
+        shown(&s.app, "The sending window closed."),
+        "the reason shows"
+    );
+    assert_eq!(
+        s.review.lock().unwrap().draft_id(),
+        Some(DraftId(7)),
+        "the draft stays"
+    );
+    type_in(&s.app, "Code", CODE);
+    click(&s.app, "Confirm and send");
+    assert_eq!(
+        s.door.calls().with_code,
+        [(DraftId(7), true)],
+        "the same draft"
+    );
+}
+
+/// The switch off ("Ask again before sending"): the row shows the idle
+/// time left and Confirm sends with nothing typed.
+#[test]
+fn switch_off_shows_the_idle_time_and_confirm_sends() {
+    let s = setup(status(true, false, None));
+    open_sheet(&s);
+    assert!(shown(&s.app, "Lock now"), "the row");
+    let base = clocks();
+    let (t0, w0) = before(base, 60);
+    s.vm.lock().unwrap().set_last_activity_at(t0, w0);
+    let d = Duration::from_secs(80);
+    s.tick(base.0 + d, base.1 + d);
+    flush();
+    // 900 s limit, 140 s idle: 760 s left.
+    assert!(shown(&s.app, "Unlocked 12:40"), "the idle time left");
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)]);
+    assert!(s.door.calls().confirm.is_empty() && s.door.calls().with_code.is_empty());
+}
+
+/// "Lock now" cancels the sheet (back to the form, the draft dropped) and
+/// locks the wallet.
+#[test]
+fn lock_now_cancels_the_sheet_and_locks() {
+    let s = setup(status(false, true, Some(200)));
+    open_sheet(&s);
+    let before = s.vm.lock().unwrap().sheet_cancel_count();
+    click(&s.app, "Lock now");
+    s.pump();
+    assert_eq!(
+        s.vm.lock().unwrap().sheet_cancel_count(),
+        before + 1,
+        "the sheet cancelled"
+    );
+    assert_eq!(
+        s.review.lock().unwrap().draft_id(),
+        None,
+        "the draft dropped"
+    );
+    assert_eq!(s.route(), 0, "the lock screen");
+    assert!(s.door.calls().unlocked.is_empty(), "nothing sent");
+}
+
+/// The idle auto-lock cancels an open sheet too, and its boxes empty
+/// (008/009): a typed password does not outlive the sheet.
+#[test]
+fn auto_lock_cancels_the_sheet_and_empties_the_boxes() {
+    let s = setup(status(false, true, None));
+    open_sheet(&s);
+    type_in(&s.app, "Password", PW);
+    let before = s.vm.lock().unwrap().sheet_cancel_count();
+    let (t0, w0) = clocks();
+    s.vm.lock().unwrap().set_last_activity_at(t0, w0);
+    // Past the 15-minute limit: the timer asks Core to lock; the next tick
+    // pumps the lock.
+    let later = Duration::from_secs(901);
+    s.tick(t0 + later, w0 + later);
+    s.tick(t0 + later, w0 + later);
+    flush();
+    assert_eq!(s.route(), 0, "the lock screen");
+    assert_eq!(
+        s.vm.lock().unwrap().sheet_cancel_count(),
+        before + 1,
+        "the sheet cancelled"
+    );
+    assert_eq!(
+        s.review.lock().unwrap().draft_id(),
+        None,
+        "the draft dropped"
+    );
+    assert_eq!(s.app.global::<SendReview>().get_password(), "");
+    assert_eq!(s.app.global::<SendReview>().get_code(), "");
+    assert!(s.door.calls().confirm.is_empty(), "nothing sent");
+}
+
+/// Hover the lock button until its tooltip shows (the 300 ms delay on the
+/// mock clock), then let the changed handlers reach the VM.
+fn hover_lock(s: &Setup) -> ElementHandle {
+    let lock = find(&s.app, "Lock wallet");
+    let p = lock.absolute_position();
+    let z = lock.size();
+    s.app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(p.x + z.width / 2.0, p.y + z.height / 2.0),
+    });
+    mock_elapsed_time(Duration::from_millis(10));
+    mock_elapsed_time(Duration::from_millis(300));
+    for _ in 0..3 {
+        flush();
+    }
+    s.pump();
+    lock
+}
+
+/// The tooltip line for `st` at 140 s idle of a 15-minute limit, the
+/// window read 80 s before. Nothing is written before the tooltip shows;
+/// hovering is not activity (the idle time keeps counting from before it).
+fn tooltip_line(st: LockStatus) -> (Setup, Instant, SystemTime) {
+    let s = setup(st);
+    let (t0, w0) = before(clocks(), 60);
+    s.vm.lock().unwrap().set_last_activity_at(t0, w0);
+    s.tick(Instant::now(), SystemTime::now());
+    s.tick(Instant::now(), SystemTime::now());
+    assert_eq!(
+        s.vm.lock().unwrap().spend_text_writes(),
+        0,
+        "hidden: nothing written"
+    );
+    assert_eq!(s.app.global::<TopStrip>().get_lock_detail(), "");
+    hover_lock(&s);
+    // The hover was not activity: a minute idle, not zero ("15:00").
+    s.tick(Instant::now(), SystemTime::now());
+    let idle = s.app.global::<TopStrip>().get_lock_detail().to_string();
+    assert!(
+        idle.starts_with("Locks in 14:00") || idle.starts_with("Locks in 13:5"),
+        "the idle clock kept running through the hover: {idle:?}"
+    );
+    // Pin both clocks: the last activity 60 s before `base`, the tick 80 s
+    // after it (140 s idle); Core's window was read just before `base`.
+    let base = clocks();
+    let (t0, w0) = before(base, 60);
+    s.vm.lock().unwrap().set_last_activity_at(t0, w0);
+    let d = Duration::from_secs(80);
+    let (now, wall) = (base.0 + d, base.1 + d);
+    s.tick(now, wall);
+    (s, now, wall)
+}
+
+/// The top strip's four texts (spec §5 V19), on the mock clock and the
+/// app VM's clock seam.
+#[test]
+fn top_strip_texts_in_the_four_states() {
+    let cases = [
+        (
+            status(false, true, Some(270)),
+            "Locks in 12:40 · Sending open for 3:10",
+        ),
+        (
+            status(true, true, None),
+            "Locks in 12:40 · Sending needs your code",
+        ),
+        (
+            status(false, true, None),
+            "Locks in 12:40 · Sending needs your password",
+        ),
+        (status(true, false, None), "Locks in 12:40"),
+    ];
+    for (st, want) in cases {
+        let (s, _, _) = tooltip_line(st);
+        assert_eq!(s.app.global::<TopStrip>().get_lock_detail(), want);
+    }
+}
+
+/// The line is written once a second (only when the text changes) and only
+/// while the tooltip shows.
+#[test]
+fn the_tooltip_line_is_written_once_a_second_only_while_it_shows() {
+    let (s, now, wall) = tooltip_line(status(false, true, Some(270)));
+    let writes = s.vm.lock().unwrap().spend_text_writes();
+    assert!(writes >= 1);
+    let ms = Duration::from_millis(200);
+    s.tick(now + ms, wall + ms);
+    assert_eq!(
+        s.vm.lock().unwrap().spend_text_writes(),
+        writes,
+        "same second: no write"
+    );
+    let sec = Duration::from_secs(1);
+    s.tick(now + sec, wall + sec);
+    assert_eq!(
+        s.app.global::<TopStrip>().get_lock_detail(),
+        "Locks in 12:39 · Sending open for 3:09"
+    );
+    assert_eq!(
+        s.vm.lock().unwrap().spend_text_writes(),
+        writes + 1,
+        "one write a second"
+    );
+    // The pointer leaves: the tooltip hides and the writes stop.
+    s.app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(300.0, 400.0),
+    });
+    mock_elapsed_time(Duration::from_millis(10));
+    for _ in 0..3 {
+        flush();
+    }
+    let two = Duration::from_secs(2);
+    s.tick(now + two, wall + two);
+    assert_eq!(
+        s.vm.lock().unwrap().spend_text_writes(),
+        writes + 1,
+        "hidden: no write"
+    );
+}
+
+/// A wallet without 2FA with the switch on (V17a's rules): the window shut,
+/// the password box and the legacy confirm (Core opens the window with the
+/// password); inside the window the next sheet shows the row; a window that
+/// shut under the sheet brings the password box back with the draft kept.
+#[test]
+fn a_wallet_without_2fa_follows_the_v17a_rules() {
+    let s = setup(status(false, true, None));
+    open_sheet(&s);
+    assert!(id_shown(&s.app, PASSWORD_BOX), "the password box");
+    type_in(&s.app, "Password", PW);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().confirm, [(DraftId(7), true)]);
+    // Core sent it and opened the window.
+    s.door.set_status(status(false, true, Some(300)));
+    land(&s, Ok(Txid::of(&[7])));
+    assert_eq!(s.route(), 5, "sent: Home");
+    // The next send, inside the window: the row, no password.
+    open_sheet(&s);
+    assert!(
+        shown(&s.app, "Unlocked 5:00"),
+        "the row with the window time"
+    );
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)]);
+    // The window shut first: the password box comes back, the draft stays.
+    s.door.set_status(status(false, true, None));
+    land(&s, Err(CoreError::SpendingWindowClosed));
+    assert_eq!(
+        mode(&s.app),
+        ("row/code/password", false, false, true),
+        "the password box"
+    );
+    assert_eq!(s.review.lock().unwrap().draft_id(), Some(DraftId(7)));
+    type_in(&s.app, "Password", PW);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().confirm.len(), 2, "the legacy confirm again");
+}
+
+/// Everything fits at 1024x700 and 480x360 in each mode: the row (or the
+/// box), Cancel and Confirm lie inside the window.
+#[test]
+fn every_mode_fits_at_1024x700_and_480x360() {
+    let modes = [
+        (status(false, true, Some(190)), "Lock now"),
+        (status(true, true, None), "Code"),
+        (status(false, true, None), "Password"),
+    ];
+    for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
+        for (st, label) in modes {
+            let s = setup_sized(st, w, h);
+            open_sheet(&s);
+            for _ in 0..3 {
+                flush();
+            }
+            for l in [label, "Cancel", "Confirm and send"] {
+                let el = ElementHandle::find_by_accessible_label(&*s.app, l)
+                    .find(|e| e.size().width > 0.0)
+                    .unwrap_or_else(|| panic!("{l:?} at {w}x{h}"));
+                let p = el.absolute_position();
+                let z = el.size();
+                assert!(
+                    p.x >= 0.0
+                        && p.y >= 0.0
+                        && p.x + z.width <= w + 0.5
+                        && p.y + z.height <= h + 0.5,
+                    "{l:?} at {w}x{h} lies inside the window: {p:?} {z:?}"
+                );
+            }
+        }
+    }
+}
