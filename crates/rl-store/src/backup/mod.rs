@@ -7,7 +7,7 @@
 //! [8]  magic            = "RTMVLT01"
 //! [4]  format version   = 1
 //! [8]  payload length N (bytes of the following file image)
-//! [N]  payload          = the wallet database file (WAL checkpointed first)
+//! [N]  payload          = the wallet database file (a VACUUM INTO snapshot)
 //! [32] SHA-256(payload)
 //! ```
 //!
@@ -94,15 +94,35 @@ pub fn verify(backup_path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Write a portable backup of `db` to `out_path`: checkpoint the WAL so the
-/// main file is a self-contained snapshot, copy it, wrap it in the
-/// envelope. Returns the payload (database image) byte length.
+/// Write a portable backup of `db` to `out_path`: a consistent snapshot of
+/// the database, wrapped in the envelope. Returns the payload (database
+/// image) byte length.
+///
+/// P6-V23-F1: the snapshot comes from `VACUUM INTO`, which runs in one read
+/// transaction. Checkpointing and then reading the main file could tear the
+/// copy when another connection (the live scanner has its own) writes or
+/// auto-checkpoints at the same moment, and failed while it held a read
+/// transaction. The snapshot file sits next to the database (the wallets
+/// folder is owner-only) and is removed on every path.
 pub fn backup(db: &WalletDb, out_path: &Path) -> Result<usize, StoreError> {
-    db.checkpoint()?;
-    let data = std::fs::read(db.path())?;
+    let snap = snapshot_path(db.path());
+    let _ = std::fs::remove_file(&snap);
+    let taken = db
+        .snapshot_into(&snap)
+        .and_then(|()| Ok(std::fs::read(&snap)?));
+    let _ = std::fs::remove_file(&snap);
+    let data = taken?;
     let encoded = encode(&data);
     std::fs::write(out_path, &encoded)?;
     Ok(data.len())
+}
+
+/// `<wallet file>.backup-snapshot`: never named `*.sqlite`, so the wallet
+/// listing never sees it.
+fn snapshot_path(db: &Path) -> std::path::PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(".backup-snapshot");
+    std::path::PathBuf::from(name)
 }
 
 /// Restore a backup into `target_path`. The envelope is verified (magic,

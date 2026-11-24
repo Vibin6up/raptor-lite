@@ -198,6 +198,26 @@ box is cleared right after its call and when its screen is left or the lock
 screen shows, and a password box exposes no readable copy of its text
 (P6-V01; Fable 001/009).
 
+### 5.6 A backup file is private, even though it is encrypted
+
+The wallet backup (`Core::backup_wallet`, finding 065 A; PLAN §4.7) is a copy
+of `wallet.sqlite` in a checksummed envelope. The vault inside stays encrypted
+under the wallet password, so no key can be read from the file without it. But
+the file also holds **plain wallet data**: every address, the labels and the
+address book, the transaction history and the account xpub. The xpub alone
+lists every past and future address of the account (finding 047). So whoever
+gets a copy learns the whole wallet's balance and history, and can try
+passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep the
+file as private as the words. On Unix it is created `0600`; on Windows it
+takes the permissions of the folder the user picks. Making it asks for the
+password, and the code when two-step unlock is on, every time. The file holds
+the two-step secret inside the vault, and the code is still asked at the
+restored wallet's unlock. But that rule protects this app on this computer
+(PLAN §4.7): someone with the file and the password can still open the
+wallet. A restore checks the envelope and the password before it places
+anything, and the restored wallet still meets the xpub check at its first
+unlock (§2, finding 047).
+
 ## 6. Independent review
 
 An independent model (Claude Fable 5.1) reviewed the wallet read-only at

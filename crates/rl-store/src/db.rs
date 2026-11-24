@@ -212,6 +212,18 @@ impl WalletDb {
         &self.conn
     }
 
+    /// Write a consistent copy of the database to `out`, a file that must
+    /// not exist yet, with `VACUUM INTO` (one read transaction: a write or
+    /// checkpoint on another connection can neither tear nor block it).
+    /// P6-V23-F1, for [`crate::backup::backup`].
+    pub fn snapshot_into(&self, out: &Path) -> Result<(), StoreError> {
+        let target = out.to_str().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8")
+        })?;
+        self.conn.execute("VACUUM INTO ?1", [target])?;
+        Ok(())
+    }
+
     /// Current schema version.
     pub fn current_version(&self) -> Result<u32, StoreError> {
         Ok(migrations::current_version(&self.conn)?)
