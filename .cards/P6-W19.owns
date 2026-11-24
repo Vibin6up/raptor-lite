@@ -1,0 +1,3 @@
+# P6-W19 (Claude 11-23): main-level red ui_lock::typing_in_send_amount_postpones_auto_lock: the element search runs before the idle clock
+.cards/P6-W19.owns
+crates/rl-gui/tests/it/ui_lock.rs
