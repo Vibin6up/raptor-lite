@@ -402,6 +402,12 @@ export component TxDetailScreen inherits Rectangle {
                             color: Theme.text;
                             font-size: Theme.t-body;
                             horizontal-stretch: 1;
+                            // P6-G34 (finding 062 item 4): the label wraps at word
+                            // boundaries (a single unbroken run still breaks), so a long
+                            // label never widens the row past a narrow window — before,
+                            // neither wrap nor elide and the row ran off the edge at the
+                            // minimum window.
+                            wrap: word-wrap;
                             accessible-role: AccessibleRole.content-info;
                             accessible-label: "Transaction label " + self.text;
                         }

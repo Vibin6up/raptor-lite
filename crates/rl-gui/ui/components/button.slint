@@ -13,7 +13,7 @@ export component KitButton inherits FocusScope {
     in property<string> text: "Button";
     in property<bool> disabled: false;
     // Secondary (P5-V F3): a non-primary action (Cancel / Not now / Back) —
-    // surface fill + Theme.border outline + Theme.text label, so it does not
+    // surface fill + Theme.control-border outline + Theme.text label, so it does not
     // read as an accent call-to-action next to a primary button. The disabled
     // look is unchanged (surface fill, border, muted label).
     in property<bool> secondary: false;
@@ -61,7 +61,9 @@ export component KitButton inherits FocusScope {
         // (Ink), surface + border would read as a secondary button. Secondary keeps its look.
         background: root.secondary ? Theme.surface : Theme.accent;
         opacity: (root.disabled && !root.secondary) ? 0.4 : 1.0;
-        border-color: root.secondary ? Theme.border : transparent;
+        // P6-G34: the secondary outline is `control-border` (≥ 3:1 on the surface),
+        // not the lighter `border` divider token (finding 062 item 2).
+        border-color: root.secondary ? Theme.control-border : transparent;
         border-width: Theme.s1 / 2;
     }
 
