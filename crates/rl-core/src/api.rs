@@ -1890,6 +1890,9 @@ impl Core {
 }
 
 #[cfg(test)]
+// P6-G07: the tests hold the crate-wide test guard across awaits on purpose
+// (one runtime per process, so they run one at a time).
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use crate::asset_meta::{CachedMeta, MetaSource, cache_upsert};
@@ -2049,6 +2052,7 @@ mod tests {
         /// change address never lists.
         #[tokio::test]
         async fn receive_addresses_lists_used_labels_newest_first() {
+            let _g = crate::core::test_guard();
             let dir = fresh_dir("recvlist");
             let core = Core::start(CoreConfig {
                 data_dir: dir.clone(),
@@ -2139,6 +2143,7 @@ mod tests {
 
         #[tokio::test]
         async fn confirm_without_broadcaster_saves_nothing() {
+            let _g = crate::core::test_guard();
             // P3-G-F2 decision 7: a confirm that cannot broadcast must not
             // sign and save anything — no change-address row, no internal
             // counter bump, and the draft survives the retry.
@@ -2527,6 +2532,7 @@ mod tests {
 
         #[tokio::test]
         async fn price_is_fetched_once_then_cached() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(vec![
                 (
                     "/simple/price".to_string(),
@@ -2552,6 +2558,7 @@ mod tests {
 
         #[tokio::test]
         async fn price_toggle_off_fetches_nothing() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(vec![(
                 "/simple/price".to_string(),
                 200,
@@ -2574,6 +2581,7 @@ mod tests {
 
         #[tokio::test]
         async fn update_check_reports_latest_release_and_caches() {
+            let _g = crate::core::test_guard();
             // P4F-9: the release-notes link only survives if it points at
             // the verified repo — the fixture uses the pinned prefix.
             let mock = mock_server(vec![
@@ -2608,6 +2616,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_ask_returns_needs_consent_before_any_fetch() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(vec![(
                 format!("/{CARD_CID}"),
                 200,
@@ -2627,6 +2636,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_refuses_a_reference_hash_that_is_not_a_cid() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(Vec::new());
             let (core, _dir, asset_id) = preview_core(&mock, "notacid", "not-a-cid").await;
             let e = core
@@ -2645,6 +2655,7 @@ mod tests {
         // ledger, spec 06) previews as well as an own-created one.
         #[tokio::test]
         async fn preview_verified_metadata_without_a_ledger_create_allows_consent() {
+            let _g = crate::core::test_guard();
             // Default `ipfs_previews` is `ask`. RED on pre-F1 main: the
             // ledger decode had no creating tx for this asset and errored
             // before the consent check.
@@ -2668,6 +2679,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_unverified_metadata_gives_no_preview_and_fetches_nothing() {
+            let _g = crate::core::test_guard();
             // Previews ON + gateway pointed at the mock: a CID carried by
             // an UNVERIFIED row must not be fetched — the row yields `""`,
             // the same `NotACid` → no-preview route as the empty-hash
@@ -2702,6 +2714,7 @@ mod tests {
         /// has cached nothing): the same `""` → `NotACid` route.
         #[tokio::test]
         async fn preview_missing_metadata_gives_no_preview() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(Vec::new());
             let dir = fresh_dir("metamissing");
             let (core, _addr) = test_core(&dir, endpoints(&mock)).await;
@@ -2719,6 +2732,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_verified_metadata_with_an_empty_hash_is_not_a_cid() {
+            let _g = crate::core::test_guard();
             // Regtest NewAssets carry an empty referenceHash: the verified
             // row yields "", the CID parse refuses it — the existing
             // `NotACid` path (the screen's "No preview").
@@ -2738,6 +2752,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_off_returns_disabled_without_fetching() {
+            let _g = crate::core::test_guard();
             let mock = mock_server(vec![(
                 format!("/{CARD_CID}"),
                 200,
@@ -2758,6 +2773,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_on_fetches_the_validated_raster() {
+            let _g = crate::core::test_guard();
             let body = png_bytes(640, 480);
             let mock = mock_server(vec![(format!("/{CARD_CID}"), 200, body.clone(), None)]);
             let (core, _dir, asset_id) = preview_core(&mock, "on", CARD_CID).await;
@@ -2776,6 +2792,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_refuses_svg_even_with_a_valid_cid() {
+            let _g = crate::core::test_guard();
             // CIDv1 (base32, sha2-256 multihash of 32 zero bytes).
             let svg_cid = "baejcaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             let mock = mock_server(vec![(
@@ -2799,6 +2816,7 @@ mod tests {
 
         #[tokio::test]
         async fn preview_refuses_a_declared_oversize_body() {
+            let _g = crate::core::test_guard();
             // CIDv1 (base32, sha2-256 multihash of 32 0xAA bytes).
             let big_cid = "baejcbkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvk";
             let mock = mock_server(vec![(

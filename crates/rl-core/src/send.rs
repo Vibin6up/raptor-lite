@@ -99,6 +99,13 @@ pub(crate) const DRAFT_TTL_SECS: i64 = 600;
 /// moment it is looked up. Integration tests never touch it.
 static DRAFT_TTL_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 
+/// P6-G07: back to the constant TTL for the next test (called from
+/// `crate::core::test_guard`).
+#[cfg(test)]
+pub(crate) fn test_reset() {
+    DRAFT_TTL_OVERRIDE.store(-1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The TTL in force right now (the test override, else the constant).
 fn draft_ttl_secs() -> i64 {
     match DRAFT_TTL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2707,6 +2714,9 @@ pub(crate) fn broadcaster_of(rt: &CoreRuntime) -> Option<Arc<dyn Broadcaster>> {
 }
 
 #[cfg(test)]
+// P6-G07: the tests hold the crate-wide test guard across awaits on purpose
+// (one runtime per process, so they run one at a time).
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use crate::api::{Core, CoreConfig, CreateWallet, Draft, SecretString};
@@ -2777,6 +2787,7 @@ mod tests {
         /// broadcast (burning a change index per attempt).
         #[tokio::test]
         async fn foreign_pending_coin_yields_insufficient_funds() {
+            let _g = crate::core::test_guard();
             let dir = fresh_dir("foreign");
             let core = Core::start(CoreConfig {
                 data_dir: dir.clone(),
@@ -3005,6 +3016,7 @@ mod tests {
         /// it again (the same change address).
         #[tokio::test]
         async fn expired_draft_is_refused_and_releases_its_index() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("expired").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 2 * RTM);
@@ -3049,6 +3061,7 @@ mod tests {
         /// draft spends everything into one output and carries no change.
         #[tokio::test]
         async fn change_index_points_at_the_change_output() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("chgidx").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 2 * RTM);
@@ -3127,6 +3140,7 @@ mod tests {
         /// broadcast and nothing is persisted.
         #[tokio::test]
         async fn doctored_draft_fails_the_signed_fee_check() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("feecheck").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 2 * RTM);
@@ -3173,6 +3187,7 @@ mod tests {
         /// confirm — nothing signed, nothing broadcast, nothing persisted.
         #[tokio::test]
         async fn coin_flagged_after_the_draft_makes_it_stale() {
+            let _g = crate::core::test_guard();
             for (tag, flag) in [
                 ("immature", rl_wallet::ledger::FLAG_IMMATURE),
                 ("frozen", rl_wallet::ledger::FLAG_FROZEN),
@@ -3459,6 +3474,7 @@ mod tests {
 
         #[tokio::test]
         async fn unknown_and_unverified_assets_are_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("gate").await;
             // No row at all: refused before any state.
             let e = core
@@ -3479,6 +3495,7 @@ mod tests {
 
         #[tokio::test]
         async fn toomany_decimals_is_refused_locally() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("decimals").await;
             cache_row(&dir, FUNGIBLE_ID, MetaSource::Verified);
             // 12_345 base units at 4 decimals: not a multiple of 10_000.
@@ -3496,6 +3513,7 @@ mod tests {
         /// rule 5: no panic on data from disk).
         #[tokio::test]
         async fn corrupt_decimals_is_a_typed_error() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("baddecimals").await;
             for decimals in [9u8, 255] {
                 {
@@ -3533,6 +3551,7 @@ mod tests {
 
         #[tokio::test]
         async fn verified_fungible_send_builds_the_asset_draft() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("fungible").await;
             let addr = core.receive_address(None).await;
             // 25.5 units (4 decimals) + a 10 RTM fee coin, one mined tx.
@@ -3694,6 +3713,7 @@ mod tests {
 
         #[tokio::test]
         async fn fee_coin_between_the_shape_fees_pays_the_no_change_shape() {
+            let _g = crate::core::test_guard();
             // P4F-3 (006): pass A's smallest covering coin (550 sat) sits
             // BETWEEN the no-change fee (536 at 1 sat/vB) and the
             // with-change fee (570) — the old code subtracted the
@@ -3739,6 +3759,7 @@ mod tests {
 
         #[tokio::test]
         async fn asset_change_output_is_sized_from_its_real_script() {
+            let _g = crate::core::test_guard();
             // P4F-3 (007): the asset change output's script is 106 bytes
             // for the 64-hex fungible id, not the old 72-byte guess — at 1
             // sat/vB the 34-byte shortfall priced the fee below min relay
@@ -3778,6 +3799,7 @@ mod tests {
 
         #[tokio::test]
         async fn unique_named_ids_spend_whole_coins_only() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("unique").await;
             let addr = core.receive_address(None).await;
             // The wallet holds [0,99) and [99,100) + RTM fee coins.
@@ -4000,6 +4022,7 @@ mod tests {
         /// ceiling, so only the draft comparison catches it.
         #[tokio::test]
         async fn send_without_its_change_is_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("v32-send").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 1_000_000);
@@ -4020,6 +4043,7 @@ mod tests {
         /// of what the draft showed (the difference would go to the miner).
         #[tokio::test]
         async fn max_with_a_short_output_is_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("v32-max").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 1_000_000);
@@ -4038,6 +4062,7 @@ mod tests {
         /// selection (the asset sums still balance, so the builder signs).
         #[tokio::test]
         async fn asset_send_without_its_rtm_change_is_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = b32::start_unlocked("v32-asset").await;
             let addr = core.receive_address(None).await;
             let t = AssetTransfer {
@@ -4071,6 +4096,7 @@ mod tests {
         /// Path 4 (`sweep_imported`): the sweep output 1,000 sats short.
         #[tokio::test]
         async fn sweep_with_a_short_output_is_refused() {
+            let _g = crate::core::test_guard();
             let (wif, imp) = imported_key(0x42, true);
             let (core, dir) = restored("v32-sweep", |dir| {
                 RestoreSource::DumpFile(dump_file(dir, &wif, &imp))
@@ -4091,6 +4117,7 @@ mod tests {
         /// floor and equals the draft's.
         #[tokio::test]
         async fn uncompressed_key_at_one_sat_passes() {
+            let _g = crate::core::test_guard();
             let (wif, addr) = imported_key(0x41, false);
             let (core, dir) = restored("v32-uncompressed", |_| RestoreSource::Wif(wif)).await;
             feed_mined_funding(&dir, &addr, 1_000_000);
@@ -4259,6 +4286,7 @@ mod tests {
         /// transaction always passes the check.
         #[tokio::test]
         async fn valid_requests_always_pass_the_check() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("v32-prop").await;
             let addr = core.receive_address(None).await;
             for amount in [
@@ -4399,6 +4427,7 @@ mod tests {
         /// comparison in `check_shown_scripts` switched off.
         #[tokio::test]
         async fn seal_refuses_a_view_that_pays_another_hash() {
+            let _g = crate::core::test_guard();
             let to = foreign_addr();
             let Address::P2pkh(h) = to.clone() else {
                 panic!("P2PKH test address")
@@ -4497,6 +4526,7 @@ mod tests {
         /// no broadcast. Red with `check_change` switched off.
         #[tokio::test]
         async fn change_index_raised_after_seal_is_refused() {
+            let _g = crate::core::test_guard();
             doctored_change_is_refused("v32f1-index", |rt, i| (i + 1, internal_addr(rt, i))).await;
         }
 
@@ -4506,6 +4536,7 @@ mod tests {
         /// switched off.
         #[tokio::test]
         async fn change_address_text_changed_is_refused() {
+            let _g = crate::core::test_guard();
             doctored_change_is_refused("v32f1-address", |rt, i| (i, internal_addr(rt, i + 1)))
                 .await;
         }
@@ -4517,6 +4548,7 @@ mod tests {
         /// `check_change` switched off.
         #[tokio::test]
         async fn change_output_not_paying_the_destination_is_refused() {
+            let _g = crate::core::test_guard();
             doctored_change_is_refused("v32f1-pays", |rt, i| (i + 1, internal_addr(rt, i + 1)))
                 .await;
         }
@@ -4527,6 +4559,7 @@ mod tests {
         /// draft passes and goes out.
         #[tokio::test]
         async fn imported_change_must_pay_an_imported_key() {
+            let _g = crate::core::test_guard();
             let (wif, imp) = imported_key(0x43, true);
             let (core, dir) = restored("v32f1-imported", |_| RestoreSource::Wif(wif)).await;
             feed_mined_funding(&dir, &imp, 1_000_000);
@@ -4580,6 +4613,7 @@ mod tests {
         /// off.
         #[tokio::test]
         async fn future_triggers_changed_after_seal_are_refused() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("v32f1-future").await;
             seed_spork22(&dir);
             let addr = core.receive_address(None).await;
@@ -4700,6 +4734,7 @@ mod tests {
         /// change.
         #[tokio::test]
         async fn change_outputs_and_destination_go_together() {
+            let _g = crate::core::test_guard();
             let (core, dir) = start_unlocked("v32f1-shape").await;
             let addr = core.receive_address(None).await;
             feed_mined_funding(&dir, &addr, 1_000_000);

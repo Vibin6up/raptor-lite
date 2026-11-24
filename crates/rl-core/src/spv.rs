@@ -5629,6 +5629,19 @@ fn scan_pause_token() -> Option<Arc<AtomicBool>> {
     SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// P6-G07: clear the process-wide SPV slots for the next test (called from
+/// `crate::core::test_guard`).
+#[cfg(test)]
+pub(crate) fn test_reset() {
+    if let Some(slot) = SYNC_STEP.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if let Some(slot) = HIDDEN_FETCHER.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    *SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
 /// ChainLock → scan → mempool → steady) against the running core.
 ///

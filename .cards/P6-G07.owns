@@ -1,0 +1,9 @@
+# P6-G07 (one test guard for the rl-core runtime slot; #[cfg(test)] code only)
+crates/rl-core/src/core.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/lock_tests.rs
+.cards/P6-G07.*
