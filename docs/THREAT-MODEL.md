@@ -20,7 +20,7 @@ names the PLAN section or the code it rests on.
 |---|---|
 | One lying peer | Withhold txs, serve junk or a fake chain, inflate a tip announcement (PLAN §5.12) |
 | Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
-| Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12) |
+| Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12). An attacker on the path can no longer swap a server's TLS certificate after the wallet's first connection to it (keys pinned, P6-V31); that first connection is still trusted (the curated servers ship their pins) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
 | The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
@@ -125,11 +125,15 @@ silently leave history out. Detection is a cross-check, not a guarantee —
 the second independent server's scripthash status hashes are compared with
 the first's; a mismatch raises `ElectrumDisagreement` and the wallet falls
 back to the P2P scan; if the second server is unreachable the restore stands
-with a warning (PLAN §5.11). Transport is plain TCP (the 50001 port family)
-or TLS with the certificate accepted untrusted — the leaf's SHA-256
-fingerprint is recorded as provenance, not a trust anchor
-(`crates/rl-electrum/src/client.rs`; finding 010, intentionally deferred).
-P2P remains the source of truth.
+with a warning (PLAN §5.11). Transport is plain TCP (the 50001 port family,
+no certificate) or TLS. No public CA is consulted; instead each server's
+TLS key is pinned on first use (P6-V31, finding 010 layer 2): the leaf's
+SPKI SHA-256 is recorded in `<data_dir>/electrum-pins.txt` (the curated
+servers ship theirs), and a changed key is refused — the server is handled
+like an unreachable one — until the user trusts it in Settings → Network
+after a confirm step (`crates/rl-core/src/electrum_pins.rs`). The first
+connection to a non-curated server is still trusted. P2P remains the
+source of truth.
 
 ### 5.3 Mainnet has no working ChainLocks or InstantSend — Final means 6 PoW-verified confirmations
 
@@ -202,6 +206,7 @@ mempool peer making a fabricated payment Confirmed, and F15, background PoW
 audited for at most 61 of every 2000 post-checkpoint headers), Phase 4
 (51 findings: 1 critical, 4 high) and Phase 5 (34 findings: 5 high). All
 were addressed in follow-up fix cards and re-verified at the phase gates;
-the one deliberate deferral is the Electrum TLS trust anchor (§5.2).
+the one deliberate deferral, the Electrum TLS trust anchor, is now
+trust-on-first-use key pinning (§5.2, P6-V31).
 Independent review is part of the build process (PLAN §10.2, §13), and the
 Fable finding archives live outside the repo (see the build handoffs).

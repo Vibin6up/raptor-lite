@@ -68,6 +68,8 @@ use rl_spv::live::{checkpoint_at_or_below, shared_store::SharedStore};
 use rl_spv::store::Store;
 use serde_json::{Value, json};
 
+use crate::core_guard::CoreOnly;
+
 /// The restore's birthday: 2026-06-15T00:00:00Z (checked against `date -u`).
 const BIRTHDAY: i64 = 1_781_481_600;
 /// The synthetic chain's time at height [`COVER`] (60 s per block, monotone —
@@ -153,8 +155,8 @@ fn data_dir(tag: &str) -> PathBuf {
 
 /// A started mainnet core on `data_dir` (the scripted side replaces the
 /// live side — no network is touched).
-fn mainnet_core(data_dir: &Path) -> Arc<Core> {
-    Arc::new(
+fn mainnet_core(data_dir: &Path) -> CoreOnly {
+    CoreOnly::new(
         Core::start(CoreConfig {
             data_dir: data_dir.to_path_buf(),
             network: Chain::Mainnet,
@@ -527,11 +529,7 @@ fn restore_extends_a_high_based_store_and_books_the_coin_below_the_old_base() {
     );
 
     // Last handle in: consume it for the async shutdown.
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -639,11 +637,7 @@ fn a_failing_extension_never_reports_synced_and_persists_nothing() {
     // the gate then admits the scan once the store covers the start.)
     assert_eq!(side.cover_requests.lock().unwrap().first(), Some(&COVER));
 
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -769,11 +763,7 @@ fn a_created_wallets_first_scan_is_fully_covered() {
         Some(TIP.to_string())
     );
 
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -860,8 +850,8 @@ fn build_genesis_store(dir: &Path) {
 }
 
 /// A started mainnet core with Electrum on, pointed at `server`.
-fn core_with_electrum(data_dir: &Path, server: &str) -> Arc<Core> {
-    Arc::new(
+fn core_with_electrum(data_dir: &Path, server: &str) -> CoreOnly {
+    CoreOnly::new(
         Core::start(CoreConfig {
             data_dir: data_dir.to_path_buf(),
             network: Chain::Mainnet,
@@ -1284,11 +1274,7 @@ fn fast_restore_proves_the_coin_without_p2p_headers_from_genesis() {
         Some(TIP.to_string())
     );
 
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }
 
 #[test]
@@ -1459,11 +1445,7 @@ fn a_disagreeing_electrum_falls_back_to_the_p2p_scan_until_covered() {
         Some(TIP.to_string())
     );
 
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }
 
 #[test]
@@ -1577,9 +1559,5 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
         Some(TIP.to_string())
     );
 
-    let core = match Arc::try_unwrap(core) {
-        Ok(c) => c,
-        Err(_) => panic!("an Arc<Core> handle is still held"),
-    };
-    rt.block_on(core.shutdown());
+    core.stop();
 }

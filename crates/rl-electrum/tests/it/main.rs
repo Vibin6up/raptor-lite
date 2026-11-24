@@ -8,3 +8,4 @@ mod electrum_bounds;
 mod electrum_client;
 mod proof;
 mod proof_vectors;
+mod tls_pinning;

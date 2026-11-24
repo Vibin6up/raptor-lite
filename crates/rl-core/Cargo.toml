@@ -60,7 +60,10 @@ unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 # P3-B3-2: #[tokio::test] for the broadcaster seam + the send E2E.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+# P6-V31: the fallback test's local TLS front (a refused server key); the
+# same allowlisted crate rl-electrum's transport already uses.
+tokio-rustls = { workspace = true }
 # P3-B3-2: the ledger test helper feeds funding txs (B1's store).
 rl-wallet = { path = "../rl-wallet", version = "1.0.0-rc.1" }
 # P3-B3-2: wire types the ledger test helper constructs (RawTx & co).
