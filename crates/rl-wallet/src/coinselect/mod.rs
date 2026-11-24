@@ -32,10 +32,14 @@
 //! fee) is not emitted; it is dropped into the fee instead (the tx pays a
 //! slightly higher fee; see [`Selection::actual_fee`]).
 //!
-//! Fees (spec 12): presets [`FeeRate::ECONOMY`] (1,000 sat/kB),
-//! [`FeeRate::NORMAL`] (2,000), [`FeeRate::PRIORITY`] (5,000); custom rates
-//! via [`FeeRate::custom`] are floored at the min relay (1,000 sat/kB) and
-//! capped at [`FeeRate::MAX_CUSTOM`] (1,000 sat/vB, P6-V37). The
+//! Fees (spec 12): presets [`FeeRate::MINIMUM`] (the min relay floor,
+//! 1,000 sat/kB — the default) and [`FeeRate::PRIORITY`] (double it,
+//! 2,000; P6-V06, Michael 11-22); custom rates via [`FeeRate::custom`] are
+//! floored at the min relay (1,000 sat/kB) and capped at
+//! [`FeeRate::MAX_CUSTOM`] (1,000 sat/vB, P6-V37). The limits live here
+//! once (finding 068 item 2): [`FeeRate::MIN_SAT_PER_VB`],
+//! [`FeeRate::MAX_SAT_PER_VB`] and [`DUST_P2PKH`]; rl-core re-exports
+//! them for the GUI and the CLI. The
 //! sat/vB ↔ sat/kB (×1,000) conversion happens in exactly one place:
 //! [`fee_for_size`].
 //!
@@ -113,14 +117,21 @@ impl FeeRate {
     /// Dust relay fee (spec 12); the rate the dust threshold is priced at.
     pub const DUST_RELAY: u64 = 3_000;
 
-    /// Economy preset: 1,000 sat/kB (PLAN §6.5).
-    pub const ECONOMY: FeeRate = FeeRate(1_000);
+    /// Minimum preset — the default (P6-V06, finding 004, Michael 11-22):
+    /// exactly the min relay floor, 1,000 sat/kB = 1 sat/vB (PLAN §6.5).
+    pub const MINIMUM: FeeRate = FeeRate(Self::MIN_RELAY);
 
-    /// Normal preset: 2,000 sat/kB (PLAN §6.5).
-    pub const NORMAL: FeeRate = FeeRate(2_000);
+    /// Priority preset: double the min relay floor, 2,000 sat/kB = 2 sat/vB
+    /// (P6-V06; PLAN §6.5). Derived, so "double the minimum" holds if the
+    /// floor ever moves.
+    pub const PRIORITY: FeeRate = FeeRate(2 * Self::MIN_RELAY);
 
-    /// Priority preset: 5,000 sat/kB (PLAN §6.5).
-    pub const PRIORITY: FeeRate = FeeRate(5_000);
+    /// The old name of [`FeeRate::MINIMUM`] (the same 1,000 sat/kB). Kept,
+    /// hidden, only for the input-consolidation code (rl-core
+    /// `consolidate/`, cards V24b/V25 in flight) that still names it; not a
+    /// preset of its own — use [`FeeRate::MINIMUM`].
+    #[doc(hidden)]
+    pub const ECONOMY: FeeRate = Self::MINIMUM;
 
     /// The ceiling for a custom rate: 1,000,000 sat/kB = 1,000 sat/vB, the
     /// limit every caller already applies (rl-core
@@ -128,6 +139,16 @@ impl FeeRate {
     /// (P6-V37, Addendum-1 item 7) so no lower layer is ever handed a
     /// larger rate, and `size × rate` stays far from `u64` overflow.
     pub const MAX_CUSTOM: u64 = 1_000_000;
+
+    /// The lowest rate a caller may ask for, in sat/vB: the min relay floor
+    /// (1). The one definition of the custom range's low end (finding 068
+    /// item 2) — rl-core re-exports it for the GUI and the CLI.
+    pub const MIN_SAT_PER_VB: u32 = (Self::MIN_RELAY / 1_000) as u32;
+
+    /// The highest rate a caller may ask for, in sat/vB: [`Self::MAX_CUSTOM`]
+    /// (1,000; P6-F005's hard ceiling). The one definition of the custom
+    /// range's high end (finding 068 item 2).
+    pub const MAX_SAT_PER_VB: u32 = (Self::MAX_CUSTOM / 1_000) as u32;
 
     /// Custom rate in sat/kB; must be at least [`FeeRate::MIN_RELAY`] and
     /// at most [`FeeRate::MAX_CUSTOM`].
@@ -543,6 +564,47 @@ pub fn select(
     change: Option<u32>,
 ) -> Result<Selection, SelectError> {
     select_impl(coins, target, fee_rate, change, 0)
+}
+
+/// Spend EVERY one of `coins`, in the given order — no choice made
+/// (P6-V06, the "Send again at Priority" re-draft: it must spend exactly
+/// the refused transaction's inputs, so at most one of the two can ever
+/// confirm). The surplus over `target` and the fee at `fee_rate` goes to
+/// change, or to the miner when the change would be dust — the same rule
+/// [`select`] applies to its pick. Refusals: an excluded coin
+/// ([`Coin::is_spendable`]) or a sum short of `target` plus the fee is
+/// [`SelectError::InsufficientFunds`] (nothing is dropped or added to make
+/// it fit); a transaction at [`MAX_STANDARD_TX_SIZE`] or more is
+/// [`SelectError::TxTooLarge`].
+pub fn select_all(
+    coins: &[Coin],
+    target: u64,
+    fee_rate: FeeRate,
+    change: Option<u32>,
+) -> Result<Selection, SelectError> {
+    if coins.is_empty() || coins.iter().any(|c| !c.is_spendable()) {
+        let available = coins
+            .iter()
+            .filter(|c| c.is_spendable())
+            .fold(0u64, |a, c| a.saturating_add(c.amount_sat));
+        return Err(SelectError::InsufficientFunds {
+            required: target,
+            available,
+        });
+    }
+    let sum = coins
+        .iter()
+        .fold(0u64, |a, c| a.saturating_add(c.amount_sat));
+    let bytes = input_bytes(coins);
+    fit(settle(
+        coins.to_vec(),
+        sum,
+        bytes,
+        target,
+        fee_rate,
+        change,
+        0,
+    )?)
 }
 
 /// Select coins to fund a type-7 future (spec 05 §3.5, spec 04 §3.5).
@@ -1041,17 +1103,45 @@ fn largest_first(
         target.saturating_add(fee_for_size(rate, est_size(k, bytes, 1, extra)))
     };
     let (k, sum, bytes) = cover(spendable, need_for);
-    let need = need_for(k, bytes);
+    // Every spendable coin taken and still short: no subset can do better
+    // (every prefix fell short, and a subset never exceeds its prefix) —
+    // `settle` reports the shortfall.
+    settle(
+        spendable[..k].to_vec(),
+        sum,
+        bytes,
+        target,
+        rate,
+        change,
+        extra,
+    )
+}
+
+/// The tail every "these coins, in this order" selection shares
+/// ([`largest_first`]'s prefix, [`select_all`]'s given coins): refuse a
+/// sum below `target` plus the one-output fee (`InsufficientFunds`), else
+/// route the surplus to a change output when it still reaches
+/// [`DUST_P2PKH`] after paying for that output's own bytes, else leave it
+/// to the miner (`dropped_change_sat`); with change disabled a surplus of
+/// dust or more is [`SelectError::OvershootWithoutChange`]. `bytes` is the
+/// coins' summed real input size. The caller applies the size limit.
+fn settle(
+    coins: Vec<Coin>,
+    sum: u64,
+    bytes: usize,
+    target: u64,
+    rate: FeeRate,
+    change: Option<u32>,
+    extra: usize,
+) -> Result<Selection, SelectError> {
+    let k = coins.len();
+    let need = target.saturating_add(fee_for_size(rate, est_size(k, bytes, 1, extra)));
     if sum < need {
-        // Every spendable coin taken and still short: no subset can do
-        // better (every prefix fell short, and a subset never exceeds its
-        // prefix).
         return Err(SelectError::InsufficientFunds {
             required: need,
             available: sum,
         });
     }
-    let coins: Vec<Coin> = spendable[..k].to_vec();
     let surplus = sum - need;
 
     match change {

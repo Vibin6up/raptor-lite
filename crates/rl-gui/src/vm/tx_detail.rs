@@ -1483,6 +1483,7 @@ mod tests {
                 timestamp: 1_700_000_000,
                 label: Some("alice".to_owned()),
                 instant_locked: false,
+                consolidation: false,
             },
             inputs: vec![script(true, true, Some(100_000_000))],
             outputs: vec![script(true, false, Some(50_000_000))],
@@ -1523,6 +1524,7 @@ mod tests {
             timestamp: 0,
             label: None,
             instant_locked: false,
+            consolidation: false,
         };
         vm.apply_tx(&other);
         assert_eq!(vm.view().badge, BadgeStatus::Pending);
@@ -1552,6 +1554,7 @@ mod tests {
                 timestamp: 0,
                 label: label.map(str::to_owned),
                 instant_locked: false,
+                consolidation: false,
             },
             inputs: vec![script(false, false, Some(2_000))],
             outputs: vec![script(true, true, Some(1_000))],
@@ -1610,6 +1613,7 @@ mod tests {
                 timestamp: 0,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             },
             inputs: vec![script(true, true, Some(2_000))],
             outputs: vec![
@@ -1647,6 +1651,7 @@ mod tests {
                 timestamp: 0,
                 label: None,
                 instant_locked: false,
+                consolidation: false,
             },
             inputs: vec![script(true, true, Some(1_000))],
             outputs: vec![script(true, true, Some(900))],

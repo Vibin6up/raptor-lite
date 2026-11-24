@@ -94,7 +94,7 @@ fn b_fee_included_one_coin_with_change_beats_fourteen_small_ones() {
     let mut amts = vec![20_000, 3_500];
     amts.extend([500u64; 13]);
     let cs = coins(&amts);
-    let sel = select_fee_included(&cs, 10_000, FeeRate::PRIORITY, Some(0)).unwrap();
+    let sel = select_fee_included(&cs, 10_000, FeeRate::custom(5_000).unwrap(), Some(0)).unwrap();
     assert_eq!(amounts(&sel), vec![20_000], "{sel:?}");
     assert_eq!(sel.fee_sat, 1_130, "{sel:?}");
     assert_eq!(sel.change_sat, 10_000, "{sel:?}");
@@ -106,7 +106,7 @@ fn b_fee_included_one_coin_with_change_beats_fourteen_small_ones() {
 
     // The milder case: at 1 sat/vB the fourteen coins would pay (fee
     // 2,116, recipient 7,884), but one coin with change costs 226.
-    let sel = select_fee_included(&cs, 10_000, FeeRate::ECONOMY, Some(0)).unwrap();
+    let sel = select_fee_included(&cs, 10_000, FeeRate::MINIMUM, Some(0)).unwrap();
     assert_eq!(amounts(&sel), vec![20_000], "{sel:?}");
     assert_eq!(sel.fee_sat, 226, "{sel:?}");
     assert_eq!(sel.change_sat, 10_000, "{sel:?}");
@@ -118,7 +118,7 @@ fn b_fee_included_one_coin_with_change_beats_fourteen_small_ones() {
 fn b_fee_included_zero_total_is_an_error() {
     let cs = coins(&[20_000, 3_500]);
     for change in [Some(0), None] {
-        let r = select_fee_included(&cs, 0, FeeRate::ECONOMY, change);
+        let r = select_fee_included(&cs, 0, FeeRate::MINIMUM, change);
         assert!(r.is_err(), "{change:?}: {r:?}");
         assert!(
             r.unwrap_err().to_string().contains("total is 0"),
@@ -135,11 +135,11 @@ fn b_fee_included_zero_total_is_an_error() {
 #[test]
 fn item4_dropped_change_is_miner_fee_minus_quoted_fee() {
     let target = 100_000u64;
-    let fee2 = fee_for_size(FeeRate::ECONOMY, p2pkh_tx_size(1, 2));
+    let fee2 = fee_for_size(FeeRate::MINIMUM, p2pkh_tx_size(1, 2));
     assert_eq!(fee2, 226);
     for (surplus, want) in [(0u64, 34u64), (545, 579)] {
         let cs = coins(&[target + fee2 + surplus]);
-        let sel = select(&cs, target, FeeRate::ECONOMY, Some(0)).unwrap();
+        let sel = select(&cs, target, FeeRate::MINIMUM, Some(0)).unwrap();
         assert_eq!(sel.change_sat, 0, "{sel:?}");
         assert_eq!(sel.fee_sat, 192, "quoted one-output fee: {sel:?}");
         assert_eq!(
@@ -150,7 +150,7 @@ fn item4_dropped_change_is_miner_fee_minus_quoted_fee() {
         assert_eq!(sel.dropped_change_sat, want, "surplus {surplus}: {sel:?}");
     }
     // An exact match drops nothing.
-    let sel = select(&coins(&[target + 192]), target, FeeRate::ECONOMY, Some(0)).unwrap();
+    let sel = select(&coins(&[target + 192]), target, FeeRate::MINIMUM, Some(0)).unwrap();
     assert_eq!(sel.dropped_change_sat, 0, "{sel:?}");
     assert_eq!(sel.actual_fee(target), sel.fee_sat, "{sel:?}");
 }
@@ -163,7 +163,7 @@ fn item4_dropped_change_is_miner_fee_minus_quoted_fee() {
 #[test]
 fn item5_one_coin_that_pays_is_not_topped_up() {
     let cs = coins(&[100_193, 1_000]);
-    let sel = select(&cs, 100_000, FeeRate::ECONOMY, Some(0)).unwrap();
+    let sel = select(&cs, 100_000, FeeRate::MINIMUM, Some(0)).unwrap();
     assert_eq!(amounts(&sel), vec![100_193], "{sel:?}");
     assert_eq!(sel.change_sat, 0, "{sel:?}");
     assert_eq!(sel.fee_sat, 192, "{sel:?}");
@@ -178,7 +178,13 @@ fn item5_one_coin_that_pays_is_not_topped_up() {
 fn a_one_coin_with_change_beats_an_exact_match_of_negative_coins() {
     let mut amts = vec![12_040u64];
     amts.extend([560u64; 6]);
-    let sel = select(&coins(&amts), 10_000, FeeRate::PRIORITY, Some(0)).unwrap();
+    let sel = select(
+        &coins(&amts),
+        10_000,
+        FeeRate::custom(5_000).unwrap(),
+        Some(0),
+    )
+    .unwrap();
     assert_eq!(amounts(&sel), vec![12_040], "{sel:?}");
     assert_eq!(sel.fee_sat, 1_130, "{sel:?}");
     assert_eq!(sel.change_sat, 910, "{sel:?}");
@@ -192,11 +198,11 @@ fn a_exact_match_with_more_inputs_loses_to_cheaper_change() {
     let target = 100_000u64;
     // 3 inputs, 1 output = 488 bytes at 1 sat/vB.
     let cs = coins(&[1_000_000, target - 2_000 + 488, 1_000, 1_000]);
-    let sel = select(&cs, target, FeeRate::ECONOMY, Some(0)).unwrap();
+    let sel = select(&cs, target, FeeRate::MINIMUM, Some(0)).unwrap();
     assert_eq!(amounts(&sel), vec![1_000_000], "{sel:?}");
     assert_eq!(sel.fee_sat, 226, "{sel:?}");
     // Change disabled: the exact match is the only way to pay.
-    let sel = select(&cs, target, FeeRate::ECONOMY, None).unwrap();
+    let sel = select(&cs, target, FeeRate::MINIMUM, None).unwrap();
     assert_eq!(sel.coins.len(), 3, "{sel:?}");
     assert_eq!(sel.inputs_sat, target + 488, "{sel:?}");
 }

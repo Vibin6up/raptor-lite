@@ -84,8 +84,9 @@ EXIT CODES
 /// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
 /// GUI form's limit. A `--fee-rate` above it is a usage error (exit 1)
 /// before Core starts; Core refuses the rate at draft time and
-/// `set_settings` validates the stored row with the same rule.
-const MAX_FEE_RATE_SAT_PER_VB: u32 = 1_000;
+/// `set_settings` validates the stored row with the same rule. P6-V06
+/// (finding 068 item 2): Core's one definition, never a copy.
+const MAX_FEE_RATE_SAT_PER_VB: u32 = rl_core::api::FEE_RATE_MAX_SAT_PER_VB;
 
 /// P6-F005 (finding 005): the miner-fee sanity bound — 1 RTM (100 000 000
 /// sat). A draft whose miner fee is above it is refused (exit 1, before
@@ -488,9 +489,9 @@ pub struct SendArgs {
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
-    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
-    /// the NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1,000; presets: Minimum 1, the
+    /// default, and Priority 2); default: the wallet's setting or the
+    /// Minimum preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
     /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
@@ -562,9 +563,9 @@ pub struct AssetSendArgs {
     /// A unique id to send (repeatable; unique assets only).
     #[arg(long, value_name = "N")]
     pub unique_id: Vec<u64>,
-    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
-    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
-    /// the NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1,000; presets: Minimum 1, the
+    /// default, and Priority 2); default: the wallet's setting or the
+    /// Minimum preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
     /// Allow a draft whose miner fee exceeds the 1 RTM (100000000 sat)
@@ -664,9 +665,9 @@ pub struct ConsolidateArgs {
     /// unused one) instead of the first address.
     #[arg(long)]
     pub unused: bool,
-    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
-    /// priority 5 — Normal is 2 sat/vB); default: the wallet's setting or
-    /// the NORMAL preset.
+    /// Custom fee rate in sat/vB (max 1,000; presets: Minimum 1, the
+    /// default, and Priority 2); default: the wallet's setting or the
+    /// Minimum preset.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
     /// Allow a plan whose miner fees (every round together) exceed the
@@ -755,9 +756,9 @@ pub struct FutureSendArgs {
     /// Label to attach to the destination.
     #[arg(long, value_name = "LABEL")]
     pub label: Option<String>,
-    /// Custom fee rate in sat/vB (max 1,000; presets: economy 1, normal 2,
-    /// priority 5 — Normal is 2 sat/vB) for the MINER fee; default: the
-    /// wallet's setting or the NORMAL preset. The special future fee is
+    /// Custom fee rate in sat/vB (max 1,000; presets: Minimum 1, the
+    /// default, and Priority 2) for the MINER fee; default: the wallet's
+    /// setting or the Minimum preset. The special future fee is
     /// fixed by spork 22 and cannot be overridden.
     #[arg(long, value_name = "SATS_PER_VB")]
     pub fee_rate: Option<u32>,
@@ -1456,9 +1457,13 @@ fn open_read_only(cli: &Cli, json: bool) -> Result<ReadOnlyWallet, i32> {
 /// text. The caller reports it with `EXIT_USAGE` (exit 1) before Core
 /// starts, so nothing is drafted or broadcast.
 fn fee_rate_refusal(rate: u32) -> String {
+    // P6-V06: the limit and the presets are Core's constants (no copies).
+    // P6-V06-F2: the limit keeps its thousands separator ("1,000").
+    let [minimum, priority] = rl_core::api::FEE_PRESETS_SAT_PER_VB;
+    let max = rl_core::spv::group_digits(u64::from(MAX_FEE_RATE_SAT_PER_VB));
     format!(
-        "fee rate {rate} sat/vB is above the max of 1,000 sat/vB (the presets are economy 1, \
-         normal 2, priority 5 — Normal is 2); lower --fee-rate"
+        "fee rate {rate} sat/vB is above the max of {max} sat/vB (the presets are minimum \
+         {minimum}, priority {priority} — Minimum is the default); lower --fee-rate"
     )
 }
 
@@ -5955,14 +5960,25 @@ mod tests {
     }
 
     /// P6-F005 (finding 005): the `--fee-rate` refusal text names the
-    /// limit and the unit ("1,000 sat/vB") and the presets' units.
+    /// limit and the unit ("1,000 sat/vB") and the presets' units. P6-V06:
+    /// Minimum 1 (the default) and Priority 2, the limit read from Core.
+    /// P6-V06-F2: the limit keeps its thousands separator.
     #[test]
     fn fee_rate_refusal_names_the_limit_and_unit() {
         let msg = fee_rate_refusal(2_000);
-        assert!(msg.contains("2000"), "{msg}");
-        assert!(msg.contains("1,000 sat/vB"), "{msg}");
-        assert!(msg.contains("Normal is 2"), "{msg}");
-        assert_eq!(MAX_FEE_RATE_SAT_PER_VB, 1_000);
+        assert_eq!(
+            msg,
+            "fee rate 2000 sat/vB is above the max of 1,000 sat/vB (the presets are minimum 1, \
+             priority 2 — Minimum is the default); lower --fee-rate"
+        );
+        assert_eq!(
+            MAX_FEE_RATE_SAT_PER_VB,
+            rl_core::api::FEE_RATE_MAX_SAT_PER_VB
+        );
+        assert_eq!(
+            MAX_FEE_RATE_SAT_PER_VB, 1_000,
+            "P6-F005's ceiling is unchanged"
+        );
     }
 
     // -----------------------------------------------------------------------

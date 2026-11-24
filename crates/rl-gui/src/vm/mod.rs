@@ -1485,6 +1485,11 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
+        // offer (Core forgets its drafts and the refused send on lock).
+        if let Some(send_vm) = &self.send_vm {
+            send_vm.lock().unwrap_or_else(|p| p.into_inner()).on_lock();
+        }
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -3924,6 +3929,9 @@ impl AppVm {
         let a = self.app.global::<AboutGlobal>();
         let about = &self.about;
         a.set_version(about.version().into());
+        // The one publisher (P6-G19): the maker line, the logo's label and
+        // the copyright caption all read it.
+        a.set_publisher(about::AboutVm::publisher().into());
         a.set_update_tag(about.update_tag().into());
         a.set_release_notes_url(about.release_notes_url().into());
         a.set_update_newer(about.update_newer());

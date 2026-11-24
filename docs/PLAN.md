@@ -575,7 +575,8 @@ pub enum Event {
 broadcast without `confirm`. The same API is what a future `uniffi` mobile binding wraps.
 `RestoreWallet` carries `birthday: Option<i64>` (Unix seconds; `None` = full history). `SendRequest.amount` is
 `SendAmount::{Sats(u64), Max}`; Core sizes Max. The constants `FINALITY_DEPTH` (6) and `FEE_PRESETS_SAT_PER_VB`
-([1, 2, 5]) are exported so the GUI copies no wallet numbers (P5-C1).
+([1, 2] — Minimum, Priority; P6-V06) are exported so the GUI copies no wallet numbers (P5-C1), with the fee
+limits `FEE_RATE_MIN_SAT_PER_VB` / `FEE_RATE_MAX_SAT_PER_VB` and `DUST_SATS` (P6-V06, finding 068 item 2).
 
 **v1 additions (Michael 11-22, fable-findings-v1).** Card P6-V00 adds every new v1 `CoreError` variant at once,
 each with a plain-words message: `WeakPassword(PasswordProblem)` (064; `PasswordProblem` = `Empty`,
@@ -690,6 +691,41 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   (`Completed`, `Stopped`, `Partial`, `Failed`) and `fee_too_low`. `ConsolidationStatus` adds each transaction
   (round, txid, inputs, fee, state `Queued` / `Sent` / `Confirmed` / `TimedOut` / `NotAccepted` / `NotSent`) and
   the last refusal text.
+- `TxSummary.consolidation: bool` (P6-V27; additive) marks a history row with an input consolidation's shape:
+  type 0, at least two inputs, every one a coin of this wallet, and exactly one output, paying this wallet (a
+  tracked coin: a derived or an imported address). The queries read it from the transaction itself, so it
+  survives restarts and restores, and it also marks a sweep or a hand-made self-combine, which is accurate. A
+  1-input self-send is not one. Activity and Home title such a row "Input consolidation", over its label.
+
+**Encrypted wallet-file backup and its restore (P6-V23, finding 065 A; Michael 11-22 and 11-24; additive contract
+change).** Two calls, one result type and four `CoreError` variants, each with a plain-words message:
+`BackupFileExists`, `BackupDamaged`, `BackupTooNew`, `WalletAlreadyHere` ("This wallet is already on this
+computer.").
+
+```rust
+impl Core {
+    pub async fn backup_wallet(&self, dest: PathBuf, password: SecretString, code: Option<SecretString>)
+        -> Result<BackupInfo, CoreError>;                       // BackupInfo { bytes, wallet_name }
+    pub async fn restore_backup(&self, src: PathBuf, name: String, password: SecretString)
+        -> Result<WalletInfo, CoreError>;
+}
+```
+
+- `backup_wallet` asks the password, and the code when two-step unlock is on, every time (also while unlocked
+  and inside an open spending window), through `CoreRuntime::authorize`, with the errors of
+  `export_words_with_code`. A `dest` that exists is `BackupFileExists`, checked first, so it costs no password
+  check and no code. The file is the store's backup envelope (§6.2, ADR-0005). It is written new, never over a
+  file: a temporary file in the same folder (owner-only `0600` on Unix from creation; on Windows it takes the
+  folder's permissions), flushed, then moved in without replacing anything. On any error nothing stays at `dest`
+  and no temporary file is left. A watch-only wallet can be backed up. No path goes into an error, a log line or
+  an event.
+- `restore_backup` checks, in order: the envelope (`BackupDamaged`; a newer format is `BackupTooNew`) before any
+  byte is written; the name; the wallet schema (newer than this build: `BackupTooNew`); the password opens the
+  backup's vault (`WrongPassword`; the code is not asked); the same account xpub as the wallet already here
+  (`WalletAlreadyHere`); a taken name, and the one-wallet-per-folder rule. Then the wallet is placed as
+  `wallets/<name>.sqlite` (the store's WAL-sidecar rule), opened with its migrations, and comes up **locked**: the
+  normal unlock follows, with the code when two-step unlock is on. It syncs from its stored scan height, so the
+  first scan covers only the blocks after the backup was made. On any refusal no wallet is left behind.
 
 ---
 
@@ -1050,8 +1086,14 @@ Conflicted and Dropped keep their words.
 
 - Branch-and-bound (exact match, no change) with a largest-first fallback; never selects `Asset`,
   `FutureLocked`, `Immature`, `Frozen` or `Unverified` coins.
-- Fee presets: Economy 1,000 / Normal 2,000 / Priority 5,000 sat/kB (Raptoreum has no fee market at
-  current volume; presets are revisited if mempool pressure appears). Custom fee allowed ≥ min relay.
+- Fee presets (Michael's decision 11-22, P6-V06): **Minimum** 1,000 sat/kB (1 sat/vB, the min relay
+  floor — the default) and **Priority** 2,000 sat/kB (2 sat/vB); Economy and Normal are gone
+  (Raptoreum has no fee market at current volume; presets are revisited if mempool pressure
+  appears). Custom fee 1–1000 sat/vB. The limits have one definition (rl-wallet `FeeRate`,
+  re-exported by `rl_core::api`). A send the network refuses for a fee too low offers ONE button,
+  "Send again at Priority (2 sat/vB)": a new draft over exactly the refused transaction's inputs
+  (same recipient and amount; only the fee and change move), shown for review; if those inputs
+  can't all be reused, no button.
   Hard ceiling (P6-F005): no rate above 1,000 sat/vB is accepted — every draft path (send, max,
   sweep, asset) and the stored rate via `set_settings` refuse it with a typed error; the CLI
   refuses an over-ceiling `--fee-rate` before Core starts, and separately refuses a draft whose
@@ -1368,7 +1410,7 @@ file may `include!()` code); clippy `disallowed-types`/`disallowed-methods`
 (bitcoin tx/block/address types, `std::process::exit` in libs, `unwrap`/`expect` in lib code via
 `clippy::unwrap_used = deny`); `deps-allowlist.toml`; owned-files check; vectors LOCK; ignore/todo diff
 check; `cargo deny`; secret scan.
-rl-gui's build.rs compiles the Slint UI and, for Windows targets only, embeds packaging/windows/raptor-lite.ico with mingw windres (Michael 11-22); nothing else.
+rl-gui's build.rs compiles the Slint UI and, for Windows targets only, embeds packaging/windows/raptor-lite.ico with mingw windres (Michael 11-22); nothing else. The same `.rc` also carries the exe's VERSIONINFO resource (P6-G19: the workspace version and the ONE publisher "6up Labs" from CARGO_PKG_VERSION*/CARGO_PKG_AUTHORS — the company name the code-signing certificate matches).
 
 ---
 

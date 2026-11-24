@@ -213,6 +213,29 @@ fn workspace_version(root: &Path) -> Result<String, String> {
     Ok(version.to_string())
 }
 
+/// The ONE publisher constant (finding 051 split 3, P6-G19): the workspace
+/// `authors` list's single entry — the installer's Publisher, the exe's
+/// version information and the About page all read it, so it matches the
+/// code-signing certificate later. Read from the root Cargo.toml like
+/// [`workspace_version`].
+fn workspace_publisher(root: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|e| format!("read Cargo.toml: {e}"))?;
+    let doc = crate::toml::parse(&text).map_err(|e| format!("parse Cargo.toml: {e}"))?;
+    let authors = doc
+        .get("workspace")
+        .and_then(crate::toml::Val::as_tab)
+        .and_then(|w| w.get("package"))
+        .and_then(crate::toml::Val::as_tab)
+        .and_then(|p| p.get("authors"))
+        .and_then(crate::toml::Val::as_str_arr)
+        .ok_or("Cargo.toml has no [workspace.package] authors")?;
+    let [publisher] = authors.as_slice() else {
+        return Err("Cargo.toml has more than one workspace author (the ONE publisher)".into());
+    };
+    Ok(publisher.clone())
+}
+
 /// The release version gate (finding 037), run before any build: a `0.0.0`
 /// workspace never ships, and a tagged HEAD must carry exactly `v{version}`.
 /// No tag is an untagged gate build (allowed).
@@ -1085,7 +1108,8 @@ fn walk(dir: &Path, acc: &mut u64) -> Result<(), String> {
 fn windows() -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
-    println!("dist windows: version {version}");
+    let publisher = workspace_publisher(&root)?;
+    println!("dist windows: version {version}, publisher {publisher}");
     check_release_version(&version, head_tag(&root).as_deref())?;
     let commit = head_commit(&root)?;
 
@@ -1150,6 +1174,10 @@ fn windows() -> Result<(), String> {
     //     step, PLAN §9.6 exception) — without it Explorer, the taskbar and
     //     pinned shortcuts show the generic exe icon.
     check_exe_icon(&gui_bin)?;
+    // 2d. P6-G19: the same .rc also embeds the exe's version information
+    //     (resource type 16 — Windows' file-properties dialog), with the one
+    //     publisher and the workspace version beside the icon.
+    check_exe_version(&gui_bin)?;
 
     // 3. Stage the zip contents under <out>/windows-stage/ (exes, the
     //    LICENSES/ folder, and the installer icon — the icon is for makensis,
@@ -1182,7 +1210,7 @@ fn windows() -> Result<(), String> {
     check_zip_licenses(&zip)?;
 
     // 6. The NSIS installer.
-    let setup = build_setup(&root, &stage, &version)?;
+    let setup = build_setup(&root, &stage, &version, &publisher)?;
     // 6b. Authenticode: the installer itself.
     authenticode_sign(&[&setup])?;
 
@@ -1385,6 +1413,41 @@ fn check_exe_icon(exe: &Path) -> Result<(), String> {
         .to_string_lossy()
         .into_owned();
     println!("{}", exe_icon_verdict(&name, &bytes)?);
+    Ok(())
+}
+
+/// The resource type of a version-information block (winuser.h `RT_VERSION`):
+/// the `1 VERSIONINFO` build.rs's windres step embeds beside the icon (P6-G19)
+/// — the company name Windows shows in the file-properties dialog.
+const PE_RT_VERSION: u32 = 16;
+
+/// The verdict on rl-gui.exe's version information: an `RT_VERSION` passes
+/// with the line `dist` prints; none fails.
+fn exe_version_verdict(name: &str, exe: &[u8]) -> Result<String, String> {
+    let types = pe_resource_types(exe).map_err(|e| format!("{name}: {e}"))?;
+    if types.contains(&PE_RT_VERSION) {
+        Ok(format!(
+            "dist: {name} version info ok — RT_VERSION in its resources (the same \
+             .rc's 1 VERSIONINFO: the one publisher and the workspace version)"
+        ))
+    } else {
+        Err(format!(
+            "{name}: no RT_VERSION resource (resource types {types:?}): Windows would show \
+             no product version (P6-G19 — rl-gui's build.rs embeds it with \
+             x86_64-w64-mingw32-windres; look for its cargo:warning)"
+        ))
+    }
+}
+
+/// `dist windows` step 2d (P6-G19): the GUI exe carries its version information.
+fn check_exe_version(exe: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(exe).map_err(|e| format!("read {}: {e}", exe.display()))?;
+    let name = exe
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    println!("{}", exe_version_verdict(&name, &bytes)?);
     Ok(())
 }
 
@@ -1645,7 +1708,12 @@ fn makensis_tool() -> Result<PathBuf, String> {
 
 /// Build the per-user NSIS installer from `packaging/windows/installer.nsi`
 /// (Start-menu shortcut + uninstaller, no admin rights needed). Never run.
-fn build_setup(root: &Path, stage: &Path, version: &str) -> Result<PathBuf, String> {
+fn build_setup(
+    root: &Path,
+    stage: &Path,
+    version: &str,
+    publisher: &str,
+) -> Result<PathBuf, String> {
     let out = stage.parent().ok_or("stage dir has no parent")?;
     let nsi = root.join("packaging/windows/installer.nsi");
     let setup = out.join(setup_name(version));
@@ -1658,6 +1726,7 @@ fn build_setup(root: &Path, stage: &Path, version: &str) -> Result<PathBuf, Stri
         Command::new(&tool)
             .arg("-NOCD")
             .arg(format!("-DVERSION={version}"))
+            .arg(format!("-DPUBLISHER={publisher}"))
             .arg(format!("-DSTAGE={}", stage.display()))
             .arg(format!("-DOUTFILE={}", setup.display()))
             .arg(&nsi),
@@ -2121,6 +2190,58 @@ mod tests {
             .and_then(|p| p.get("version"))
             .and_then(crate::toml::Val::as_str);
         assert_eq!(v, Some("1.2.3"));
+    }
+
+    #[test]
+    fn workspace_publisher_is_the_one_constant() {
+        // finding 051 split 3 (P6-G19): the root Cargo.toml's single
+        // [workspace.package] authors entry is the ONE publisher.
+        let root = paths::repo_root().unwrap();
+        assert_eq!(workspace_publisher(&root).unwrap(), "6up Labs");
+    }
+
+    #[test]
+    fn workspace_publisher_fails_closed_on_missing_or_plural_authors() {
+        let dir = std::env::temp_dir().join(format!("xtask-pub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        assert!(workspace_publisher(&dir).unwrap_err().contains("authors"));
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\n\n[workspace.package]\nauthors = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+        assert!(
+            workspace_publisher(&dir)
+                .unwrap_err()
+                .contains("ONE publisher")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_nsi_reads_the_publisher_from_dist() {
+        // The publisher is a makensis define dist passes (-DPUBLISHER), never
+        // a hardcoded company string — and the old one is gone from the file.
+        let nsi = std::fs::read_to_string(
+            paths::repo_root()
+                .unwrap()
+                .join("packaging/windows/installer.nsi"),
+        )
+        .unwrap();
+        assert!(
+            nsi.contains(r#"!define PRODUCT_PUBLISHER "${PUBLISHER}""#),
+            "the installer takes its publisher from the -DPUBLISHER define"
+        );
+        assert!(
+            nsi.contains("!ifndef PUBLISHER"),
+            "missing PUBLISHER must !error"
+        );
+        assert!(
+            !nsi.contains("Raptoreum"),
+            "the old publisher string is gone"
+        );
     }
 
     #[test]
@@ -2723,6 +2844,42 @@ mod tests {
         std::fs::write(&exe, synthetic_pe_with_resources(&[], true)).unwrap();
         assert!(check_exe_icon(&exe).is_err());
         assert!(check_exe_icon(&dir.join("missing.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exe_version_check_wants_an_rt_version() {
+        let with = synthetic_pe_with_resources(&[14, 16], true);
+        assert_eq!(pe_resource_types(&with), Ok(vec![14, 16]));
+        let ok = exe_version_verdict("rl-gui.exe", &with).unwrap();
+        assert_eq!(
+            ok,
+            "dist: rl-gui.exe version info ok — RT_VERSION in its resources (the same .rc's \
+             1 VERSIONINFO: the one publisher and the workspace version)"
+        );
+        // Icon-only resources (the pre-P6-G19 shape), no resource table at
+        // all, or not an exe: each fails.
+        let e = exe_version_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[14], true))
+            .unwrap_err();
+        assert!(e.starts_with("rl-gui.exe: no RT_VERSION resource"), "{e}");
+        let e =
+            exe_version_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[], true)).unwrap_err();
+        assert!(e.contains("no RT_VERSION"), "{e}");
+        let e = exe_version_verdict("rl-gui.exe", b"not an exe").unwrap_err();
+        assert!(e.starts_with("rl-gui.exe: not a PE image"), "{e}");
+    }
+
+    #[test]
+    fn check_exe_version_reads_the_file() {
+        let dir = std::env::temp_dir().join(format!("xtask-exe-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rl-gui.exe");
+        std::fs::write(&exe, synthetic_pe_with_resources(&[14, 16], true)).unwrap();
+        assert_eq!(check_exe_version(&exe), Ok(()));
+        std::fs::write(&exe, synthetic_pe_with_resources(&[14], true)).unwrap();
+        assert!(check_exe_version(&exe).is_err());
+        assert!(check_exe_version(&dir.join("missing.exe")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
