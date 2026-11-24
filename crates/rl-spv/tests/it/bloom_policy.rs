@@ -31,7 +31,8 @@ use rl_spv::bloom::BloomFilter;
 use rl_spv::bloom::policy::{
     DEFAULT_FP_RATE, MIN_SCAN_FILTER_ELEMENTS, MIN_SCAN_PEERS, PolicyError, RELOAD_EVERY_BLOCKS,
     ScanLoad, TYPICAL_ITEMS_PER_TX, WatchSet, canonical_order, endpoint_rank, load, mempool_load,
-    partition, per_element_fp_rate, reload_due, share_of,
+    mempool_load_in, mempool_pair_offset, mempool_relay_partners, partition, per_element_fp_rate,
+    reload_due, share_of,
 };
 
 // P4-A2-3 (Fable F24): fixed partition key for these tests — any 32 bytes
@@ -504,6 +505,119 @@ fn mempool_two_peers_use_the_single_share_split() {
         occ_o.values().all(|&c| c == 2),
         "outpoint not on exactly two peers: {occ_o:?}"
     );
+}
+
+/// A watch set large enough that every share of a 2-4 peer split gets
+/// elements (40 hash160s + 10 outpoints).
+fn wide_set() -> WatchSet {
+    WatchSet {
+        hash160s: (0u8..40).map(|i| Hash160::of(&[i, 0x43, 0x16])).collect(),
+        outpoints: (0u32..10)
+            .map(|i| OutPoint {
+                txid: Hash256::of(&i.to_le_bytes()),
+                vout: i,
+            })
+            .collect(),
+    }
+}
+
+/// Each real element's holders (share indexes, ascending), keyed by its
+/// wire bytes.
+fn holders_of(load: &ScanLoad<usize>) -> BTreeMap<Vec<u8>, Vec<usize>> {
+    let mut m: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+    for (i, s) in load.shares.iter().enumerate() {
+        for h in &s.hash160s {
+            m.entry(h.as_bytes().to_vec()).or_default().push(i);
+        }
+        for o in &s.outpoints {
+            m.entry(outpoint_bytes(o)).or_default().push(i);
+        }
+    }
+    m
+}
+
+/// P6-V43 (finding 049): an element's two mempool holders sit in different
+/// /16s when the cohort allows, without giving any peer more of the watch
+/// set — every peer still holds exactly two of the n shares, so none holds
+/// it all. Where that bound leaves no fully diverse choice (three peers, two
+/// in one /16: the odd peer would have to hold every element) one share's
+/// pair stays in one /16; all in one /16 still gives every element two
+/// holders; two peers keep the one-holder split whatever their /16s.
+#[test]
+fn mempool_pairs_prefer_different_sixteens() {
+    let set = wide_set();
+    let total = set.len();
+
+    // n = 4, two /16s, the canonical order puts each /16's peers side by
+    // side (A A B B): the successor pair kept half the shares inside one
+    // /16 (pre-V43); now every element's two holders differ.
+    let nets4 = [1u64, 1, 2, 2];
+    let load4 = mempool_load_in(&set, &nets4, &KEY, &mut seeded(11));
+    let h4 = holders_of(&load4);
+    assert_eq!(h4.len(), total);
+    for (e, hs) in &h4 {
+        assert_eq!(hs.len(), 2, "element {e:?}: holders {hs:?}");
+        assert_ne!(
+            nets4[hs[0]], nets4[hs[1]],
+            "element {e:?} held inside one /16: {hs:?}"
+        );
+    }
+    assert_eq!(mempool_pair_offset(&nets4), 2);
+    // The interleaved order (A B A B) is diverse with the successor.
+    assert_eq!(mempool_pair_offset(&[1, 2, 1, 2]), 1);
+    // Privacy bound: each peer holds two shares' worth — never the set.
+    for s in &load4.shares {
+        assert!(s.hash160s.len() + s.outpoints.len() < total);
+    }
+    let held: usize = load4
+        .shares
+        .iter()
+        .map(|s| s.hash160s.len() + s.outpoints.len())
+        .sum();
+    assert_eq!(held, 2 * total, "every element on exactly two peers");
+    assert_eq!(
+        mempool_relay_partners(&load4),
+        vec![vec![2], vec![3], vec![0], vec![1]],
+        "A1-B1 and A2-B2 share items, the same-/16 peers do not"
+    );
+
+    // n = 3 with two peers in one /16, in each position: two holders per
+    // element, the odd /16's peer never holds every element, and of the
+    // three holder pairs (one per share) at most one sits in one /16.
+    for nets3 in [[1u64, 1, 2], [1, 2, 1], [2, 1, 1]] {
+        let load3 = mempool_load_in(&set, &nets3, &KEY, &mut seeded(12));
+        let h3 = holders_of(&load3);
+        assert_eq!(h3.len(), total);
+        assert!(h3.values().all(|hs| hs.len() == 2), "{nets3:?}");
+        let odd = (0..3)
+            .find(|&i| nets3.iter().filter(|&&n| n == nets3[i]).count() == 1)
+            .unwrap();
+        let s = &load3.shares[odd];
+        assert!(
+            s.hash160s.len() + s.outpoints.len() < total,
+            "{nets3:?}: the odd /16's peer holds the whole watch set"
+        );
+        let pairs: HashSet<&Vec<usize>> = h3.values().collect();
+        assert_eq!(pairs.len(), 3, "{nets3:?}: one pair per share");
+        let same: usize = pairs
+            .iter()
+            .filter(|hs| nets3[hs[0]] == nets3[hs[1]])
+            .count();
+        assert_eq!(same, 1, "{nets3:?}: only the bound's one same-/16 pair");
+    }
+
+    // All one /16 (a local harness): still two holders each (successor).
+    let load1 = mempool_load_in(&set, &[5, 5, 5], &KEY, &mut seeded(13));
+    assert!(holders_of(&load1).values().all(|hs| hs.len() == 2));
+    assert_eq!(mempool_pair_offset(&[5, 5, 5]), 1);
+
+    // Two peers: one holder per element whatever their /16s, and no relay
+    // partner at all — the watcher's one-peer case.
+    for nets2 in [[1u64, 2], [3, 3]] {
+        let load2 = mempool_load_in(&set, &nets2, &KEY, &mut seeded(14));
+        assert!(holders_of(&load2).values().all(|hs| hs.len() == 1));
+        assert_eq!(mempool_relay_partners(&load2), vec![Vec::<usize>::new(); 2]);
+    }
 }
 
 #[test]
