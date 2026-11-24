@@ -502,7 +502,7 @@ fn the_fee_chips_are_minimum_priority_custom() {
         ("Minimum", None, "Minimum · 1 sat/vB (wallet default)", 0),
     ];
     for (label, rate, text, index) in cases {
-        find(&app, label).mock_single_click(PointerEventButton::Left);
+        click(app.as_ref(), &find(&app, label));
         assert!(find(&app, label).accessible_checked().unwrap_or(false));
         assert_eq!(app.global::<SendForm>().get_preset_index(), index);
         assert!(find(&app, text).is_valid(), "rate line {text:?}");
@@ -511,9 +511,9 @@ fn the_fee_chips_are_minimum_priority_custom() {
 
     // Custom is the third chip (index 2); its field appears.
     absent(&app, "Custom fee (sat/vB)");
-    find(&app, "Custom").mock_single_click(PointerEventButton::Left);
+    click(app.as_ref(), &find(&app, "Custom"));
     assert_eq!(app.global::<SendForm>().get_preset_index(), 2);
-    find(&app, "Custom fee (sat/vB)").set_accessible_value("7");
+    type_into(app.as_ref(), &find(&app, "Custom fee (sat/vB)"), "7");
     assert_eq!(vm.lock().unwrap().request_fee_rate(), Some(7));
 }
 
