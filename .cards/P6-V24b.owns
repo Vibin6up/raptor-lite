@@ -5,6 +5,7 @@ crates/rl-core/src/consolidate/mod.rs
 crates/rl-core/tests/consolidate.rs
 # P6-V24a (finding 039 C3, consolidation spec §2: input consolidation plan + confirm Core API; stacked on swarm/p6-v17-lock + swarm/p6-v33-change) — Claude build, 11-23. Union with both bases' owns.
 .cards/P6-V24a.*
+.cards/P6-V24a-R.*
 crates/rl-core/src/consolidate/mod.rs
 crates/rl-core/src/consolidate/plan.rs
 crates/rl-core/src/lib.rs

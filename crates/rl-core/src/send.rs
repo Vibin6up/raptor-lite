@@ -3667,9 +3667,6 @@ mod tests {
         use rl_wallet::keys::ImportedAccount;
         use std::sync::Arc;
 
-        /// The wallet password of every wallet below: `start_unlocked`'s, and
-        /// the restored ones'. P6-V17 checks it first on `confirm`, before
-        /// the draft check (P6-V24a: the V17/V33 merge).
         const PW: &str = "Kp4!zW9#mQ2x";
 
         /// Wire a counting broadcaster into the running core.

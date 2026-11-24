@@ -1,7 +1,8 @@
 //! `gui.toml` (PLAN §4.6 `<data>/gui.toml`, P5-A1-1): the GUI-side settings —
 //! `network`, `peer_limit`, `socks5`, `electrum { enabled, servers }`,
 //! `theme`, `auto_lock_minutes` (default 10, PLAN §6.2), `explorer_links`
-//! (default off) and `connect` (default unset — the normal seeds + address
+//! (default on, finding 019), `explorer_notice_seen` (default false) and
+//! `connect` (default unset — the normal seeds + address
 //! book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
@@ -138,8 +139,12 @@ pub struct GuiConfig {
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
     pub auto_lock_minutes: u32,
-    /// Whether the history rows open explorer links (default off).
+    /// Whether the tx detail's txid and addresses are explorer links
+    /// (finding 019, Michael 11-22: default on).
     pub explorer_links: bool,
+    /// The one-time explorer notice was accepted (default false: the first
+    /// click on an explorer link shows it).
+    pub explorer_notice_seen: bool,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
@@ -190,7 +195,8 @@ impl std::error::Error for ConfigError {}
 
 impl GuiConfig {
     /// Every key at its default, for `data_dir` (PLAN §5.3 peer slots 8;
-    /// §5.11 Electrum off; §6.2 auto-lock 10 min; explorer links off).
+    /// §5.11 Electrum off; §6.2 auto-lock 10 min; explorer links on, the
+    /// notice not yet seen — finding 019).
     pub fn defaults(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
@@ -202,7 +208,8 @@ impl GuiConfig {
             theme: Theme::Light,
             scheme: Scheme::Classic,
             auto_lock_minutes: 10,
-            explorer_links: false,
+            explorer_links: true,
+            explorer_notice_seen: false,
             connect: Vec::new(),
         }
     }
@@ -317,6 +324,18 @@ impl GuiConfig {
                     ));
                 }
             },
+            // Finding 019 (DECIDED): links on by default when the key is absent.
+            None => true,
+        };
+        cfg.explorer_notice_seen = match value.get("explorer_notice_seen") {
+            Some(v) => match v.as_bool() {
+                Some(b) => b,
+                None => {
+                    return Err(ConfigError::InvalidValue(
+                        "explorer_notice_seen must be a boolean".into(),
+                    ));
+                }
+            },
             None => false,
         };
         cfg.connect = parse_connect(&value)?;
@@ -427,6 +446,10 @@ impl GuiConfig {
             "explorer_links".into(),
             toml::Value::Boolean(self.explorer_links),
         );
+        table.insert(
+            "explorer_notice_seen".into(),
+            toml::Value::Boolean(self.explorer_notice_seen),
+        );
         let raw = toml::to_string(&toml::Value::Table(table))
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
         // Atomic write (P6-G05): the new contents go to gui.toml.tmp and
@@ -492,6 +515,55 @@ impl GuiConfig {
 /// else `$XDG_DATA_HOME/raptorlite`, else `~/.local/share/raptorlite`.
 pub fn resolve_data_dir() -> Result<PathBuf, ConfigError> {
     rl_core::data_dir::resolve_data_dir().map_err(|_| ConfigError::NoBaseDir)
+}
+
+/// Whether the raw bytes of `<data_dir>/gui.toml` OR `gui.toml.bak` mention
+/// a proxy — a case-insensitive `socks5` anywhere in either file (Fable
+/// 052): the start-failure window tells the user whose damaged file set a
+/// proxy that the default settings connect without it, and makes Quit the
+/// default. Both files, because an empty `gui.toml` loads its backup, so the
+/// load error may come from either (P6-G16-F1). Works on a file that does
+/// not parse (lossy UTF-8 over the raw bytes); a missing file is "no
+/// proxy"; any other read error fails closed (a proxy).
+pub fn bad_config_mentions_proxy(data_dir: &Path) -> bool {
+    ["gui.toml", "gui.toml.bak"]
+        .iter()
+        .any(|name| file_mentions_proxy(&data_dir.join(name)))
+}
+
+/// One file of [`bad_config_mentions_proxy`]: `socks5` in the raw bytes;
+/// NotFound → false; any other read error → true (fail closed).
+fn file_mentions_proxy(path: &Path) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .to_ascii_lowercase()
+            .contains("socks5"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+/// Quarantine a damaged `<data_dir>/gui.toml` (Fable 052, the start-failure
+/// window's "Start with default settings"): rename it to
+/// `gui.toml.bad-YYYYMMDD-HHMMSS` (UTC, `unix_secs`; the civil date via
+/// `crate::vm::format::civil_from_days`) so the next load finds no file
+/// (the default) and the user's file is kept for inspection. A name already
+/// taken (a second quarantine in the same second) gets `-2`, `-3`, … — the
+/// file is never deleted and never overwritten. Returns the new path.
+pub fn quarantine_bad_config(data_dir: &Path, unix_secs: i64) -> Result<PathBuf, ConfigError> {
+    let (year, month, day) = crate::vm::format::civil_from_days(unix_secs.div_euclid(86_400));
+    let sod = unix_secs.rem_euclid(86_400);
+    let (hh, mm, ss) = (sod / 3_600, (sod % 3_600) / 60, sod % 60);
+    let base = format!("gui.toml.bad-{year:04}{month:02}{day:02}-{hh:02}{mm:02}{ss:02}");
+    let mut target = data_dir.join(base.clone());
+    let mut suffix = 1u32;
+    while target.exists() {
+        suffix += 1;
+        target = data_dir.join(format!("{base}-{suffix}"));
+    }
+    let src = data_dir.join("gui.toml");
+    std::fs::rename(&src, &target).map_err(|e| ConfigError::Io(e.to_string()))?;
+    Ok(target)
 }
 
 /// `network`: `mainnet`/`main` → mainnet, `regtest` → regtest; absent → the
