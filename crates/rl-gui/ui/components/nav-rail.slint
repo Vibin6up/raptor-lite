@@ -1,5 +1,6 @@
-// Left nav rail (P5-FX-002a, Fable 002 D9 items 2–3): the six main
-// destinations — Home, Activity, Assets, Futures, Address book, Settings —
+// Left nav rail (P5-FX-002a, Fable 002 D9 items 2–3): the seven main
+// destinations — Home, Activity, Assets, Futures, Address book, Tools
+// (P6-V26), Settings —
 // as a fixed left column at window widths of 720 px and up, and an overlay
 // panel (opened by the top bar's menu button) below that. The rail is NOT
 // shown on onboarding, the lock screen or the review sheets (app.slint's
@@ -90,7 +91,7 @@ component NavRow inherits FocusScope {
     }
 }
 
-/// The rail: the brand line + the six destination rows (one per main
+/// The rail: the brand line + the seven destination rows (one per main
 /// screen — PLAN §7.2). `selected-route` mirrors the router (app.slint binds
 /// it to `Router.route`), so the row whose destination is shown carries the
 /// accent fill; the Settings row stays lit on the settings pages too
@@ -161,6 +162,14 @@ export component NavRail inherits Rectangle {
             selected: root.selected-route == 15;
         }
 
+        // P6-V26 (finding 039): Tools, the seventh row, above Settings — the
+        // Input consolidation card lives there.
+        nav-tools := NavRow {
+            label: "Tools";
+            route: 21; // Screen::Tools
+            selected: root.selected-route == 21;
+        }
+
         nav-settings := NavRow {
             label: "Settings";
             route: 16; // Screen::Settings
@@ -173,7 +182,7 @@ export component NavRail inherits Rectangle {
 
 /// The narrow-window top bar's menu button (P5-FX-002a item 2): a hamburger
 /// (three bars — the Inter TTF ships no glyph) that toggles `Nav.open`,
-/// overlaying the same six-row list the rail shows at 720 px and up.
+/// overlaying the same seven-row list the rail shows at 720 px and up.
 export component KitMenuButton inherits FocusScope {
     in property<bool> disabled: false;
     callback clicked;

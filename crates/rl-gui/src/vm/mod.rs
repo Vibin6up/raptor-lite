@@ -42,6 +42,7 @@ pub mod send_review_future;
 pub mod settings;
 pub mod settings_network;
 pub mod settings_security;
+pub mod tools;
 pub mod tx_detail;
 
 use std::collections::VecDeque;
@@ -73,7 +74,7 @@ use crate::{
     OnboardingServices as OnboardingServicesGlobal, OnboardingWelcome as OnboardingWelcomeGlobal,
     Receive as ReceiveGlobal, Router as RouterGlobal, Security as SecurityGlobal, SendReview,
     Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal, Toasts,
-    TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
+    Tools as ToolsGlobal, TopStrip as TopStripGlobal, TxDetail as TxDetailGlobal,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -463,6 +464,12 @@ pub enum VmResult {
     /// hides the fiat line (PLAN §6.10); `Some` feeds the Home line and the
     /// Send form's fiat line alike.
     FiatPrice(Option<FiatPrice>),
+    /// A Tools card door result (P6-V26): a plan, the confirm, a status
+    /// poll, Stop, the destination list or the unused address.
+    Tools(tools::ToolsResult),
+    /// The Send review's draft was refused as too large (P6-V26, finding
+    /// 026 part b): the form offers "Open Input Consolidation".
+    SendTooManyCoins,
 }
 
 /// A book contact picked for Send (P5-B2-2 decision 2): the display
@@ -580,6 +587,8 @@ impl fmt::Debug for VmResult {
                 // or disabled fetch shows None (the lines hide).
                 write!(f, "FiatPrice({price:?})")
             }
+            Self::Tools(r) => write!(f, "Tools({r:?})"),
+            Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
         }
     }
 }
@@ -757,6 +766,11 @@ pub struct AppVm {
     /// P6-V41b: `Core::settings` loads the two autoloads issued this run —
     /// a test hook ([`AppVm::settings_loads`]).
     settings_loads: u64,
+    /// The Tools screen's Input consolidation card (P6-V26).
+    tools: tools::ToolsVm,
+    /// The card's Core door (`None` without a node; tests hand in a fake
+    /// through [`AppVm::set_tools_door`]).
+    tools_door: Option<Arc<dyn tools::ToolsDoor>>,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -932,6 +946,9 @@ impl AppVm {
         initial: Screen,
     ) -> Self {
         let (results_tx, results_rx) = mpsc::channel();
+        let tools_door = handle
+            .clone()
+            .map(|h| Arc::new(tools::CoreToolsDoor::new(h)) as Arc<dyn tools::ToolsDoor>);
         Self {
             app,
             router: router::RouterVm::start(initial),
@@ -989,6 +1006,8 @@ impl AppVm {
             services_retry: LoadRetry::default(),
             settings_retry: LoadRetry::default(),
             settings_loads: 0,
+            tools: tools::ToolsVm::new(),
+            tools_door,
         }
     }
 
@@ -1184,6 +1203,10 @@ impl AppVm {
             // was — no reset-on-entry (P5-B2-F3).
             self.enter_send();
         }
+        if s == Screen::Tools {
+            // P6-V26: the card plans at once and loads its destination list.
+            self.enter_tools();
+        }
         self.sync_all();
     }
 
@@ -1231,6 +1254,11 @@ impl AppVm {
                     return;
                 }
             }
+        }
+        // P6-V26: the close warning, the Tools review sheet and the
+        // destination list close first (each like its own Cancel).
+        if self.tools_escape() {
+            return;
         }
         // P5-FX-010: Escape on the send sheet cancels it — the router
         // pops back to the form (which keeps its values behind the
@@ -1296,6 +1324,12 @@ impl AppVm {
     /// rebuild; the global is written only while the screen is shown).
     pub fn handle_flush(&mut self, flush: &UiFlush) {
         for w in &flush.warnings {
+            // P6-V26: a running consolidation's one-peer warnings fold
+            // into one line on the Tools card (with a count), not a toast
+            // per transaction.
+            if self.tools_fold_warning(w) {
+                continue;
+            }
             self.push_toast(warning_toast(w));
         }
         // The restore screen's progress line (PLAN §7.2 decision 2): a
@@ -1386,6 +1420,11 @@ impl AppVm {
             if self.route() == Screen::SettingsNetwork {
                 self.sync_network();
             }
+            // P6-V26: the coins changed — a shown Tools card plans again
+            // (never while its review sheet is open or a run is on).
+            if !flush.txs.is_empty() || flush.balances.is_some() {
+                self.tools_balances_changed();
+            }
             // P6-FSHOTS-F1a: a wallet change (a tx or a balance) can add or
             // move an asset. The Assets screens fetched on entry only, so a
             // row booked while one was open never showed until the user
@@ -1430,6 +1469,9 @@ impl AppVm {
         // one listed function — the words models, the restore fields, the
         // WIF, the review-sheet password — before the lock covers the app.
         self.clear_secret_globals();
+        // P6-V26: the lock closes the Tools review sheet (its plan may be
+        // gone); a running consolidation's progress view stays.
+        self.tools_on_lock();
         if self.router.current() != Screen::Lock {
             self.router.navigate(Screen::Lock);
         }
@@ -1514,6 +1556,10 @@ impl AppVm {
         let lg = self.app.global::<LockGlobal>();
         lg.set_password(SharedString::new());
         lg.set_code(SharedString::new());
+        // 6 — the Tools review sheet's password (P6-V26).
+        self.app
+            .global::<ToolsGlobal>()
+            .set_password(SharedString::new());
     }
 
     /// P6-V01 (Fable 009): a password box never outlives its screen. Every
@@ -1536,6 +1582,10 @@ impl AppVm {
                 if !matches!(now, Screen::SendReview | Screen::SendReviewFuture) =>
             {
                 self.app.global::<SendReview>().set_password(clear());
+            }
+            // P6-V26: the Tools review sheet's password box.
+            Screen::Tools => {
+                self.app.global::<ToolsGlobal>().set_password(clear());
             }
             Screen::SettingsSecurity => {
                 self.security.new_password_edited("");
@@ -2619,6 +2669,18 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::Tools(r) => self.apply_tools_result(r),
+                VmResult::SendTooManyCoins => {
+                    // P6-V26 (finding 026 part b): Send all was refused as
+                    // too large — the form offers the Tools card.
+                    if let Some(send_vm) = self.send_vm.clone() {
+                        send_vm
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .set_too_many_coins();
+                        self.sync_send_form();
+                    }
+                }
                 VmResult::HomeHistory(rows) => {
                     self.sections.home.dirty = true;
                     // The Home seed page landed (P5-FX-012 item 1): upsert
@@ -2793,6 +2855,8 @@ impl AppVm {
         self.tx_detail.set_explorer_links(explorer_links);
         // Receive (P5-B2-1): the address display form follows the wallet chain.
         self.receive.set_network(network);
+        // Tools (P6-V26): the destination rows use the same display form.
+        self.tools.set_network(network);
         // Address book (P5-B2-2): its rows and form use the same display form.
         self.address_book.set_network(network);
         // The assets send form (P5-A4-1b): address validation runs against
@@ -2895,6 +2959,9 @@ impl AppVm {
         // P6-V19a: the lock screen's wait counts down (before the guards:
         // the wallet is locked while it runs).
         self.on_lock_tick(now);
+        // P6-V26: the Tools card's debounced plan, its run's status poll
+        // (also while locked — a lock never stops a run) and countdown.
+        self.tools_tick();
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -5616,6 +5683,8 @@ const TOAST_QUEUE_CAP: usize = 5;
 /// The closures capture only the shared VM — never the window — so the
 /// callback table does not pin the app (cookbook pattern 3/4 wiring).
 pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    // P6-V26: the Tools screen and Send's "Open Input Consolidation".
+    tools::wire_tools(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());

@@ -1,0 +1,16 @@
+# P6-V26 (Input consolidation in the GUI, Tools page)
+.cards/P6-V26.owns
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/ui/components/nav-rail.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/events.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/ui/screens/send.slint
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/it/main.rs
+docs/PLAN.md
