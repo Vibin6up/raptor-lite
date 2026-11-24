@@ -1,0 +1,5 @@
+# P6-G13 (dist signs the release: minisign required, Authenticode optional; per-platform SHA256SUMS)
+xtask/src/dist.rs
+docs/USER-GUIDE.md
+.cards/P6-G13.*
+.cards/P6-G13.owns
