@@ -1,0 +1,16 @@
+# P6-V36 (findings 027, 028 + Addendum C, D: asset selection holds to what the wallet has)
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/asset_build.rs
+.cards/P6-V36.*
+.cards/P6-V36.owns
+# carried from P6-W18 (merged: not yet in main)
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
+.cards/P6-W17.owns

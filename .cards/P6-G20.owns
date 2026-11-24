@@ -1,0 +1,3 @@
+# P6-G20 (Claude 11-23): the signature hash strips OP_CODESEPARATOR (0xAB), not OP_NOP (0x61); finding 072
+crates/rl-primitives/src/sighash.rs
+.cards/P6-G20.*

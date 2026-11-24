@@ -9,6 +9,8 @@
 pub mod api;
 pub mod asset_meta;
 pub mod broadcast;
+// Input consolidation, plan + confirm (P6-V24a, finding 039).
+mod consolidate;
 mod core;
 pub mod data_dir;
 pub mod driver;
@@ -72,6 +74,13 @@ pub use crate::live::socks5_addr;
 /// (P5-FX-005, Michael's D4): the same parser `socks5_addr` uses at
 /// start, with `socks5h://` accepted as an alias of `socks5://`.
 pub use crate::live::validate_socks5_url;
+
+/// The curated Electrum servers (PLAN §5.11, P6-V15 finding 023): Raptoreum's
+/// two ElectrumX hosts on the TLS port. ONE list for both front ends — the
+/// CLI's `restore --fast` / `--electrum-server` default and the GUI's
+/// prefilled "Electrum servers" box (an empty box with Electrum on means
+/// this list). Electrum stays off by default either way.
+pub const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
 /// Built-in seed endpoints for `chain` (mainnet: the committed
 /// `seeds/mainnet.json`, 10226 entries only; other chains: none) — the

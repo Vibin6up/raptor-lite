@@ -1,0 +1,36 @@
+# P6-V37 (finding 029 items 2-5 + Addendum-1 A, B, F + item 7: coin-selection edges)
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/coinselect_edges.rs
+crates/rl-wallet/tests/it/main.rs
+crates/rl-wallet/tests/it/coinselect.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_golden.rs
+crates/rl-core/tests/golden/send/send_subdust_change.txt
+crates/rl-core/tests/golden/send/max_refusals.txt
+crates/rl-core/tests/golden/send/sweep_refusals.txt
+crates/rl-core/tests/golden/send/send_subdust_change_zero_surplus.txt
+crates/rl-core/tests/golden/send/send_one_coin_pays_without_top_up.txt
+crates/rl-core/tests/golden/send/send_fee_included_exact_that_pays.txt
+crates/rl-core/tests/golden/send/send_fee_included_one_coin_beats_many.txt
+crates/rl-core/tests/golden/send/max_leaves_coins_too_small_to_move.txt
+crates/rl-core/tests/golden/send/sweep_leaves_coins_too_small_to_move.txt
+.cards/P6-V37.*
+.cards/P6-V37.owns
+# proptest seed file for coinselect_edges (left untracked on purpose)
+crates/rl-wallet/tests/proptest-regressions/coinselect_edges.txt
+# carried from P6-V36 (stack base; includes its W18 lines)
+crates/rl-core/src/send.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/tests/it/asset_build.rs
+.cards/P6-V36.*
+.cards/P6-V36.owns
+# carried from P6-W18 (merged: not yet in main)
+crates/rl-core/src/api.rs
+crates/rl-core/src/send.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-core/tests/it/single_instance.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-W17.*
+.cards/P6-W18.*
+.cards/P6-W17.owns

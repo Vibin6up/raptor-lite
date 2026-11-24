@@ -1,0 +1,779 @@
+//! Input consolidation: the Core side (P6-V24a; finding 039, MF-22;
+//! consolidation spec §2).
+//!
+//! - [`plan`] (in `plan.rs`) turns the wallet's coins into V12's round plan
+//!   (`rl_wallet::coinselect::consolidate`) and keeps it as the ONE pending
+//!   plan. No key is used.
+//! - [`confirm_begin`] + [`confirm_finish`] sign every transaction of every
+//!   round at confirm (rounds are signed up front, finding 039): one runtime
+//!   lock hold for the gate, the re-check and the keymap, then one hold per
+//!   transaction (legacy sighash is O(n²): a 600-input transaction takes a
+//!   while to sign, and the GUI must not wait on the slot for the whole
+//!   run). Each signed transaction passes V32's [`check_against_draft`]
+//!   against what the plan showed before it is kept.
+//! - The run state holds the signed [`RawTx`]s only: no code of a run reads
+//!   `rt.keychain` or `rt.imported` after confirm, so a lock does not stop
+//!   it. The runner thread (in `run.rs`, card V24b) sends the rounds once
+//!   the run is installed: round 1 at once, each later round once its
+//!   parents are in a block.
+//!
+//! While a confirm signs, its round-1 coins are reserved; afterwards the
+//! inputs of every `Queued` transaction are. A reserved coin is left out of
+//! every draft path ([`crate::send::DraftContext::load`]) and is stale for
+//! a draft made before ([`crate::send::prepare_confirm`]). Nothing of a plan
+//! or a run is on disk.
+
+mod plan;
+mod run;
+
+use std::collections::{HashMap, HashSet};
+
+use rl_primitives::tx::{OutPoint, RawTx, TxOut, Txid};
+use rl_wallet::builder::{self, KeySource, PrevOut};
+use rl_wallet::coinselect::consolidate::{
+    CONSOLIDATE_MAX_INPUTS, InputSource, PlannedTx, consolidation_tx_size,
+};
+use rl_wallet::coinselect::{self, Coin, FeeRate};
+use rl_wallet::ledger::TxStatus as LedgerStatus;
+
+use crate::Address;
+use crate::api::{ConsolidationStatus, CoreError, Event, PlanId, RunId};
+use crate::send::{self, Reviewed, WantedCoin};
+use crate::wallet_runtime::CoreRuntime;
+
+pub(crate) use plan::plan;
+use run::{RunState, RunTx};
+
+/// A run is in progress (planning or confirming refuses).
+pub(crate) const RUNNING: &str = "An input consolidation is already running.";
+
+/// A round-1 coin changed between the plan and the confirm (finding 030).
+pub(crate) const COINS_CHANGED: &str =
+    "The coins changed since this plan was made. Nothing was sent. Review it again.";
+
+/// The input consolidation slot of the runtime (memory only).
+#[derive(Default)]
+pub(crate) struct ConsolidationSlot {
+    /// The one pending plan (a newer plan replaces it; the draft TTL and a
+    /// lock drop it).
+    pub(crate) plan: Option<PendingPlan>,
+    /// Set while a confirm signs: its run id and its round-1 coins.
+    signing: Option<SigningHold>,
+    /// The running or the last run.
+    run: Option<RunState>,
+    /// Last plan / run id handed out (monotonic within the process).
+    last_id: u64,
+}
+
+/// A stored plan: what [`plan`] showed, frozen.
+pub(crate) struct PendingPlan {
+    id: PlanId,
+    /// Unix seconds the plan was made (the draft TTL applies).
+    created_at: i64,
+    /// The destination, its display text and its P2PKH script.
+    dest_text: String,
+    dest_script: Vec<u8>,
+    /// The fee rate of every transaction.
+    rate: FeeRate,
+    /// Every round's planned transactions, each with what the user reviewed
+    /// (built here the way V32's `seal` builds a draft's).
+    rounds: Vec<Vec<Frozen>>,
+}
+
+/// One planned transaction and the reviewed values its signed form must
+/// reproduce.
+struct Frozen {
+    tx: PlannedTx,
+    reviewed: Reviewed,
+}
+
+/// The reserved coins of a confirm that is signing.
+struct SigningHold {
+    run: RunId,
+    reserved: HashSet<OutPoint>,
+    /// A stop arrived while signing: the run starts stopped.
+    stop: bool,
+}
+
+impl ConsolidationSlot {
+    /// The coins no draft may take: every round-1 coin of a confirm that is
+    /// signing, and the inputs of every `Queued` transaction of the run.
+    pub(crate) fn reserved(&self) -> HashSet<OutPoint> {
+        let mut set = HashSet::new();
+        if let Some(s) = &self.signing {
+            set.extend(s.reserved.iter().copied());
+        }
+        if let Some(r) = &self.run {
+            set.extend(r.reserved());
+        }
+        set
+    }
+
+    /// A confirm is signing, or a run has not ended.
+    pub(crate) fn in_progress(&self) -> bool {
+        self.signing.is_some() || self.run.as_ref().is_some_and(|r| r.end.is_none())
+    }
+
+    /// Drop the pending plan once it is `ttl` seconds old at `now`.
+    fn purge_expired(&mut self, now: i64, ttl: i64) {
+        if self
+            .plan
+            .as_ref()
+            .is_some_and(|p| now.saturating_sub(p.created_at) >= ttl)
+        {
+            self.plan = None;
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+}
+
+/// A count as `u32` (saturating; counts here are far below it).
+pub(crate) fn n32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The draft TTL applied to the pending plan.
+fn purge_expired_plan(rt: &mut CoreRuntime) {
+    rt.consolidation
+        .purge_expired(send::now_unix_secs(), send::draft_ttl_secs());
+}
+
+// ---------------------------------------------------------------------------
+// confirm
+
+/// Everything the per-transaction signing steps need, owned (it crosses
+/// several runtime lock holds). The key map holds key PATHS and public
+/// key hashes, never key material.
+pub(crate) struct Signing {
+    run: RunId,
+    plan: PendingPlan,
+    keys: HashMap<String, KeySource>,
+    /// Round-1 coins: address and value as the ledger lists them now.
+    coins: HashMap<OutPoint, (String, u64)>,
+    /// Signed txids, round by round (later rounds' inputs name them).
+    txids: Vec<Vec<Txid>>,
+    signed: Vec<RunTx>,
+}
+
+/// Confirm, part A (one runtime lock hold, after the password step): the
+/// confirm rule as `confirm_gate` applies it — unlocked, the plan known,
+/// the spending window — then no run in progress, a broadcaster wired,
+/// take the plan, re-check its coins (finding 030), build the key map once
+/// and reserve the round-1 coins.
+pub(crate) fn confirm_begin(rt: &mut CoreRuntime, id: PlanId) -> Result<Signing, CoreError> {
+    if rt.db.is_none() {
+        return Err(CoreError::NoWallet);
+    }
+    if !rt.is_unlocked() {
+        return Err(CoreError::WalletLocked);
+    }
+    send::purge_expired_drafts(rt);
+    purge_expired_plan(rt);
+    if rt.consolidation.plan.as_ref().map(|p| p.id) != Some(id) {
+        return Err(CoreError::UnknownDraft);
+    }
+    // P6-V17a: the window is looked at once, here, before signing; a
+    // closed window keeps the plan.
+    if rt.ask_again() && rt.spend_secs_left().is_none() {
+        return Err(CoreError::SpendingWindowClosed);
+    }
+    if rt.consolidation.in_progress() {
+        return Err(CoreError::Other(RUNNING.into()));
+    }
+    // Fail closed before signing (P3-G-F2), as `confirm_gate` does.
+    if send::broadcaster_of(rt).is_none() {
+        return Err(CoreError::Other(
+            "no broadcaster wired (pass --connect, or call rl_core::set_broadcaster)".into(),
+        ));
+    }
+    let Some(plan) = rt.consolidation.plan.take() else {
+        return Err(CoreError::UnknownDraft);
+    };
+    // From here on a failure drops the plan: nothing was signed.
+    let coins = recheck(rt, &plan)?;
+    let keys = send::keymap(rt.keychain.as_ref(), rt)?;
+    // P6-V24a-R: the destination is proven to be the wallet's before
+    // anything is signed. The plan took it from an `addresses` row (text
+    // on disk); the key map is derived from the loaded keys, so an address
+    // in it is one this wallet can sign for. Every output of every round
+    // pays it.
+    if !keys.contains_key(&plan.dest_text) {
+        return Err(CoreError::Other(format!(
+            "{}: the destination is not an address of this wallet's keys; nothing was sent",
+            send::DRAFT_MISMATCH
+        )));
+    }
+    let run = RunId(rt.consolidation.next_id());
+    rt.consolidation.signing = Some(SigningHold {
+        run,
+        reserved: coins.keys().copied().collect(),
+        stop: false,
+    });
+    Ok(Signing {
+        run,
+        txids: Vec::with_capacity(plan.rounds.len()),
+        plan,
+        keys,
+        coins,
+        signed: Vec::new(),
+    })
+}
+
+/// Finding 030: every round-1 coin is still selectable, spendable,
+/// confirmed, of the planned value, and held by nothing else (an in-flight
+/// confirm, a run). Returns each coin's address and value.
+fn recheck(
+    rt: &CoreRuntime,
+    plan: &PendingPlan,
+) -> Result<HashMap<OutPoint, (String, u64)>, CoreError> {
+    let db = send::wallet_db(rt)?;
+    let rows: HashMap<OutPoint, rl_wallet::ledger::UtxoView> =
+        send::selectable_views(db, rt.params)?
+            .into_iter()
+            .map(|v| {
+                (
+                    OutPoint {
+                        txid: v.txid,
+                        vout: v.vout,
+                    },
+                    v,
+                )
+            })
+            .collect();
+    let mut held = rt.consolidation.reserved();
+    for d in rt.drafts.values().filter(|d| d.confirming) {
+        held.extend(d.inputs.iter().map(|i| i.outpoint));
+    }
+    let changed = || CoreError::Other(COINS_CHANGED.into());
+    let mut coins = HashMap::new();
+    for tx in plan.rounds.first().into_iter().flatten() {
+        for input in &tx.tx.inputs {
+            let InputSource::Coin(op) = input.source else {
+                return Err(changed());
+            };
+            let row = rows.get(&op).ok_or_else(changed)?;
+            let coin = Coin::from(row);
+            let ok = coin.is_spendable()
+                && matches!(coin.status, LedgerStatus::Confirmed | LedgerStatus::Final)
+                && row.amount_sat == input.amount_sat
+                && !held.contains(&op);
+            if !ok {
+                return Err(changed());
+            }
+            coins.insert(op, (row.address.clone(), row.amount_sat));
+        }
+    }
+    Ok(coins)
+}
+
+/// Confirm, parts B and C: sign each transaction in round order, one
+/// runtime lock hold each, then install the run. A failure clears the
+/// signing hold; the plan is already gone and nothing was broadcast.
+pub(crate) fn confirm_finish(mut sig: Signing) -> Result<RunId, CoreError> {
+    let shape: Vec<usize> = sig.plan.rounds.iter().map(Vec::len).collect();
+    for (r, &n) in shape.iter().enumerate() {
+        sig.txids.push(Vec::with_capacity(n));
+        for t in 0..n {
+            crate::core::with_runtime(|rt| {
+                let res = sign_one(rt, &mut sig, r, t);
+                if res.is_err() {
+                    release_hold(rt, sig.run);
+                }
+                res
+            })?;
+        }
+    }
+    crate::core::with_runtime(|rt| install(rt, sig))
+}
+
+/// Drop the signing hold of `run` (if it is still this run's).
+fn release_hold(rt: &mut CoreRuntime, run: RunId) {
+    if rt.consolidation.signing.as_ref().map(|s| s.run) == Some(run) {
+        rt.consolidation.signing = None;
+    }
+}
+
+/// Part B for `rounds[r][t]`: inputs as planned (a later round's input is
+/// the parent's single output, `(parent txid, 0)`, paying the destination),
+/// one output to the destination, no change; the size and the fee
+/// re-derived and equal to the plan's; signed, re-verified, and checked
+/// against what the plan showed (V32's `check_against_draft`).
+fn sign_one(rt: &CoreRuntime, sig: &mut Signing, r: usize, t: usize) -> Result<(), CoreError> {
+    // The runtime this confirm started on, still signing for it (a Core
+    // restart in between leaves a fresh slot).
+    if rt.consolidation.signing.as_ref().map(|s| s.run) != Some(sig.run) {
+        return Err(CoreError::UnknownDraft);
+    }
+    // A lock in the middle: the keys are gone.
+    if rt.keychain.is_none() && rt.imported.is_none() {
+        return Err(CoreError::WalletLocked);
+    }
+    let frozen = &sig.plan.rounds[r][t];
+    let planned = &frozen.tx;
+    let mismatch = |what: &str| {
+        CoreError::Other(format!(
+            "{}: {what}; nothing was sent",
+            send::DRAFT_MISMATCH
+        ))
+    };
+    if planned.inputs.len() > CONSOLIDATE_MAX_INPUTS {
+        return Err(mismatch("more inputs than one transaction may spend"));
+    }
+    let key_of = |a: &str| sig.keys.get(a).copied();
+    let mut inputs = Vec::with_capacity(planned.inputs.len());
+    let mut spent = Vec::with_capacity(planned.inputs.len());
+    let mut outpoints = Vec::with_capacity(planned.inputs.len());
+    let mut input_bytes = 0usize;
+    let mut coins = 0u32;
+    for pi in &planned.inputs {
+        let (outpoint, address, value) = match pi.source {
+            InputSource::Coin(op) => {
+                let (address, value) = sig.coins.get(&op).ok_or_else(|| mismatch("a coin"))?;
+                coins = coins.saturating_add(1);
+                (op, address.as_str(), *value)
+            }
+            InputSource::Output { round, tx } => {
+                let txid = sig
+                    .txids
+                    .get(round)
+                    .and_then(|v| v.get(tx))
+                    .ok_or_else(|| mismatch("a parent transaction is not signed"))?;
+                (
+                    OutPoint {
+                        txid: *txid,
+                        vout: 0,
+                    },
+                    sig.plan.dest_text.as_str(),
+                    pi.amount_sat,
+                )
+            }
+        };
+        let (input, _) = send::match_one(
+            &rt.params,
+            address,
+            &WantedCoin {
+                outpoint,
+                value,
+                prev_script: None,
+            },
+            &key_of,
+        )?;
+        input_bytes = input_bytes.saturating_add(pi.input_size);
+        // P6-V33-R: each spent value with the coin it belongs to.
+        spent.push((outpoint, value));
+        outpoints.push(outpoint);
+        inputs.push(input);
+    }
+    // The size and the fee once more, from the inputs as built.
+    let size = consolidation_tx_size(inputs.len(), input_bytes);
+    if !coinselect::fits_standard(size) {
+        return Err(CoreError::TxTooLarge {
+            coins: inputs.len(),
+        });
+    }
+    let total = spent.iter().try_fold(0u64, |a, (_, v)| a.checked_add(*v));
+    let fee = coinselect::fee_for_size(sig.plan.rate, size);
+    if size != planned.size_bytes
+        || fee != planned.fee_sat
+        || total != Some(planned.inputs_sat)
+        || planned.inputs_sat.checked_sub(fee) != Some(planned.output_sat)
+        || planned.output_sat < coinselect::DUST_P2PKH
+    {
+        return Err(mismatch("the transaction does not match its plan"));
+    }
+    let outputs = vec![TxOut {
+        value: planned.output_sat,
+        script: sig.plan.dest_script.clone(),
+    }];
+    let prevouts: Vec<PrevOut> = inputs
+        .iter()
+        .map(|i| PrevOut {
+            value: i.value,
+            script: i.prev_script.clone(),
+        })
+        .collect();
+    let signed = builder::build_with(
+        &inputs,
+        &outputs,
+        rt.keychain.as_ref(),
+        rt.imported.as_ref(),
+    )
+    .map_err(send::map_build)?;
+    builder::verify_signed(&signed.tx, &prevouts).map_err(send::map_build)?;
+    send::check_against_draft(&signed.tx, &spent, &frozen.reviewed)?;
+    let txid = signed.tx.txid();
+    sig.txids[r].push(txid);
+    sig.signed.push(RunTx::new(
+        n32(r + 1),
+        signed.tx,
+        txid,
+        outpoints,
+        coins,
+        fee,
+    ));
+    Ok(())
+}
+
+/// Part C: install the run (the round-1 coins pass from the signing hold
+/// to the run's `Queued` transactions), emit, start the runner thread
+/// (P6-V24b: every round is signed by now), return its id.
+fn install(rt: &mut CoreRuntime, sig: Signing) -> Result<RunId, CoreError> {
+    let Some(hold) = rt.consolidation.signing.take_if(|s| s.run == sig.run) else {
+        return Err(CoreError::UnknownDraft);
+    };
+    let mut run = RunState::new(sig.run, n32(sig.plan.rounds.len()), sig.signed);
+    if hold.stop {
+        run.stop();
+    }
+    let progress = run.take_change();
+    let running = run.end.is_none();
+    rt.consolidation.run = Some(run);
+    if let Some(p) = progress {
+        rt.events.emit(Event::Consolidation(p));
+    }
+    if running {
+        run::spawn(rt, sig.run);
+    }
+    Ok(sig.run)
+}
+
+// ---------------------------------------------------------------------------
+// status, stop
+
+/// The running or the last run.
+pub(crate) fn status(rt: &CoreRuntime) -> Option<ConsolidationStatus> {
+    rt.consolidation.run.as_ref().map(RunState::status)
+}
+
+/// Stop: drop every transaction not sent yet (a broadcast in flight
+/// finishes); a confirm still signing starts its run stopped. Idempotent.
+pub(crate) fn stop(rt: &mut CoreRuntime) {
+    if let Some(s) = rt.consolidation.signing.as_mut() {
+        s.stop = true;
+    }
+    if let Some(r) = rt.consolidation.run.as_mut()
+        && r.stop()
+        && let Some(p) = r.take_change()
+    {
+        rt.events.emit(Event::Consolidation(p));
+    }
+}
+
+/// The signed transactions of the run, in sending order (test support).
+pub(crate) fn signed_txs(rt: &CoreRuntime) -> Vec<RawTx> {
+    rt.consolidation
+        .run
+        .as_ref()
+        .map(|r| r.txs.iter().map(|t| t.raw.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// What the plan shows for one transaction, as V32's check reads it: one
+/// output to the destination, the planned fee and size, no special fee.
+fn reviewed_for(dest_script: &[u8], tx: &PlannedTx) -> Reviewed {
+    Reviewed {
+        outputs: vec![(dest_script.to_vec(), Some(tx.output_sat))],
+        miner_fee_sats: tx.fee_sat,
+        special_fee_sats: None,
+        size_bytes: tx.size_bytes,
+        change_outputs: vec![],
+        future_triggers: None,
+    }
+}
+
+/// Store `p` as the one pending plan (replacing an earlier one) and return
+/// its id.
+fn store_plan(
+    rt: &mut CoreRuntime,
+    dest: &Address,
+    dest_text: String,
+    rate: FeeRate,
+    rounds: Vec<Vec<PlannedTx>>,
+) -> Result<PlanId, CoreError> {
+    let dest_script = send::p2pkh_script(dest)?;
+    let rounds = rounds
+        .into_iter()
+        .map(|round| {
+            round
+                .into_iter()
+                .map(|tx| Frozen {
+                    reviewed: reviewed_for(&dest_script, &tx),
+                    tx,
+                })
+                .collect()
+        })
+        .collect();
+    let id = PlanId(rt.consolidation.next_id());
+    rt.consolidation.plan = Some(PendingPlan {
+        id,
+        created_at: send::now_unix_secs(),
+        dest_text,
+        dest_script,
+        rate,
+        rounds,
+    });
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan_at(created_at: i64) -> PendingPlan {
+        PendingPlan {
+            id: PlanId(1),
+            created_at,
+            dest_text: String::new(),
+            dest_script: Vec::new(),
+            rate: FeeRate::ECONOMY,
+            rounds: Vec::new(),
+        }
+    }
+
+    /// Spec §2.2 step 5: the pending plan expires with the draft TTL.
+    #[test]
+    fn the_pending_plan_expires_with_the_draft_ttl() {
+        let ttl = send::DRAFT_TTL_SECS;
+        let mut slot = ConsolidationSlot {
+            plan: Some(plan_at(1_000)),
+            ..ConsolidationSlot::default()
+        };
+        slot.purge_expired(1_000 + ttl - 1, ttl);
+        assert!(slot.plan.is_some(), "a plan younger than the TTL stays");
+        slot.purge_expired(1_000 + ttl, ttl);
+        assert!(slot.plan.is_none(), "a plan as old as the TTL is gone");
+    }
+
+    /// A broadcaster that must never be called (V24a broadcasts nothing).
+    struct NoSend;
+
+    impl crate::broadcast::Broadcaster for NoSend {
+        fn broadcast<'a>(
+            &'a self,
+            _tx: &'a RawTx,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+        {
+            panic!("input consolidation must not broadcast at confirm");
+        }
+    }
+
+    /// P6-V24a-R: V32's check runs on EVERY signed transaction, against
+    /// what the plan showed for it, and a refusal frees everything. The
+    /// reviewed fee of one transaction is moved 1 sat off what the path
+    /// builds — in round 1, then in round 2: the confirm is refused as a
+    /// draft mismatch, no run exists, nothing stays reserved, and a new
+    /// plan takes every coin again. Red with the check skipped for round 2
+    /// (the second pass confirms), and with the signing hold kept on a
+    /// failed confirm (the first pass leaves the slot "in progress").
+    #[tokio::test]
+    async fn a_transaction_off_its_plan_is_refused_and_frees_the_coins() {
+        use crate::api::{Core, CoreConfig, CreateWallet, SecretString};
+        use rl_primitives::hash::Hash256;
+        use rl_primitives::tx::TxIn;
+        use rl_wallet::ledger::{Ledger, LedgerEvent};
+
+        const PW: &str = "Kp4!zW9#mQ2x";
+        const COINS: usize = 601;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rl-consolidate-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::start(CoreConfig {
+            data_dir: dir.clone(),
+            network: crate::Chain::Regtest,
+            peer_limit: 8,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: vec![],
+            paranoid: false,
+        })
+        .unwrap_or_else(|e| panic!("Core::start: {e}"));
+        core.create_wallet(CreateWallet {
+            name: "w".into(),
+            password: SecretString::new(PW.to_string()),
+            passphrase: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+        core.unlock(SecretString::new(PW.to_string()))
+            .await
+            .unwrap_or_else(|e| panic!("unlock: {e}"));
+        crate::core::set_broadcaster(std::sync::Arc::new(NoSend)).unwrap();
+
+        // 601 confirmed coins of 0.01 RTM on the first address: two
+        // round-1 transactions, then one round-2 transaction.
+        let addr = core.receive_address(None).await;
+        let script = send::p2pkh_script(&addr).unwrap();
+        let mut ledger = Ledger::open(
+            dir.join("regtest").join("wallets").join("w.sqlite"),
+            crate::Params::REGTEST,
+        )
+        .unwrap();
+        let mut left = COINS;
+        let mut seq = 0u32;
+        while left > 0 {
+            let n = left.min(200);
+            left -= n;
+            seq += 1;
+            let tx = RawTx {
+                version: 1,
+                tx_type: 0,
+                inputs: vec![TxIn {
+                    prev_out: OutPoint {
+                        txid: Hash256::ZERO,
+                        vout: seq,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xFFFF_FFFF,
+                }],
+                outputs: vec![
+                    TxOut {
+                        value: 1_000_000,
+                        script: script.clone(),
+                    };
+                    n
+                ],
+                nlocktime: 0,
+                extra_payload: vec![],
+            };
+            ledger
+                .apply(&LedgerEvent::Mined {
+                    tx,
+                    height: 100,
+                    block_hash: Hash256::of(b"consolidate-unit-block"),
+                })
+                .unwrap();
+        }
+        ledger
+            .apply(&LedgerEvent::Tip {
+                height: 100,
+                pow_verified_through: 100,
+                chainlocked_height: None,
+            })
+            .unwrap();
+        drop(ledger);
+
+        let threshold = 200 * 100_000_000;
+        for round in [0usize, 1] {
+            let plan = core
+                .plan_consolidation(threshold, None, Some(1))
+                .await
+                .unwrap_or_else(|e| panic!("round {}: plan: {e}", round + 1));
+            assert_eq!(plan.coins, n32(COINS), "round {}", round + 1);
+            assert_eq!(
+                plan.rounds.iter().map(|r| r.txs).collect::<Vec<_>>(),
+                vec![2, 1]
+            );
+            crate::core::with_runtime(|rt| {
+                let p = rt.consolidation.plan.as_mut().expect("the pending plan");
+                p.rounds[round][0].reviewed.miner_fee_sats += 1;
+                Ok(())
+            })
+            .unwrap();
+            let e = core
+                .confirm_consolidation_unlocked(plan.id.expect("a stored plan"))
+                .await
+                .expect_err("a transaction off its plan must not be kept");
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(send::DRAFT_MISMATCH) && m.contains("a miner fee of")),
+                "round {}: {e:?}",
+                round + 1
+            );
+            assert!(core.consolidation_status().await.is_none(), "no run");
+            crate::core::with_runtime(|rt| {
+                let slot = &rt.consolidation;
+                assert!(slot.plan.is_none(), "round {}: the plan is gone", round + 1);
+                assert!(!slot.in_progress(), "round {}: nothing signs", round + 1);
+                assert!(
+                    slot.reserved().is_empty(),
+                    "round {}: no coin held",
+                    round + 1
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+        core.shutdown().await;
+    }
+
+    /// P6-V33-R: a consolidation transaction's spent values reach the last
+    /// check with their coins — a round-1 coin and a later round's parent
+    /// output `(txid, 0)`. A pair naming another coin, or the right coin
+    /// with another value, is refused; nothing would be sent.
+    #[test]
+    fn a_wrong_spent_pair_is_refused() {
+        use rl_primitives::encoding::{Encodable, Encoder};
+        use rl_primitives::hash::Hash256;
+        use rl_primitives::tx::TxIn;
+
+        let mut dest_script = vec![0x76, 0xa9, 0x14];
+        dest_script.extend([7u8; 20]);
+        dest_script.extend([0x88, 0xac]);
+        let coin = OutPoint {
+            txid: Hash256::of(b"a wallet coin"),
+            vout: 3,
+        };
+        let parent = OutPoint {
+            txid: Hash256::of(b"a round-1 transaction"),
+            vout: 0,
+        };
+        let (a, b, fee) = (40_000_000u64, 60_000_000u64, 1_000u64);
+        let tx = RawTx {
+            version: 1,
+            tx_type: 0,
+            inputs: [coin, parent]
+                .into_iter()
+                .map(|prev_out| TxIn {
+                    prev_out,
+                    script_sig: vec![0x30; 107],
+                    sequence: 0xFFFF_FFFF,
+                })
+                .collect(),
+            outputs: vec![TxOut {
+                value: a + b - fee,
+                script: dest_script.clone(),
+            }],
+            nlocktime: 0,
+            extra_payload: vec![],
+        };
+        let mut e = Encoder::new();
+        tx.encode(&mut e).expect("encode");
+        let planned = PlannedTx {
+            inputs: Vec::new(),
+            inputs_sat: a + b,
+            size_bytes: e.finish().len(),
+            fee_sat: fee,
+            output_sat: a + b - fee,
+        };
+        let shown = reviewed_for(&dest_script, &planned);
+        send::check_against_draft(&tx, &[(coin, a), (parent, b)], &shown)
+            .expect("the plan's own transaction passes");
+
+        let refused = |spent: &[(OutPoint, u64)], what: &str| {
+            let e = send::check_against_draft(&tx, spent, &shown).unwrap_err();
+            assert!(
+                matches!(e, CoreError::Other(ref m) if m.starts_with(send::DRAFT_MISMATCH) && m.contains(what)),
+                "{what}: {e:?}"
+            );
+        };
+        // The parent's other output in place of the destination output.
+        let sibling = OutPoint { vout: 1, ..parent };
+        refused(
+            &[(coin, a), (sibling, b)],
+            "input 1 is not the draft's coin",
+        );
+        // The two pairs in the other order.
+        refused(&[(parent, b), (coin, a)], "input 0 is not the draft's coin");
+        // The right coins, one value 1 sat off: the fee no longer matches.
+        refused(&[(coin, a + 1), (parent, b)], "a miner fee of");
+    }
+}

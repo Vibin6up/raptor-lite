@@ -10,7 +10,8 @@
 // callback IS that action; src/vm/mod.rs's wire() gains the two handlers).
 
 import { Theme } from "../theme.slint";
-import { KitBadge, KitButton, KitCard, KitSyncPill, BadgeStatus } from "../components/kit.slint";
+import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
+import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -46,6 +47,15 @@ export global Home {
     // "" = the one-line pill.
     in property<string> sync-detail: "";
     in property<bool> syncing: true;
+    // P6-V15 (finding 024): the optional peers pill under the sync pill —
+    // shown only while Network's "Show peers on Home" is on (gui.toml
+    // `show_peers_on_home`, default off). The VM formats the text
+    // ("8 peers · 5 groups", "No peers", "Connecting…"), the tone and the
+    // accessible sentence (format::peers_pill).
+    in property<bool> peers-visible: false;
+    in property<string> peers-text: "Connecting…";
+    in property<StatusTone> peers-tone: StatusTone.off;
+    in property<string> peers-label: "Connecting to peers";
     // The "Scan paused — Resume" banner (P5-FX-004b, Michael D5): true after
     // a restore/import cancel kept the wallet — the scan is PAUSED (never
     // stopped) and Home shows the banner until Resume continues it or the
@@ -288,12 +298,29 @@ export component HomeScreen inherits Rectangle {
                         height: Theme.s1;
                     }
 
-                    pill := KitSyncPill {
-                        text: Home.sync-text;
-                        // Fable 020 item 4: the real-state detail line (the
-                        // backoff error / the incomplete fact); "" = one line.
-                        detail: Home.sync-detail;
-                        syncing: Home.syncing;
+                    // P6-V15 (finding 024): the pills column — the sync pill,
+                    // and under it (right-aligned, its own line, so the
+                    // 480x360 header keeps the title row) the optional peers
+                    // pill. `if`: removed while the setting is off, so the
+                    // header is exactly as before.
+                    pills := VerticalLayout {
+                        alignment: start;
+                        cross-axis-alignment: end;
+                        spacing: Theme.s2;
+
+                        pill := KitSyncPill {
+                            text: Home.sync-text;
+                            // Fable 020 item 4: the real-state detail line (the
+                            // backoff error / the incomplete fact); "" = one line.
+                            detail: Home.sync-detail;
+                            syncing: Home.syncing;
+                        }
+
+                        if Home.peers-visible : peers-pill := KitStatusPill {
+                            text: Home.peers-text;
+                            dot: Home.peers-tone;
+                            label: Home.peers-label;
+                        }
                     }
                 }
 
@@ -476,74 +503,20 @@ export component HomeScreen inherits Rectangle {
 
                         // The five newest rows (the VM keeps them sorted and
                         // capped — decision 3).
-                        for row in Home.rows: Rectangle {
-                            height: Theme.s8;
-                            background: Theme.surface;
-                            border-radius: Theme.r-md;
-                            accessible-role: AccessibleRole.content-info;
-                            accessible-label: row.title + " " + row.subtitle + " " + row.trailing;
-
-                            HorizontalLayout {
-                                width: parent.width;
-                                height: parent.height;
-                                padding-left: Theme.s3;
-                                padding-right: Theme.s3;
-                                spacing: Theme.s3;
-                                // Fable 031 (B4): the amount is vertically
-                                // centred with the badge (the row's two-line
-                                // titles used to pull it to the top).
-                                cross-axis-alignment: center;
-
-                                // P5-B1-F2 finding 1: a fixed-width badge column
-                                // so every title starts at the same x. P6-BADGE-2:
-                                // widened for the new user-facing word "Unconfirmed
-                                // n/6" plus the InstantSend lock icon (the widest
-                                // badge; Activity's equivalent column is 96 px).
-                                badge-col := HorizontalLayout {
-                                    width: 148px;
-                                    cross-axis-alignment: center;
-
-                                    badge := KitBadge {
-                                        badge-status: row.badge-status;
-                                        label: row.badge-label;
-                                        instant-locked: row.instant-locked;
-                                    }
-                                }
-
-                                titles := VerticalLayout {
-                                    spacing: Theme.s1;
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-
-                                    Text {
-                                        text: row.title;
-                                        color: Theme.text;
-                                        font-size: Theme.t-body;
-                                        font-weight: 500;
-                                    }
-
-                                    Text {
-                                        text: row.subtitle;
-                                        color: Theme.muted;
-                                        font-size: Theme.t-caption;
-                                        font-weight: 400;
-                                    }
-                                }
-
-                                // Fable 031 (B1, supersedes F5 for outgoing):
-                                // incoming (+) is success green; outgoing (−) is
-                                // now the content colour — the accent is kept for
-                                // actions and selection only (one colour for six
-                                // meanings before). A zero net is neutral. The
-                                // VM's signed string carries the sign.
-                                Text {
-                                    text: row.trailing;
-                                    color: row.trailing.starts-with("+") ? Theme.success
-                                        : Theme.text;
-                                    font-size: Theme.t-body;
-                                    font-weight: 600;
-                                }
-                            }
+                        for row in Home.rows: KitHistoryRow {
+                            // P6-V35 (Fable 036): the shared history row —
+                            // Activity uses the same component, so the two
+                            // can no longer drift (no tap here).
+                            badge-status: row.badge-status;
+                            badge-label: row.badge-label;
+                            instant-locked: row.instant-locked;
+                            title: row.title;
+                            subtitle: row.subtitle;
+                            trailing: row.trailing;
+                            // The row's width is the page column's inner
+                            // width (an explicit width, outside the rows'
+                            // layout pass).
+                            narrow: page-col.width - 2 * Theme.s4 < 560px;
                         }
                     }
                 }
