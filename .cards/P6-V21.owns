@@ -1,0 +1,20 @@
+# P6-V21 (two-step unlock GUI: setup page, Turn off, the lock-reset forms, the nudge)
+
+crates/rl-gui/ui/screens/second-factor-setup.slint
+crates/rl-gui/ui/screens/lock-reset.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/second_factor.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/it/ui_second_factor.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_lock.rs
+.cards/P6-V21.*
+.cards/P6-V21.owns

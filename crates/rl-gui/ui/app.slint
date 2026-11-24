@@ -52,6 +52,10 @@ import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
 import { ToolsScreen, ToolsCloseWarning } from "screens/tools.slint"; // P6-V26
 export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
+import { SecondFactorSetupScreen } from "screens/second-factor-setup.slint"; // P6-V21
+export { SecondFactor } from "screens/second-factor-setup.slint"; // P6-V21: app.global::<SecondFactor>()
+import { LockResetScreen } from "screens/lock-reset.slint"; // P6-V21
+export { LockReset } from "screens/lock-reset.slint"; // P6-V21: app.global::<LockReset>()
 
 /// The router's view state (the VM writes; Escape fires `escape`).
 /// `route` IS the `Screen` discriminant (src/vm/router.rs — keep the two in sync;
@@ -139,7 +143,9 @@ export component App inherits Window {
     // there is no wallet to go Home to or to lock. Its Menu shows only on a
     // rail screen below the breakpoint (the old narrow-window top bar), Home
     // and the lock icon everywhere it shows (Home not on Home itself).
-    in property<bool> strip-shown: (Router.route >= 5 && Router.route <= 19) || Router.route == 21;
+    // P6-V21: the two-step setup page (22) keeps the strip; the lock-reset
+    // form (23) sits over the lock screen and hides it.
+    in property<bool> strip-shown: (Router.route >= 5 && Router.route <= 19) || Router.route == 21 || Router.route == 22;
     // … and the screens' top offset: the strip, 32 + 2×4 = 40 px = Theme.s7.
     in property<length> topbar-h: root.strip-shown ? Theme.s7 : 0px;
 
@@ -260,6 +266,9 @@ export component App inherits Window {
         about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         tools-screen := ToolsScreen { visible: Router.route == 21; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        // P6-V21: two-step unlock setup (22) and the lock-reset form (23).
+        second-factor-screen := SecondFactorSetupScreen { visible: Router.route == 22; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        lock-reset-screen := LockResetScreen { visible: Router.route == 23; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
         // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
         // screen below the breakpoint: it opens the rail's list as an overlay,

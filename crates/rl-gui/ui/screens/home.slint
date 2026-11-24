@@ -13,6 +13,7 @@ import { Theme } from "../theme.slint";
 import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../components/kit.slint";
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
+import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
 /// the badge (TxStatus → BadgeStatus), the counterparty title, the relative
@@ -370,6 +371,11 @@ export component HomeScreen inherits Rectangle {
                         }
                     }
                 }
+
+                // P6-V21 (finding 066 "First run"): the two-step nudge card
+                // once after onboarding, or the one line "Later" leaves.
+                if SecondFactor.nudge-shown : two-step-nudge := TwoStepNudgeCard { }
+                if SecondFactor.home-line-shown : two-step-line := TwoStepHomeLine { }
 
                 // Available: large; the fiat line is its subtitle (hidden when
                 // empty — decision 1). It sits in the fixed section above the

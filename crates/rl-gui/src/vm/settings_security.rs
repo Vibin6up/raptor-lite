@@ -35,6 +35,13 @@
 //!
 //! Codes, like passwords, are user input in the `Security` global, read once
 //! at the press and never stored here.
+//!
+//! P6-V21 (finding 066 cards 6-7, lock-2fa spec §5 V21): the section
+//! "Two-step unlock (2FA)" — Turn on opens the setup page
+//! ([`crate::vm::second_factor`]); Turn off opens a prompt for the password
+//! and a code (`Core::disable_second_factor`; only Core's answer turns it
+//! off). While Core keeps a reset record (`second_factor_reset`) the
+//! section says when and how two-step unlock was turned off.
 
 use std::time::{Duration, Instant};
 
@@ -42,7 +49,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::vm::password_checklist::{self, PasswordChecklist};
 use crate::vm::router::Screen;
-use rl_core::api::{CoreError, LockStatus, PasswordProblem};
+use rl_core::api::{CoreError, LockStatus, PasswordProblem, ResetKind};
 
 /// P6-V14 (finding 020): the shown words hide themselves this long after
 /// they appear. Fixed from the reveal — activity never extends it (reading
@@ -156,6 +163,40 @@ pub fn ask_again_error_message(e: &CoreError) -> String {
 /// it was (finding 011: a wrong password or code says so in plain words).
 pub const ASK_NOT_CHANGED: &str = "The switch was not changed.";
 
+/// P6-V21: the Turn off prompt's sentence.
+pub const TWO_STEP_OFF_PROMPT: &str =
+    "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+
+/// P6-V21: the Turn off prompt's note after any refusal.
+pub const TWO_STEP_STILL_ON: &str = "Two-step unlock is still on.";
+
+/// P6-V21: the Turn off prompt's password line for a refusal that is not a
+/// two-step answer (no payload is interpolated — same rule as
+/// [`show_words_error_message`]).
+#[must_use]
+pub fn turn_off_error_message(e: &CoreError) -> String {
+    match e {
+        CoreError::WrongPassword => "Wrong password".to_owned(),
+        CoreError::WalletLocked => "The wallet is locked".to_owned(),
+        _ => "Turning it off failed — try again".to_owned(),
+    }
+}
+
+/// P6-V21: the section's line while Core keeps a reset record — "Two-step
+/// unlock was turned off with the recovery words on Dec 15, 2026" (UTC
+/// date, the send screen's format).
+#[must_use]
+pub fn reset_note(at: i64, kind: ResetKind) -> String {
+    let how = match kind {
+        ResetKind::Words => "the recovery words",
+        ResetKind::Code => "the reset code",
+    };
+    format!(
+        "Two-step unlock was turned off with {how} on {}",
+        crate::vm::send::about_date(at, 0)
+    )
+}
+
 /// "1 second" / "N seconds" (the code wait's countdown, V19a's wording).
 fn seconds_words(n: u64) -> String {
     if n == 1 {
@@ -185,6 +226,8 @@ enum Which {
     Words,
     Change,
     Ask,
+    /// P6-V21: the Turn off prompt.
+    Off,
 }
 
 /// The show-words validation line for an empty password (the only
@@ -266,6 +309,22 @@ pub struct SettingsSecurityVm {
     /// as last counted by [`Self::tick`] (0 = none).
     code_wait_until: Option<Instant>,
     code_wait_secs: u64,
+
+    // ── P6-V21: two-step unlock ──────────────────────────────────────────
+    /// Core's reset record (unlocked `lock_status`): when and how two-step
+    /// unlock was last turned off through a reset.
+    second_factor_reset: Option<(i64, ResetKind)>,
+    /// The Turn off prompt is open.
+    off_open: bool,
+    /// A `Core::disable_second_factor` call is in flight.
+    off_in_flight: bool,
+    /// The prompt's password line (empty = none).
+    off_error: String,
+    /// The last try was refused: "still on" shows.
+    off_refused: bool,
+    /// The prompt's boxes clear once (the sync consumes the latch).
+    clear_off_fields: bool,
+    off_code: CodeBox,
 }
 
 impl SettingsSecurityVm {
@@ -646,6 +705,8 @@ impl SettingsSecurityVm {
         }
         self.ask_again = Some(st.ask_again);
         self.second_factor = st.second_factor;
+        // P6-V21: the reset record (kept by Core until two-step is on again).
+        self.second_factor_reset = st.second_factor_reset;
     }
 
     /// Core says two-step unlock is on.
@@ -687,6 +748,7 @@ impl SettingsSecurityVm {
             Which::Words => &mut self.words_code,
             Which::Change => &mut self.change_code,
             Which::Ask => &mut self.ask_code,
+            Which::Off => &mut self.off_code,
         }
     }
 
@@ -717,6 +779,7 @@ impl SettingsSecurityVm {
                 &mut self.words_code,
                 &mut self.change_code,
                 &mut self.ask_code,
+                &mut self.off_code,
             ] {
                 b.waiting = false;
             }
@@ -936,6 +999,9 @@ impl SettingsSecurityVm {
     pub fn on_lock(&mut self) {
         self.close_ask_prompt();
         self.clear_ask_fields = true;
+        // P6-V21: the Turn off prompt closes too.
+        self.close_off_prompt();
+        self.clear_off_fields = true;
     }
 
     fn close_ask_prompt(&mut self) {
@@ -950,6 +1016,164 @@ impl SettingsSecurityVm {
     pub fn take_clear_ask_fields(&mut self) -> bool {
         let c = self.clear_ask_fields;
         self.clear_ask_fields = false;
+        c
+    }
+
+    // ── P6-V21: "Two-step unlock (2FA)" ──────────────────────────────────
+
+    /// Core's unlocked status has reached the page (the section's buttons
+    /// are enabled only then).
+    #[must_use]
+    pub fn two_step_known(&self) -> bool {
+        self.ask_again.is_some()
+    }
+
+    /// The section's state line.
+    #[must_use]
+    pub fn two_step_state_text(&self) -> &'static str {
+        if !self.two_step_known() {
+            ""
+        } else if self.second_factor {
+            "Two-step unlock is on."
+        } else {
+            "Two-step unlock is off."
+        }
+    }
+
+    /// The reset line ("" = none): shown while Core keeps the record and
+    /// two-step unlock is off.
+    #[must_use]
+    pub fn two_step_reset_note(&self) -> String {
+        match self.second_factor_reset {
+            Some((at, kind)) if !self.second_factor => reset_note(at, kind),
+            _ => String::new(),
+        }
+    }
+
+    /// "Turn off two-step unlock" was pressed: the prompt opens (only with
+    /// two-step on, Core's status known and no call running). Returns
+    /// whether it opened.
+    pub fn open_turn_off(&mut self) -> bool {
+        if !self.two_step_known() || !self.second_factor || self.off_in_flight || self.off_open {
+            return false;
+        }
+        self.close_off_prompt();
+        self.off_open = true;
+        true
+    }
+
+    /// The Turn off prompt is open.
+    #[must_use]
+    pub fn off_prompt_open(&self) -> bool {
+        self.off_open
+    }
+
+    /// A `Core::disable_second_factor` call is in flight.
+    #[must_use]
+    pub fn off_in_flight(&self) -> bool {
+        self.off_in_flight
+    }
+
+    /// The prompt's password line.
+    #[must_use]
+    pub fn off_error(&self) -> &str {
+        &self.off_error
+    }
+
+    /// The prompt's code line (the countdown while a wait runs on it).
+    #[must_use]
+    pub fn off_code_error(&self) -> String {
+        self.code_line(&self.off_code)
+    }
+
+    /// Core's code wait runs on the prompt: its confirm is disabled.
+    #[must_use]
+    pub fn off_waiting(&self) -> bool {
+        self.off_code.waiting && self.code_wait_secs > 0
+    }
+
+    /// The prompt's note after a refusal ("" = none).
+    #[must_use]
+    pub const fn off_note(&self) -> &'static str {
+        if self.off_refused {
+            TWO_STEP_STILL_ON
+        } else {
+            ""
+        }
+    }
+
+    /// The prompt's confirm fired with `password` and whether a code was
+    /// typed (the code itself is read by the caller). Returns whether
+    /// `Core::disable_second_factor` should be fired: not without the
+    /// prompt, during a call or a wait, or with an empty box (that box shows
+    /// its line instead).
+    #[must_use]
+    pub fn begin_turn_off(&mut self, password: &str, code_typed: bool) -> bool {
+        if !self.off_open || self.off_in_flight || self.off_waiting() {
+            return false;
+        }
+        self.off_refused = false;
+        self.off_error.clear();
+        self.off_code.error.clear();
+        if password.is_empty() {
+            self.off_error = WORDS_VALIDATION_EMPTY.to_owned();
+            return false;
+        }
+        if !code_typed {
+            self.off_code.error = CoreError::SecondFactorRequired.to_string();
+            return false;
+        }
+        self.off_in_flight = true;
+        true
+    }
+
+    /// The `Core::disable_second_factor` result landed at `now`. Success:
+    /// the section follows Core's new status and the prompt closes. A
+    /// refusal keeps two-step on, the prompt open with its line and the
+    /// note. Either way the boxes empty (the latch). A refusal that lands
+    /// after the prompt closed shows nothing.
+    pub fn apply_turn_off_at(&mut self, res: Result<LockStatus, CoreError>, now: Instant) {
+        self.off_in_flight = false;
+        self.clear_off_fields = true;
+        match res {
+            Ok(st) => {
+                self.apply_status(&st);
+                self.close_off_prompt();
+            }
+            Err(e) => {
+                if !self.off_open {
+                    return;
+                }
+                self.off_refused = true;
+                if !self.take_code_answer(Which::Off, &e, now) {
+                    self.off_error = turn_off_error_message(&e);
+                }
+            }
+        }
+    }
+
+    /// "Keep it on" on the prompt: it closes and its boxes empty (ignored
+    /// while a call runs).
+    pub fn cancel_turn_off(&mut self) {
+        if self.off_in_flight {
+            return;
+        }
+        self.close_off_prompt();
+        self.clear_off_fields = true;
+    }
+
+    fn close_off_prompt(&mut self) {
+        self.off_open = false;
+        self.off_error.clear();
+        self.off_refused = false;
+        self.off_code = CodeBox::default();
+    }
+
+    /// The Turn off prompt's clear latch (the sync consumes it once).
+    #[must_use]
+    pub fn take_clear_off_fields(&mut self) -> bool {
+        let c = self.clear_off_fields;
+        self.clear_off_fields = false;
         c
     }
 }
@@ -1372,7 +1596,87 @@ mod tests {
             assert!(!show_words_error_message(&e).contains("secret-pw-xyz"));
             assert!(!change_password_error_message(&e).contains("secret-pw-xyz"));
             assert!(!ask_again_error_message(&e).contains("secret-pw-xyz"));
+            assert!(!turn_off_error_message(&e).contains("secret-pw-xyz"));
             assert_eq!(code_error_message(&e), None, "not a two-step answer");
         }
+    }
+
+    // ── P6-V21: Turn off and the reset line ──────────────────────────────
+
+    #[test]
+    fn turn_off_needs_two_step_on_a_password_and_a_code() {
+        let t0 = Instant::now();
+        let mut v = SettingsSecurityVm::new();
+        assert!(!v.open_turn_off(), "not before Core's status");
+        v.apply_status(&unlocked(true, false));
+        assert!(!v.open_turn_off(), "two-step is off: nothing to turn off");
+        v.apply_status(&unlocked(true, true));
+        assert!(v.open_turn_off());
+        assert!(!v.begin_turn_off("", true));
+        assert_eq!(v.off_error(), "Enter your password first");
+        assert!(!v.begin_turn_off("pw", false));
+        assert_eq!(
+            v.off_code_error(),
+            "Enter the code from your authenticator app."
+        );
+        assert!(v.begin_turn_off("pw", true));
+        assert!(!v.begin_turn_off("pw", true), "one call at a time");
+        // A wrong code keeps it on, the prompt open, with its line + note.
+        v.apply_turn_off_at(Err(CoreError::SecondFactorWrong), t0);
+        assert!(v.second_factor() && v.off_prompt_open());
+        assert_eq!(v.off_code_error(), "That code is not right. Try again.");
+        assert_eq!(v.off_note(), TWO_STEP_STILL_ON);
+        assert!(v.take_clear_off_fields(), "the boxes empty after a refusal");
+        // Core's wait counts down on the prompt and disables it.
+        assert!(v.begin_turn_off("pw", true));
+        v.apply_turn_off_at(Err(CoreError::SecondFactorWait { seconds: 2 }), t0);
+        assert!(v.off_waiting());
+        assert!(!v.begin_turn_off("pw", true), "no call during the wait");
+        assert!(v.tick(t0 + Duration::from_secs(2)));
+        assert!(!v.off_waiting());
+        // Success: off, the prompt closes, the boxes empty.
+        assert!(v.begin_turn_off("pw", true));
+        v.apply_turn_off_at(Ok(unlocked(true, false)), t0);
+        assert!(!v.second_factor() && !v.off_prompt_open());
+        assert!(v.take_clear_off_fields());
+        assert_eq!(v.two_step_state_text(), "Two-step unlock is off.");
+    }
+
+    #[test]
+    fn the_lock_closes_the_turn_off_prompt() {
+        let mut v = SettingsSecurityVm::new();
+        v.apply_status(&unlocked(true, true));
+        assert!(v.open_turn_off());
+        v.on_lock();
+        assert!(!v.off_prompt_open());
+        assert!(v.take_clear_off_fields());
+        v.cancel_turn_off();
+        assert!(
+            v.take_clear_off_fields(),
+            "Keep it on empties the boxes too"
+        );
+    }
+
+    #[test]
+    fn the_reset_line_names_the_way_and_the_date() {
+        let mut v = SettingsSecurityVm::new();
+        let mut st = unlocked(true, false);
+        // 2026-11-24 00:00:00 UTC.
+        st.second_factor_reset = Some((1_795_478_400, ResetKind::Code));
+        v.apply_status(&st);
+        assert_eq!(
+            v.two_step_reset_note(),
+            "Two-step unlock was turned off with the reset code on Nov 24, 2026"
+        );
+        st.second_factor_reset = Some((1_795_478_400, ResetKind::Words));
+        v.apply_status(&st);
+        assert!(
+            v.two_step_reset_note()
+                .contains("with the recovery words on")
+        );
+        // Two-step on again: no line (Core drops the record then too).
+        st.second_factor = true;
+        v.apply_status(&st);
+        assert_eq!(v.two_step_reset_note(), "");
     }
 }

@@ -64,11 +64,17 @@ pub enum Screen {
     /// Tools (P6-V26, finding 039): the rail's seventh row, above Settings —
     /// the Input consolidation card.
     Tools = 21,
+    /// Two-step unlock setup (P6-V21, finding 066): the QR, the setup key,
+    /// the reset code of an imported-keys wallet, the code and the password.
+    SecondFactorSetup = 22,
+    /// "Lost your authenticator?" (P6-V21): the reset form over the lock
+    /// screen (recovery words or the reset code, then the password).
+    LockReset = 23,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 22] = [
+    pub const ALL: [Screen; 24] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -91,6 +97,8 @@ impl Screen {
         Screen::About,
         Screen::OnboardingWelcome,
         Screen::Tools,
+        Screen::SecondFactorSetup,
+        Screen::LockReset,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -125,6 +133,8 @@ impl Screen {
             Screen::About => "About",
             Screen::OnboardingWelcome => "Welcome",
             Screen::Tools => "Tools",
+            Screen::SecondFactorSetup => "Two-step unlock setup",
+            Screen::LockReset => "Lost your authenticator",
         }
     }
 

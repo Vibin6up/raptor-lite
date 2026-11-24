@@ -48,6 +48,8 @@ mod ui_receive;
 mod ui_router;
 mod ui_scrollbars_main;
 mod ui_scrollbars_settings;
+mod ui_second_factor;
+mod ui_second_factor_reset;
 mod ui_security;
 mod ui_security_window;
 mod ui_send_form;

@@ -100,6 +100,26 @@ export global Security {
     in property<bool> ask-in-flight: false;
     in property<bool> ask-waiting: false;
 
+    // P6-V21: "Two-step unlock (2FA)" — Core's state (known once its
+    // unlocked status lands), the reset line, and the Turn off prompt (the
+    // password and a code; only Core's answer turns it off).
+    in property<bool> two-step-on: false;
+    in property<bool> two-step-known: false;
+    in property<string> two-step-state: "";
+    in property<string> two-step-reset-note: "";
+    in property<bool> off-prompt-open: false;
+    in-out property<string> off-password: "";
+    in-out property<string> off-code: "";
+    in property<string> off-error: "";
+    in property<string> off-code-error: "";
+    in property<string> off-note: "";
+    in property<bool> off-in-flight: false;
+    in property<bool> off-waiting: false;
+    callback two-step-turn-on;
+    callback two-step-turn-off;
+    callback off-confirm-requested;
+    callback off-cancel-requested;
+
     // Auto-lock minutes, 1–60 (decision 3): a valid edit persists at once.
     in-out property<string> auto-lock: "";
     in property<string> auto-lock-error: "";
@@ -787,6 +807,181 @@ export component SettingsSecurityScreen inherits Rectangle {
                                 color: Theme.text;
                                 font-size: Theme.t-body;
                                 font-weight: 500;
+                            }
+                        }
+                    }
+                }
+
+                // ── Two-step unlock (2FA) (P6-V21) ────────────────────────
+                // The page's last section (below Show words, so the backup
+                // controls keep their place and the page grows only at its
+                // end). Folds to nothing while the words are shown, like the
+                // password box above. Turn on opens the setup page; Turn off
+                // opens the prompt (the password and a code). Its boxes empty
+                // on every exit path.
+                // Not an `if`: inside a repeated section the long wrapped
+                // sentence was counted at a stale width, so the page's scroll
+                // range ended 44 px short of Turn on at 480x360. The folded
+                // section costs one s2 gap under the words grid (the 24
+                // words still fit 1024x700 with room to spare).
+                two-step-box := VerticalLayout {
+                    visible: !Security.has-words;
+                    height: Security.has-words ? 0 : self.preferred-height;
+                    spacing: Theme.s2;
+
+                    head-two-step := VerticalLayout {
+                        horizontal-stretch: 1;
+                        height: self.preferred-height;
+                        padding-top: Theme.s4;
+
+                        two-step-section := Text {
+                            text: "Two-step unlock (2FA)";
+                            color: Theme.text;
+                            font-size: Theme.t-subtitle;
+                            font-weight: 600;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Two-step unlock (2FA)";
+                        }
+                    }
+
+                    // The spec's sentence, always visible (finding 066).
+                    two-step-about := Text {
+                        text: "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Asks for a code from your authenticator app when you unlock. It protects this app on this computer. Someone with a copy of your wallet file and your password can still open it, so keep a strong password.";
+                    }
+
+                    // The button, then Core's state beside it (one row: the
+                    // section stays short at 480x360).
+                    two-step-row := HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.s3;
+
+                        if !Security.two-step-on: two-step-on-btn := KitButton {
+                            text: "Turn on two-step unlock";
+                            disabled: !Security.two-step-known;
+                            clicked => {
+                                Security.two-step-turn-on();
+                            }
+                        }
+
+                        if Security.two-step-on && !Security.off-prompt-open: two-step-off-btn := KitButton {
+                            text: "Turn off two-step unlock";
+                            secondary: true;
+                            disabled: !Security.two-step-known || Security.off-in-flight;
+                            clicked => {
+                                Security.two-step-turn-off();
+                            }
+                        }
+
+                        if Security.two-step-state != "": two-step-state-t := Text {
+                            text: Security.two-step-state;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            vertical-alignment: center;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.two-step-state;
+                        }
+                    }
+
+                    // How and when a reset turned it off (until it is on
+                    // again). Not an `if` either (a wrapped line); empty, it
+                    // is one s2 gap at the page's end.
+                    two-step-reset-t := Text {
+                        visible: Security.two-step-reset-note != "";
+                        height: Security.two-step-reset-note != "" ? self.preferred-height : 0;
+                        text: Security.two-step-reset-note;
+                        color: Theme.warning;
+                        font-size: Theme.t-caption;
+                        wrap: TextWrap.word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: Security.two-step-reset-note;
+                    }
+
+                    if Security.off-prompt-open: off-prompt := VerticalLayout {
+                        horizontal-stretch: 1;
+                        max-width: Theme.content-max-form;
+                        spacing: Theme.s2;
+
+                        off-prompt-t := Text {
+                            text: "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "To turn off two-step unlock, enter your password and the code from your authenticator app.";
+                        }
+
+                        off-pw-field := KitField {
+                            label: "Wallet password";
+                            password: true;
+                            value <=> Security.off-password;
+                            placeholder: "Your wallet password";
+                            show-error-line: false;
+                            submitted => {
+                                Security.off-confirm-requested();
+                            }
+                        }
+
+                        if Security.off-error != "": off-err := Text {
+                            text: Security.off-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.off-error;
+                        }
+
+                        off-code-field := KitField {
+                            label: "Code from your app";
+                            value <=> Security.off-code;
+                            placeholder: "6-digit code";
+                            show-error-line: false;
+                            submitted => {
+                                Security.off-confirm-requested();
+                            }
+                        }
+
+                        if Security.off-code-error != "": off-code-err := Text {
+                            text: Security.off-code-error;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.off-code-error;
+                        }
+
+                        if Security.off-note != "": off-note-t := Text {
+                            text: Security.off-note;
+                            color: Theme.danger;
+                            font-size: Theme.t-caption;
+                            wrap: TextWrap.word-wrap;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: Security.off-note;
+                        }
+
+                        off-btn-row := HorizontalLayout {
+                            alignment: start;
+                            spacing: Theme.s3;
+
+                            off-confirm-btn := KitButton {
+                                text: "Turn off two-step unlock";
+                                disabled: Security.off-in-flight || Security.off-waiting;
+                                clicked => {
+                                    Security.off-confirm-requested();
+                                }
+                            }
+
+                            off-cancel-btn := KitButton {
+                                text: "Keep it on";
+                                secondary: true;
+                                disabled: Security.off-in-flight;
+                                clicked => {
+                                    Security.off-cancel-requested();
+                                }
                             }
                         }
                     }
