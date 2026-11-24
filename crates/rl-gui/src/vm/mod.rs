@@ -283,6 +283,9 @@ pub enum VmResult {
     /// One `Core::history` page landed (P5-B1-2): `asset_id` = `None` for the
     /// base/label views, `Some` for one held asset's history page.
     ActivityPage {
+        /// The question generation the request was issued under (P6-V35,
+        /// Fable 059: an answer to an older question is dropped).
+        generation: u64,
         /// The asset context the page was loaded under (`None` = base view).
         asset_id: Option<String>,
         /// The page's rows (Core orders them; the VM sorts + dedupes).
@@ -503,7 +506,7 @@ impl fmt::Debug for VmResult {
             Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
-            Self::ActivityPage { asset_id, rows } => write!(
+            Self::ActivityPage { asset_id, rows, .. } => write!(
                 f,
                 "ActivityPage {{ asset_id: {asset_id:?}, rows: {} }}",
                 rows.len()
@@ -2223,9 +2226,13 @@ impl AppVm {
                     self.about.apply_update(info);
                     self.sync_about();
                 }
-                VmResult::ActivityPage { asset_id, rows } => {
+                VmResult::ActivityPage {
+                    generation,
+                    asset_id,
+                    rows,
+                } => {
                     self.sections.activity.dirty = true;
-                    self.apply_activity_page(asset_id, &rows);
+                    self.apply_activity_page_at(generation, asset_id, &rows);
                 }
                 VmResult::ActivityLabelRefresh { asset_id, rows } => {
                     self.sections.activity.dirty = true;
@@ -2525,6 +2532,12 @@ impl AppVm {
     /// the node-less UI tests call this directly as their feed): apply it to
     /// the VM — `None` = unknown txid → "not found".
     pub fn apply_tx_detail(&mut self, detail: Option<TxDetail>) {
+        // P6-V35 (Fable 059 item 5): the by-id re-read (a label save's) also
+        // refreshes that transaction's loaded activity rows, wherever they
+        // sit — the page-one re-read missed rows past the newest 200.
+        if let Some(d) = &detail {
+            self.activity.refresh_tx(&d.summary);
+        }
         self.tx_detail.apply(detail);
         if self.route() == Screen::TxDetail {
             self.sync_tx_detail();
@@ -2946,12 +2959,26 @@ impl AppVm {
         self.sync_activity();
     }
 
-    /// Apply one history page (the `VmResult::ActivityPage` path; the
-    /// node-less UI tests call this directly as their page feed): the asset
+    /// Apply one history page of the CURRENT question (the node-less UI
+    /// tests' page feed) — [`Self::apply_activity_page_at`] at the current
+    /// generation.
+    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+        let generation = self.activity.generation();
+        self.apply_activity_page_at(generation, asset_id, rows);
+    }
+
+    /// Apply one history page (the `VmResult::ActivityPage` path): the asset
     /// context by id (the VM keeps the display names; a short id covers an
     /// asset that left the held list mid-flight), dedupe against the loaded
-    /// rows and sync while the screen is shown.
-    pub fn apply_activity_page(&mut self, asset_id: Option<String>, rows: &[TxSummary]) {
+    /// rows and sync while the screen is shown. P6-V35 (Fable 059): `generation` is
+    /// the generation the request was issued under — an answer to an older
+    /// question (the chip or search changed meanwhile) is dropped.
+    pub fn apply_activity_page_at(
+        &mut self,
+        generation: u64,
+        asset_id: Option<String>,
+        rows: &[TxSummary],
+    ) {
         let ctx = match asset_id {
             Some(id) => Some(
                 self.activity
@@ -2963,8 +2990,7 @@ impl AppVm {
             ),
             None => None,
         };
-        self.activity.apply_page(ctx, rows);
-        if self.route() == Screen::Activity {
+        if self.activity.apply_page_at(generation, ctx, rows) && self.route() == Screen::Activity {
             self.sync_activity();
         }
     }
@@ -3001,13 +3027,18 @@ impl AppVm {
             return;
         };
         let query = self.activity.page_query(&ctx, before);
+        let generation = self.activity.generation();
         let asset_id = ctx.map(|a| a.asset_id);
         let tx = self.results_tx.clone();
         h.call(
             move |core, rt| rt.block_on(core.history(query)),
             move |res| match res {
                 Ok(rows) => {
-                    let _ = tx.send(VmResult::ActivityPage { asset_id, rows });
+                    let _ = tx.send(VmResult::ActivityPage {
+                        generation,
+                        asset_id,
+                        rows,
+                    });
                 }
                 Err(_) => {
                     let _ = tx.send(VmResult::ActivityError);
