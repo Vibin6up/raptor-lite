@@ -1,0 +1,21 @@
+# P6-V26b (finding 065 part A in the GUI: Tools backup section + Restore from a backup file)
+# the Tools backup section and its VM
+crates/rl-gui/ui/screens/tools-backup.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/src/vm/backup.rs
+# the welcome link and the new restore screen
+crates/rl-gui/ui/screens/onboarding-welcome.slint
+crates/rl-gui/ui/screens/onboarding-restore-backup.slint
+# the router lines (route 22) and the global exports
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/router.rs
+# wiring, clear_secret_globals, the route wipes
+crates/rl-gui/src/vm/mod.rs
+# the guide section and the tests
+docs/USER-GUIDE.md
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/main.rs
+# the Tools tests' window height only (the backup section sits above their card)
+crates/rl-gui/tests/it/ui_tools.rs
+.cards/P6-V26b.*

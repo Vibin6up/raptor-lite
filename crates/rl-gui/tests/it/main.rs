@@ -31,6 +31,7 @@ mod journeys;
 mod ui_activity;
 mod ui_address_book;
 mod ui_assets;
+mod ui_backup;
 mod ui_brand;
 mod ui_components;
 mod ui_cookbook;

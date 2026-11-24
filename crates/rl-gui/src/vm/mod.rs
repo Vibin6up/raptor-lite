@@ -26,6 +26,7 @@ pub mod about;
 pub mod activity;
 pub mod address_book;
 pub mod assets;
+pub mod backup;
 pub mod format;
 pub mod futures;
 pub mod home;
@@ -468,6 +469,9 @@ pub enum VmResult {
     /// A Tools card door result (P6-V26): a plan, the confirm, a status
     /// poll, Stop, the destination list or the unused address.
     Tools(tools::ToolsResult),
+    /// The Tools backup section or the restore-from-backup screen
+    /// (P6-V26b): the two-step hint, a backup, a restore (redacted Debug).
+    Backup(backup::BackupResult),
     /// The Send review's draft was refused as too large (P6-V26, finding
     /// 026 part b): the form offers "Open Input Consolidation".
     SendTooManyCoins,
@@ -589,6 +593,7 @@ impl fmt::Debug for VmResult {
                 write!(f, "FiatPrice({price:?})")
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
+            Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
         }
     }
@@ -775,6 +780,10 @@ pub struct AppVm {
     /// The card's Core door (`None` without a node; tests hand in a fake
     /// through [`AppVm::set_tools_door`]).
     tools_door: Option<Arc<dyn tools::ToolsDoor>>,
+    /// The Tools page's "Back up the wallet file (encrypted)" (P6-V26b).
+    backup: backup::BackupVm,
+    /// The welcome screen's "Restore from a backup file" form (P6-V26b).
+    restore_backup: backup::RestoreBackupVm,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1013,6 +1022,8 @@ impl AppVm {
             settings_loads: 0,
             tools: tools::ToolsVm::new(),
             tools_door,
+            backup: backup::BackupVm::default(),
+            restore_backup: backup::RestoreBackupVm::default(),
         }
     }
 
@@ -1211,6 +1222,9 @@ impl AppVm {
         if s == Screen::Tools {
             // P6-V26: the card plans at once and loads its destination list.
             self.enter_tools();
+            // P6-V26b: the backup section suggests a file and reads whether
+            // two-step unlock is on (its code box).
+            self.enter_backup();
         }
         self.sync_all();
     }
@@ -1485,6 +1499,9 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-V26b: the backup section's lines clear (its success line names
+        // the path); its boxes cleared just above.
+        self.backup_on_leave();
         // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
         // offer (Core forgets its drafts and the refused send on lock).
         if let Some(send_vm) = &self.send_vm {
@@ -1536,7 +1553,10 @@ impl AppVm {
     /// 4. the `SendReview` password;
     /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
     ///    password must not wait in the box the lock screen shows) — and
-    ///    its code box (P6-V19a, 008/009).
+    ///    its code box (P6-V19a, 008/009);
+    /// 6. the Tools review sheet's password (P6-V26);
+    /// 7. the Tools backup section's password and code boxes (P6-V26b);
+    /// 8. the restore-from-backup screen's password box (P6-V26b).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1578,6 +1598,14 @@ impl AppVm {
         self.app
             .global::<ToolsGlobal>()
             .set_password(SharedString::new());
+        // 7 — the Tools backup section's password and code (P6-V26b).
+        let tb = self.app.global::<crate::ToolsBackup>();
+        tb.set_password(SharedString::new());
+        tb.set_code(SharedString::new());
+        // 8 — the restore-from-backup screen's password (P6-V26b).
+        self.app
+            .global::<crate::OnboardingRestoreBackup>()
+            .set_password(SharedString::new());
     }
 
     /// P6-V01 (Fable 009): a password box never outlives its screen. Every
@@ -1604,7 +1632,11 @@ impl AppVm {
             // P6-V26: the Tools review sheet's password box.
             Screen::Tools => {
                 self.app.global::<ToolsGlobal>().set_password(clear());
+                // P6-V26b: the backup section's password and code boxes.
+                self.backup_on_leave();
             }
+            // P6-V26b: the restore-from-backup screen's password box.
+            Screen::OnboardingRestoreBackup => self.restore_backup_on_leave(),
             Screen::SettingsSecurity => {
                 self.security.new_password_edited("");
                 let g = self.app.global::<SecurityGlobal>();
@@ -2688,6 +2720,7 @@ impl AppVm {
                     });
                 }
                 VmResult::Tools(r) => self.apply_tools_result(r),
+                VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::SendTooManyCoins => {
                     // P6-V26 (finding 026 part b): Send all was refused as
                     // too large — the form offers the Tools card.
@@ -2980,6 +3013,8 @@ impl AppVm {
         // P6-V26: the Tools card's debounced plan, its run's status poll
         // (also while locked — a lock never stops a run) and countdown.
         self.tools_tick();
+        // P6-V26b: the backup section's code wait counts down.
+        self.backup_tick(now);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -3052,6 +3087,7 @@ impl AppVm {
                 | Screen::OnboardingImport
                 | Screen::OnboardingServices
                 | Screen::OnboardingWelcome
+                | Screen::OnboardingRestoreBackup
         )
     }
 
@@ -5751,6 +5787,7 @@ const TOAST_QUEUE_CAP: usize = 5;
 pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // P6-V26: the Tools screen and Send's "Open Input Consolidation".
     tools::wire_tools(app, vm);
+    backup::wire_backup(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());

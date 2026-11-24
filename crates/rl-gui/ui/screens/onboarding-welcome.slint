@@ -19,6 +19,8 @@ export global OnboardingWelcome {
     callback create-selected;
     callback restore-selected;
     callback import-selected;
+    // P6-V26b (065 A): Screen::OnboardingRestoreBackup.
+    callback restore-backup-selected;
 }
 
 export component OnboardingWelcomeScreen inherits Rectangle {
@@ -53,7 +55,7 @@ export component OnboardingWelcomeScreen inherits Rectangle {
         }
 
         sub-t := Text {
-            text: "Choose how to start: create a new wallet, restore one from its words, or import a private key.";
+            text: "Choose how to start: create a new wallet, restore one from its words or a backup file, or import a private key.";
             color: Theme.muted;
             font-size: Theme.t-body;
             font-weight: 400;
@@ -96,6 +98,15 @@ export component OnboardingWelcomeScreen inherits Rectangle {
                 secondary: true;
                 clicked => {
                     OnboardingWelcome.import-selected();
+                }
+            }
+
+            // P6-V26b (065 A): the encrypted backup file Tools makes.
+            restore-backup-btn := KitButton {
+                text: "Restore from a backup file";
+                secondary: true;
+                clicked => {
+                    OnboardingWelcome.restore-backup-selected();
                 }
             }
         }

@@ -103,8 +103,8 @@ the other. Pass `--data-dir <PATH>` to either to use a different one.
 
 ## First run — create a wallet
 
-On first launch the welcome screen offers **Create a new wallet**, **Restore from words** and
-**Import a private key**. Creating a wallet takes three steps.
+On first launch the welcome screen offers **Create a new wallet**, **Restore from words**,
+**Import a private key** and **Restore from a backup file**. Creating a wallet takes three steps.
 
 ![Create a wallet](../reports/p5-shots/onboarding-create-light-1024x700.png)
 
@@ -172,7 +172,8 @@ accepts `-` for stdin.
 
 Restore a wallet you created before, or import keys from another tool. The welcome screen keeps
 the two apart: **Restore from words** takes your recovery words, and **Import a private key**
-takes a dump file, a WIF key or an xpub.
+takes a dump file, a WIF key or an xpub. **Restore from a backup file** opens a backup file made
+under **Tools** (see [Back up and restore](#back-up-and-restore)).
 
 ### Restore from words
 
@@ -439,8 +440,9 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 ## Tools
 
-**Tools** sits in the navigation above Settings. It holds the tools you need now and then; the
-first is **Input consolidation**.
+**Tools** sits in the navigation above Settings. It holds the tools you need now and then: first
+**Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)), then
+**Input consolidation**.
 
 ### Input consolidation
 
@@ -561,22 +563,44 @@ are `fiat-price`, `update-check`, `ipfs-previews` (`ask` only applies to `ipfs-p
 
 ---
 
-## Backup
+## Back up and restore
 
-*The 24 words are the backup* — for the coins on addresses the words derive. There is no
-file export and no cloud backup. Write the words down in a safe place; anyone who has the words
-(and, if you set one, the passphrase) can restore your wallet. You can re-show the words at any
-time under **Settings → Security** with your password.
+*The 24 words are the backup* — for the coins on addresses the words derive. There is no cloud
+backup. Write the words down in a safe place; anyone who has the words (and, if you set one, the
+passphrase) can restore your wallet. You can re-show the words at any time under
+**Settings → Security** with your password.
+
+### The encrypted backup file
+
+**Tools → Back up the wallet file (encrypted)** saves a copy of the whole wallet file. The path
+field suggests a file in your home folder named after the wallet and today's date
+(`.rlbackup`); change it if you like. Enter the wallet password (and the code, if two-step unlock
+is on) and press **Back up**. The password is asked every time, also while the wallet is unlocked.
+The app never overwrites a file: if one with that name is already there, pick another name.
+
+What the file holds: the wallet's vault, locked with your password — the keys from the words
+*and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,
+history and the account's public key (xpub). Keep it private, like the words. A watch-only wallet
+backs up too; its file holds no keys. The app makes a backup only when you press **Back up**:
+nothing is saved, sent or uploaded on its own.
+
+To restore it, choose **Restore from a backup file** on the welcome screen, enter the **Backup
+file** path, a **Wallet name** and the **Backup password**, then press **Restore**. The wallet opens
+locked: unlock it with the backup's password (and code, if two-step unlock was on). It then
+catches up from where the backup was made. A file that is not a Raptor Lite backup, a backup
+from a newer version, or a wallet that is already on this computer is refused, and nothing is
+created.
 
 **Keys you imported are not covered by the words.** Keys brought in with `rl-cli import` (a WIF)
 or as the non-HD keys of a `dumpwallet` restore are not derived from the words: they live only
-in the wallet's vault, and there is no export for them. If you keep receiving on such an
-address, keep the original WIF or dump file — or move the coins with `rl-cli sweep` to an address
-the words do cover. A restore from the words alone will not bring imported coins back.
+in the wallet's vault. The encrypted backup file carries them (it holds the vault); the words do
+not. If you keep receiving on such an address, keep the original WIF or dump file or a fresh
+backup file — or move the coins with `rl-cli sweep` to an address the words do cover. A restore
+from the words alone will not bring imported coins back.
 
 Store your data directory separately if you want a convenience copy of cached chain data — but
 restoring it does *not* recover keys. The words recover the keys the words derive; imported
-keys come back only if you kept their WIF or dump file.
+keys come back only from their WIF or dump file, or from an encrypted backup file.
 
 ---
 

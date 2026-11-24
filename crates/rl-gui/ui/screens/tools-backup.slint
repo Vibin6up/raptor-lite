@@ -1,0 +1,136 @@
+// P6-V26b (finding 065 part A): the Tools page's first section — "Back up
+// the wallet file (encrypted)". A path field (prefilled by the VM with a
+// suggested file in the home folder), the password box, the code box when
+// two-step unlock is on, and one Back up button → `Core::backup_wallet`.
+//
+// Layout + bindings only (PLAN §7): the VM (src/vm/backup.rs) owns every
+// string here. The password and code boxes bind two-way to the global, so
+// the VM clearing the global empties the boxes (008/009). Never (065): no
+// e-mail, upload or share button, nothing automatic, no "remember".
+import { Theme } from "../theme.slint";
+import { KitButton, KitField } from "../components/kit.slint";
+
+/// The backup section's view state (the VM writes; the form reads).
+export global ToolsBackup {
+    // The destination file (prefilled; the user may change it).
+    in-out property<string> path;
+    // The secret boxes: read at the press, cleared at once by the VM.
+    in-out property<string> password;
+    in-out property<string> code;
+    // Two-step unlock is on (Core's hint), or Core asked for the code.
+    in property<bool> code-shown;
+    // The error lines, one per box (empty = none).
+    in property<string> path-error;
+    in property<string> password-error;
+    in property<string> code-error;
+    // The success line ("Backup saved (…) to …") — the only place the path
+    // is repeated.
+    in property<string> done-text;
+    // A backup is being written, or a wait runs: the button is disabled.
+    in property<bool> busy;
+    callback path-edited(text: string);
+    callback backup-pressed;
+}
+
+/// The section card (first in the Tools column; its own bottom gap).
+export component ToolsBackupCard inherits VerticalLayout {
+    padding-bottom: Theme.s3;
+
+    backup-card := Rectangle {
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: backup-lay.preferred-height;
+
+        backup-lay := VerticalLayout {
+            width: parent.width;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            alignment: start;
+
+            backup-title := Text {
+                text: "Back up the wallet file (encrypted)";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            backup-intro := Text {
+                text: "Saves a copy of this wallet, locked with your password. Keep it private: it also shows your addresses and history to anyone who has it.";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            // Core has no watch-only flag in its API, so the line is always
+            // there (the brief's "its line says the file holds no keys").
+            watch-t := Text {
+                text: "A watch-only wallet backs up too. Its file holds no keys.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            path-field := KitField {
+                label: "Backup file";
+                value <=> ToolsBackup.path;
+                error: ToolsBackup.path-error;
+                disabled: ToolsBackup.busy;
+                edited(t) => {
+                    ToolsBackup.path-edited(t);
+                }
+            }
+
+            password-field := KitField {
+                label: "Wallet password";
+                password: true;
+                value <=> ToolsBackup.password;
+                error: ToolsBackup.password-error;
+                disabled: ToolsBackup.busy;
+                submitted => {
+                    ToolsBackup.backup-pressed();
+                }
+            }
+
+            if ToolsBackup.code-shown: KitField {
+                label: "Two-step code";
+                password: true;
+                value <=> ToolsBackup.code;
+                error: ToolsBackup.code-error;
+                disabled: ToolsBackup.busy;
+                submitted => {
+                    ToolsBackup.backup-pressed();
+                }
+            }
+
+            HorizontalLayout {
+                alignment: start;
+
+                backup-btn := KitButton {
+                    text: "Back up";
+                    disabled: ToolsBackup.busy;
+                    clicked => {
+                        ToolsBackup.backup-pressed();
+                    }
+                }
+            }
+
+            if ToolsBackup.done-text != "": Text {
+                text: ToolsBackup.done-text;
+                color: Theme.text;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+        }
+    }
+}
