@@ -23,6 +23,17 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -672,7 +683,7 @@ fn regtest_wire_effect() {
     );
     let (nodes, env) = load_env().expect("load regtest env");
     let Some(smart) = nodes.iter().find(|n| n.role == "smartnode").cloned() else {
-        eprintln!("E2E-SKIP: regtest_wire_effect: env has no role:smartnode node");
+        early_return!("E2E-SKIP: regtest_wire_effect: env has no role:smartnode node");
         return;
     };
     let tip_h: u64 = match node_rpc(&smart, "getblockcount", &[])
@@ -681,7 +692,7 @@ fn regtest_wire_effect() {
     {
         Some(h) if h > 0 => h,
         _ => {
-            eprintln!("E2E-SKIP: regtest_wire_effect: smartnode unreachable");
+            early_return!("E2E-SKIP: regtest_wire_effect: smartnode unreachable");
             return;
         }
     };
@@ -1326,7 +1337,10 @@ fn regtest_wire_effect() {
         .expect("write manifest");
         println!("  manifest -> {}", mp.display());
     } else {
-        eprintln!("  (corpus/manifest write off — set RL_WIRE_CAPTURE=1 to record frames)");
+        // P6-V42 (finding 070 item 5): the manual part that did not run.
+        early_return!(
+            "NOT-RUN: regtest_wire_effect: corpus/manifest write off — set RL_WIRE_CAPTURE=1 to record frames"
+        );
     }
     println!("regtest_wire_effect: all outbound effects proven");
 }

@@ -24,6 +24,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+/// P6-V42 (finding 070 item 5): an early return's marker goes straight to
+/// stderr, past libtest's output capture, so a plain `cargo test` shows what
+/// did not run (`eprintln!` output of a passing test is swallowed). The gates
+/// run `--nocapture` and see the same line either way.
+macro_rules! early_return {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, mpsc};
@@ -421,7 +432,7 @@ fn env_path() -> PathBuf {
 fn bring_up() -> Option<Vec<(String, u16)>> {
     let up = xtask_regtest("up", &[]);
     if !up.status.success() {
-        eprintln!(
+        early_return!(
             "E2E-SKIP: regtest harness did not come up\n--- stderr tail ---\n{}",
             tail(&up.stderr, 12)
         );
@@ -434,7 +445,7 @@ fn bring_up() -> Option<Vec<(String, u16)>> {
                 Err(e) => e,
                 Ok(_) => "regtest env json lists no node P2P ports".to_string(),
             };
-            eprintln!("E2E-SKIP: {msg}");
+            early_return!("E2E-SKIP: {msg}");
             let _ = xtask_regtest("down", &[]);
             None
         }
@@ -639,7 +650,7 @@ fn bootstrap_live_home_rows_and_price_off() {
     // Harness up (decision 2): no harness → `E2E-SKIP:` marker + pass; it is
     // taken down at test end (including on a panic).
     let Some(ports) = bring_up() else {
-        eprintln!("E2E-SKIP: no regtest harness (run `cargo xtask regtest up`)");
+        early_return!("E2E-SKIP: no regtest harness (run `cargo xtask regtest up`)");
         return;
     };
     let _down = HarnessDown;
