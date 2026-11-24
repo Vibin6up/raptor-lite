@@ -290,6 +290,16 @@ fn count_pattern(hay: &str, frags: &[&str]) -> usize {
     count
 }
 
+/// The markers `ignore_diff` counts, by name. P6-W24: an ignored test with
+/// a reason is a marker too. The bare spelling ends in `]`, the reason
+/// spelling in `=`, so the two never count the same attribute twice.
+const DRIFT_MARKERS: [(&str, &[&str]); 4] = [
+    ("ignore", &["#[", "ignore", "]"]),
+    ("ignore =", &["#[", "ignore", "="]),
+    ("todo", &["todo", "!", "("]),
+    ("unimp", &["unimplemented", "!", "("]),
+];
+
 /// No NEW ignored tests / todo markers vs the merge base with `main`
 /// (PLAN §9.5 G0). Counted in EVERY changed text file — not just `*.rs` —
 /// so a card cannot smuggle markers into a compiled crate via `include!()`
@@ -305,11 +315,7 @@ fn count_pattern(hay: &str, frags: &[&str]) -> usize {
 /// assembled from split literals so this file never contains the raw
 /// markers (it would trip its own check).
 pub fn ignore_diff(root: &Path, card: Option<&str>) -> Result<(), String> {
-    let tokens: [(&str, &[&str]); 3] = [
-        ("ignore", &["#[", "ignore", "]"]),
-        ("todo", &["todo", "!", "("]),
-        ("unimp", &["unimplemented", "!", "("]),
-    ];
+    let tokens = DRIFT_MARKERS;
     let changed = changed_files(root)?;
     let base = merge_base(root);
     let mut bad = Vec::new();
@@ -1819,9 +1825,10 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClickRuleAllow, RL_GUI_CLICK_ALLOWLIST, RL_GUI_ICON_BEGIN, RL_GUI_ICON_BLOCK,
-        RL_GUI_ICON_END, RL_GUI_TESTS_DIR, click_rule_scan, collect_test_files, count_pattern,
-        declared_target_paths, parse_click_rule_allowlist, read, rl_gui_violations, vectors_files,
+        ClickRuleAllow, DRIFT_MARKERS, RL_GUI_CLICK_ALLOWLIST, RL_GUI_ICON_BEGIN,
+        RL_GUI_ICON_BLOCK, RL_GUI_ICON_END, RL_GUI_TESTS_DIR, click_rule_scan, collect_test_files,
+        count_pattern, declared_target_paths, parse_click_rule_allowlist, read, rl_gui_violations,
+        vectors_files,
     };
     use crate::toml;
 
@@ -1831,6 +1838,37 @@ mod tests {
     /// `ignore_diff` above).
     fn joined(frags: &[&str]) -> String {
         frags.concat()
+    }
+
+    /// P6-W24: every spelling of an ignored test counts as exactly one
+    /// marker, the reason form included (it slipped past the check before).
+    fn drift_markers_in(hay: &str) -> usize {
+        DRIFT_MARKERS
+            .iter()
+            .map(|(_, frags)| count_pattern(hay, frags))
+            .sum()
+    }
+
+    #[test]
+    fn an_ignored_test_with_a_reason_is_a_drift_marker() {
+        let word = "ignore";
+        assert_eq!(drift_markers_in(&format!("#[{word}]")), 1);
+        assert_eq!(drift_markers_in(&format!("#[{word} = \"slow\"]")), 1);
+        assert_eq!(
+            drift_markers_in(&format!(
+                "#[ {word}
+= \"slow\" ]"
+            )),
+            1
+        );
+        assert_eq!(drift_markers_in(&format!("#[cfg({word})]")), 0);
+        let both = format!(
+            "#[{word}]
+fn a() {{}}
+#[{word} = \"x\"]
+fn b() {{}}"
+        );
+        assert_eq!(drift_markers_in(&both), 2);
     }
 
     #[test]
