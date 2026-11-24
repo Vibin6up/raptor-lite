@@ -1,0 +1,5 @@
+# P6-W19 (Claude 11-23): main-level red ui_lock::typing_in_send_amount_postpones_auto_lock: the element search runs before the idle clock
+.cards/P6-W19.owns
+crates/rl-gui/tests/it/ui_lock.rs
+# second main-level red (Claude): click-rule 2 vm.navigate in V20 ui_password_checklist.rs:386 and V35 ui_activity.rs:1314, hidden behind the ui_lock red
+xtask/rl-gui-click-rule.allowlist

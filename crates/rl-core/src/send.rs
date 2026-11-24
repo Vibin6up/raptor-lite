@@ -100,7 +100,7 @@ pub(crate) const DRAFT_TTL_SECS: i64 = 600;
 static DRAFT_TTL_OVERRIDE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 
 /// The TTL in force right now (the test override, else the constant).
-fn draft_ttl_secs() -> i64 {
+pub(crate) fn draft_ttl_secs() -> i64 {
     match DRAFT_TTL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
         t if t >= 0 => t,
         _ => DRAFT_TTL_SECS,
@@ -108,7 +108,7 @@ fn draft_ttl_secs() -> i64 {
 }
 
 /// Unix seconds now (clock skew → 0; a timestamp, never a secret).
-fn now_unix_secs() -> i64 {
+pub(crate) fn now_unix_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -433,13 +433,13 @@ fn check_change(
 // part of what a caller sees, and it differs between the paths.
 
 /// The open wallet database, or the typed `NoWallet`.
-fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
+pub(crate) fn wallet_db(rt: &CoreRuntime) -> Result<&WalletDb, CoreError> {
     rt.db.as_ref().ok_or(CoreError::NoWallet)
 }
 
 /// Locked means NEITHER key source is loaded (Fable F11, P4-B5-1): a
 /// WIF-only wallet unlocks with no keychain but a loaded imported account.
-fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
+pub(crate) fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
     if rt.keychain.is_none() && rt.imported.is_none() {
         return Err(CoreError::WalletLocked);
     }
@@ -450,7 +450,7 @@ fn require_keys(rt: &CoreRuntime) -> Result<(), CoreError> {
 /// handle is dropped before any write path). `Ledger::selectable_utxos`
 /// already excludes spent coins and the untrusted unconfirmed (P3-H6,
 /// Fable F17); the coin flags are left to `Coin::is_spendable`.
-fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
+pub(crate) fn selectable_views(db: &WalletDb, params: Params) -> Result<Vec<UtxoView>, CoreError> {
     let ledger = Ledger::open(db.path(), params)
         .map_err(|e: LedgerError| CoreError::Other(format!("ledger open: {e}")))?;
     ledger
@@ -471,13 +471,33 @@ pub(crate) struct DraftContext {
 
 impl DraftContext {
     /// Read the ledger rows, then the key forms.
+    ///
+    /// P6-V24a (finding 039, consolidation spec §3.4): a coin an input
+    /// consolidation holds — the round-1 inputs while it signs, the inputs
+    /// of every signed transaction not sent yet — is left out, so no draft
+    /// path can select a coin a signed round needs.
     pub(crate) fn load(rt: &CoreRuntime, db: &WalletDb) -> Result<Self, CoreError> {
-        let views = selectable_views(db, rt.params)?;
+        let mut views = selectable_views(db, rt.params)?;
+        let reserved = rt.consolidation.reserved();
+        if !reserved.is_empty() {
+            views.retain(|v| {
+                !reserved.contains(&OutPoint {
+                    txid: v.txid,
+                    vout: v.vout,
+                })
+            });
+        }
         let uncompressed = uncompressed_addresses(rt)?;
         Ok(Self {
             views,
             uncompressed,
         })
+    }
+
+    /// The address belongs to an uncompressed imported key: a coin there
+    /// is a 180-byte input (finding 025).
+    pub(crate) fn is_uncompressed(&self, address: &str) -> bool {
+        self.uncompressed.contains(address)
     }
 
     /// One ledger row as a selection [`Coin`] with its REAL input size
@@ -506,7 +526,7 @@ impl DraftContext {
 /// the preset default. The floor and the ceiling both live in
 /// [`fee_rate_from_sats_per_vb`] (P6-F005). A request rate is used without
 /// reading the setting.
-fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
+pub(crate) fn resolve_rate(db: &WalletDb, requested: Option<u32>) -> Result<FeeRate, CoreError> {
     let sat_vb = match requested {
         Some(v) => Some(v),
         None => settings_fee(db)?,
@@ -1398,6 +1418,16 @@ pub(crate) fn draft_asset_send(
     } else {
         select_unique_by_ids(&asset_coins, &req.asset_id, &named_ids)?
     };
+    // P6-V36 (finding 027): the selection carries exactly the requested
+    // amount, on both branches, so request and selection stay in step for
+    // good (a named-id send once drafted only the ids it found; a corrupt
+    // fractional unique coin would spend more than its output).
+    if sel.inputs_amount.checked_sub(sel.change_amount) != Some(req.amount) {
+        return Err(CoreError::Other(format!(
+            "asset {}: the selected coins ({} base units, change {}) are out of step with the {} base units requested; nothing was drafted",
+            req.asset_id, sel.inputs_amount, sel.change_amount, req.amount
+        )));
+    }
 
     // 6. Key-path map for the scan window (unlocked keychain derivation).
     let keymap = keymap(Some(keychain), rt)?;
@@ -1777,6 +1807,12 @@ fn map_select_asset(e: coinselect::SelectError) -> CoreError {
 /// not named — raptor-lite spends unique coins WHOLE: a coin's range is
 /// never split (Core's `sendasset` splits ranges wallet-side; the SPV
 /// wallet keeps the stricter, simpler rule).
+///
+/// P6-V36 (finding 027): every named id must be held. When some are and
+/// some are not, the refusal names each missing id
+/// ([`CoreError::UniqueIdsNotHeld`]); it used to send the ids it found.
+/// When no coin covers any named id, the older message stays (V08's
+/// golden `asset_unique_by_ids` records it).
 fn select_unique_by_ids(
     coins: &[AssetCoin],
     asset_id: &str,
@@ -1794,16 +1830,25 @@ fn select_unique_by_ids(
         )));
     }
     let mut chosen: Vec<AssetCoin> = Vec::new();
+    let mut missing: BTreeSet<u64> = ids.clone();
     for c in &mine {
         let start = c.unique_id.unwrap_or(0);
-        let end = start + c.unique_count() as u64;
-        if (start..end).any(|id| ids.contains(&id)) {
+        let end = start.saturating_add(u64::try_from(c.unique_count()).unwrap_or(0));
+        // The named ids inside the coin's range: a range query, so the work
+        // is the named ids, never the size of the coin's range.
+        let named = ids.range(start..end).count() as u64;
+        if named > 0 {
             // Whole-coin rule: EVERY id the coin holds must be named,
             // or the request would split the coin's range.
-            if !(start..end).all(|id| ids.contains(&id)) {
+            if named != end - start {
                 return Err(CoreError::Other(format!(
                     "unique ids refused for {asset_id}: the coin holding {start}-{end} includes ids not named — raptor-lite spends unique coins whole (a range is never split)"
                 )));
+            }
+            // Every id of this coin is named (above), so this walks named
+            // ids only.
+            for id in start..end {
+                missing.remove(&id);
             }
             chosen.push((**c).clone());
         }
@@ -1812,6 +1857,11 @@ fn select_unique_by_ids(
         return Err(CoreError::Other(format!(
             "no coin holdings cover the named unique ids for {asset_id} (held ranges never overlap them)"
         )));
+    }
+    if !missing.is_empty() {
+        return Err(CoreError::UniqueIdsNotHeld {
+            ids: missing.into_iter().collect(),
+        });
     }
     chosen.sort_by_key(|c| c.unique_id.unwrap_or(0));
     let inputs_amount: i64 = chosen.iter().map(|c| c.amount).sum();
@@ -1927,13 +1977,13 @@ fn map_select(e: coinselect::SelectError) -> CoreError {
 }
 
 /// B3-1 build error → frozen `CoreError` (no key material crosses, rule 8).
-fn map_build(e: BuildError) -> CoreError {
+pub(crate) fn map_build(e: BuildError) -> CoreError {
     CoreError::Other(e.to_string())
 }
 
 /// The P2PKH `scriptPubKey` for an address (25 bytes). v0 builds P2PKH
 /// payments only (RTM is No-SegWit, ADR-0004).
-fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
+pub(crate) fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
     match addr {
         Address::P2pkh(h) => {
             let h = h.as_bytes();
@@ -1956,7 +2006,7 @@ fn p2pkh_script(addr: &Address) -> Result<Vec<u8>, CoreError> {
 /// keys' addresses (Fable F11, P4-B5-1) when the imported account is
 /// loaded. A WIF-only wallet therefore gets a map of its imported
 /// addresses alone.
-fn keymap(
+pub(crate) fn keymap(
     keychain: Option<&Keychain>,
     rt: &CoreRuntime,
 ) -> Result<HashMap<String, KeySource>, CoreError> {
@@ -2268,6 +2318,12 @@ pub(crate) fn prepare_confirm(rt: &mut CoreRuntime, draft: DraftId) -> Result<Ra
         return Err(CoreError::Other(
             "draft is stale: an input is held by another send".into(),
         ));
+    }
+    // P6-V24a (consolidation spec §3.4): a coin an input consolidation
+    // holds is stale for a draft made before the consolidation took it.
+    let reserved = rt.consolidation.reserved();
+    if stored.inputs.iter().any(|i| reserved.contains(&i.outpoint)) {
+        return Err(CoreError::Other("draft is stale: inputs changed".into()));
     }
     // Fable F13 staleness re-check, BEFORE signing: re-read the ledger on
     // the same WAL file (read-only open; the handle is dropped before any
@@ -3224,7 +3280,7 @@ mod tests {
         use rl_store::VaultSecrets;
         use rl_store::vault::KdfParams;
         use rl_wallet::coinselect::ASSET_COIN;
-        use rl_wallet::ledger::{FLAG_ASSET, TxStatus};
+        use rl_wallet::ledger::{FLAG_ASSET, FLAG_FUTURE_LOCKED, TxStatus};
         use std::collections::BTreeSet;
         use std::path::Path;
 
@@ -3453,6 +3509,37 @@ mod tests {
             let ids: BTreeSet<u64> = [5].iter().copied().collect();
             let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
             assert!(e.to_string().contains("no coin holdings cover"), "{e}");
+        }
+
+        /// P6-V36 (finding 027): named ids the wallet does not hold are
+        /// refused, and the error names every one of them. The old
+        /// selection dropped them and sent the ids it found.
+        #[test]
+        fn unique_by_ids_names_every_id_not_held() {
+            let coins = vec![coin(1, UNIQUE_ID, true, Some(42), ASSET_COIN)]; // [42,43)
+            let ids: BTreeSet<u64> = [42, 99].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            let ids: BTreeSet<u64> = [7, 42, 99, 100].into_iter().collect();
+            let e = select_unique_by_ids(&coins, UNIQUE_ID, &ids).unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[7, 99, 100]),
+                "{e:?}"
+            );
+            // Only the held id: one coin, exactly id 42.
+            let ids: BTreeSet<u64> = [42].into_iter().collect();
+            let sel = select_unique_by_ids(&coins, UNIQUE_ID, &ids)
+                .unwrap_or_else(|e| panic!("select: {e}"));
+            assert_eq!(sel.coins.len(), 1, "{sel:?}");
+            assert_eq!(sel.coins[0].unique_id, Some(42), "{sel:?}");
+            assert_eq!(sel.inputs_amount, ASSET_COIN, "{sel:?}");
+            // Addendum D: a future-locked coin holding 42 is not offered.
+            let mut locked = coins[0].clone();
+            locked.flags |= FLAG_FUTURE_LOCKED;
+            assert!(select_unique_by_ids(&[locked], UNIQUE_ID, &ids).is_err());
         }
 
         // — through the api (verified gate + build) —
@@ -3823,6 +3910,75 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.to_string().contains("never split"), "{e}");
+            core.shutdown().await;
+        }
+
+        /// P6-V36 (finding 027) through the api: ids {42, 99} with only 42
+        /// held is refused and names 99 (the old draft sent 42 alone); {42}
+        /// builds one asset output for exactly id 42.
+        #[tokio::test]
+        async fn unique_named_ids_not_held_are_named() {
+            let (core, dir) = start_unlocked("notheld").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(42),
+                amount: ASSET_COIN,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            let e = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, 2 * ASSET_COIN, vec![42, 99]))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(e, CoreError::UniqueIdsNotHeld { ref ids } if ids == &[99]),
+                "{e:?}"
+            );
+            assert_eq!(e.to_string(), "This wallet does not hold unique id #99.");
+            let d = core
+                .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, vec![42]))
+                .await
+                .unwrap_or_else(|e| panic!("draft_asset_send: {e}"));
+            let sent: Vec<AssetTransfer> =
+                d.outputs.iter().filter_map(|o| o.asset.clone()).collect();
+            assert_eq!(sent.len(), 1, "{d:?}");
+            assert!(
+                sent[0].is_unique && sent[0].unique_id == Some(42) && sent[0].amount == ASSET_COIN,
+                "{sent:?}"
+            );
+            core.shutdown().await;
+        }
+
+        /// P6-V36 (finding 027, second half): after selection, on both
+        /// branches, the selected amount minus the change must equal the
+        /// request. A unique coin whose amount is not a whole number of ids
+        /// (1.5, corrupt data) matches one id; the old code drafted a send
+        /// that spends 1.5 for an output of 1 (and the count branch tripped
+        /// a debug assertion). Now a typed refusal.
+        #[tokio::test]
+        async fn asset_selection_out_of_step_with_the_request_is_refused() {
+            let (core, dir) = start_unlocked("outofstep").await;
+            let addr = core.receive_address(None).await;
+            let t = AssetTransfer {
+                asset_id: UNIQUE_ID.into(),
+                is_unique: true,
+                unique_id: Some(7),
+                amount: ASSET_COIN + ASSET_COIN / 2,
+            };
+            feed_mined_tx(&dir, &addr, &[&t], 2 * RTM);
+            cache_row(&dir, UNIQUE_ID, MetaSource::Verified);
+            for ids in [vec![7], vec![]] {
+                let e = core
+                    .draft_asset_send(req(foreign_addr(), UNIQUE_ID, ASSET_COIN, ids.clone()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(e, CoreError::Other(ref m) if m.contains("out of step")),
+                    "ids {ids:?}: {e:?}"
+                );
+            }
             core.shutdown().await;
         }
     }
