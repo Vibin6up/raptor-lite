@@ -92,7 +92,7 @@ const MAX_FEE_RATE_SAT_PER_VB: u32 = rl_core::api::FEE_RATE_MAX_SAT_PER_VB;
 /// sat). A draft whose miner fee is above it is refused (exit 1, before
 /// confirm, nothing broadcast) unless the command carries
 /// `--allow-high-fee`.
-const MAX_MINER_FEE_SATS: u64 = 100_000_000;
+const MAX_MINER_FEE_SATS: u64 = rl_core::amount::COIN;
 
 // ---------------------------------------------------------------------------
 // command model
@@ -1460,7 +1460,7 @@ fn fee_rate_refusal(rate: u32) -> String {
     // P6-V06: the limit and the presets are Core's constants (no copies).
     // P6-V06-F2: the limit keeps its thousands separator ("1,000").
     let [minimum, priority] = rl_core::api::FEE_PRESETS_SAT_PER_VB;
-    let max = rl_core::spv::group_digits(u64::from(MAX_FEE_RATE_SAT_PER_VB));
+    let max = rl_core::amount::group_digits(u64::from(MAX_FEE_RATE_SAT_PER_VB));
     format!(
         "fee rate {rate} sat/vB is above the max of {max} sat/vB (the presets are minimum \
          {minimum}, priority {priority} — Minimum is the default); lower --fee-rate"
@@ -2218,11 +2218,10 @@ fn parse_timeout(s: &str) -> Result<Duration, String> {
     })
 }
 
-/// Satoshis -> RTM (8 decimals) for human output.
+/// Satoshis -> RTM (always 8 decimals: the CLI's columns line up) for human
+/// output.
 fn rtm(sats: u64) -> String {
-    let whole = sats / 100_000_000;
-    let frac = sats % 100_000_000;
-    format!("{whole}.{frac:08}")
+    rl_core::amount::format_fixed(sats, rl_core::amount::DECIMALS)
 }
 
 /// Sync phase -> stable snake-case name (JSON and human).
@@ -2786,36 +2785,18 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
 /// on the RTM scale (value × 10^8, like [`asset_amount`] reads back).
 /// Up to 8 decimal places; an amount with more decimals than the asset
 /// declares is refused by the wallet's `validateAmount` gate (P4-B3-2).
+///
+/// P6-V30: the reading is `rl_core::amount`'s, the one every GUI amount box
+/// uses (".5" is half a unit); only the wording is the CLI's.
 fn parse_asset_amount(s: &str) -> Result<i64, String> {
+    use rl_core::amount::{AmountError, DECIMALS, parse_i64};
     let s = s.trim();
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (s, ""),
-    };
-    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
-    if int_part.is_empty() && frac_part.is_empty() {
-        return Err("amount is empty".into());
-    }
-    if !digits(int_part) || !digits(frac_part) {
-        return Err(format!("'{s}' is not a plain decimal number"));
-    }
-    if frac_part.len() > 8 {
-        return Err(format!("'{s}' has more than 8 decimal places"));
-    }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| format!("'{s}' is too large"))?;
-    let frac: u128 = if frac_part.is_empty() {
-        0
-    } else {
-        let padded = format!("{:0<8}", frac_part);
-        padded.parse().unwrap_or(0)
-    };
-    let base = int
-        .checked_mul(10u128.pow(8))
-        .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| format!("'{s}' is too large"))?;
-    i64::try_from(base).map_err(|_| format!("'{s}' is too large"))
+    parse_i64(s, DECIMALS).map_err(|e| match e {
+        AmountError::Empty => "amount is empty".to_owned(),
+        AmountError::NotANumber => format!("'{s}' is not a plain decimal number"),
+        AmountError::TooManyDecimals(_) => format!("'{s}' has more than 8 decimal places"),
+        AmountError::TooLarge => format!("'{s}' is too large"),
+    })
 }
 
 /// The asset amount in the asset's decimals: `base / 10^(8−decimals)` as a
@@ -2825,20 +2806,12 @@ fn asset_amount(base: i64, decimals: Option<u8>) -> String {
         // Unknown decimals (metadata not yet resolved): raw base integer.
         return base.to_string();
     };
-    let d = d as usize;
     let sign = if base < 0 { "-" } else { "" };
-    let b = base.unsigned_abs();
-    // value = base / 1e8 (Core's RTM-scale unit); `decimals` digits follow.
-    if d == 0 {
-        return format!("{sign}{}", b / 100_000_000u64);
-    }
-    let total = b / 10u64.pow((8 - d) as u32); // value × 10^d
-    let scale = 10u64.pow(d as u32);
+    // value = base / 1e8 (Core's RTM-scale unit); exactly `decimals` digits
+    // follow (cut, not rounded).
     format!(
-        "{sign}{}.{:0width$}",
-        total / scale,
-        total % scale,
-        width = d
+        "{sign}{}",
+        rl_core::amount::format_fixed(base.unsigned_abs(), d)
     )
 }
 
@@ -5084,7 +5057,7 @@ fn asset_note(v: &ScriptView) -> String {
     let Some(a) = v.asset.as_ref() else {
         return String::new();
     };
-    let count = (a.amount / 100_000_000).max(1) as u64;
+    let count = (a.amount / rl_core::amount::COIN_I64).max(1) as u64;
     if a.is_unique {
         match a.unique_id {
             Some(id) if count == 1 => format!("  [unique id {id}]"),
@@ -5236,6 +5209,44 @@ mod tests {
         assert!(parse_asset_amount("abc").is_err());
         assert!(parse_asset_amount("0.000000001").is_err()); // 9 places
         assert!(parse_asset_amount("99999999999").is_err()); // > i64/1e8
+    }
+
+    /// P6-V30 (finding 068 item 1): `--amount` reads every string like the
+    /// GUI's amount boxes (the same table as rl-gui's
+    /// `one_amount_rule_for_every_entry_point`), in the CLI's own words.
+    /// ".5" is accepted (it was "'.5' is too large").
+    #[test]
+    fn amount_rule_matches_the_gui() {
+        let not_a_number = |s: &str| Err(format!("'{s}' is not a plain decimal number"));
+        let rows: [(&str, Result<i64, String>); 13] = [
+            ("1", Ok(100_000_000)),
+            ("1.", Ok(100_000_000)),
+            (".5", Ok(50_000_000)),
+            (
+                "0.123456789",
+                Err("'0.123456789' has more than 8 decimal places".to_owned()),
+            ),
+            ("1,5", not_a_number("1,5")),
+            (" 1 ", Ok(100_000_000)),
+            ("1e3", not_a_number("1e3")),
+            ("-1", not_a_number("-1")),
+            ("+1", not_a_number("+1")),
+            ("", Err("amount is empty".to_owned())),
+            (".", Err("amount is empty".to_owned())),
+            ("92233720368.54775807", Ok(i64::MAX)),
+            (
+                "92233720368.54775808",
+                Err("'92233720368.54775808' is too large".to_owned()),
+            ),
+        ];
+        let wrong: Vec<String> = rows
+            .into_iter()
+            .filter_map(|(input, want)| {
+                let got = parse_asset_amount(input);
+                (got != want).then(|| format!("{input:?}: got {got:?}, want {want:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// `parse_after_time` (P4-B1-2): Unix seconds pass through; ISO-8601

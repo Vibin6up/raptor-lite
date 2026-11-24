@@ -10,8 +10,8 @@ use rl_core::api::{FINALITY_DEPTH, FiatPrice, FutureLock, PeerSummary, SyncPhase
 
 use crate::{BadgeStatus, StatusTone};
 
-/// Satoshis per whole RTM (8 decimals, PLAN §6.1).
-pub const SATS_PER_RTM: u64 = 100_000_000;
+/// Satoshis per whole RTM (8 decimals, PLAN §6.1): `rl_core::amount::COIN`.
+pub const SATS_PER_RTM: u64 = rl_core::amount::COIN;
 
 /// Core's finality depth — six confirmations (PLAN §5.13 / §6.3; re-export of
 /// `rl_core::api::FINALITY_DEPTH`). "Confirmed" means six blocks (or one block
@@ -108,20 +108,9 @@ pub fn status_badge(
     }
 }
 
-/// Thousands-separate a non-negative integer: `1458817` → `"1,458,817"`.
-#[must_use]
-pub fn group_digits(n: u64) -> String {
-    let s = n.to_string();
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(*b as char);
-    }
-    out
-}
+/// Thousands-separate a non-negative integer: `1458817` → `"1,458,817"`
+/// (P6-V30: the one copy in `rl_core::amount`).
+pub use rl_core::amount::group_digits;
 
 /// Format whole satoshi as an RTM amount (decision 1): 8 decimals, trailing
 /// zeros trimmed, thousands separators.
@@ -132,15 +121,7 @@ pub fn group_digits(n: u64) -> String {
 /// `("21,000,000", "RTM")`.
 #[must_use]
 pub fn rtm_amount(sats: u64) -> (String, &'static str) {
-    let whole = sats / SATS_PER_RTM;
-    let frac = sats % SATS_PER_RTM;
-    let whole_s = group_digits(whole);
-    if frac == 0 {
-        return (whole_s, "RTM");
-    }
-    let frac_s = format!("{frac:08}");
-    let frac_s = frac_s.trim_end_matches('0');
-    (format!("{whole_s}.{frac_s}"), "RTM")
+    (rl_core::amount::format_grouped(sats), "RTM")
 }
 
 /// The one-string form of [`rtm_amount`] (`"12.5 RTM"`): the small balance
@@ -460,13 +441,26 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
 /// 14:30` (UTC — the mined time / first-seen time, Unix seconds). The day
 /// part reuses `civil_from_days`; non-positive timestamps (no mined time)
 /// show `"—"`.
+///
+/// P6-V30: still UTC. Local time needs a zone source, and no crate in the
+/// allowlist has one (chrono is only in the lock through Slint), so the card
+/// stopped there; [`absolute_time_at`] takes the offset once one is chosen.
 #[must_use]
 pub fn absolute_time(timestamp: i64) -> String {
+    absolute_time_at(timestamp, 0)
+}
+
+/// [`absolute_time`] at a fixed UTC offset (seconds east of UTC; `-18_000`
+/// = UTC−5). The zone is a parameter so the shown wall time is testable
+/// without the machine's zone.
+#[must_use]
+pub fn absolute_time_at(timestamp: i64, utc_offset_secs: i32) -> String {
     if timestamp <= 0 {
         return "—".to_owned();
     }
-    let days = timestamp.div_euclid(86_400);
-    let secs_of_day = timestamp.rem_euclid(86_400);
+    let local = timestamp.saturating_add(i64::from(utc_offset_secs));
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
     format!(
         "{} {d}, {y}, {:02}:{:02}",
@@ -631,6 +625,25 @@ pub fn row_title(label: &Option<String>, net_sats: i64, asset: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P6-V30: the wall time follows the injected zone, across a day line
+    /// both ways; offset 0 is the UTC text `absolute_time` still shows.
+    #[test]
+    fn absolute_time_follows_the_injected_zone() {
+        let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC
+        let cases = [
+            (0, "Nov 22, 2026, 15:20"),
+            (-18_000, "Nov 22, 2026, 10:20"),
+            (19_800, "Nov 22, 2026, 20:50"),
+            (32_400, "Nov 23, 2026, 00:20"),
+            (-57_600, "Nov 21, 2026, 23:20"),
+        ];
+        for (offset, want) in cases {
+            assert_eq!(absolute_time_at(ts, offset), want, "offset {offset}");
+        }
+        assert_eq!(absolute_time(ts), "Nov 22, 2026, 15:20");
+        assert_eq!(absolute_time_at(0, 3600), "—");
+    }
 
     /// P6-BADGE-2 item 1: the ONE status → user-word mapping, across every
     /// state and the locked/unlocked split. A row at height `h` under `tip`

@@ -1189,7 +1189,7 @@ fn settle(
 /// Base units per whole asset coin — Core's `COIN`. A unique asset's
 /// `nAmount` counts its ids as `nAmount / COIN` (spec 06 §3.6: the range is
 /// `[uniqueId, uniqueId + nAmount/COIN)`).
-pub const ASSET_COIN: i64 = 100_000_000;
+pub const ASSET_COIN: i64 = rl_primitives::amount::COIN_I64;
 
 /// An asset-transfer coin offered to [`select_asset`] — one ledger `utxos`
 /// row with `FLAG_ASSET`: outpoint + the coin's full `CAssetTransfer`

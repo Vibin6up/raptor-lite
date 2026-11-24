@@ -1,0 +1,28 @@
+# P6-V30 (finding 055) — one amount module, one payment-link parser, the
+# amount-literals check. Local time stopped: it needs a new dependency.
+#
+# This card's files:
+.cards/P6-V30.*
+.cards/P6-V30.owns
+crates/rl-primitives/src/amount.rs
+crates/rl-primitives/src/lib.rs
+crates/rl-primitives/src/network.rs
+crates/rl-primitives/src/address.rs
+crates/rl-primitives/fuzz/fuzz_targets/uri.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/fuzz/fuzz_targets/uri.rs
+xtask/src/checks.rs
+xtask/src/gate.rs
+xtask/src/main.rs

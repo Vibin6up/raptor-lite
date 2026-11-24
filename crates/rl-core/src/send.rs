@@ -66,8 +66,8 @@ use crate::{Address, Params};
 const ACCOUNT: u32 = 0;
 /// Scan window beyond the highest stored address index (spec 13 gap).
 const SCAN_GAP: u32 = 20;
-/// One RTM in satoshi (spec 01: 100,000,000 sat).
-pub(crate) const COIN: u64 = 100_000_000;
+// One RTM in satoshi (spec 01) — the one definition in `rl_core::amount`.
+pub(crate) use crate::amount::COIN;
 /// The serialized size of the STANDARD type-7 `CFutureTx` payload
 /// (spec 05 §3.5 layout: nVersion u16, maturity i32, lockTime i32,
 /// lockOutputIndex u16, fee u16, updatableByDestination bool, exChainType
@@ -2052,7 +2052,7 @@ pub(crate) fn fee_rate_from_sats_per_vb(sat_vb: Option<u32>) -> Result<FeeRate, 
     // P6-V06 (finding 068 item 2): every number in these texts comes from
     // the one definition in rl-wallet — none is written here. P6-V06-F2:
     // the limits keep their thousands separator ("1,000"), as before V06.
-    use crate::spv::group_digits;
+    use crate::amount::group_digits;
     let [minimum, priority] = crate::api::FEE_PRESETS_SAT_PER_VB;
     match sat_vb {
         Some(v) if v < FeeRate::MIN_SAT_PER_VB => Err(CoreError::Other(format!(

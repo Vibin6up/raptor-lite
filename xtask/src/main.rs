@@ -13,6 +13,7 @@
 //!                                       `--tag NAME` re-gates: tag NAME + reports/PHASE_NAME_REPORT.md)
 //!   deps-check                          dependency allowlist + layering (PLAN §4.4, §4.3)
 //!   unsafe-check                        FFI confinement + forbid(unsafe_code) (PLAN §9.6)
+//!   amount-literals                     100_000_000 / 546 only in rl-primitives amount.rs (P6-V30)
 //!   owned-check --card `<ID>`             changed files ⊆ .cards/`<ID>`.owns
 //!   vectors lock | check                test-vectors/LOCK.sha256 (PLAN §9.2)
 //!   regtest `<verb>`                      P0-05 wiring (skeleton until then)
@@ -177,6 +178,11 @@ fn run(args: &[String]) -> Result<(), String> {
         "deps-check" => {
             checks::deps_check()?;
             println!("deps-check: PASS");
+            Ok(())
+        }
+        "amount-literals" => {
+            checks::amount_literals_check()?;
+            println!("amount-literals: PASS");
             Ok(())
         }
         "unsafe-check" => {

@@ -1235,9 +1235,10 @@ pub(crate) fn set_settings(rt: &mut CoreRuntime, s: &Settings) -> Result<(), Cor
 // ---------------------------------------------------------------------------
 // 536 — assets (P4-B2-1)
 
-/// Base units per whole RTM coin (Core `COIN`); a unique asset's `nAmount`
-/// counts ids as `nAmount / COIN` (spec 06 unique-ID ranges).
-const COIN: i64 = 100_000_000;
+// Base units per whole RTM coin (Core `COIN`, from `rl_core::amount`); a
+// unique asset's `nAmount` counts ids as `nAmount / COIN` (spec 06 unique-ID
+// ranges).
+use crate::amount::COIN_I64 as COIN;
 
 /// Per-asset holdings (api.rs row 536, spec 06): the ledger's unspent,
 /// live asset coins — exactly the selectable set (unspent rows in a live

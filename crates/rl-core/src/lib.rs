@@ -151,6 +151,12 @@ pub use rl_primitives::block::BlockHash;
 pub use rl_primitives::network::{Chain, Params};
 pub use rl_primitives::tx::{AssetMeta, AssetTransfer, Txid};
 
+/// P6-V30 (finding 068 item 1, 055 item 2): the one amount module (`COIN`,
+/// the decimal parser, the formatters) and the one `raptoreum:` link
+/// parser, re-exported so the GUI and the CLI depend only on `rl-core`.
+pub use rl_primitives::address::{PaymentUri, PaymentUriError};
+pub use rl_primitives::amount;
+
 /// The asset metadata source (P4-A3, PLAN §6.8): which ladder rung —
 /// the proven NewAsset payload (`Verified`), an explorer reply
 /// (`Unverified`) or nothing (`Raw`) — produced a cached row.
