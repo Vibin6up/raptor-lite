@@ -6112,6 +6112,19 @@ fn scan_pause_token() -> Option<Arc<AtomicBool>> {
     SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// P6-G07: clear the process-wide SPV slots for the next test (called from
+/// `crate::core::test_guard`).
+#[cfg(test)]
+pub(crate) fn test_reset() {
+    if let Some(slot) = SYNC_STEP.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if let Some(slot) = HIDDEN_FETCHER.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    *SCAN_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Run the PLAN §5.2 startup sequence (headers → SML → sporks →
 /// ChainLock → scan → mempool → steady) against the running core.
 ///
@@ -7475,6 +7488,7 @@ pub(crate) mod tests {
     /// under the 1 s throttle.
     #[test]
     fn startup_scan_counts_live_peers_and_throttles_peers_changed() {
+        let _g = crate::core::test_guard(); // P6-G07: this test reaches the runtime slot
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
         /// The card's scripted side: all phases no-op; the scan streams

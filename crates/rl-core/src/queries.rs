@@ -726,6 +726,13 @@ struct UtxoMapsCacheEntry {
 
 static UTXO_MAPS_CACHE: Mutex<Option<UtxoMapsCacheEntry>> = Mutex::new(None);
 
+/// P6-G07: empty the process-wide cache for the next test (called from
+/// `crate::core::test_guard`).
+#[cfg(test)]
+pub(crate) fn test_reset() {
+    *UTXO_MAPS_CACHE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 #[cfg(test)]
 static UTXO_MAPS_HITS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
@@ -1923,6 +1930,7 @@ mod tests {
     /// after page 1's last row).
     #[test]
     fn history_matches_oracle_on_5000_row_ledger() {
+        let _g = crate::core::test_guard();
         let (dir, rt) = rt_with_ledger(5000, "hist");
         let mut queries: Vec<HistoryQuery> = vec![
             HistoryQuery::default(),
@@ -2008,6 +2016,7 @@ mod tests {
     #[test]
     #[ignore = "manual timing evidence for the P4F-16 commit body"]
     fn history_timing_5000() {
+        let _g = crate::core::test_guard();
         let (dir, rt) = rt_with_ledger(5000, "timing");
         let q = HistoryQuery::default();
         let best = |f: &dyn Fn() -> Vec<TxSummary>| {
@@ -2033,6 +2042,7 @@ mod tests {
     /// entry slot evicts a different wallet.
     #[test]
     fn history_utxo_maps_cache_is_keyed_by_path_and_change_counter() {
+        let _g = crate::core::test_guard();
         utxo_maps_cache_stats_reset();
         let (dir, rt) = rt_with_ledger(500, "cachemap");
         history(&rt, &HistoryQuery::default()).expect("first call");
@@ -2081,6 +2091,7 @@ mod tests {
     #[test]
     #[ignore = "manual timing evidence for the P6-A2f commit body"]
     fn history_page_timing_5000() {
+        let _g = crate::core::test_guard();
         let (dir, rt) = rt_with_ledger(5000, "pagetiming");
         let best = |f: &dyn Fn() -> Vec<TxSummary>| {
             let mut t = Duration::MAX;
@@ -2135,6 +2146,7 @@ mod tests {
     /// a sibling row that never locked stays `false`.
     #[test]
     fn summary_carries_the_instant_lock_fact() {
+        let _g = crate::core::test_guard();
         let dir = fresh_dir("islock-map");
         std::fs::create_dir_all(dir.join("wallets")).unwrap();
         let db_path = dir.join("wallets").join("w.sqlite");
