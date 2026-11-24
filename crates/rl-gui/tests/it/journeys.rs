@@ -429,6 +429,12 @@ fn journey_first_run_unlock_nav_send_settings() {
         let mut v = running.app_vm.lock().unwrap_or_else(|p| p.into_inner());
         v.handle_flush(&flush);
     }
+
+    // Home's Send button (no navigate): the form opens on route 9.
+    find(running.app.as_ref(), "Send").mock_single_click(PointerEventButton::Left);
+    pump(&running, |v| v.route() == Screen::Send);
+    // P6-V41b (finding 069 item 1): the flush reached the send VM while Home
+    // was shown; the pass that shows the form writes it.
     assert_eq!(
         running
             .app
@@ -438,10 +444,6 @@ fn journey_first_run_unlock_nav_send_settings() {
         "1",
         "the flush fed the form's Available (finding 012 item 3's shape)"
     );
-
-    // Home's Send button (no navigate): the form opens on route 9.
-    find(running.app.as_ref(), "Send").mock_single_click(PointerEventButton::Left);
-    pump(&running, |v| v.route() == Screen::Send);
 
     // Fill the form through the UI: address + 1 RTM, Custom fee 50, a
     // label (the per-edit reports reach the VMs).

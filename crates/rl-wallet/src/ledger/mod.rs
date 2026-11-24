@@ -513,14 +513,22 @@ impl Ledger {
     }
 
     /// Apply one ledger event. The whole event runs inside one SQLite
-    /// transaction (`BEGIN`/`COMMIT`), so a failure mid-event rolls back and
-    /// leaves the ledger unchanged.
+    /// savepoint, so a failure mid-event rolls back and leaves the ledger
+    /// unchanged.
+    ///
+    /// P6-V41a (finding 057 item 3): a savepoint, not `BEGIN`/`COMMIT`. On
+    /// its own it is the same transaction (`SAVEPOINT` outside a transaction
+    /// begins one, `RELEASE` commits it). Inside a caller's transaction (the
+    /// sync driver's one transaction per scan batch, which also writes the
+    /// resume marker) it nests: the event commits with the batch, and a
+    /// failed event rolls back only its own changes. The statements are
+    /// cached on the connection.
     pub fn apply(&mut self, ev: &LedgerEvent) -> Result<(), LedgerError> {
         let conn = self.db.conn();
-        conn.execute("BEGIN", [])?;
+        conn.prepare_cached("SAVEPOINT ledger_apply")?.execute([])?;
         // Every arm must return its Result into `outcome` — never `?` out of
         // the arm itself: a mid-handler error must fall through to the
-        // ROLLBACK below (an early `?` would leave the transaction open on
+        // ROLLBACK TO below (an early `?` would leave the savepoint open on
         // the shared connection and poison every later event).
         let outcome: Result<Option<ChainContext>, LedgerError> = match ev {
             LedgerEvent::SeenUnconfirmed { tx, peers } => {
@@ -544,14 +552,18 @@ impl Ledger {
             LedgerEvent::Conflict { txid, by } => self.on_conflict(txid, by, conn).map(|_| None),
             LedgerEvent::Dropped { txid } => self.on_drop(txid, conn).map(|_| None),
         };
-        // Bump the change counter inside the transaction before the COMMIT
+        // Bump the change counter inside the savepoint before the RELEASE
         // (P6-A2f): readers key their history utxo-map cache on it, so the
         // bump must commit atomically with the mutation. A failed bump or
-        // commit falls through to the same ROLLBACK as a mid-handler error
-        // (no open transaction left on the shared connection).
+        // release falls through to the same ROLLBACK TO as a mid-handler
+        // error (no open savepoint left on the shared connection).
         let outcome = match outcome {
             Ok(new_chain) => bump_change_counter(conn)
-                .and_then(|_| conn.execute("COMMIT", []).map_err(LedgerError::Sql))
+                .and_then(|_| {
+                    conn.prepare_cached("RELEASE ledger_apply")
+                        .and_then(|mut s| s.execute([]))
+                        .map_err(LedgerError::Sql)
+                })
                 .map(|_| new_chain),
             Err(e) => Err(e),
         };
@@ -563,8 +575,10 @@ impl Ledger {
                 Ok(())
             }
             Err(e) => {
-                // Best-effort rollback; the typed error wins.
-                let _ = conn.execute("ROLLBACK", []);
+                // Best-effort rollback of this event only (a caller's
+                // enclosing transaction stays open), then drop the
+                // savepoint; the typed error wins.
+                let _ = conn.execute_batch("ROLLBACK TO ledger_apply; RELEASE ledger_apply");
                 Err(e)
             }
         }
@@ -1010,7 +1024,14 @@ impl Ledger {
     /// match it by. One query for the whole set: the non-`Final` rows are the
     /// recent few, while `utxos` keeps every spent coin for history.
     pub fn unfinal_txids(&self) -> Result<HashSet<Txid>, LedgerError> {
-        let conn = self.db.conn();
+        Self::unfinal_txids_on(self.db.conn())
+    }
+
+    /// P6-V41a (finding 057 item 3): [`Self::unfinal_txids`] on a caller's
+    /// already-open wallet connection — the sync driver's watch set reads
+    /// it without opening a second `Ledger` (a fresh connection, the
+    /// migrations check and a WAL checkpoint) per build.
+    pub fn unfinal_txids_on(conn: &Connection) -> Result<HashSet<Txid>, LedgerError> {
         let mut stmt = conn.prepare("SELECT txid FROM transactions WHERE status != 'Final'")?;
         let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
         let mut out = HashSet::new();
@@ -1023,6 +1044,12 @@ impl Ledger {
     /// Every tracked coin (including spent ones, for history).
     pub fn utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         Self::utxo_rows(self.db.conn())
+    }
+
+    /// P6-V41a (finding 057 item 3): [`Self::utxos`] on a caller's
+    /// already-open wallet connection (see [`Self::unfinal_txids_on`]).
+    pub fn utxos_on(conn: &Connection) -> Result<Vec<UtxoView>, LedgerError> {
+        Self::utxo_rows(conn)
     }
 
     /// The coins coin selection may spend (Fable F17). The ledger-side half
@@ -1892,8 +1919,10 @@ const HEADER_TIMES_KEY: &str = "ledger.header_times";
 /// The persisted change-counter key (P6-A2f). A monotonic counter bumped by
 /// every committed ledger mutation; readers cache derived state (rl-core's
 /// `history` utxo maps) keyed by it — unchanged counter means the cached
-/// maps are still valid.
-const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
+/// maps are still valid. Public since P6-V41a: the sync driver's
+/// watch-set cache reads it in the same cached statement as its other key
+/// parts (one prepared read per batch instead of a fresh build).
+pub const CHANGE_COUNTER_KEY: &str = "ledger.change_counter";
 
 /// The recorded header times (height → nTime), persisted in `settings` so a
 /// fresh process (every CLI call is one) sees what the sync process
@@ -2032,12 +2061,13 @@ pub fn change_counter(conn: &Connection) -> Result<u64, LedgerError> {
 /// the bump commits atomically with the mutation it tracks: a reader that
 /// sees the new counter also sees the mutated rows (WAL snapshot).
 fn bump_change_counter(conn: &Connection) -> Result<(), LedgerError> {
-    conn.execute(
+    // P6-V41a: cached on the connection — it runs once per applied event.
+    conn.prepare_cached(
         "INSERT INTO settings (key, value) VALUES (?1, '1')
          ON CONFLICT(key) DO UPDATE SET
              value = CAST(value AS INTEGER) + 1",
-        params![CHANGE_COUNTER_KEY],
-    )?;
+    )?
+    .execute(params![CHANGE_COUNTER_KEY])?;
     Ok(())
 }
 
@@ -2928,6 +2958,100 @@ mod tests {
         assert!(after.is_empty(), "flipped rows read Final: {after:?}");
         drop(ledger);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-V41a (finding 057 item 3): `apply` nests inside a caller's open
+    /// transaction (the sync driver's one transaction per scan batch, which
+    /// also writes the resume marker): the event commits with the caller's
+    /// COMMIT and vanishes with its ROLLBACK, and a failed event rolls back
+    /// only its own changes while the caller's transaction stays open.
+    /// Pre-V41a `apply` issued `BEGIN`, which SQLite refuses inside a
+    /// transaction.
+    #[test]
+    fn apply_nests_inside_a_callers_transaction() {
+        let (path, mut ledger) = temp_ledger("nest");
+        let params = ledger.params();
+        let h = [0x3Cu8; 20];
+        ledger
+            .db()
+            .conn()
+            .execute(
+                "INSERT INTO addresses (account, chain, derivation_index, address) \
+                 VALUES (0, 0, 0, ?1)",
+                params![addr_string(h, &params)],
+            )
+            .expect("address row");
+        let pay = |value| TxOut {
+            value,
+            script: p2pkh_script(h),
+        };
+        let t1 = plain_tx(vec![zero_input(1)], vec![pay(1_000)]);
+        let t2 = plain_tx(vec![zero_input(2)], vec![pay(2_000)]);
+        let t3 = plain_tx(vec![zero_input(3)], vec![pay(3_000)]);
+        let mined = |tx: &RawTx| LedgerEvent::Mined {
+            tx: tx.clone(),
+            height: 100,
+            block_hash: Hash256::of(b"nest"),
+        };
+        let rows = |l: &Ledger| -> i64 {
+            l.db()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+                .expect("count")
+        };
+
+        // Rolled back with the caller.
+        ledger.db().conn().execute_batch("BEGIN").expect("begin");
+        ledger
+            .apply(&mined(&t1))
+            .expect("apply nests in the caller's transaction");
+        assert!(
+            !ledger.db().conn().is_autocommit(),
+            "the caller's transaction stays open"
+        );
+        ledger
+            .db()
+            .conn()
+            .execute_batch("ROLLBACK")
+            .expect("rollback");
+        assert_eq!(rows(&ledger), 0, "the event rolled back with the caller");
+
+        // A failing event inside: only its own changes go, the rest commits
+        // with the caller.
+        let hex: String = t3
+            .txid()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ledger
+            .db()
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER boom BEFORE INSERT ON transactions WHEN NEW.txid = X'{hex}' \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+            ))
+            .expect("trigger");
+        ledger.db().conn().execute_batch("BEGIN").expect("begin");
+        ledger.apply(&mined(&t2)).expect("the good event");
+        assert!(
+            ledger.apply(&mined(&t3)).is_err(),
+            "the injected failure surfaces"
+        );
+        assert!(
+            !ledger.db().conn().is_autocommit(),
+            "a failed event leaves the caller's transaction open"
+        );
+        ledger.db().conn().execute_batch("COMMIT").expect("commit");
+        assert_eq!(
+            rows(&ledger),
+            1,
+            "the good event committed with the caller; the failed one left nothing"
+        );
+        drop(ledger);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// The persisted change counter (P6-A2f): `0` on a fresh ledger, bumped
