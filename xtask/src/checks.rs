@@ -1343,6 +1343,243 @@ pub fn rl_gui_click_rule(root: &Path) -> Result<(), String> {
     Err(violations.join("\n"))
 }
 
+// P6-V02 — the rl-gui invoke rule (Fable 010 item 2)
+//
+// A flow test reaches a screen's view model through an element: a click, a
+// key event, an accessible action. An `invoke_<callback>(` on a screen
+// global skips the element: it supplies a wire the screen may not have
+// (finding 006: `invoke_days_edited` after "typing" into a box that never
+// reported it) or presses a button no user can press (a disabled Build
+// through `invoke_build_future_pressed`). Click-rule 1 allows such a call
+// once ANY test reaches the callback through an element; this rule is
+// stricter: every call on a screen global needs its own allowlist line, with
+// the reason the test may skip the element.
+//
+// A call is on a screen global when its receiver is
+//   * an inline `global::<…>()` in the same statement (a `.invoke_…` on the
+//     next line continues the chain), or
+//   * a name the current fn bound from one: `let g = app.global::<…>();`,
+//     or `let g = || app.global::<…>();` called as `g()`, or
+//   * a call to (or a name bound from) a file's accessor fn, one whose return
+//     type is the global its body fetches (`fn tx_detail(app) ->
+//     rl_gui::TxDetail<'_> { app.global::<rl_gui::TxDetail>() }`).
+// Kit test hosts (`host.invoke_set_dark`), the cookbook's own components,
+// an element's `invoke_accessible_*` actions and `invoke_from_event_loop`
+// are not screen globals: they stay allowed.
+
+/// The invoke-rule allowlist (P6-V02).
+const RL_GUI_INVOKE_ALLOWLIST: &str = "xtask/rl-gui-invoke-rule.allowlist";
+
+/// The allowed `(file, fn, callback)` sites. Blank lines and `#` comments
+/// are skipped; every other line must be
+///
+/// ```text
+/// invoke <file> <fn> <callback> reason <why the test may skip the element>
+/// ```
+pub(crate) fn parse_invoke_rule_allowlist(
+    text: &str,
+) -> Result<HashSet<(String, String, String)>, String> {
+    let err = |i: usize, msg: &str| format!("{RL_GUI_INVOKE_ALLOWLIST}:{}: {msg}", i + 1);
+    let mut allow = HashSet::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("invoke") {
+            return Err(err(i, "unknown entry kind (expect `invoke`)"));
+        }
+        let mut field = |what: &str| {
+            parts
+                .next()
+                .map(str::to_string)
+                .ok_or_else(|| err(i, &format!("entry needs {what}")))
+        };
+        let file = field("a file")?;
+        let fn_name = field("a function name")?;
+        let callback = field("a callback name")?;
+        if parts.next() != Some("reason") || parts.next().is_none() {
+            return Err(err(
+                i,
+                "entry must say why the test skips the element (`reason <text>`)",
+            ));
+        }
+        allow.insert((file, fn_name, callback));
+    }
+    Ok(allow)
+}
+
+/// Every `invoke_<callback>(` on a screen global in `body` (comments
+/// stripped), as `(fn, callback)` in order.
+fn global_invokes(body: &str) -> Vec<(String, String)> {
+    // Join a chain continued on the next line (`app.global::<X>()` /
+    // `    .invoke_y(…)`) into one statement.
+    let mut stmts: Vec<String> = Vec::new();
+    for line in body.lines() {
+        match stmts.last_mut() {
+            Some(prev) if line.trim_start().starts_with('.') => prev.push_str(line.trim_start()),
+            _ => stmts.push(line.to_string()),
+        }
+    }
+    let accessors = global_accessors(&stmts);
+    let mut out = Vec::new();
+    let mut cur_fn = "<top>".to_string();
+    let mut bindings: HashSet<String> = HashSet::new();
+    for stmt in &stmts {
+        if let Some(name) = fn_name_of(stmt) {
+            cur_fn = name;
+            bindings.clear();
+        }
+        if let Some(ident) = global_binding(stmt) {
+            bindings.insert(ident);
+        } else if let Some(rest) = stmt.trim_start().strip_prefix("let ") {
+            // `let g = tx_detail(&app);` — bound from an accessor fn.
+            let ident: String = rest.chars().take_while(|c| is_ident_char(*c)).collect();
+            let rhs = rest
+                .split_once('=')
+                .map(|(_, r)| r.trim_start())
+                .unwrap_or("");
+            let callee: String = rhs.chars().take_while(|c| is_ident_char(*c)).collect();
+            if !ident.is_empty() && accessors.contains(&callee) {
+                bindings.insert(ident);
+            }
+        }
+        let mut start = 0usize;
+        while let Some(pos) = stmt[start..].find(".invoke_") {
+            let dot = start + pos;
+            let after = &stmt[dot + ".invoke_".len()..];
+            let name: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
+            start = dot + ".invoke_".len() + name.len();
+            if name.is_empty()
+                || !after[name.len()..].starts_with('(')
+                || name.starts_with("accessible_")
+                || name == "from_event_loop"
+            {
+                continue;
+            }
+            let recv = stmt[..dot].trim_end();
+            let on_global = recv.contains("global::<")
+                || if recv.ends_with(')') {
+                    // `g()` (a bound closure) or `tx_detail(&app)` (an accessor).
+                    callee_ident(recv)
+                        .is_some_and(|c| bindings.contains(&c) || accessors.contains(&c))
+                } else {
+                    trailing_ident(recv).is_some_and(|i| bindings.contains(&i))
+                };
+            if on_global {
+                out.push((cur_fn.clone(), name));
+            }
+        }
+    }
+    out
+}
+
+/// The fns in a file that hand out a screen global: a return type whose last
+/// path segment is the `global::<…>` type in the fn's body
+/// (`fn tx_detail(app: &App) -> rl_gui::TxDetail<'_> { app.global::<rl_gui::TxDetail>() }`).
+fn global_accessors(stmts: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut cur: Option<(String, String)> = None; // (fn, return type)
+    for stmt in stmts {
+        if let Some(name) = fn_name_of(stmt) {
+            cur = stmt.split_once("->").and_then(|(_, ret)| {
+                let ret = ret.trim().trim_end_matches('{').trim();
+                let ret = ret.split('<').next().unwrap_or(ret);
+                trailing_ident(ret).map(|t| (name, t))
+            });
+        }
+        if let (Some((name, ret)), Some(start)) = (&cur, stmt.find("global::<")) {
+            let generic = &stmt[start + "global::<".len()..];
+            let ty = generic.split('>').next().unwrap_or("");
+            if trailing_ident(ty).as_deref() == Some(ret.as_str()) {
+                out.insert(name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The identifier `s` ends with, if any.
+fn trailing_ident(s: &str) -> Option<String> {
+    let s = s.trim_end();
+    let n = s.chars().rev().take_while(|c| is_ident_char(*c)).count();
+    let ident = &s[s.len() - n..];
+    (!ident.is_empty() && !s[..s.len() - n].ends_with('.')).then(|| ident.to_string())
+}
+
+/// The callee of a call expression `s` that ends in `)`: the identifier in
+/// front of its matching `(` (`g()` → `g`, `tx_detail(&app)` → `tx_detail`).
+fn callee_ident(s: &str) -> Option<String> {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return trailing_ident(&s[..i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Scan `(rel path, text)` pairs against the invoke-rule allowlist. Pure, so
+/// the unit tests need no repo. Returns (violations, stale entries, the
+/// number of `invoke_*` calls on screen globals in the tree).
+pub(crate) fn invoke_rule_scan(
+    tests: &[(String, String)],
+    allow: &HashSet<(String, String, String)>,
+) -> (Vec<String>, Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut calls = 0usize;
+    for (rel, text) in tests {
+        for (fn_name, cb) in global_invokes(&strip_comments(text)) {
+            calls += 1;
+            let key = (rel.clone(), fn_name.clone(), cb.clone());
+            if !allow.contains(&key) && !seen.contains(&key) {
+                out.push(format!(
+                    "{rel}: fn {fn_name}: `invoke_{cb}(` on a screen global (invoke rule) — type into or click the element that fires it, or list the site in {RL_GUI_INVOKE_ALLOWLIST} with its reason"
+                ));
+            }
+            seen.insert(key);
+        }
+    }
+    let mut stale: Vec<String> = allow
+        .iter()
+        .filter(|k| !seen.contains(*k))
+        .map(|(f, n, cb)| format!("{f}: fn {n}: `invoke_{cb}(` is gone"))
+        .collect();
+    stale.sort();
+    (out, stale, calls)
+}
+
+/// G0 step (P6-V02): fail on every `invoke_*` call on a screen global in the
+/// rl-gui test tree that the invoke-rule allowlist does not carry.
+pub fn rl_gui_invoke_rule(root: &Path) -> Result<(), String> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    collect_test_files(root, &root.join(RL_GUI_TESTS_DIR), &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let allow = parse_invoke_rule_allowlist(&read(&root.join(RL_GUI_INVOKE_ALLOWLIST))?)?;
+    let (violations, stale, calls) = invoke_rule_scan(&files, &allow);
+    for s in &stale {
+        println!("warning: stale invoke-rule allowlist entry: {s}");
+    }
+    if violations.is_empty() {
+        println!(
+            "no invoke-rule violations ({calls} invoke_* calls on screen globals in {} test files; allowlist {} entries)",
+            files.len(),
+            allow.len()
+        );
+        return Ok(());
+    }
+    Err(violations.join("\n"))
+}
+
 fn collect_test_files(
     root: &Path,
     dir: &Path,
@@ -1826,11 +2063,13 @@ pub fn lock_unchanged(root: &Path, card: &str) -> Result<(), String> {
 mod tests {
     use super::{
         ClickRuleAllow, DRIFT_MARKERS, RL_GUI_CLICK_ALLOWLIST, RL_GUI_ICON_BEGIN,
-        RL_GUI_ICON_BLOCK, RL_GUI_ICON_END, RL_GUI_TESTS_DIR, click_rule_scan, collect_test_files,
-        count_pattern, declared_target_paths, parse_click_rule_allowlist, read, rl_gui_violations,
-        vectors_files,
+        RL_GUI_ICON_BLOCK, RL_GUI_ICON_END, RL_GUI_INVOKE_ALLOWLIST, RL_GUI_TESTS_DIR,
+        click_rule_scan, collect_test_files, count_pattern, declared_target_paths,
+        invoke_rule_scan, parse_click_rule_allowlist, parse_invoke_rule_allowlist, read,
+        rl_gui_violations, vectors_files,
     };
     use crate::toml;
+    use std::collections::HashSet;
 
     /// Marker tokens are assembled at runtime from fragments so this file
     /// stays marker-free (it is a changed *.rs file and must not trip its
@@ -2269,6 +2508,146 @@ module crates/rl-gui/tests/support/mod.rs removed-by P6-W6d
         assert!(
             stale.is_empty(),
             "stale click-rule allowlist entries (remove the entry with the violation):\n{}",
+            stale.join("\n")
+        );
+    }
+
+    // P6-V02 — the invoke rule (Fable 010 item 2).
+
+    /// Every receiver shape a screen global takes is a violation when the
+    /// site is not listed: inline, a chain continued on the next line, a
+    /// bound handle, a bound closure.
+    #[test]
+    fn invoke_rule_flags_calls_on_screen_globals() {
+        let text = "\
+fn inline() {
+    app.global::<SendReview>().invoke_build_future_pressed();
+}
+fn chained() {
+    app.global::<SendReview>()
+        .invoke_blocks_edited(\"262801\".into());
+}
+fn bound() {
+    let g = app.global::<rl_gui::TxDetail>();
+    g.invoke_save_label_clicked();
+}
+fn closure() {
+    let sec = || app.global::<rl_gui::Security>();
+    sec().invoke_change_requested();
+}
+fn tx_detail(app: &rl_gui::App) -> rl_gui::TxDetail<'_> {
+    app.global::<rl_gui::TxDetail>()
+}
+fn accessor() {
+    let g = tx_detail(&app);
+    g.invoke_set_label_text(\"Alice\".into());
+    tx_detail(&app).invoke_save_label_clicked();
+}
+";
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            text.to_string(),
+        )];
+        let (v, stale, calls) = invoke_rule_scan(&files, &HashSet::new());
+        assert_eq!(calls, 6, "{v:?}");
+        assert_eq!(v.len(), 6, "{v:?}");
+        for (f, cb) in [
+            ("inline", "build_future_pressed"),
+            ("chained", "blocks_edited"),
+            ("bound", "save_label_clicked"),
+            ("closure", "change_requested"),
+            ("accessor", "set_label_text"),
+            ("accessor", "save_label_clicked"),
+        ] {
+            assert!(
+                v.iter()
+                    .any(|m| m.contains(&format!("fn {f}: `invoke_{cb}(`"))),
+                "{f}/{cb} not flagged: {v:?}"
+            );
+        }
+        assert!(stale.is_empty());
+    }
+
+    /// Element actions, kit hosts, `invoke_from_event_loop` and a binding
+    /// from another fn are not screen-global calls; a listed site passes,
+    /// and a listed site that is gone is reported stale.
+    #[test]
+    fn invoke_rule_allows_elements_hosts_and_listed_sites() {
+        let text = "\
+fn host_and_element() {
+    host.invoke_set_dark(true);
+    btn.invoke_accessible_default_action();
+    slint::invoke_from_event_loop(move || {});
+    // app.global::<X>().invoke_y(); a comment is not a call
+}
+fn binds() {
+    let g = app.global::<rl_gui::SendForm>();
+    g.invoke_next_pressed();
+}
+fn other_fn_same_name() {
+    g.invoke_next_pressed();
+}
+fn detail(app: &rl_gui::App) -> (bool, String) {
+    let g = app.global::<rl_gui::AssetDetail>();
+    (g.get_has_asset(), g.get_name().into())
+}
+fn not_an_accessor() {
+    let d = detail(&app);
+    d.invoke_x();
+}
+";
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            text.to_string(),
+        )];
+        let allow = parse_invoke_rule_allowlist(
+            "# comment\n\
+             invoke crates/rl-gui/tests/it/ui_x.rs binds next_pressed reason the sheet is the subject\n\
+             invoke crates/rl-gui/tests/it/ui_x.rs gone days_edited reason removed since\n",
+        )
+        .expect("parse");
+        let (v, stale, calls) = invoke_rule_scan(&files, &allow);
+        assert!(v.is_empty(), "{v:?}");
+        assert_eq!(calls, 1);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].contains("fn gone"), "{stale:?}");
+    }
+
+    /// Every entry says why its test may skip the element.
+    #[test]
+    fn invoke_rule_allowlist_needs_a_reason() {
+        for bad in [
+            "invoke a.rs f cb",
+            "invoke a.rs f cb reason",
+            "invoke a.rs f cb removed-by P6-X",
+            "module a.rs reason x",
+        ] {
+            assert!(parse_invoke_rule_allowlist(bad).is_err(), "{bad}");
+        }
+        assert!(parse_invoke_rule_allowlist("invoke a.rs f cb reason a unit test").is_ok());
+    }
+
+    /// The allowlist matches the tree exactly: every call on a screen
+    /// global is listed (so the gate passes) and no entry is stale.
+    #[test]
+    fn invoke_rule_allowlist_matches_the_tree() {
+        let root = super::repo_root_alias().expect("repo root");
+        let mut files: Vec<(String, String)> = Vec::new();
+        collect_test_files(&root, &root.join(RL_GUI_TESTS_DIR), &mut files).expect("collect");
+        let allow = parse_invoke_rule_allowlist(
+            &read(&root.join(RL_GUI_INVOKE_ALLOWLIST)).expect("read invoke-rule allowlist"),
+        )
+        .expect("parse");
+        let (violations, stale, calls) = invoke_rule_scan(&files, &allow);
+        println!("{calls} invoke_* calls on screen globals in the rl-gui tests");
+        assert!(
+            violations.is_empty(),
+            "unlisted invoke-rule sites:\n{}",
+            violations.join("\n")
+        );
+        assert!(
+            stale.is_empty(),
+            "stale invoke-rule entries (remove the entry with the call):\n{}",
             stale.join("\n")
         );
     }
