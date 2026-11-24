@@ -9,8 +9,21 @@
 //!                       raptor-lite_<version>_amd64.deb
 //! windows (P6-B1b)  raptor-lite-<version>-windows-x86_64.zip
 //!                       raptor-lite-<version>-setup.exe
-//! both              SHA256SUMS (P6-B2c: sha256sum-format over every artifact)
+//! linux / windows   SHA256SUMS-linux / SHA256SUMS-windows (P6-G13: sha256sum
+//!                       format over the platform's artifacts), plus `.minisig`
+//!                       signatures when the release is signed here
 //! ```
+//!
+//! Signing (P6-G13, finding 051): minisign is required for a release, and its
+//! secret key stays off this box (D4). With `RL_MINISIGN_KEY` (the secret key
+//! file, where the key is) dist signs every artifact and then the checksum
+//! file, and `tools/verify-release.sh` must pass on the result; without it dist
+//! prints "minisign: skipped" and the exact commands to run on the key's box.
+//! Authenticode is optional: `RL_AUTHENTICODE_PFX` + `RL_AUTHENTICODE_PASS_FILE`
+//! (+ `RL_AUTHENTICODE_TIMESTAMP`) sign both exes before the zip and the
+//! installer, then the installer; unset, "authenticode: skipped". No password
+//! is ever passed on a command line or printed: minisign asks on the inherited
+//! terminal, osslsigncode reads the password file itself.
 //!
 //! Licensing (P6-B2c, PLAN §7.6): before packaging, the committed
 //! `THIRD_PARTY_LICENSES.html` is regenerated with `cargo about` and the run
@@ -82,7 +95,8 @@ fn linux() -> Result<(), String> {
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    check_licenses(&root, &out)?;
+    check_licenses(&root, &target)?;
+    signing_preflight(false)?;
 
     // 1. Build both binaries with the dist profile. Only the two product
     //    bins — not rl-gui's ui_shots/gui_bench — so the packaging build
@@ -152,18 +166,23 @@ fn linux() -> Result<(), String> {
     // 8. Licences landed inside the produced artifacts (P6-B2c).
     check_appimage_licenses(&appimage)?;
 
-    // 9. SHA256SUMS over every artifact this run produced (P6-B2c).
-    let sums = write_sha256sums(&out, &[&appimage, &deb])?;
+    // 9. SHA256SUMS-linux over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&appimage, &deb], "linux")?;
     println!(
         "dist: wrote {} ({} entries)",
         sums.display(),
         artifacts_count(&sums)?
     );
 
+    // 10. minisign: the artifacts, then the checksum file (P6-G13).
+    let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums])?;
+
     println!("dist: done");
     println!("  {}", appimage.display());
     println!("  {}", deb.display());
     println!("  {}", sums.display());
+    println!("  {minisign}");
+    println!("  authenticode: n/a (linux)");
     Ok(())
 }
 
@@ -320,7 +339,8 @@ const ABOUT_SCREEN: &str = "crates/rl-gui/ui/screens/about.slint";
 /// Name of the folder every release artifact ships with the licence list.
 const LICENSES_DIR: &str = "LICENSES";
 
-/// sha256sum-format file over the artifacts one dist run produced.
+/// sha256sum-format file over the artifacts one dist run produced; the
+/// platform goes after a dash (`SHA256SUMS-linux`, `SHA256SUMS-windows`).
 const SHA256SUMS: &str = "SHA256SUMS";
 
 /// Does the About screen source carry the `AboutSlint` widget the royalty-free
@@ -339,8 +359,9 @@ fn royalty_free_text_present(html: &str) -> bool {
 /// `AboutSlint` badge, `THIRD_PARTY_LICENSES.html` is committed, a fresh
 /// `cargo about` regeneration is byte-identical to it (a changed dependency
 /// licence set must be regenerated and committed, not shipped stale), and the
-/// royalty-free text is present in it.
-fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
+/// royalty-free text is present in it. The regeneration goes to `scratch` (the
+/// build dir, never `dist/`: dist holds only release files).
+fn check_licenses(root: &Path, scratch: &Path) -> Result<(), String> {
     let screen = std::fs::read_to_string(root.join(ABOUT_SCREEN))
         .map_err(|e| format!("read {ABOUT_SCREEN}: {e}"))?;
     if !about_slint_present(&screen) {
@@ -358,7 +379,7 @@ fn check_licenses(root: &Path, out: &Path) -> Result<(), String> {
         ));
     }
 
-    let fresh = out.join("third-party-licenses.fresh.html");
+    let fresh = scratch.join("third-party-licenses.fresh.html");
     let st = Command::new("cargo")
         .args([
             "about",
@@ -428,9 +449,9 @@ fn stage_licenses(root: &Path, dir: &Path) -> Result<(), String> {
     copy_file(&src, &dir.join(LICENSES_DIR).join(THIRD_PARTY_LICENSES))
 }
 
-/// Write `<out>/SHA256SUMS` (sha256sum format, `<hex>  <name>` per line) over
-/// the artifacts this dist run produced.
-fn write_sha256sums(out: &Path, artifacts: &[&Path]) -> Result<PathBuf, String> {
+/// Write `<out>/SHA256SUMS-<platform>` (sha256sum format, `<hex>  <name>` per
+/// line) over the artifacts this dist run produced.
+fn write_sha256sums(out: &Path, artifacts: &[&Path], platform: &str) -> Result<PathBuf, String> {
     let mut text = String::new();
     for p in artifacts {
         let data =
@@ -441,9 +462,302 @@ fn write_sha256sums(out: &Path, artifacts: &[&Path]) -> Result<PathBuf, String> 
             p.file_name().unwrap_or_default().to_string_lossy()
         ));
     }
-    let sums = out.join(SHA256SUMS);
+    let sums = out.join(format!("{SHA256SUMS}-{platform}"));
     std::fs::write(&sums, text).map_err(|e| format!("write {}: {e}", sums.display()))?;
     Ok(sums)
+}
+
+// ---------------------------------------------------------------------------
+// release signing (P6-G13, finding 051 — see the module doc)
+
+const ENV_MINISIGN_KEY: &str = "RL_MINISIGN_KEY";
+const ENV_PFX: &str = "RL_AUTHENTICODE_PFX";
+const ENV_PASS_FILE: &str = "RL_AUTHENTICODE_PASS_FILE";
+const ENV_TIMESTAMP: &str = "RL_AUTHENTICODE_TIMESTAMP";
+
+/// minisign's default secret key path: the key the off-box commands name.
+const MINISIGN_DEFAULT_KEY: &str = "~/.minisign/minisign.key";
+
+/// The program description Authenticode shows (`osslsigncode -n`).
+const AUTHENTICODE_NAME: &str = "Raptor Lite";
+
+/// An env lookup, so the planners need no process environment in tests.
+type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The process environment; an empty value counts as unset.
+fn process_env(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+/// One signing command over one file. `argv[0]` is the program; no argument
+/// is ever a password.
+#[derive(Debug, PartialEq)]
+struct SignStep {
+    file: PathBuf,
+    argv: Vec<String>,
+    /// Authenticode writes a signed copy here; on success it replaces `file`.
+    signed_copy: Option<PathBuf>,
+}
+
+/// One signing method's plan.
+#[derive(Debug, PartialEq)]
+enum Signing {
+    /// Not configured: reported "skipped".
+    Skipped,
+    Steps(Vec<SignStep>),
+}
+
+fn env_set(env: Env, k: &str) -> Option<String> {
+    env(k).filter(|v| !v.trim().is_empty())
+}
+
+fn named_file(var: &str, p: &str) -> Result<(), String> {
+    match Path::new(p).is_file() {
+        true => Ok(()),
+        false => Err(format!("{var}: no such file: {p}")),
+    }
+}
+
+fn minisign_argv(key: &str, file: &str) -> Vec<String> {
+    ["minisign", "-S", "-s", key, "-m", file]
+        .map(String::from)
+        .to_vec()
+}
+
+/// minisign: `minisign -S -s <key> -m <file>` per file, in the order given
+/// (the artifacts, then the checksum file). Skipped without `RL_MINISIGN_KEY`.
+fn minisign_steps(env: Env, files: &[&Path]) -> Result<Signing, String> {
+    let Some(key) = env_set(env, ENV_MINISIGN_KEY) else {
+        return Ok(Signing::Skipped);
+    };
+    named_file(ENV_MINISIGN_KEY, &key)?;
+    Ok(Signing::Steps(
+        files
+            .iter()
+            .map(|f| SignStep {
+                file: f.to_path_buf(),
+                argv: minisign_argv(&key, &f.display().to_string()),
+                signed_copy: None,
+            })
+            .collect(),
+    ))
+}
+
+/// Authenticode: `osslsigncode sign -pkcs12 <pfx> -readpass <file> -n "Raptor
+/// Lite" [-t <ts>] -in <exe> -out <exe>.signing` per `.exe` in `files`.
+/// Skipped when neither `RL_AUTHENTICODE_PFX` nor `RL_AUTHENTICODE_PASS_FILE`
+/// is set; one without the other, or a named file that is missing, fails.
+fn authenticode_steps(env: Env, files: &[&Path]) -> Result<Signing, String> {
+    let (pfx, pass) = match (env_set(env, ENV_PFX), env_set(env, ENV_PASS_FILE)) {
+        (None, None) => return Ok(Signing::Skipped),
+        (Some(pfx), Some(pass)) => (pfx, pass),
+        (Some(_), None) => return Err(format!("{ENV_PFX} is set but {ENV_PASS_FILE} is not")),
+        (None, Some(_)) => return Err(format!("{ENV_PASS_FILE} is set but {ENV_PFX} is not")),
+    };
+    named_file(ENV_PFX, &pfx)?;
+    named_file(ENV_PASS_FILE, &pass)?;
+    let ts = env_set(env, ENV_TIMESTAMP);
+    let mut steps = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "exe"))
+    {
+        let mut copy = f.as_os_str().to_owned();
+        copy.push(".signing");
+        let copy = PathBuf::from(copy);
+        let mut argv: Vec<String> = [
+            "osslsigncode",
+            "sign",
+            "-pkcs12",
+            pfx.as_str(),
+            "-readpass",
+            pass.as_str(),
+        ]
+        .map(String::from)
+        .to_vec();
+        argv.extend(["-n".into(), AUTHENTICODE_NAME.into()]);
+        if let Some(ts) = &ts {
+            argv.extend(["-t".into(), ts.clone()]);
+        }
+        argv.extend([
+            "-in".into(),
+            f.display().to_string(),
+            "-out".into(),
+            copy.display().to_string(),
+        ]);
+        steps.push(SignStep {
+            file: f.to_path_buf(),
+            argv,
+            signed_copy: Some(copy),
+        });
+    }
+    Ok(Signing::Steps(steps))
+}
+
+/// Both plans over the same files: (minisign, Authenticode).
+fn signing_steps(env: Env, files: &[&Path]) -> Result<(Signing, Signing), String> {
+    Ok((minisign_steps(env, files)?, authenticode_steps(env, files)?))
+}
+
+/// Fail before the build on a signing config that would fail after it: a
+/// half-set Authenticode pair, a named file that is missing, or a configured
+/// signing tool that is not on PATH (osslsigncode only for `windows`).
+fn signing_preflight(windows: bool) -> Result<(), String> {
+    let (minisign, authenticode) = signing_steps(&process_env, &[])?;
+    if minisign != Signing::Skipped {
+        need_tool("minisign")?;
+    }
+    if windows && authenticode != Signing::Skipped {
+        need_tool("osslsigncode")?;
+    }
+    Ok(())
+}
+
+fn need_tool(name: &str) -> Result<(), String> {
+    let found = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
+    match found {
+        true => Ok(()),
+        false => Err(format!(
+            "{name} not found on PATH (the configured signing step needs it)"
+        )),
+    }
+}
+
+/// Run signing steps with the terminal inherited (minisign asks for the key
+/// password there). A failed step removes its partial signed copy.
+fn run_sign_steps(steps: &[SignStep]) -> Result<(), String> {
+    for s in steps {
+        let prog = &s.argv[0];
+        let name = s.file.file_name().unwrap_or_default().to_string_lossy();
+        println!("dist: {prog} signs {name}");
+        let ok = match Command::new(prog).args(&s.argv[1..]).status() {
+            Ok(st) => st.success(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("{prog} not found on PATH"));
+            }
+            Err(e) => return Err(format!("run {prog}: {e}")),
+        };
+        match (&s.signed_copy, ok) {
+            (Some(copy), true) => std::fs::rename(copy, &s.file)
+                .map_err(|e| format!("replace {} with its signed copy: {e}", s.file.display()))?,
+            (Some(copy), false) => {
+                let _ = std::fs::remove_file(copy);
+                return Err(format!("{prog} failed to sign {name}"));
+            }
+            (None, true) => {}
+            (None, false) => return Err(format!("{prog} failed to sign {name}")),
+        }
+    }
+    Ok(())
+}
+
+/// Authenticode over `exes` (optional — never blocks a release). Returns the
+/// status line for the "dist: done" summary.
+fn authenticode_sign(exes: &[&Path]) -> Result<String, String> {
+    match authenticode_steps(&process_env, exes)? {
+        Signing::Skipped => {
+            let line = "authenticode: skipped (no certificate configured)";
+            println!("dist: {line}");
+            Ok(line.into())
+        }
+        Signing::Steps(steps) => {
+            run_sign_steps(&steps)?;
+            Ok("authenticode: signed".into())
+        }
+    }
+}
+
+fn minisig_path(f: &Path) -> PathBuf {
+    let mut s = f.as_os_str().to_owned();
+    s.push(".minisig");
+    PathBuf::from(s)
+}
+
+/// The commands to run on the box that holds the minisign key.
+fn offbox_minisign_text(files: &[&Path]) -> String {
+    let mut t = String::from("  1. copy these files into an empty folder there:\n");
+    for f in files {
+        t.push_str(&format!("       {}\n", f.display()));
+    }
+    t.push_str("  2. in that folder (minisign asks for the key password each time):\n");
+    for f in files {
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        t.push_str(&format!(
+            "       {}\n",
+            minisign_argv(MINISIGN_DEFAULT_KEY, &name).join(" ")
+        ));
+    }
+    t.push_str("  3. check that folder (must exit 0), then publish its files:\n");
+    t.push_str("       tools/verify-release.sh <that folder> packaging/minisign.pub\n");
+    t
+}
+
+/// minisign over the release `files` (the artifacts, then the checksum file),
+/// then `tools/verify-release.sh` must pass; without `RL_MINISIGN_KEY`, print
+/// the off-box commands instead. Returns the status line for the summary.
+fn minisign_release(
+    root: &Path,
+    target: &Path,
+    platform: &str,
+    files: &[&Path],
+) -> Result<String, String> {
+    // This run rebuilt the files: a signature left beside one no longer matches.
+    for f in files {
+        let _ = std::fs::remove_file(minisig_path(f));
+    }
+    match minisign_steps(&process_env, files)? {
+        Signing::Skipped => {
+            let line = format!("minisign: skipped ({ENV_MINISIGN_KEY} not set)");
+            println!("dist: {line}. Sign on the box that holds the key:");
+            print!("{}", offbox_minisign_text(files));
+            Ok(line)
+        }
+        Signing::Steps(steps) => {
+            run_sign_steps(&steps)?;
+            verify_signed(root, target, platform, files)?;
+            Ok("minisign: signed, verify-release ok".into())
+        }
+    }
+}
+
+/// `tools/verify-release.sh <dir> packaging/minisign.pub` must exit 0, run on
+/// a folder beside dist/ holding exactly these files and their `.minisig`:
+/// dist/ also holds cargo's dist-profile output (rl-gui, rl-cli), which the
+/// script fails as unlisted files.
+fn verify_signed(
+    root: &Path,
+    target: &Path,
+    platform: &str,
+    files: &[&Path],
+) -> Result<(), String> {
+    let dir = target.join(format!("dist-verify-{platform}"));
+    remove_dir(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    for f in files {
+        for src in [f.to_path_buf(), minisig_path(f)] {
+            let dst = dir.join(src.file_name().unwrap_or_default());
+            if std::fs::hard_link(&src, &dst).is_err() {
+                copy_file(&src, &dst)?;
+            }
+        }
+    }
+    let st = Command::new("bash")
+        .arg(root.join("tools/verify-release.sh"))
+        .arg(&dir)
+        .arg(root.join("packaging/minisign.pub"))
+        .current_dir(root)
+        .status();
+    remove_dir(&dir);
+    match st {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!(
+            "tools/verify-release.sh failed on the signed release (exit {}; 2 = \
+             packaging/minisign.pub is not a valid key — commit the release public key)",
+            s.code().unwrap_or(-1)
+        )),
+        Err(e) => Err(format!("run tools/verify-release.sh: {e}")),
+    }
 }
 
 /// Extract the AppImage and require the `LICENSES/` folder inside it (the
@@ -779,7 +1093,8 @@ fn windows() -> Result<(), String> {
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    check_licenses(&root, &out)?;
+    check_licenses(&root, &target)?;
+    signing_preflight(true)?;
 
     // 1. Cross-build both binaries with the dist profile. As on linux, only
     //    the two product bins — not rl-gui's ui_shots/gui_bench. `--locked`
@@ -849,6 +1164,10 @@ fn windows() -> Result<(), String> {
     let icon = root.join("packaging/windows/raptor-lite.ico");
     copy_file(&icon, &stage.join("raptor-lite.ico"))?;
 
+    // 3b. Authenticode (optional, P6-G13): the staged exes, before they go
+    //     into the zip and the installer.
+    let authenticode = authenticode_sign(&[&stage.join("rl-gui.exe"), &stage.join("rl-cli.exe")])?;
+
     // 4. The mingw runtime DLLs the exes import (nothing, when the CRT is
     //    linked statically).
     let dlls = collect_runtime_dlls(&[gui_bin.clone(), cli_bin.clone()])?;
@@ -864,6 +1183,8 @@ fn windows() -> Result<(), String> {
 
     // 6. The NSIS installer.
     let setup = build_setup(&root, &stage, &version)?;
+    // 6b. Authenticode: the installer itself.
+    authenticode_sign(&[&setup])?;
 
     // 7. Smoke: unpack the zip into a scratch dir under the Windows user
     //    temp and run rl-cli.exe --version through WSL interop.
@@ -880,18 +1201,23 @@ fn windows() -> Result<(), String> {
         }
     }
 
-    // 8. SHA256SUMS over every artifact this run produced (P6-B2c).
-    let sums = write_sha256sums(&out, &[&zip, &setup])?;
+    // 8. SHA256SUMS-windows over every artifact this run produced (P6-B2c).
+    let sums = write_sha256sums(&out, &[&zip, &setup], "windows")?;
     println!(
         "dist: wrote {} ({} entries)",
         sums.display(),
         artifacts_count(&sums)?
     );
 
+    // 9. minisign: the artifacts, then the checksum file (P6-G13).
+    let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums])?;
+
     println!("dist: done");
     println!("  {}", zip.display());
     println!("  {}", setup.display());
     println!("  {}", sums.display());
+    println!("  {minisign}");
+    println!("  {authenticode}");
     Ok(())
 }
 
@@ -1897,7 +2223,10 @@ mod tests {
         let b = dir.join("b.bin");
         std::fs::write(&a, b"hello").unwrap();
         std::fs::write(&b, b"world").unwrap();
-        let sums = write_sha256sums(&dir, &[&a, &b]).unwrap();
+        let sums = write_sha256sums(&dir, &[&a, &b], "linux").unwrap();
+        // P6-G13: one checksum file per platform, never the shared name.
+        assert_eq!(sums, dir.join("SHA256SUMS-linux"));
+        assert!(!dir.join("SHA256SUMS").exists());
         let text = std::fs::read_to_string(&sums).unwrap();
         let mut lines = text.lines();
         let l1 = lines.next().unwrap();
@@ -1925,6 +2254,131 @@ mod tests {
             assert!(h[..64].chars().all(|c| c.is_ascii_hexdigit()));
             assert!(!name.contains('/'));
         }
+        let win = write_sha256sums(&dir, &[&a], "windows").unwrap();
+        assert_eq!(win, dir.join("SHA256SUMS-windows"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P6-G13: no config → both signing steps skipped; configured → the exact
+    /// argv per file, and no argument carries the password.
+    #[test]
+    fn signing_steps_skip_unset_and_never_pass_the_password() {
+        let exe = Path::new("/r/raptor-lite-1.0.0-setup.exe");
+        let sums = Path::new("/r/SHA256SUMS-windows");
+        let files = [exe, sums];
+
+        let unset = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            signing_steps(&unset, &files).unwrap(),
+            (Signing::Skipped, Signing::Skipped)
+        );
+        let blank = |_: &str| Some(String::new());
+        assert_eq!(
+            signing_steps(&blank, &files).unwrap(),
+            (Signing::Skipped, Signing::Skipped)
+        );
+
+        // Throwaway files in a temp dir: no real key or certificate.
+        let dir = std::env::temp_dir().join(format!("rl-dist-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let password = "Kp4!zW9#mQ2x";
+        let key = dir.join("throwaway.key");
+        let pfx = dir.join("throwaway.pfx");
+        let pass = dir.join("pass.txt");
+        std::fs::write(&key, b"untrusted comment: throwaway, not a key\n").unwrap();
+        std::fs::write(&pfx, b"not a certificate").unwrap();
+        std::fs::write(&pass, password).unwrap();
+        let (key_s, pfx_s, pass_s) = (
+            key.display().to_string(),
+            pfx.display().to_string(),
+            pass.display().to_string(),
+        );
+        let lookup = |ts: Option<&str>| {
+            let (k, p, q) = (key_s.clone(), pfx_s.clone(), pass_s.clone());
+            let ts = ts.map(String::from);
+            move |var: &str| match var {
+                ENV_MINISIGN_KEY => Some(k.clone()),
+                ENV_PFX => Some(p.clone()),
+                ENV_PASS_FILE => Some(q.clone()),
+                ENV_TIMESTAMP => ts.clone(),
+                _ => None,
+            }
+        };
+        let argvs = |s: Signing| match s {
+            Signing::Steps(v) => v.into_iter().map(|s| s.argv).collect::<Vec<_>>(),
+            Signing::Skipped => panic!("configured step reported skipped"),
+        };
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let env = lookup(Some("http://ts.example"));
+        let (mini, auth) = signing_steps(&env, &files).unwrap();
+        let (mini, auth) = (argvs(mini), argvs(auth));
+        assert_eq!(
+            mini,
+            vec![
+                strs(&[
+                    "minisign",
+                    "-S",
+                    "-s",
+                    key_s.as_str(),
+                    "-m",
+                    "/r/raptor-lite-1.0.0-setup.exe"
+                ]),
+                strs(&[
+                    "minisign",
+                    "-S",
+                    "-s",
+                    key_s.as_str(),
+                    "-m",
+                    "/r/SHA256SUMS-windows"
+                ]),
+            ]
+        );
+        assert_eq!(
+            auth,
+            vec![strs(&[
+                "osslsigncode",
+                "sign",
+                "-pkcs12",
+                pfx_s.as_str(),
+                "-readpass",
+                pass_s.as_str(),
+                "-n",
+                "Raptor Lite",
+                "-t",
+                "http://ts.example",
+                "-in",
+                "/r/raptor-lite-1.0.0-setup.exe",
+                "-out",
+                "/r/raptor-lite-1.0.0-setup.exe.signing",
+            ])],
+            "Authenticode signs the .exe only"
+        );
+        for arg in mini.iter().chain(&auth).flatten() {
+            assert!(!arg.contains(password), "argv carries the password: {arg}");
+        }
+
+        // No timestamp configured → no -t (and no network).
+        let env = lookup(None);
+        let auth = argvs(authenticode_steps(&env, &files).unwrap());
+        assert!(!auth[0].iter().any(|a| a == "-t"));
+
+        // Half a certificate config, or a named file that is missing, fails.
+        let half = |var: &str| (var == ENV_PFX).then(|| pfx_s.clone());
+        assert!(authenticode_steps(&half, &files).is_err());
+        let gone = dir.join("gone.key").display().to_string();
+        let missing = |var: &str| (var == ENV_MINISIGN_KEY).then(|| gone.clone());
+        assert!(minisign_steps(&missing, &files).is_err());
+
+        // Unset: the off-box text names each file's exact minisign command.
+        let text = offbox_minisign_text(&files);
+        assert!(
+            text.contains(
+                "minisign -S -s ~/.minisign/minisign.key -m raptor-lite-1.0.0-setup.exe\n"
+            )
+        );
+        assert!(text.contains("minisign -S -s ~/.minisign/minisign.key -m SHA256SUMS-windows\n"));
+        assert!(!text.contains(password));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,0 +1,10 @@
+# P6-G30 (a failing live test stops its Core; the two load flakes wait on their condition)
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/core_guard.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-core/tests/it/driver.rs
+crates/rl-core/tests/it/core_guard.rs
+crates/rl-core/tests/it/main.rs
+RETRY-NOTES-p6-g30-testguard.md
+.cards/P6-G30.*
+.cards/P6-G30.owns

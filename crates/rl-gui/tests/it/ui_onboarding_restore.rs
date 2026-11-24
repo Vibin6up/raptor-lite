@@ -53,6 +53,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core_guard::StopOnDrop;
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::Chain;
 use rl_core::api::{CoreConfig, SyncPhase, SyncProgress, WalletInfo};
@@ -240,6 +241,11 @@ fn restore_flow_check_words_birthday_fast_cancel() {
     )
     .expect("LiveDriver starts without a node");
     let handle = CoreHandle::new(core, driver).expect("handle builds");
+    // P6-G30: a panic anywhere below must still free the process-wide
+    // Core slot — the guard stops the Core on the unwind path (the
+    // explicit `handle.stop()` at the end stays; the guard no-ops after
+    // it).
+    let _stop_guard = StopOnDrop::new(&handle);
 
     // 2. The app + VM start ON the restore screen (the route a wallet-less
     //    install picks). Auto-lock effectively off for the test.
@@ -622,15 +628,29 @@ fn restore_flow_check_words_birthday_fast_cancel() {
             .is_none(),
         "no banner element left in the tree"
     );
-    let (tx2, rx2) = std::sync::mpsc::channel::<bool>();
-    handle.scan_paused(move |b| {
-        let _ = tx2.send(b);
-    });
-    assert!(
-        !rx2.recv_timeout(Duration::from_secs(10))
-            .expect("scan_paused answers"),
-        "the pause was lifted — the scan continues"
-    );
+    // P6-G30: the Resume command queues on the driver's command thread
+    // behind whatever the click handler is still doing, so under load a
+    // single read can still report the pre-resume pause — wait on the
+    // CONDITION (poll until false, bounded at 30 s) instead of asserting
+    // one sample.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (tx2, rx2) = std::sync::mpsc::channel::<bool>();
+        handle.scan_paused(move |b| {
+            let _ = tx2.send(b);
+        });
+        let paused = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("scan_paused answers");
+        if !paused {
+            break; // the pause was lifted — the scan continues
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the pause was lifted — the scan continues"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 
     // 9. (g) The Fast success: the back stack returns to the restore
     //    screen (the convergence pushed Home over it), the phrase is
