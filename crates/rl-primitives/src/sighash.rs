@@ -157,9 +157,10 @@ pub const ONE: Hash256 = Hash256::from_stored([
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ]);
 
-/// OP_CODESEPARATOR (97) — stripped from `scriptCode` per Core's
-/// `SerializeScriptCode` (opcode-level, not byte-level).
-const OP_CODESEPARATOR: u8 = 0x61;
+/// OP_CODESEPARATOR (171) — stripped from `scriptCode` per Core's
+/// `SerializeScriptCode` (opcode-level, not byte-level). Core 458a069
+/// `script.h`: `OP_CODESEPARATOR = 0xab`; 0x61 is `OP_NOP`, which stays.
+const OP_CODESEPARATOR: u8 = 0xAB;
 
 /// The `CTransactionSignatureSerializer` preimage (everything up to and
 /// including the optional `vExtraPayload`, before the hashtype append).
@@ -240,7 +241,7 @@ fn write_preimage(
 
 /// `SerializeScriptCode`: write the script's length (minus separator bytes),
 /// then the script with every OP_CODESEPARATOR byte removed. Separator
-/// detection is opcode-level (a 0x61 inside push data is data, not a
+/// detection is opcode-level (a 0xAB inside push data is data, not a
 /// separator) — mirrors Core's `GetOp` walk.
 fn write_script_code(buf: &mut Vec<u8>, script: &[u8]) {
     let mut n_sep = 0usize;
@@ -415,25 +416,154 @@ mod tests {
         assert_ne!(v1_payload, v3);
     }
 
+    /// `write_script_code` output for `script`: the length prefix, then the bytes.
+    fn script_code(script: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        write_script_code(&mut buf, script);
+        buf
+    }
+
+    /// OP_DUP OP_HASH160 `op` <push 20> OP_EQUALVERIFY OP_CHECKSIG: a P2PKH
+    /// script with one extra opcode after OP_HASH160 (26 bytes).
+    fn p2pkh_with(op: u8) -> Vec<u8> {
+        let mut s = vec![0x76, 0xA9, op, 0x14];
+        s.extend_from_slice(&[0x11; 20]);
+        s.extend_from_slice(&[0x88, 0xAC]);
+        s
+    }
+
+    /// P6-G20 (finding 072): Core's `SerializeScriptCode` (interpreter.cpp)
+    /// drops every opcode-level OP_CODESEPARATOR, which is 0xAB
+    /// (script.h `OP_CODESEPARATOR = 0xab`), and the length prefix counts
+    /// only the bytes kept.
     #[test]
     fn script_code_separators_are_stripped() {
-        let script = [0x76u8, 0xA9, 0x61, 0x14, 0x11, 0x88, 0xAC]; // 0x61 = separator
+        let script = p2pkh_with(0xAB);
+        let mut want = vec![25u8]; // 26 bytes minus one separator
+        want.extend_from_slice(&script[..2]);
+        want.extend_from_slice(&script[3..]);
+        assert_eq!(script_code(&script), want);
+
+        // Several separators, two in a row, at both ends.
+        assert_eq!(
+            script_code(&[0xAB, 0x51, 0xAB, 0xAB, 0x52, 0xAB]),
+            vec![0x02, 0x51, 0x52]
+        );
+        // A script of separators only serializes as the empty script.
+        assert_eq!(script_code(&[0xAB, 0xAB]), vec![0x00]);
+    }
+
+    /// P6-G20: 0x61 is OP_NOP in Core (script.h `OP_NOP = 0x61`); the
+    /// scriptCode keeps it and its length is unchanged.
+    #[test]
+    fn script_code_keeps_op_nop() {
+        let script = p2pkh_with(0x61);
+        let mut want = vec![26u8];
+        want.extend_from_slice(&script);
+        assert_eq!(script_code(&script), want);
+        assert_eq!(script_code(&[0x61]), vec![0x01, 0x61]);
+    }
+
+    /// P6-G20: the walk is opcode-level, as Core's `GetOp`: a 0xAB byte inside
+    /// push data is data and stays; a real 0xAB after the push still goes.
+    #[test]
+    fn script_code_keeps_0xab_inside_push_data() {
+        // A direct push of the one byte 0xAB.
+        assert_eq!(script_code(&[0x01, 0xAB]), vec![0x02, 0x01, 0xAB]);
+        // PUSHDATA1 of two bytes [0xAB, 0x76].
+        assert_eq!(
+            script_code(&[0x4C, 0x02, 0xAB, 0x76]),
+            vec![0x04, 0x4C, 0x02, 0xAB, 0x76]
+        );
+        // The pushed 0xAB stays; the opcode-level 0xAB after it goes.
+        assert_eq!(
+            script_code(&[0x01, 0xAB, 0xAB, 0x51]),
+            vec![0x03, 0x01, 0xAB, 0x51]
+        );
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// One vector of Core's `src/test/data/sighash.json`, run as Core's
+    /// `sighash_from_data` runs it (`SignatureHash(scriptCode, tx, nIn,
+    /// nHashType)`, src/test/sighash_tests.cpp). Its hashtypes are random
+    /// 32-bit values, which `SighashFlags` (standard hashtypes only) cannot
+    /// carry, so this builds the same preimage and appends the raw value as
+    /// Core does (`ss << txTmp << nHashType`).
+    fn core_json_sighash(raw_tx: &str, script: &str, n_in: usize, hash_type: i32) -> String {
+        let raw = hex(raw_tx);
+        let mut d = crate::encoding::Decoder::new(&raw);
+        let tx = <RawTx as crate::encoding::Decodable>::decode(&mut d).unwrap();
+        assert!(d.is_finished());
+        let script = hex(script);
+        let mut prev: Vec<&[u8]> = vec![&[]; tx.inputs.len()];
+        prev[n_in] = &script;
+        let raw_type = hash_type as u32;
+        let flags = SighashFlags::from_bits(raw_type).bits();
+        if (flags & 0x1F) == SighashFlags::SINGLE.bits() && n_in >= tx.outputs.len() {
+            return ONE.to_string();
+        }
         let mut buf = Vec::new();
-        write_script_code(&mut buf, &script);
-        // length byte = 7 - 1 separator = 6, then the bytes without 0x61
-        assert_eq!(buf, vec![0x06, 0x76, 0xA9, 0x14, 0x11, 0x88, 0xAC]);
+        write_preimage(&mut buf, &tx, n_in, &prev, flags);
+        buf.extend_from_slice(&raw_type.to_le_bytes());
+        Hash256::of(&buf).to_string()
+    }
 
-        // A 0x61 INSIDE push data is not a separator.
-        let script2 = [0x01u8, 0x61]; // OP_1 pushing the byte 0x61? no: 0x01 pushes 1 byte
-        let mut buf2 = Vec::new();
-        write_script_code(&mut buf2, &script2);
-        assert_eq!(buf2, vec![0x02, 0x01, 0x61]);
-
-        // Separator in a PUSHDATA1 block is data, not a separator.
-        let script3 = [0x4Cu8, 0x02, 0x61, 0x76]; // pushdata1(2): [0x61, 0x76]
-        let mut buf3 = Vec::new();
-        write_script_code(&mut buf3, &script3);
-        assert_eq!(buf3, vec![0x04, 0x4C, 0x02, 0x61, 0x76]);
+    /// P6-G20: vectors from Raptoreum Core 458a069 `src/test/data/sighash.json`
+    /// whose scriptCode holds opcode-level OP_CODESEPARATORs (0xAB): ALL|ACP,
+    /// SINGLE, NONE|ACP, ALL, and a second input signed with the first blanked.
+    /// The expected hash is Core's display hex (`uint256::GetHex`).
+    #[test]
+    fn core_sighash_json_vectors_with_codeseparators() {
+        const VECTORS: [(&str, &str, usize, i32, &str); 5] = [
+            (
+                "02000000014ab182f2ff5769feb7f7d9a76375b9c80dd641598eda2ac73b87bd1785754733000000000152ffffffff01552c8e0300000000010071ebe18f",
+                "ab0051006a5263ab65",
+                0,
+                3533217,
+                "6de1bf0790b318fb74f8791ca40737f3a126bface2c3ce3cc57e4d58c3fd4c7f",
+            ),
+            (
+                "0200000001c1e4e3c12ec222c39417d24db930601d5fddbdaccd582f013ac9fece191edd89030000000763655163ab0063ffffffff01aa0ded010000000001ac00000000",
+                "acab",
+                0,
+                -1936841469,
+                "4f5d93a2cc86145e32a6cee05b8d8040ddfaedb5b00f04e095319889594f5669",
+            ),
+            (
+                "010000000122624e8ef8840956eb4848adcb1a593ce08e033be49f057d821e264a4532e0b300000000096a6300ab656a516300ffffffff01f065c3030000000008acac6aab006aac5100000000",
+                "abab5163ab",
+                0,
+                547503330,
+                "98336c594ac9301492156e61154c1dcee3032a52b147f82c38361c52315c353e",
+            ),
+            (
+                "02000000012731d2baf052bc16fe4c60db5aacd1d700d7f953499ef5f386c25a792b773140000000000451005251ffffffff03f3da0f0100000000036363ac62e5d2000000000002acac70e58d040000000003535153418b9f67",
+                "515353526aabab51ac",
+                0,
+                1830785537,
+                "b990eb60a5ef4e594d7fb2b7500ef34611146486ba663f495ee135f981541569",
+            ),
+            (
+                "01000000025ba68b2bf0aab1caa7b526d878005e0b1ec430a55b7ade84eef292b2ba6cd5e4030000000453636a00ffffffff2684b245293fde20cad8dae629f9c2a53b0ac578eb40ca5906a3e0b13eaf00290000000008516a510052ac51536c21131a015051cb030000000002516a00000000",
+                "5152ab5251",
+                1,
+                1500971381,
+                "003d08890de21f4b7db0f1008b4876f019e94fc032d673e0f1aab9d27721a2ba",
+            ),
+        ];
+        for (raw_tx, script, n_in, hash_type, want) in VECTORS {
+            assert_eq!(
+                core_json_sighash(raw_tx, script, n_in, hash_type),
+                want,
+                "script {script}"
+            );
+        }
     }
 
     #[test]
