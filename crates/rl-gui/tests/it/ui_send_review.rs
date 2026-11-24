@@ -1513,6 +1513,142 @@ fn no_priority_button_without_a_fee_refusal_and_a_landed_redraft() {
     assert!(door.redrafts().is_empty());
 }
 
+/// The Priority button's label (P6-V06).
+const PRIORITY_BUTTON: &str = "Send again at Priority (2 sat/vB)";
+
+/// P6-V06-F1: the form after a fee refusal, with Core's Priority re-draft
+/// landed and its button shown — the steps of
+/// `a_fee_refusal_offers_send_again_at_priority` (the real Confirm button;
+/// the door's results through the functions the event-loop bodies run).
+fn land_priority_offer(
+    app: &Rc<App>,
+    send: &Arc<Mutex<SendVm>>,
+    review: &Arc<Mutex<ReviewVm>>,
+    door: &Arc<FakeDoor>,
+    app_vm: &Rc<Mutex<AppVm>>,
+) {
+    app_vm.lock().unwrap().navigate(Screen::Send);
+    flush();
+    open_sheet_via_vm(app, send, review, door, app_vm);
+    find(app, "Password").set_accessible_value("s3cret-test-only");
+    find(app, "Confirm and send").mock_single_click(PointerEventButton::Left);
+    let res: Result<Txid, CoreError> = Err(CoreError::BroadcastRejected(
+        "tx: min relay fee not met".to_owned(),
+    ));
+    let request = send::priority_retry_request(&review.lock().unwrap(), &res)
+        .expect("a fee refusal of a plain send asks for the re-draft");
+    let tx = app_vm.lock().unwrap().results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetClosed);
+    {
+        let mut rg = review.lock().unwrap();
+        send::finish_confirm(app, &mut rg, res, true);
+    }
+    send.lock().unwrap().end_draft();
+    assert!(app_vm.lock().unwrap().pump_results(), "the sheet closed");
+    {
+        let mut sg = send.lock().unwrap();
+        send::apply_priority_redraft(app, &mut sg, request, Ok(priority_draft()));
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "on the form");
+    assert!(find(app, PRIORITY_BUTTON).is_valid(), "the offer shows");
+}
+
+/// P6-V06-F1 (money): the review opened by "Send again at Priority" stays a
+/// same-coins plain send — "Make this a Future" is not on the sheet (a
+/// future rebuild is a fresh `draft_send` with a free coin selection, which
+/// could pay twice if the refused send still goes through), and the door
+/// sees no `draft_send`. Cancel, then the real Next: a plain review offers
+/// the future again (Next clears the mark). Red: without `!same-coins` on
+/// the toggle (send-review.slint) "Make this a Future" is on the sheet.
+#[test]
+fn the_priority_review_offers_no_future() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    land_priority_offer(&app, &send, &review, &door, &app_vm);
+    find(&app, PRIORITY_BUTTON).mock_single_click(PointerEventButton::Left);
+    assert!(app_vm.lock().unwrap().pump_results(), "the sheet opens");
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 10, "the review");
+    assert_eq!(review.lock().unwrap().draft_id(), Some(DraftId(8)));
+    assert!(app.global::<SendReview>().get_same_coins());
+    absent(&app, "Make this a Future");
+    assert_eq!(door.drafts().len(), 1, "no draft_send: the same coins");
+
+    // Cancel (the real chip), then the real Next: a new plain send.
+    find_id(&app, "SendReviewSheet::cancel").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 9, "back on the form");
+    assert!(!review.lock().unwrap().is_same_coins_redraft());
+    find(&app, "Next").mock_single_click(PointerEventButton::Left);
+    assert_eq!(door.drafts().len(), 2, "Next drafts afresh");
+    let _ = app_vm
+        .lock()
+        .unwrap()
+        .results_sender()
+        .send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(plain_draft()), true);
+    }
+    assert!(app_vm.lock().unwrap().pump_results());
+    flush();
+    assert!(!app.global::<SendReview>().get_same_coins());
+    assert!(
+        find(&app, "Make this a Future").is_valid(),
+        "a plain review offers the future"
+    );
+}
+
+/// P6-V06-F1: a lock drops the "Send again at Priority" offer — after the
+/// unlock the form shows no Priority button (Core forgot the refused send
+/// and its re-draft on lock). Driven through the strip's real lock button
+/// and the lock screen's Unlock. Red: without `on_lock` in `show_lock` the
+/// button is back after the unlock.
+#[test]
+fn a_lock_drops_the_priority_button() {
+    let (app, send, review, door, app_vm) = setup_app_vm();
+    land_priority_offer(&app, &send, &review, &door, &app_vm);
+    // The app-level wiring (the strip's lock button), as the bootstrap
+    // runs it.
+    vm::wire(&app, &app_vm);
+    use i_slint_backend_testing::AccessibleRole;
+    let shown = |label: &str, role: AccessibleRole| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .find(|e| e.accessible_role() == Some(role))
+    };
+    let with_role = |label: &str, role: AccessibleRole| {
+        shown(label, role).unwrap_or_else(|| panic!("no {role:?} labelled {label:?}"))
+    };
+    // The strip's padlock (its name follows the lock state it shows).
+    shown("Lock wallet", AccessibleRole::Button)
+        .or_else(|| shown("Wallet locked", AccessibleRole::Button))
+        .expect("the strip's lock button")
+        .mock_single_click(PointerEventButton::Left);
+    // An unlocked wallet posts Core's `VmResult::Lock`; this node-less one
+    // shows the lock screen at once — both end in `show_lock`.
+    let _ = app_vm.lock().unwrap().pump_results();
+    flush();
+    assert_eq!(app_vm.lock().unwrap().route(), Screen::Lock);
+    with_role("Password", AccessibleRole::TextInput).set_accessible_value("pw-test-only-1");
+    with_role("Unlock", AccessibleRole::Button).mock_single_click(PointerEventButton::Left);
+    {
+        let mut v = app_vm.lock().unwrap();
+        let _ = v.pump_results();
+        let _ = v.results_sender().send(vm::VmResult::Unlock(Ok(())));
+        let _ = v.pump_results();
+    }
+    flush();
+    assert_eq!(
+        app_vm.lock().unwrap().route(),
+        Screen::Send,
+        "back on the form"
+    );
+    absent(&app, PRIORITY_BUTTON);
+    assert!(!send.lock().unwrap().priority_offer_shown());
+    assert!(!app.global::<SendForm>().get_priority_offer());
+}
+
 /// P5-FX-010: a DRAFT failure rides the app VM's toast queue — the sheet
 /// stays closed, the route never moves, the form un-busies (retry is
 /// possible).

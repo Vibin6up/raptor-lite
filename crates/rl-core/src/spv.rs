@@ -343,7 +343,9 @@ fn nudge_sync_progress() {
 
 /// P6-F014b: thousands separators for the step labels ("1,720", per the
 /// finding's example) — rust's format strings have no grouping flag.
-fn group_digits(n: u64) -> String {
+/// P6-V06-F2: shared — the fee-rate limits in Core's and the CLI's
+/// refusal texts ("1,000 sat/vB") use it too.
+pub fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {

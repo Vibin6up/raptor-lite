@@ -882,6 +882,21 @@ impl SendVm {
         self.priority_offer.take().map(|o| (o.draft, o.request))
     }
 
+    /// P6-V06-F1: the wallet locked — the offer goes (Core forgets its
+    /// drafts and the refused send on lock, so the button could only fail).
+    pub fn on_lock(&mut self) {
+        self.priority_offer = None;
+    }
+
+    /// P6-V06-F1: a confirm came back `UnknownDraft` — Core no longer knows
+    /// its drafts, so a waiting offer (a draft too) is dead and goes.
+    /// Every other outcome leaves the offer to its own rules.
+    pub fn confirm_failed(&mut self, e: &CoreError) {
+        if matches!(e, CoreError::UnknownDraft) {
+            self.priority_offer = None;
+        }
+    }
+
     // ------------------------------------------------------------------
     // Send-all preview (P6-M4a, FINDINGS M4/M11)
     //
@@ -2106,6 +2121,14 @@ pub struct ReviewVm {
     asset_request: Option<AssetSendRequest>,
     /// The display context for [`Self::asset_request`] (name, decimals).
     asset_display: Option<(String, u8)>,
+    /// P6-V06-F1: the sheet reviews a "Send again at Priority" re-draft —
+    /// Core's draft over EXACTLY the refused send's coins. It stays a
+    /// same-coins plain send: "Make this a Future" hides (a future rebuild
+    /// is a fresh `draft_send` with a free coin selection, which could pay
+    /// the recipient twice if the refused send still goes through). Set by
+    /// [`start_priority_review`]; cleared by [`Self::set_request`] (Next)
+    /// and [`Self::cancel`].
+    same_coins: bool,
     /// The chain (address display form for the draft's outputs).
     params: Params,
     /// What Core drafted (`None` = the sheet is closed / cancelled).
@@ -2174,6 +2197,7 @@ impl ReviewVm {
             request,
             asset_request: None,
             asset_display: None,
+            same_coins: false,
             params: match chain {
                 Chain::Mainnet => Params::MAINNET,
                 Chain::Regtest => Params::REGTEST,
@@ -2207,6 +2231,21 @@ impl ReviewVm {
         self.request = Some(request);
         self.asset_request = None;
         self.asset_display = None;
+        self.same_coins = false;
+    }
+
+    /// P6-V06-F1: mark this sheet as the "Send again at Priority" re-draft
+    /// (call after [`Self::set_request`], which clears the mark): the
+    /// future expander hides and [`Self::begin_future_build`] refuses.
+    pub fn set_same_coins_redraft(&mut self) {
+        self.same_coins = true;
+    }
+
+    /// P6-V06-F1: the sheet reviews a same-coins Priority re-draft (no
+    /// "Make this a Future" on it).
+    #[must_use]
+    pub fn is_same_coins_redraft(&self) -> bool {
+        self.same_coins
     }
 
     /// Pin the wall clock (tests; production reads the clock when the
@@ -2261,6 +2300,7 @@ impl ReviewVm {
         self.asset_request = Some(request);
         self.asset_display = Some((name, decimals));
         self.request = None;
+        self.same_coins = false;
     }
 
     /// The asset request the sheet reviews, when this is an asset send.
@@ -2638,6 +2678,11 @@ impl ReviewVm {
     /// the result lands through [`Self::set_draft`]. `None` = not ready —
     /// the error line says why.
     pub fn begin_future_build(&mut self) -> Option<FutureParams> {
+        // P6-V06-F1: a belt under the hidden expander — a same-coins
+        // re-draft never becomes a fresh, freely selected draft.
+        if self.same_coins {
+            return None;
+        }
         let p = self.build_future()?;
         self.building = true;
         self.pending_future = Some(p);
@@ -2745,6 +2790,7 @@ impl ReviewVm {
         self.txid = None;
         self.asset_request = None;
         self.asset_display = None;
+        self.same_coins = false;
         // P6-V01 (Fable 008/009): Cancel empties the expander fields and the
         // password box (a typed password does not outlive the sheet).
         self.push_fields = true;
@@ -3080,6 +3126,8 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     // P6-M4c: the Fee included rows ("Recipient gets" / "Fee" / "Total
     // sent").
     g.set_fee_included(vm.fee_included());
+    // P6-V06-F1: a same-coins Priority re-draft hides the future expander.
+    g.set_same_coins(vm.is_same_coins_redraft());
     g.set_recipient_gets(SharedString::from(vm.recipient_gets_text()));
     let warns: Vec<SharedString> = vm
         .warnings()
@@ -3460,6 +3508,9 @@ pub fn wire_review(
                         save_payee_label(&guard, &dd);
                     }
                     let sent = res.is_ok();
+                    // P6-V06-F1: an `UnknownDraft` answer drops a waiting
+                    // "Send again at Priority" offer (its draft is gone too).
+                    let failed = res.as_ref().err().cloned();
                     finish_confirm(&a2, &mut guard, res, tx2.is_some());
                     drop(guard);
                     // An ASSET sheet closed by a sent confirm: bring the
@@ -3477,6 +3528,10 @@ pub fn wire_review(
                     // P6-M4c: Fee included is off for every new send.
                     if sent {
                         sg.send_confirmed();
+                        sync(&a2, &mut sg);
+                    }
+                    if let Some(e) = &failed {
+                        sg.confirm_failed(e);
                         sync(&a2, &mut sg);
                     }
                     drop(sg);
@@ -3979,6 +4034,8 @@ pub fn start_priority_review(
     sg.begin_draft();
     let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
     rg.set_request(request);
+    // P6-V06-F1: the sheet keeps the same coins — no "Make this a Future".
+    rg.set_same_coins_redraft();
     if let Some(tx) = sheet_tx {
         let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
     }
@@ -4985,6 +5042,51 @@ mod tests {
             Some(future_params(Some(1000), None, LongLockOverride::None)),
             "the retry builds the same params"
         );
+    }
+
+    /// P6-V06-F1: a same-coins Priority re-draft never rebuilds into a
+    /// future (the belt under the hidden expander); Next's `set_request`
+    /// and Cancel clear the mark. Red: without the `same_coins` check in
+    /// `begin_future_build` the first assert fails.
+    #[test]
+    fn a_same_coins_redraft_never_builds_a_future() {
+        let mut vm = review_vm();
+        let req = vm.request().cloned().expect("request");
+        vm.set_same_coins_redraft();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        vm.set_blocks("1000");
+        assert!(
+            vm.begin_future_build().is_none(),
+            "no future on the same coins"
+        );
+        assert!(!vm.building());
+        vm.set_request(req);
+        assert!(!vm.is_same_coins_redraft(), "Next clears the mark");
+        assert!(vm.begin_future_build().is_some(), "a plain review builds");
+        vm.set_same_coins_redraft();
+        vm.cancel();
+        assert!(!vm.is_same_coins_redraft(), "Cancel clears the mark");
+    }
+
+    /// P6-V06-F1: a confirm's `UnknownDraft` drops a waiting Priority
+    /// offer, as a lock does; other failures leave it. Red: without
+    /// `confirm_failed`'s arm (or `on_lock`'s line) the offer survives.
+    #[test]
+    fn unknown_draft_and_lock_drop_the_priority_offer() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        let req = form.build_request().expect("request");
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new());
+        form.land_priority_redraft(req.clone(), Ok(draft.clone()));
+        form.confirm_failed(&CoreError::WrongPassword);
+        assert!(form.priority_offer_shown(), "a wrong password keeps it");
+        form.confirm_failed(&CoreError::UnknownDraft);
+        assert!(!form.priority_offer_shown(), "UnknownDraft drops it");
+        form.land_priority_redraft(req, Ok(draft));
+        form.on_lock();
+        assert!(!form.priority_offer_shown(), "a lock drops it");
     }
 
     /// Cancel drops the draft: everything resets (decision 3).

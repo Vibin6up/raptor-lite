@@ -294,7 +294,8 @@ impl Default for ToolsVm {
 }
 
 impl ToolsVm {
-    /// The card as it opens: 200 RTM, "Your first address", the Normal fee.
+    /// The card as it opens: 200 RTM, "Your first address", the Minimum
+    /// fee (P6-V06: the Send form's and the CLI's default, 1 sat/vB).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -356,13 +357,14 @@ impl ToolsVm {
             .filter(|s| *s > 0)
     }
 
-    /// A fee chip was picked (0 economy · 1 normal · 2 priority · 3 custom).
+    /// A fee chip was picked (0 minimum · 1 priority · 2 custom — the Send
+    /// form's chips since P6-V06; out of range = ignored).
     pub fn preset_changed(&mut self, index: i32) {
         self.preset = match index {
-            0 => FeePreset::Economy,
-            2 => FeePreset::Priority,
-            3 => FeePreset::Custom,
-            _ => FeePreset::Normal,
+            0 => FeePreset::Minimum,
+            1 => FeePreset::Priority,
+            2 => FeePreset::Custom,
+            _ => return,
         };
         if self.preset != FeePreset::Custom {
             self.custom_error.clear();
@@ -386,10 +388,11 @@ impl ToolsVm {
     }
 
     /// The fee rate the plan asks for: `Some(None)` = the wallet default
-    /// (Normal, as on Send); `None` = a custom rate that is not valid yet.
+    /// (Minimum, as on Send — Core's default is 1 sat/vB since P6-V06);
+    /// `None` = a custom rate that is not valid yet.
     fn fee_rate(&self) -> Option<Option<u32>> {
         match self.preset {
-            FeePreset::Normal => Some(None),
+            FeePreset::Minimum => Some(None),
             FeePreset::Custom => self.custom_rate.map(Some),
             p => Some(p.rate()),
         }
@@ -1193,10 +1196,9 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
     }
     g.set_destination_sel(vm.destination_sel());
     g.set_preset_index(match vm.preset {
-        FeePreset::Economy => 0,
-        FeePreset::Normal => 1,
-        FeePreset::Priority => 2,
-        FeePreset::Custom => 3,
+        FeePreset::Minimum => 0,
+        FeePreset::Priority => 1,
+        FeePreset::Custom => 2,
     });
     let custom = vm.custom_rate.unwrap_or(0);
     g.set_rate_text(match (vm.preset, vm.custom_rate) {

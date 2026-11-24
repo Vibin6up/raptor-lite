@@ -11,11 +11,11 @@ error: InsufficientFunds { required_sats: 100000192, available_sats: 100000000 }
 persisted: unchanged
 
 == rate 0
-error: Other("fee rate 0 sat/vB is below the min relay (1 sat/vB = 1000 sat/kB)")
+error: Other("fee rate 0 sat/vB is below the min relay (1 sat/vB = 1,000 sat/kB)")
 persisted: unchanged
 
 == rate 1001
-error: Other("fee rate 1001 sat/vB is above the max of 1000 sat/vB (the GUI form's limit); the presets are minimum 1, priority 2 sat/vB")
+error: Other("fee rate 1001 sat/vB is above the max of 1,000 sat/vB (the GUI form's limit); the presets are minimum 1, priority 2 sat/vB")
 persisted: unchanged
 
 == destination is not P2PKH

@@ -2050,17 +2050,20 @@ pub(crate) const MAX_FEE_RATE_SAT_PER_VB: u32 = FeeRate::MAX_SAT_PER_VB;
 /// validates the stored rate through the same rule.
 pub(crate) fn fee_rate_from_sats_per_vb(sat_vb: Option<u32>) -> Result<FeeRate, CoreError> {
     // P6-V06 (finding 068 item 2): every number in these texts comes from
-    // the one definition in rl-wallet — none is written here.
+    // the one definition in rl-wallet — none is written here. P6-V06-F2:
+    // the limits keep their thousands separator ("1,000"), as before V06.
+    use crate::spv::group_digits;
     let [minimum, priority] = crate::api::FEE_PRESETS_SAT_PER_VB;
     match sat_vb {
         Some(v) if v < FeeRate::MIN_SAT_PER_VB => Err(CoreError::Other(format!(
             "fee rate {v} sat/vB is below the min relay ({} sat/vB = {} sat/kB)",
-            FeeRate::MIN_SAT_PER_VB,
-            FeeRate::MIN_RELAY
+            group_digits(u64::from(FeeRate::MIN_SAT_PER_VB)),
+            group_digits(FeeRate::MIN_RELAY)
         ))),
         Some(v) if v > MAX_FEE_RATE_SAT_PER_VB => Err(CoreError::Other(format!(
-            "fee rate {v} sat/vB is above the max of {MAX_FEE_RATE_SAT_PER_VB} sat/vB (the GUI \
-             form's limit); the presets are minimum {minimum}, priority {priority} sat/vB"
+            "fee rate {v} sat/vB is above the max of {} sat/vB (the GUI form's limit); the \
+             presets are minimum {minimum}, priority {priority} sat/vB",
+            group_digits(u64::from(MAX_FEE_RATE_SAT_PER_VB))
         ))),
         Some(v) => FeeRate::custom((v as u64).saturating_mul(1_000))
             .map_err(|e| CoreError::Other(e.to_string())),
