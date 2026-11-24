@@ -14,6 +14,7 @@ import { Theme } from "../theme.slint";
 import { KitAddressInput, KitBadge, KitButton, KitCard, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitIconButton } from "../components/icon-button.slint";
 import { KitPageHeader } from "../components/page-header.slint";
+import { KitFocusRing } from "../components/kit.slint"; // P6-V28
 
 /// One input/output row (the VM formats: the display address, or what the
 /// script is when it has none — "Unknown script" / "Data (OP_RETURN)" /
@@ -40,6 +41,24 @@ component ExplorerLink inherits FocusScope {
     callback clicked;
     // Test mirror: the underline shows.
     out property<bool> underlined: touch.has-hover || root.has-focus;
+    // P6-V28 (findings 031 / 032): the kit's focus ring while the link holds keyboard
+    // focus, and the one-time explorer notice gives the focus back to the link that
+    // opened it when it closes (`notice-open` is bound to TxDetail.explorer-notice-open).
+    in property<bool> notice-open: false;
+    property<bool> keyboard-focus: false;
+    property<bool> opener: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+    changed notice-open => {
+        if (!root.notice-open && root.opener) {
+            root.opener = false;
+            root.focus();
+        }
+    }
 
     horizontal-stretch: 1;
     min-width: 0;
@@ -48,6 +67,7 @@ component ExplorerLink inherits FocusScope {
 
     key-pressed(event) => {
         if (event.text == Key.Space || event.text == Key.Return) {
+            root.opener = true;
             root.clicked();
             return accept;
         }
@@ -61,6 +81,13 @@ component ExplorerLink inherits FocusScope {
         color: Theme.accent-text;
         font-size: Theme.t-body;
         accessible-role: none;
+    }
+
+    focus-ring := KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: min(t.preferred-width, root.width);
+        target-height: root.height;
+        target-radius: Theme.r-sm;
     }
 
     underline := Rectangle {
@@ -78,7 +105,13 @@ component ExplorerLink inherits FocusScope {
         mouse-cursor: pointer;
         accessible-role: button;
         accessible-label: root.link-label;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
         clicked => {
+            root.opener = true;
             root.clicked();
         }
     }
@@ -252,6 +285,7 @@ export component TxDetailScreen inherits Rectangle {
                     txid-link := ExplorerLink {
                         text: TxDetail.txid-short;
                         link-label: "Open transaction in the explorer";
+                        notice-open: TxDetail.explorer-notice-open;
                         clicked => {
                             TxDetail.open-tx-in-explorer();
                         }
@@ -549,6 +583,7 @@ export component TxDetailScreen inherits Rectangle {
                             in-link := ExplorerLink {
                                 text: inp.address;
                                 link-label: "Open address " + inp.copy-address + " in the explorer";
+                                notice-open: TxDetail.explorer-notice-open;
                                 clicked => {
                                     TxDetail.open-address-in-explorer(inp.copy-address);
                                 }
@@ -666,6 +701,7 @@ export component TxDetailScreen inherits Rectangle {
                             out-link := ExplorerLink {
                                 text: out.address;
                                 link-label: "Open address " + out.copy-address + " in the explorer";
+                                notice-open: TxDetail.explorer-notice-open;
                                 clicked => {
                                     TxDetail.open-address-in-explorer(out.copy-address);
                                 }

@@ -6084,6 +6084,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>().on_see_all_requested(move || {
         with_vm(&v, |vm| vm.navigate(Screen::Activity));
     });
+    // P6-V28 (finding 031): a recent-activity row opens the transaction, as an
+    // Activity row does.
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_row_clicked(move |txid| {
+        with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+    });
     // Home "Scan paused — Resume" banner (P5-FX-004b, Michael D5): the
     // button resumes the paused scan — queued on the command thread like
     // cancel (never takes the slot locks `restart` holds).
