@@ -13,7 +13,7 @@
 //!
 //! Secrets (008/009): each press reads the password (and code) into a
 //! `SecretString` and clears the global at once, so the box is empty on
-//! every outcome; the lock ([`AppVm::clear_secret_globals`]) and leaving
+//! every outcome; the lock (`AppVm::clear_secret_globals`) and leaving
 //! the screen (`wipe_left_route_secrets`) clear them too. Never (065): no
 //! path, password or code in a log line, a toast or an error text — the
 //! path shows only in the success line. Nothing here backs up on its own.
