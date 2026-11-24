@@ -76,6 +76,22 @@ On first launch the app walks you through three steps.
 1. **Name and password.** Give the wallet a name (1–64 characters; no `/`, `\` or a leading
    `.`) and choose a **vault password**, then type it again. The password unlocks the keys;
    you will enter it when the app is locked and when sending.
+
+   **The password rule.** A new password needs all five: **12 characters**, an **upper-case
+   letter**, a **lower-case letter**, a **number** and a **special character** (any printable
+   character that is not a letter, a digit or a space). A checklist under the box turns each
+   line green with a tick as you meet it, and the button stays off until all five are met.
+   A password on the built-in common list (`Password123!`) or one that contains the wallet's
+   name is refused even with five green lines: "This password is too common. Choose
+   another." Paste works, **Show** reveals what you typed, and the limit is 256 characters.
+   Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
+   The same rule and checklist apply to **Restore**, **Import** and **Change password**, and
+   `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
+   words: if you forget its password, keep your original key or file.
+
+   *Existing wallets are never locked out.* If you unlock with a password made before this
+   rule and it does not meet it, the app says so once and **Settings → Security** shows a
+   line until you change it.
 2. **Write down the words.** The app generates a **24-word** BIP39 mnemonic and shows it on
    screen exactly once. Copy it onto paper. You can see it again later under
    **Settings → Security**, but only with your password.
@@ -278,6 +294,20 @@ not see the icon there. "Final" is not a word you will read — it is the wallet
 for a payment confirmed six deep. The legend explaining the statuses sits behind the **info
 icon** beside the Activity title: a press shows it, a second press or Escape hides it.
 
+### Transaction detail
+
+Click a row to open its detail: the status, the transaction id, the amount and time, the label,
+and the inputs and outputs. A light wallet does not know the amounts of coins someone else
+spent, so a sender's address that paid with several coins shows once, as **×N inputs**. The
+**Fee** card appears only when the wallet knows the fee — your own sends; a payment you
+received shows none.
+
+On mainnet the transaction id and each address are **explorer links**: a click opens
+explorer.raptoreum.com in your browser. Nothing is sent until you click. The first click shows
+a one-time notice: the site sees the transaction or address you look up and your internet (IP)
+address, and the wallet's proxy setting does not apply to the browser. Choose **Open** to go
+on (the notice does not come back) or **Cancel**. Turn the links off in Settings.
+
 ---
 
 ## Assets
@@ -323,7 +353,9 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 Settings has three pages plus a general section (currency, explorer links, theme). The general
 section also has a **Colour scheme** choice beside Light/Dark: **Raptoreum Classic** (the
 raptoreum.com palette — the default), **Blue**, and **Ink**. Picking one applies at once and
-is saved in `gui.toml` as `scheme`.
+is saved in `gui.toml` as `scheme`. **Explorer links** (on by default) make the transaction id
+and the addresses in a transaction's detail open the block explorer in your browser; turning
+the switch off removes the links at once, no restart.
 
 ### Network and peers
 
@@ -344,7 +376,8 @@ is saved in `gui.toml` as `scheme`.
 ![Security](../reports/p5-shots/settings-security-light-1024x700.png)
 
 - **Auto-lock** — the wallet locks itself after *N* idle minutes.
-- **Change password** — set a new vault password (current + new + repeat, with a strength hint).
+- **Change password** — set a new vault password (current + new + repeat), with the same
+  checklist as Create: the button turns on only when the new password meets the rule.
 - **Show words (the backup)** — with your password, re-display the 24 words. *Your password
   proves it's you. The words appear on this screen only — keep it private. The words ARE the
   backup: there is no file export.*
@@ -500,6 +533,8 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal and stops with an error otherwise. The CLI cannot turn two-step unlock on or off: use the app. |
+| `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
 Commands:
@@ -531,6 +566,6 @@ Commands:
 Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input) · `2` vault / wrong
-password · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
+password or two-step unlock code · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
 error (the restore/import source is malformed) · `5` sync timed out before reaching steady
 state.

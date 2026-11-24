@@ -2062,7 +2062,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("Core::start: {e}"));
             core.create_wallet(CreateWallet {
                 name: "w".into(),
-                password: SecretString::new("pw".to_string()),
+                password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
                 passphrase: None,
             })
             .await

@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::vm::onboarding_create::Strength;
+use crate::vm::password_checklist::{self, PasswordChecklist};
 use crate::vm::router::Screen;
-use rl_core::api::CoreError;
+use rl_core::api::{CoreError, PasswordProblem};
 
 /// P6-V14 (finding 020): the shown words hide themselves this long after
 /// they appear. Fixed from the reveal — activity never extends it (reading
@@ -97,6 +97,12 @@ pub fn change_password_error_message(e: &CoreError) -> String {
     match e {
         CoreError::WrongPassword => "Wrong password".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
+        // P6-V20: Core's rule refused the new password (e.g. the name check
+        // the GUI cannot run: it does not know the wallet's name).
+        CoreError::WeakPassword(PasswordProblem::Common | PasswordProblem::ContainsWalletName) => {
+            password_checklist::TOO_COMMON.to_owned()
+        }
+        CoreError::WeakPassword(p) => p.to_string(),
         _ => "The change could not be confirmed. Unlock with your new \
               password; if it is refused, your old password still works."
             .to_owned(),
@@ -136,9 +142,14 @@ pub struct SettingsSecurityVm {
     /// A successful change (or a refusal) clears ALL THREE fields once (the
     /// sync consumes the latch).
     clear_change_fields: bool,
-    /// The live strength hint under the NEW password field (P5-A2-1's rule —
-    /// the same `Strength` classification as onboarding create).
-    new_strength_hint: String,
+    /// The live checklist under the NEW password field (P6-V20: rl-core's
+    /// rule, the same as onboarding).
+    new_checklist: PasswordChecklist,
+    /// The change error is Core's-rule validation (an edit clears it).
+    change_error_is_rule: bool,
+    /// P6-V20 (finding 064 item 7): the wallet was unlocked with a password
+    /// that fails today's rule — the page shows a line. Memory only.
+    weak_password: bool,
     /// P5-FX-014 (Fable 014): the revealed-words model in the UI global is
     /// rebuilt only when the words change (a dirty flag), not on every
     /// keystroke in a password field (`sync_security` runs on each). Set true
@@ -355,11 +366,27 @@ impl SettingsSecurityVm {
         self.change_in_flight
     }
 
-    /// The live strength hint under the NEW password field (P5-A2-1: the
-    /// same classification as onboarding create; empty = no line).
+    /// The live checklist under the NEW password field (P6-V20).
     #[must_use]
-    pub fn new_strength_hint(&self) -> &str {
-        &self.new_strength_hint
+    pub const fn new_checklist(&self) -> &PasswordChecklist {
+        &self.new_checklist
+    }
+
+    /// P6-V20: the unlock judged the typed password against today's rule
+    /// (memory only — never written anywhere).
+    pub fn set_weak_password(&mut self, weak: bool) {
+        self.weak_password = weak;
+    }
+
+    /// The Security page's line for a password that fails today's rule
+    /// ("" = none).
+    #[must_use]
+    pub const fn weak_password_line(&self) -> &'static str {
+        if self.weak_password {
+            password_checklist::WEAK_SECURITY_LINE
+        } else {
+            ""
+        }
     }
 
     /// The current-password field was edited: a STALE validation error goes
@@ -374,10 +401,9 @@ impl SettingsSecurityVm {
     /// The new-password field was edited: the strength hint recomputes
     /// (live, P5-A2-1) and a stale validation error goes.
     pub fn new_password_edited(&mut self, new: &str) {
-        self.new_strength_hint = Strength::of(new)
-            .map(Strength::hint)
-            .unwrap_or_default()
-            .to_owned();
+        // The wallet's name is not known to the GUI here: the name check
+        // is Core's (its refusal shows as the change error).
+        self.new_checklist.edited(new, "");
         if !self.change_in_flight {
             self.clear_stale_change_error();
         }
@@ -393,6 +419,10 @@ impl SettingsSecurityVm {
     /// Clear the change-password error when it is a validation line (a
     /// core error survives edits — see [`Self::old_password_edited`]).
     fn clear_stale_change_error(&mut self) {
+        if self.change_error_is_rule {
+            self.change_error.clear();
+            self.change_error_is_rule = false;
+        }
         if matches!(
             self.change_error.as_str(),
             CHANGE_VALIDATION_EMPTY_OLD | CHANGE_VALIDATION_EMPTY_NEW | CHANGE_VALIDATION_MISMATCH
@@ -409,10 +439,15 @@ impl SettingsSecurityVm {
         if self.change_in_flight {
             return false;
         }
+        self.change_error_is_rule = false;
         self.change_error = if old.is_empty() {
             CHANGE_VALIDATION_EMPTY_OLD.to_owned()
         } else if new.is_empty() {
             CHANGE_VALIDATION_EMPTY_NEW.to_owned()
+        } else if let Some(m) = password_checklist::problem_message(new, "") {
+            // P6-V20: Core's rule (the button is disabled until it passes).
+            self.change_error_is_rule = true;
+            m
         } else if confirm != new {
             CHANGE_VALIDATION_MISMATCH.to_owned()
         } else {
@@ -439,11 +474,16 @@ impl SettingsSecurityVm {
     pub fn apply_change_password(&mut self, res: Result<(), CoreError>) -> bool {
         let ok = res.is_ok();
         self.change_in_flight = false;
+        self.change_error_is_rule = false;
         match res {
-            Ok(()) => self.change_error.clear(),
+            Ok(()) => {
+                self.change_error.clear();
+                // The new password passed Core's rule: the line goes.
+                self.weak_password = false;
+            }
             Err(e) => self.change_error = change_password_error_message(&e),
         }
-        self.new_strength_hint.clear();
+        self.new_checklist.clear();
         self.clear_change_fields = true;
         ok
     }
@@ -571,7 +611,7 @@ mod tests {
         let mut v = SettingsSecurityVm::new();
 
         // Empty old.
-        assert!(!v.begin_change_password("", "new", "new"));
+        assert!(!v.begin_change_password("", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
         assert_eq!(v.change_error(), "Enter your current password");
 
         // Empty new.
@@ -579,16 +619,16 @@ mod tests {
         assert_eq!(v.change_error(), "Choose a new password");
 
         // A mismatch (new twice is the rule).
-        assert!(!v.begin_change_password("old", "new", "diff"));
+        assert!(!v.begin_change_password("old", "Cp2!xNv7#qLm", "diff"));
         assert_eq!(v.change_error(), "Passwords do not match");
 
         // Clean: in flight.
-        assert!(v.begin_change_password("old", "new", "new"));
+        assert!(v.begin_change_password("old", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
         assert!(v.change_in_flight());
         assert_eq!(v.change_error(), "");
 
         // While in flight a second click is refused.
-        assert!(!v.begin_change_password("old", "x", "x"));
+        assert!(!v.begin_change_password("old", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
 
         // Success clears the fields (the latch) and reports success.
         assert!(v.apply_change_password(Ok(())));
@@ -600,11 +640,11 @@ mod tests {
     #[test]
     fn change_password_wrong_old_refuses_and_clears() {
         let mut v = SettingsSecurityVm::new();
-        assert!(v.begin_change_password("wrong", "new", "new"));
+        assert!(v.begin_change_password("wrong", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
         assert!(!v.apply_change_password(Err(CoreError::WrongPassword)));
         assert_eq!(v.change_error(), "Wrong password");
         assert!(v.take_clear_change_fields(), "decision 2: the fields clear");
-        assert_eq!(v.new_strength_hint(), "");
+        assert_eq!(v.new_checklist(), &PasswordChecklist::default());
     }
 
     /// P6-G01 (finding 045): a busy WAL checkpoint surfaces as `Other`
@@ -614,7 +654,7 @@ mod tests {
     #[test]
     fn change_password_unexpected_error_never_claims_failure() {
         let mut v = SettingsSecurityVm::new();
-        assert!(v.begin_change_password("old", "new", "new"));
+        assert!(v.begin_change_password("old", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
 
         assert!(!v.apply_change_password(Err(CoreError::Other(
             "WAL checkpoint busy (another connection is writing)".to_owned(),
@@ -633,20 +673,48 @@ mod tests {
     }
 
     #[test]
-    fn strength_hint_follows_the_new_field_like_onboarding() {
+    fn checklist_follows_the_new_field_like_onboarding() {
         let mut v = SettingsSecurityVm::new();
-        assert_eq!(v.new_strength_hint(), "");
+        assert!(!v.new_checklist().ok());
         v.new_password_edited("abc");
-        assert_eq!(v.new_strength_hint(), "Short — use at least 8 characters");
-        v.new_password_edited("a1234567");
-        assert_eq!(
-            v.new_strength_hint(),
-            "OK — 16 or more characters is stronger"
-        );
-        v.new_password_edited("a123456789012345");
-        assert_eq!(v.new_strength_hint(), "Strong");
+        assert!(!v.new_checklist().to_ui().long);
+        v.new_password_edited("Password123!");
+        assert!(v.new_checklist().report().checklist_met());
+        assert_eq!(v.new_checklist().note(), password_checklist::TOO_COMMON);
+        v.new_password_edited("Cp2!xNv7#qLm");
+        assert!(v.new_checklist().ok());
         v.new_password_edited("");
-        assert_eq!(v.new_strength_hint(), "");
+        assert_eq!(v.new_checklist(), &PasswordChecklist::default());
+    }
+
+    #[test]
+    fn weak_new_password_refuses_before_core_and_an_edit_clears_it() {
+        let mut v = SettingsSecurityVm::new();
+        assert!(!v.begin_change_password("old", "aaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaa"));
+        assert!(!v.change_in_flight());
+        assert!(!v.change_error().is_empty());
+        v.new_password_edited("aaaaaaaaaaaaaaaaB");
+        assert_eq!(v.change_error(), "", "an edit clears the rule line");
+        // Core's own refusal (the name check) maps to the too-common line.
+        assert!(v.begin_change_password("old", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
+        assert!(!v.apply_change_password(Err(CoreError::WeakPassword(
+            PasswordProblem::ContainsWalletName
+        ))));
+        assert_eq!(v.change_error(), password_checklist::TOO_COMMON);
+    }
+
+    #[test]
+    fn weak_line_shows_until_a_successful_change() {
+        let mut v = SettingsSecurityVm::new();
+        assert_eq!(v.weak_password_line(), "");
+        v.set_weak_password(true);
+        assert_eq!(
+            v.weak_password_line(),
+            password_checklist::WEAK_SECURITY_LINE
+        );
+        assert!(v.begin_change_password("old", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
+        assert!(v.apply_change_password(Ok(())));
+        assert_eq!(v.weak_password_line(), "");
     }
 
     #[test]
@@ -672,10 +740,10 @@ mod tests {
 
         // The change side: a stale mismatch goes with an edit, a core
         // error does not.
-        assert!(!v.begin_change_password("old", "new", "diff"));
+        assert!(!v.begin_change_password("old", "Cp2!xNv7#qLm", "diff"));
         v.confirm_password_edited();
         assert_eq!(v.change_error(), "", "the stale mismatch goes");
-        assert!(v.begin_change_password("wrong", "new", "new"));
+        assert!(v.begin_change_password("wrong", "Cp2!xNv7#qLm", "Cp2!xNv7#qLm"));
         let _ = v.apply_change_password(Err(CoreError::WrongPassword));
         v.old_password_edited();
         assert_eq!(v.change_error(), "Wrong password");

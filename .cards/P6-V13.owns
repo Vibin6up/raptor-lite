@@ -1,0 +1,15 @@
+# P6-V13 (Opus build, v1 fix phase): tx detail — grouped inputs (017), fee card only when known (018), explorer links on by default + one-time notice + safe open (019)
+# config.rs: only the explorer default and the notice-seen key (G05 owns the proxy/atomic save); mod.rs: the explorer switch push, the link/notice handlers + wire, the notice-seen seed
+crates/rl-gui/src/vm/tx_detail.rs
+crates/rl-gui/ui/screens/tx-detail.slint
+crates/rl-gui/tests/it/ui_tx_detail.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/src/vm/mod.rs
+docs/PLAN.md
+docs/THREAT-MODEL.md
+docs/USER-GUIDE.md
+.cards/P6-V13.*
