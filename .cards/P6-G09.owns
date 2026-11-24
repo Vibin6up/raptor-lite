@@ -1,0 +1,7 @@
+# P6-G09 (worker-gpu2): mark_address_used takes the runtime lock once (finding 058)
+# spv.rs: SpvRuntime::apply_grown_watch split-out + spv_mark_address_used rewrite + RuntimeWatch doc line
+# core.rs: debug-only thread-local re-entrancy flag around with_runtime
+crates/rl-core/src/spv.rs
+crates/rl-core/src/core.rs
+crates/rl-core/tests/it/runtime.rs
+.cards/P6-G09.*

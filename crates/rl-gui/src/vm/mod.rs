@@ -26,6 +26,7 @@ pub mod about;
 pub mod activity;
 pub mod address_book;
 pub mod assets;
+pub mod backup;
 pub mod format;
 pub mod futures;
 pub mod home;
@@ -486,6 +487,9 @@ pub enum VmResult {
     /// A two-step unlock answer (P6-V21): the setup page, Turn off, or
     /// the lock-reset form.
     SecondFactor(second_factor::SfResult),
+    /// The Tools backup section or the restore-from-backup screen
+    /// (P6-V26b): the two-step hint, a backup, a restore (redacted Debug).
+    Backup(backup::BackupResult),
     /// The Send review's draft was refused as too large (P6-V26, finding
     /// 026 part b): the form offers "Open Input Consolidation".
     SendTooManyCoins,
@@ -613,6 +617,7 @@ impl fmt::Debug for VmResult {
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
+            Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
         }
     }
@@ -804,6 +809,10 @@ pub struct AppVm {
     tools_door: Option<Arc<dyn tools::ToolsDoor>>,
     /// Two-step unlock: the setup page, the reset form, the nudge (P6-V21).
     second_factor: second_factor::SecondFactorVm,
+    /// The Tools page's "Back up the wallet file (encrypted)" (P6-V26b).
+    backup: backup::BackupVm,
+    /// The welcome screen's "Restore from a backup file" form (P6-V26b).
+    restore_backup: backup::RestoreBackupVm,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1044,6 +1053,8 @@ impl AppVm {
             tools: tools::ToolsVm::new(),
             tools_door,
             second_factor: second_factor::SecondFactorVm::default(),
+            backup: backup::BackupVm::default(),
+            restore_backup: backup::RestoreBackupVm::default(),
         }
     }
 
@@ -1249,6 +1260,9 @@ impl AppVm {
         if s == Screen::Tools {
             // P6-V26: the card plans at once and loads its destination list.
             self.enter_tools();
+            // P6-V26b: the backup section suggests a file and reads whether
+            // two-step unlock is on (its code box).
+            self.enter_backup();
         }
         if s == Screen::SecondFactorSetup {
             // P6-V21: the setup page asks Core for a fresh setup.
@@ -1537,6 +1551,9 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-V26b: the backup section's lines clear (its success line names
+        // the path); its boxes cleared just above.
+        self.backup_on_leave();
         // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
         // offer (Core forgets its drafts and the refused send on lock).
         if let Some(send_vm) = &self.send_vm {
@@ -1601,7 +1618,9 @@ impl AppVm {
     ///    and the QR image, the setup key, the reset code, its switch, the
     ///    code and the password empty; the capture exclusion ends;
     /// 9. the lock-reset form (P6-V21): the recovery words, the passphrase,
-    ///    the reset code and the password.
+    ///    the reset code and the password;
+    /// 10. the Tools backup section's password and code boxes (P6-V26b);
+    /// 11. the restore-from-backup screen's password box (P6-V26b).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1654,6 +1673,14 @@ impl AppVm {
         self.close_second_factor_setup();
         // 9 — the lock-reset form (P6-V21).
         self.clear_lock_reset();
+        // 10 — the Tools backup section's password and code (P6-V26b).
+        let tb = self.app.global::<crate::ToolsBackup>();
+        tb.set_password(SharedString::new());
+        tb.set_code(SharedString::new());
+        // 11 — the restore-from-backup screen's password (P6-V26b).
+        self.app
+            .global::<crate::OnboardingRestoreBackup>()
+            .set_password(SharedString::new());
     }
 
     /// P6-V19c (008/009): every password and code box of the Security page,
@@ -1701,12 +1728,16 @@ impl AppVm {
             // P6-V26: the Tools review sheet's password box.
             Screen::Tools => {
                 self.app.global::<ToolsGlobal>().set_password(clear());
+                // P6-V26b: the backup section's password and code boxes.
+                self.backup_on_leave();
             }
             // P6-V21: the setup page (Core drops the pending setup; the QR,
             // the key, the reset code and both boxes empty; the capture
             // exclusion ends) and the reset form's boxes.
             Screen::SecondFactorSetup => self.close_second_factor_setup(),
             Screen::LockReset => self.clear_lock_reset(),
+            // P6-V26b: the restore-from-backup screen's password box.
+            Screen::OnboardingRestoreBackup => self.restore_backup_on_leave(),
             Screen::SettingsSecurity => {
                 // P6-V19c: the code boxes and the switch prompt's boxes too;
                 // the prompt closes.
@@ -2821,6 +2852,7 @@ impl AppVm {
                 }
                 VmResult::Tools(r) => self.apply_tools_result(r),
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
+                VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::SendTooManyCoins => {
                     // P6-V26 (finding 026 part b): Send all was refused as
                     // too large — the form offers the Tools card.
@@ -3120,6 +3152,8 @@ impl AppVm {
         // P6-V19b: the lock tooltip and the sheet row count down once a
         // second (only while one of them shows).
         self.spend_tick(now, now_wall);
+        // P6-V26b: the backup section's code wait counts down.
+        self.backup_tick(now);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -3193,6 +3227,7 @@ impl AppVm {
                 | Screen::OnboardingServices
                 | Screen::OnboardingWelcome
                 | Screen::LockReset
+                | Screen::OnboardingRestoreBackup
         )
     }
 
@@ -6029,6 +6064,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // P6-V26: the Tools screen and Send's "Open Input Consolidation".
     tools::wire_tools(app, vm);
     second_factor::wire_second_factor(app, vm);
+    backup::wire_backup(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());

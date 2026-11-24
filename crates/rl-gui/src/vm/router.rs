@@ -64,17 +64,20 @@ pub enum Screen {
     /// Tools (P6-V26, finding 039): the rail's seventh row, above Settings —
     /// the Input consolidation card.
     Tools = 21,
+    /// Onboarding — restore from an encrypted backup file (P6-V26b,
+    /// finding 065 part A), opened from the welcome screen.
+    OnboardingRestoreBackup = 22,
     /// Two-step unlock setup (P6-V21, finding 066): the QR, the setup key,
     /// the reset code of an imported-keys wallet, the code and the password.
-    SecondFactorSetup = 22,
+    SecondFactorSetup = 23,
     /// "Lost your authenticator?" (P6-V21): the reset form over the lock
     /// screen (recovery words or the reset code, then the password).
-    LockReset = 23,
+    LockReset = 24,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 24] = [
+    pub const ALL: [Screen; 25] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -97,6 +100,7 @@ impl Screen {
         Screen::About,
         Screen::OnboardingWelcome,
         Screen::Tools,
+        Screen::OnboardingRestoreBackup,
         Screen::SecondFactorSetup,
         Screen::LockReset,
     ];
@@ -133,6 +137,7 @@ impl Screen {
             Screen::About => "About",
             Screen::OnboardingWelcome => "Welcome",
             Screen::Tools => "Tools",
+            Screen::OnboardingRestoreBackup => "Restore from a backup file",
             Screen::SecondFactorSetup => "Two-step unlock setup",
             Screen::LockReset => "Lost your authenticator",
         }
