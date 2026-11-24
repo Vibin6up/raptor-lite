@@ -64,11 +64,14 @@ pub enum Screen {
     /// Tools (P6-V26, finding 039): the rail's seventh row, above Settings —
     /// the Input consolidation card.
     Tools = 21,
+    /// Onboarding — restore from an encrypted backup file (P6-V26b,
+    /// finding 065 part A), opened from the welcome screen.
+    OnboardingRestoreBackup = 22,
 }
 
 impl Screen {
     /// All screens in registry order (the order of the `visible:` bindings).
-    pub const ALL: [Screen; 22] = [
+    pub const ALL: [Screen; 23] = [
         Screen::Lock,
         Screen::OnboardingCreate,
         Screen::OnboardingRestore,
@@ -91,6 +94,7 @@ impl Screen {
         Screen::About,
         Screen::OnboardingWelcome,
         Screen::Tools,
+        Screen::OnboardingRestoreBackup,
     ];
 
     /// The `Router.route` value (ui/app.slint binding index).
@@ -125,6 +129,7 @@ impl Screen {
             Screen::About => "About",
             Screen::OnboardingWelcome => "Welcome",
             Screen::Tools => "Tools",
+            Screen::OnboardingRestoreBackup => "Restore from a backup file",
         }
     }
 

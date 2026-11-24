@@ -44,16 +44,17 @@ use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
 use crate::vm::messages::{self, AmountProblem};
+use crate::vm::spend_window::SheetAuth;
 use rl_core::api::{
-    AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LongLockOverride,
-    SecretString, SendAmount, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, FiatPrice, FutureParams, LockStatus,
+    LongLockOverride, SecretString, SendAmount, SendRequest, SpendProof,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use slint::ComponentHandle;
 use slint::SharedString;
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `raptoreum:` URI parse and build (the card owns `src/vm/uri.rs`; it is
@@ -1928,8 +1929,38 @@ pub fn confirm_error_message(e: &CoreError) -> String {
         CoreError::WalletLocked => "The wallet is locked — unlock it first".to_owned(),
         CoreError::NoWallet => "No wallet yet — create or restore one first".to_owned(),
         CoreError::NotStarted => "The wallet runtime is not available".to_owned(),
+        // P6-V19b: the 5-minute window closed before the confirm (Core
+        // checks it once, before signing): the box beside this line says
+        // what opens it again — the code or the password.
+        CoreError::SpendingWindowClosed => "The sending window closed.".to_owned(),
+        // P6-V19b: the code box's answers, worded here per kind (the same
+        // sentences Core uses), never built from the error itself.
+        CoreError::SecondFactorRequired => "Enter the code from your authenticator app.".to_owned(),
+        CoreError::SecondFactorWrong => "That code is not right. Try again.".to_owned(),
+        CoreError::SecondFactorWait { seconds } => {
+            let unit = if *seconds == 1 { "second" } else { "seconds" };
+            format!("Wait {seconds} {unit}, then enter a new code.")
+        }
+        CoreError::ClockOff => "Check this computer's date and time.".to_owned(),
         other => format!("Send failed: {other}"),
     }
+}
+
+/// P6-V19b: a confirm refusal the user answers on the sheet itself — a
+/// wrong password, the window closed, a code wanted, wrong, too early or
+/// against a wrong clock. The sheet stays open with its draft and the box;
+/// every other failure closes it with a toast (P5-FX-010).
+#[must_use]
+pub fn keeps_sheet_open(e: &CoreError) -> bool {
+    matches!(
+        e,
+        CoreError::WrongPassword
+            | CoreError::SpendingWindowClosed
+            | CoreError::SecondFactorRequired
+            | CoreError::SecondFactorWrong
+            | CoreError::SecondFactorWait { .. }
+            | CoreError::ClockOff
+    )
 }
 
 /// What a draft output row IS on the review sheet (P5-FX-008). The kind
@@ -2092,6 +2123,14 @@ pub struct ReviewVm {
     confirm_error: String,
     /// The confirmed txid (the success line shows it in display form).
     txid: Option<Txid>,
+    /// P6-V19b: what Confirm needs — the row (window open or the switch
+    /// off), the code box or the password box. Set by the app VM from
+    /// Core's lock status only ([`crate::vm::spend_window`]); the default
+    /// is the password box (no status read: the legacy confirm).
+    auth: SheetAuth,
+    /// P6-V19b: two-step unlock is on (Core's last status), so a window
+    /// refusal brings the code box back, not the password box.
+    second_factor: bool,
     /// The wall clock for the "about `<date>`" estimate: `None` in
     /// production — the line reads the clock WHEN IT IS COMPUTED
     /// ([`Self::lock_line_text`], P5-FX-009: an estimate frozen at app
@@ -2140,6 +2179,8 @@ impl ReviewVm {
             ack_ten_years: false,
             building: false,
             push_fields: false,
+            auth: SheetAuth::Password,
+            second_factor: false,
             confirming: false,
             confirm_error: String::new(),
             txid: None,
@@ -2702,6 +2743,35 @@ impl ReviewVm {
         self.draft.is_some() && !self.confirming && self.txid.is_none()
     }
 
+    /// P6-V19b: what Confirm needs (the row, the code box or the password
+    /// box) — set by the app VM from Core's lock status only, with Core's
+    /// two-step flag (a window refusal then brings the right box back).
+    pub fn set_auth(&mut self, auth: SheetAuth, second_factor: bool) {
+        self.auth = auth;
+        self.second_factor = second_factor;
+    }
+
+    /// P6-V19b: what Confirm needs now.
+    #[must_use]
+    pub fn auth(&self) -> SheetAuth {
+        self.auth
+    }
+
+    /// P6-V19b: Core refused the confirm for the window
+    /// (`SpendingWindowClosed`) or wants the code (`SecondFactorRequired`):
+    /// the box comes back at once — the code box with two-step unlock on —
+    /// and the draft stays for the retry. The app VM re-reads Core's status.
+    pub fn window_shut(&mut self, code_required: bool) {
+        if code_required {
+            self.second_factor = true;
+        }
+        self.auth = if self.second_factor {
+            SheetAuth::Code
+        } else {
+            SheetAuth::Password
+        };
+    }
+
     /// Cancel (decision 3): the draft is dropped — everything resets
     /// (the caller navigates back to the form; for an asset sheet the
     /// caller goes to the asset detail instead — P5-A4-1b).
@@ -2864,6 +2934,38 @@ pub trait ReviewDoor: Send + Sync {
         password: SecretString,
         on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
     );
+    /// P6-V19b: `Core::lock_status` — what the review sheet's Confirm needs
+    /// and the lock tooltip's sending half. Default: `NotStarted` — a door
+    /// without it keeps the password box and the legacy `confirm` (every
+    /// door written before this card).
+    fn lock_status(
+        &self,
+        on_done: Box<dyn FnOnce(Result<LockStatus, CoreError>) + Send + 'static>,
+    ) {
+        on_done(Err(CoreError::NotStarted));
+    }
+    /// P6-V19b: `Core::confirm_unlocked` — the window is open (or "Ask again
+    /// before sending" is off): no password, no code. Default:
+    /// `WalletLocked` (a door without it never shows the row).
+    fn confirm_unlocked(
+        &self,
+        _id: DraftId,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        on_done(Err(CoreError::WalletLocked));
+    }
+    /// P6-V19b: the code box — `Core::open_spending_window(Code)`, then
+    /// `Core::confirm_unlocked` in the same command (the code opens the
+    /// 5-minute window and the send goes inside it). Default:
+    /// `SecondFactorRequired` (a door without it never shows the code box).
+    fn confirm_with_code(
+        &self,
+        _id: DraftId,
+        _code: SecretString,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        on_done(Err(CoreError::SecondFactorRequired));
+    }
     /// Save a payee label after a CONFIRMED send (P5-FX-009, Michael's D6):
     /// `Core::set_label(payee, Some(label))`. Default no-op — the fake doors
     /// in the UI tests record calls through an override, and a door without
@@ -2950,6 +3052,43 @@ impl ReviewDoor for CoreDoor {
     ) {
         self.handle.call(
             move |core, rt| rt.block_on(core.confirm(id, password)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
+    /// P6-V19b: a slot read (no I/O), on the command thread like every
+    /// call — an unlock's KDF holds the slot meanwhile.
+    fn lock_status(
+        &self,
+        on_done: Box<dyn FnOnce(Result<LockStatus, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(|core, _rt| core.lock_status(), on_done);
+    }
+
+    fn confirm_unlocked(
+        &self,
+        id: DraftId,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| rt.block_on(core.confirm_unlocked(id)),
+            move |res| on_done(flatten_core_result(res)),
+        );
+    }
+
+    fn confirm_with_code(
+        &self,
+        id: DraftId,
+        code: SecretString,
+        on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+    ) {
+        self.handle.call(
+            move |core, rt| {
+                rt.block_on(async {
+                    core.open_spending_window(SpendProof::Code(code)).await?;
+                    core.confirm_unlocked(id).await
+                })
+            },
             move |res| on_done(flatten_core_result(res)),
         );
     }
@@ -3072,10 +3211,24 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
         g.set_days_text(SharedString::from(vm.days_text()));
         g.set_hours_text(SharedString::from(vm.hours_text()));
         g.set_minutes_text(SharedString::from(vm.minutes_text()));
-        // A new review starts with an empty password box (Fable 008).
+        // A new review starts with an empty password box (Fable 008) — and
+        // an empty code box (P6-V19b).
         g.set_password(SharedString::new());
+        g.set_code(SharedString::new());
         vm.push_fields = false;
     }
+    // P6-V19b: what Confirm needs (Core's lock status, through the app VM):
+    // the row, the code box or the password box. A changed mode empties
+    // both boxes, so nothing typed for one shows in the other (the code box
+    // is not masked).
+    let unlocked = vm.auth() == SheetAuth::Unlocked;
+    let code_shown = vm.auth() == SheetAuth::Code;
+    if g.get_unlocked() != unlocked || g.get_code_shown() != code_shown {
+        g.set_password(SharedString::new());
+        g.set_code(SharedString::new());
+    }
+    g.set_unlocked(unlocked);
+    g.set_code_shown(code_shown);
     g.set_future_error(SharedString::from(vm.future_error()));
     g.set_future_ready(vm.future_ready());
     g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
@@ -3162,6 +3315,8 @@ pub fn finish_confirm(
         Err(e) => vm.finish_confirm_err(&e), // sheet stays open
     }
     app.global::<SendReview>().set_password(SharedString::new());
+    // P6-V19b (008/009): the code box empties on both outcomes too.
+    app.global::<SendReview>().set_code(SharedString::new());
     sync_review(app, vm);
 }
 
@@ -3182,6 +3337,118 @@ pub fn save_payee_label(review: &ReviewVm, door: &Arc<dyn ReviewDoor>) {
     door.set_label(req.to.clone(), label.to_owned());
 }
 
+/// A confirm's completion (the door wraps the Core result).
+type ConfirmDone = Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>;
+
+/// What the review sheet's Confirm sends with (P6-V19b): nothing (the
+/// "Unlocked" row), the code box, or the password box.
+enum ConfirmProof {
+    Unlocked,
+    Code(SecretString),
+    Password(SecretString),
+}
+
+impl ConfirmProof {
+    /// A box mode with an empty box (the row needs nothing).
+    fn is_blank(&self) -> bool {
+        match self {
+            Self::Unlocked => false,
+            Self::Code(s) | Self::Password(s) => s.is_empty(),
+        }
+    }
+}
+
+/// Land a confirm's result on the UI thread (the confirm-pressed handler's
+/// `invoke_from_event_loop` body, a function since P6-V19b so the headless
+/// tests can deliver a result the way the event loop does).
+///
+/// A success closes the sheet through the result channel (Home + the
+/// "Sent …" toast); a refusal that keeps the sheet ([`keeps_sheet_open`]:
+/// a wrong password, the sending window closed, a code problem) stays on
+/// it with the error and empty boxes; any other failure closes it with its
+/// own message. P6-V19b: `SpendingWindowClosed` / `SecondFactorRequired`
+/// switch the sheet to its box at once (the draft stays) and ask the app VM
+/// to re-read Core's lock status (`VmResult::SpendWindowShut`).
+pub fn land_confirm(
+    app: &App,
+    review: &Arc<Mutex<ReviewVm>>,
+    send_vm: &Arc<Mutex<SendVm>>,
+    door: &Arc<dyn ReviewDoor>,
+    sheet_tx: Option<&mpsc::Sender<super::VmResult>>,
+    id: DraftId,
+    res: Result<Txid, CoreError>,
+) {
+    let mut guard = review.lock().unwrap_or_else(|p| p.into_inner());
+    // The sheet's kind BEFORE the result: an ASSET sheet (P5-A4-1b) closed
+    // by a sent confirm must bring the router top back to Home through the
+    // result channel (this function may not hold the `Rc<AppVm>`).
+    let asset_sheet = guard.is_asset();
+    // P6-V06 (finding 004): a plain send the network refused for its fee
+    // asks Core for the Priority re-draft over the SAME inputs; the button
+    // shows only if it lands.
+    let priority_retry = priority_retry_request(&guard, &res);
+    // P6-V19b: the window shut under the sheet — the box shows now, the
+    // draft stays, and the app VM re-reads the status.
+    let window_shut = match &res {
+        Err(CoreError::SpendingWindowClosed) => Some(false),
+        Err(CoreError::SecondFactorRequired) => Some(true),
+        _ => None,
+    };
+    if let Some(code_required) = window_shut {
+        guard.window_shut(code_required);
+        if let Some(tx) = sheet_tx {
+            let _ = tx.send(super::VmResult::SpendWindowShut { code_required });
+        }
+    }
+    // P5-FX-010: the confirm's ROUTER moves and toasts ride the result
+    // channel: a SUCCESS (plain or asset) lands the stack on Home with the
+    // queued "Sent …" toast; a broadcast (or other failure the sheet does
+    // not keep) closes the sheet with its own message — never "the draft
+    // expired" (that answer belongs to a re-draft, which this never takes).
+    if let Ok(txid) = &res
+        && let Some(tx) = sheet_tx
+    {
+        let _ = tx.send(super::VmResult::SendConfirmed { txid: *txid });
+    } else if let Err(e) = &res
+        && !keeps_sheet_open(e)
+        && let Some(tx) = sheet_tx
+    {
+        let _ = tx.send(super::VmResult::SendSheetClosed);
+        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+    }
+    // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves the form's
+    // label for the payee (non-empty only, fire-and-forget).
+    if res.is_ok() {
+        save_payee_label(&guard, door);
+    }
+    let sent = res.is_ok();
+    // P6-V06-F1: an `UnknownDraft` answer drops a waiting "Send again at
+    // Priority" offer (its draft is gone too).
+    let failed = res.as_ref().err().cloned();
+    finish_confirm(app, &mut guard, res, sheet_tx.is_some());
+    drop(guard);
+    if asset_sheet && let Some(tx) = sheet_tx {
+        let _ = tx.send(super::VmResult::ReviewSheetClosed);
+    }
+    // The draft lifecycle is over (broadcast, or the sheet is done with it):
+    // the form un-busies so Next works again when the user returns to it.
+    let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    sg.end_draft();
+    // P6-M4c: Fee included is off for every new send.
+    if sent {
+        sg.send_confirmed();
+        sync(app, &mut sg);
+    }
+    if let Some(e) = &failed {
+        sg.confirm_failed(e);
+        sync(app, &mut sg);
+    }
+    drop(sg);
+    if let Some(request) = priority_retry {
+        request_priority_redraft(app, send_vm, door, id, request);
+    }
+}
+
 /// Hook the `SendReview` global's callbacks to the VM (plus the `Core`
 /// calls through `door` — the "real `Core::draft_send` + sheet" this card
 /// replaces the P5-A3-1 stub with; the app bootstrap calls this beside
@@ -3197,6 +3464,10 @@ pub fn save_payee_label(review: &ReviewVm, door: &Arc<dyn ReviewDoor>) {
 ///   immediately) and fires `Core::confirm`; a wrong password keeps the
 ///   sheet open with the error and a cleared field (decision 3), success
 ///   shows the txid plus the "Sent" toast and navigates home (route 5);
+///   P6-V19b: with the sending window open (or the switch off) the sheet
+///   shows the "Unlocked" row and Confirm fires `Core::confirm_unlocked`;
+///   with 2FA and the window shut, the code box opens the window first;
+/// - `lock-now-pressed` (P6-V19b) cancels the sheet and locks the wallet;
 /// - `cancel-pressed` drops the draft and navigates back to the form
 ///   (route 9).
 ///
@@ -3350,122 +3621,83 @@ pub fn wire_review(
         );
     });
     // Confirm (decisions 3 + 4): the button is gated on `can_confirm`
-    // (a draft, nothing in flight, no result yet) plus the non-empty
-    // password gate (the field two-way binds the global's `password`).
-    // The busy state makes double-submit impossible. The password is read
-    // from the global at press, wrapped in a `SecretString`, and the
-    // global's field is cleared on BOTH outcomes (decision 3: a wrong
-    // password keeps the sheet open with the error and a cleared field;
-    // a success navigates home).
+    // (a draft, nothing in flight, no result yet) plus the box the sheet
+    // shows: the password box or (P6-V19b) the code box must hold text;
+    // the "Unlocked" row needs none. The busy state makes double-submit
+    // impossible. The box is read from the global at press, wrapped in a
+    // `SecretString`, and both boxes are cleared at once and on BOTH
+    // outcomes (decision 3: a wrong password keeps the sheet open with the
+    // error and a cleared field; a success navigates home).
+    //
+    // P6-V19b: the sheet's mode (Core's lock status, through the app VM —
+    // never a flag of the GUI's own) picks the Core call: the row →
+    // `confirm_unlocked`; the code box → `open_spending_window(Code)` then
+    // `confirm_unlocked`; the password box → the legacy `confirm(draft,
+    // password)`.
     let a = app.clone();
     let v = review.clone();
     let d = Arc::clone(door);
     app.global::<SendReview>().on_confirm_pressed(move || {
-        let (id, pw) = {
+        let (id, proof) = {
             let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
             if !guard.can_confirm() {
                 sync_review(&a, &mut guard);
                 return;
             }
-            // The password DATA lives in the global (the field two-way
-            // binds it); read it, build the SecretString, and clear the
-            // field immediately (the secret is never held twice).
-            let pw_text = a.global::<SendReview>().get_password().to_string();
-            if pw_text.is_empty() {
-                // No password yet — leave the sheet alone (the Confirm
+            // The box DATA lives in the global (the fields two-way bind
+            // it); read it straight into a SecretString and clear both
+            // boxes immediately (the secret is never held twice).
+            let g = a.global::<SendReview>();
+            let proof = match guard.auth() {
+                SheetAuth::Unlocked => ConfirmProof::Unlocked,
+                SheetAuth::Code => ConfirmProof::Code(SecretString::new(g.get_code().to_string())),
+                SheetAuth::Password => {
+                    ConfirmProof::Password(SecretString::new(g.get_password().to_string()))
+                }
+            };
+            if proof.is_blank() {
+                // Nothing typed yet — leave the sheet alone (the Confirm
                 // button is disabled, so this is defensive).
                 sync_review(&a, &mut guard);
                 return;
             }
             guard.begin_confirm();
             let id = guard.draft_id().unwrap_or(DraftId(0));
-            let pw = SecretString::new(pw_text);
-            a.global::<SendReview>().set_password(SharedString::new());
+            g.set_password(SharedString::new());
+            g.set_code(SharedString::new());
             sync_review(&a, &mut guard);
-            (id, pw)
+            (id, proof)
         };
         let weak2 = a.as_weak();
         let v2 = v.clone();
         let s2 = s.clone(); // per-press: the inner FnOnce owns its own Arc
         let tx2 = sheet_tx.clone(); // per-press: the inner FnOnce owns its clone
         let dd = d.clone(); // per-press: the label save needs its own door Arc
-        d.confirm(
-            id,
-            pw,
-            Box::new(move |res| {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(a2) = weak2.upgrade() else {
-                        return;
-                    };
-                    let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
-                    // The sheet's kind BEFORE the result: an ASSET sheet
-                    // (P5-A4-1b) closed by a sent confirm must bring the
-                    // router top back to Home through the result channel
-                    // (this closure may not hold the `Rc<AppVm>`).
-                    let asset_sheet = guard.is_asset();
-                    // P6-V06 (finding 004): a plain send the network refused
-                    // for its fee asks Core for the Priority re-draft over
-                    // the SAME inputs; the button shows only if it lands.
-                    let priority_retry = priority_retry_request(&guard, &res);
-                    // P5-FX-010: the confirm's ROUTER moves and toasts ride
-                    // the result channel (this closure may not hold the
-                    // `Rc<AppVm>`): a SUCCESS (plain or asset) lands the
-                    // stack on Home with the queued "Sent …" toast; a
-                    // broadcast (or other non-password) failure closes the
-                    // sheet with its own message — never "the draft
-                    // expired" (that answer belongs to a re-draft, which
-                    // this closure never takes).
-                    if let Ok(txid) = &res
-                        && let Some(tx) = &tx2
-                    {
-                        let _ = tx.send(super::VmResult::SendConfirmed { txid: *txid });
-                    } else if let Err(e) = &res
-                        && !matches!(e, CoreError::WrongPassword)
-                        && let Some(tx) = &tx2
-                    {
-                        let _ = tx.send(super::VmResult::SendSheetClosed);
-                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
-                    }
-                    // P5-FX-009 (Michael's D6): a CONFIRMED plain send saves
-                    // the form's label for the payee (non-empty only,
-                    // fire-and-forget — the outcome never re-opens the flow).
-                    if res.is_ok() {
-                        save_payee_label(&guard, &dd);
-                    }
-                    let sent = res.is_ok();
-                    // P6-V06-F1: an `UnknownDraft` answer drops a waiting
-                    // "Send again at Priority" offer (its draft is gone too).
-                    let failed = res.as_ref().err().cloned();
-                    finish_confirm(&a2, &mut guard, res, tx2.is_some());
-                    drop(guard);
-                    // An ASSET sheet closed by a sent confirm: bring the
-                    // router top back to Home through the result channel
-                    // (this closure may not hold the `Rc<AppVm>`).
-                    if asset_sheet && let Some(tx) = &tx2 {
-                        let _ = tx.send(super::VmResult::ReviewSheetClosed);
-                    }
-                    // The draft lifecycle is over (broadcast, or the sheet is
-                    // done with it): the form un-busies so Next works again
-                    // when the user returns to it (cancel and success both
-                    // navigate away through the same spot).
-                    let mut sg = s2.lock().unwrap_or_else(|p| p.into_inner());
-                    sg.end_draft();
-                    // P6-M4c: Fee included is off for every new send.
-                    if sent {
-                        sg.send_confirmed();
-                        sync(&a2, &mut sg);
-                    }
-                    if let Some(e) = &failed {
-                        sg.confirm_failed(e);
-                        sync(&a2, &mut sg);
-                    }
-                    drop(sg);
-                    if let Some(request) = priority_retry {
-                        request_priority_redraft(&a2, &s2, &dd, id, request);
-                    }
-                });
-            }),
-        );
+        let on_done: ConfirmDone = Box::new(move |res| {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(a2) = weak2.upgrade() else {
+                    return;
+                };
+                land_confirm(&a2, &v2, &s2, &dd, tx2.as_ref(), id, res);
+            });
+        });
+        match proof {
+            ConfirmProof::Unlocked => d.confirm_unlocked(id, on_done),
+            ConfirmProof::Code(code) => d.confirm_with_code(id, code, on_done),
+            ConfirmProof::Password(pw) => d.confirm(id, pw, on_done),
+        }
+    });
+    // P6-V19b: "Lock now" on the sheet's "Unlocked" row — the draft is
+    // cancelled (back to the form) and the wallet locks through the lock
+    // button's path. Without an app VM (headless tests) there is no lock.
+    let av_lock = av.clone();
+    app.global::<SendReview>().on_lock_now_pressed(move || {
+        if let Some(av) = &av_lock {
+            super::with_vm(av, |vm| {
+                vm.sheet_lock_now();
+                vm.sync_all();
+            });
+        }
     });
     // Cancel (decision 3): drop the draft, back to the form — which
     // un-busies (the draft lifecycle ended; Next is usable again). For an

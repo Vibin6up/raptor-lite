@@ -21,6 +21,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitChipRow, KitField, KitListRow } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint";
+import { ToolsBackupCard } from "tools-backup.slint"; // P6-V26b: the first section
 
 /// One transaction of a running consolidation (the progress list).
 export struct ToolsTxRow {
@@ -162,6 +163,10 @@ export component ToolsScreen inherits Rectangle {
                 height: self.preferred-height;
                 alignment: start;
                 cross-axis-alignment: stretch;
+
+                // P6-V26b (065 A): "Back up the wallet file (encrypted)" is
+                // listed first among the Tools sections.
+                backup-section := ToolsBackupCard { }
 
                 card := Rectangle {
                     background: Theme.surface;

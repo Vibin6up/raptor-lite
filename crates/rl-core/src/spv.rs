@@ -4857,6 +4857,29 @@ impl SpvRuntime {
         Ok(())
     }
 
+    /// P6-G09 (finding 058): the diff part of [`Self::mark_address_used`] —
+    /// `after` minus the stored watch, adopt the grown set, and hand it to
+    /// the SPV side (`filteradd` + cover the extra range, A4). Returns the
+    /// elements added. Split out so the in-slot free function
+    /// [`spv_mark_address_used`] can apply a growth it computed itself on
+    /// the runtime the closure already holds — without re-entering
+    /// [`crate::core::with_runtime`] through [`RuntimeWatch`] (the slot
+    /// mutex is non-reentrant; that re-entry froze the calling thread).
+    pub(crate) fn apply_grown_watch(
+        &mut self,
+        after: WatchSet,
+    ) -> Result<Vec<WatchElement>, CoreError> {
+        let before = self.watch.clone();
+        let added = diff_watch(&before, &after);
+        self.set_watch(after);
+        if !added.is_empty() {
+            self.side
+                .extend_watch(&self.watch)
+                .map_err(Self::map_side)?;
+        }
+        Ok(added)
+    }
+
     /// An address was used: extend the gap window (spec 13), refresh the
     /// watch set and hand the grown set to the SPV side (`filteradd` +
     /// cover the extra range, A4). Returns the elements added.
@@ -4867,16 +4890,8 @@ impl SpvRuntime {
         index: u32,
     ) -> Result<Vec<WatchElement>, CoreError> {
         wallet.mark_used(internal, index).map_err(Self::map_side)?;
-        let before = self.watch.clone();
         let after = wallet.watch().map_err(Self::map_side)?;
-        let added = diff_watch(&before, &after);
-        self.set_watch(after);
-        if !added.is_empty() {
-            self.side
-                .extend_watch(&self.watch)
-                .map_err(Self::map_side)?;
-        }
-        Ok(added)
+        self.apply_grown_watch(after)
     }
 
     /// Feed one SPV fact: map it to a [`LedgerEvent`], apply it to the
@@ -6908,6 +6923,14 @@ pub async fn run_hidden_catchup(
 /// out of the slot), the mark is QUEUED (`pending_used`) and returned as an
 /// empty vec — the gap growth, watch refresh and `extend_watch` are applied
 /// by the driver's drain when the runtime is stored back (in queue order).
+///
+/// P6-G09 (finding 058): the runtime lock is taken ONCE. The gap mark and
+/// the grown watch set are computed here, on the runtime this closure
+/// holds, and `apply_grown_watch` finishes the job — the old code called
+/// `SpvRuntime::mark_address_used(&RuntimeWatch, ..)` inside, and
+/// `RuntimeWatch::mark_used`/`watch` re-entered `with_runtime` on the same
+/// thread: a deadlock on the non-reentrant slot that froze the GUI. No
+/// `RuntimeWatch` call runs inside `with_runtime` any more.
 pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElement>, CoreError> {
     crate::core::with_runtime(|rt| {
         if rt.spv_out {
@@ -6915,12 +6938,14 @@ pub fn spv_mark_address_used(internal: bool, index: u32) -> Result<Vec<WatchElem
             return Ok(Vec::new());
         }
         ensure_spv(rt)?;
-        let wallet = RuntimeWatch;
-        let spv = rt
-            .spv
+        rt.gap.mark_used(internal, index);
+        // Same error shape `RuntimeWatch::watch` gives (its `map_side`
+        // mapping), so callers see the old error unchanged.
+        let after = watch_set(rt).map_err(SpvRuntime::map_side)?;
+        rt.spv
             .as_mut()
-            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?;
-        spv.mark_address_used(&wallet, internal, index)
+            .ok_or_else(|| CoreError::Other("spv runtime missing".into()))?
+            .apply_grown_watch(after)
     })
 }
 
@@ -7012,6 +7037,12 @@ fn emit_broadcast_warnings(warnings: Vec<CoreWarning>) {
 /// the live runtime (its `db`, `watch_only`, `gap`). `mark_paid` also
 /// persists the resolved `addresses` row (P3-B4-11 item 4) so a restored
 /// wallet's scan can record the coin afterwards.
+///
+/// P6-G09 (finding 058): every method re-enters `with_runtime` on the
+/// calling thread — they must never run while `with_runtime` is on the
+/// stack (the slot mutex is non-reentrant; that re-entry deadlocks the
+/// thread, which froze the GUI). Callers holding the runtime work on it
+/// directly instead, as [`spv_mark_address_used`] does now.
 pub struct RuntimeWatch;
 
 /// [`RuntimeWatch::mark_paid`]'s body on a runtime the caller holds

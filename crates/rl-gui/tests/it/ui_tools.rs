@@ -304,7 +304,9 @@ fn new_app() -> Rc<App> {
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 900.0,
+            // P6-V26b: the backup section now sits above the consolidation
+            // card; a taller window keeps the whole card in view.
+            height: 1500.0,
         }));
     for _ in 0..8 {
         slint::platform::update_timers_and_animations();

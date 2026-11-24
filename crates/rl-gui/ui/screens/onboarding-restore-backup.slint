@@ -1,0 +1,174 @@
+// P6-V26b (finding 065 part A): "Restore from a backup file", opened from the
+// welcome screen beside Create / Restore / Import. The backup file's path,
+// the wallet's name on this computer and the backup's password →
+// `Core::restore_backup`. On success the wallet opens LOCKED and the lock
+// screen asks for its password (and code); it catches up from where the
+// backup was made.
+//
+// Layout + bindings only (PLAN §7): the VM (src/vm/backup.rs) owns every
+// string. The password box binds two-way to the global, so the VM clearing
+// the global empties the box (008/009).
+import { Theme } from "../theme.slint";
+import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
+
+/// The restore-from-backup screen's view state (the VM writes; the form reads).
+export global OnboardingRestoreBackup {
+    in-out property<string> path;
+    in-out property<string> name;
+    // The backup's password: read at the press, cleared at once by the VM.
+    in-out property<string> password;
+    // One error line per field, plus one for the whole form (empty = none).
+    in property<string> path-error;
+    in property<string> name-error;
+    in property<string> password-error;
+    in property<string> form-error;
+    // A restore is running: the form is disabled.
+    in property<bool> busy;
+    callback path-edited(text: string);
+    callback name-edited(text: string);
+    callback restore-requested;
+    callback cancel-requested;
+}
+
+export component OnboardingRestoreBackupScreen inherits FocusScope {
+    forward-focus: path-field;
+
+    background := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
+
+    content := VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        cross-axis-alignment: center;
+        padding: Theme.s4;
+        spacing: Theme.s3;
+
+        title-t := Text {
+            text: "Restore from a backup file";
+            color: Theme.text;
+            font-size: Theme.t-page;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+
+        // The form scrolls in a small window (min 480×360): the Flickable's
+        // viewport is the space left below the title (onboarding-import's
+        // steps-scroll shape).
+        form-scroll := Flickable {
+            width: parent.width;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                cross-axis-alignment: center;
+
+                form := VerticalLayout {
+                    width: parent.width - Theme.s8;
+                    spacing: Theme.s2;
+
+                    intro-t := Text {
+                        text: "Choose a backup file made with Raptor Lite, name the wallet, and enter the password it was made with.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    catch-up-t := Text {
+                        text: "The wallet opens locked, then catches up from where the backup was made.";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    path-field := KitField {
+                        label: "Backup file";
+                        value <=> OnboardingRestoreBackup.path;
+                        error: OnboardingRestoreBackup.path-error;
+                        disabled: OnboardingRestoreBackup.busy;
+                        edited(t) => {
+                            OnboardingRestoreBackup.path-edited(t);
+                        }
+                        submitted => {
+                            OnboardingRestoreBackup.restore-requested();
+                        }
+                    }
+
+                    name-field := KitField {
+                        label: "Wallet name";
+                        value <=> OnboardingRestoreBackup.name;
+                        error: OnboardingRestoreBackup.name-error;
+                        disabled: OnboardingRestoreBackup.busy;
+                        edited(t) => {
+                            OnboardingRestoreBackup.name-edited(t);
+                        }
+                        submitted => {
+                            OnboardingRestoreBackup.restore-requested();
+                        }
+                    }
+
+                    password-field := KitField {
+                        label: "Backup password";
+                        password: true;
+                        value <=> OnboardingRestoreBackup.password;
+                        error: OnboardingRestoreBackup.password-error;
+                        disabled: OnboardingRestoreBackup.busy;
+                        submitted => {
+                            OnboardingRestoreBackup.restore-requested();
+                        }
+                    }
+
+                    if OnboardingRestoreBackup.form-error != "": Text {
+                        text: OnboardingRestoreBackup.form-error;
+                        color: Theme.danger;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    buttons := HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.s3;
+
+                        restore-btn := KitButton {
+                            text: "Restore";
+                            disabled: OnboardingRestoreBackup.busy;
+                            clicked => {
+                                OnboardingRestoreBackup.restore-requested();
+                            }
+                        }
+
+                        back-btn := KitButton {
+                            text: "Back";
+                            secondary: true;
+                            disabled: OnboardingRestoreBackup.busy;
+                            clicked => {
+                                OnboardingRestoreBackup.cancel-requested();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    form-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: form-scroll.y;
+        viewport-height: form-scroll.height;
+        content-height: form-scroll.content-height;
+        viewport-y <=> form-scroll.content-y;
+    }
+}
