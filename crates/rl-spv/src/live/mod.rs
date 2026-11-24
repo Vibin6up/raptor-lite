@@ -4090,10 +4090,15 @@ impl LiveNet {
         // Prune the sessions that died since the last round — dropping
         // a `TcpScanPeer` closes its transport.
         for i in (0..pool.peers.len()).rev() {
-            if pool.peers[i].dead() {
+            if pool.peers[i].poll_closed() {
+                // P6-V40c: also a session that ended BETWEEN rounds; name why (a stayed-full inbox or the
+                // unsolicited-traffic rate drop the peer, finding 043b).
                 eprintln!(
-                    "live mempool: peer {} down since the last round — reconnecting",
-                    pool.endpoints[i]
+                    "live mempool: peer {} down since the last round ({}) — reconnecting",
+                    pool.endpoints[i],
+                    pool.peers[i]
+                        .failure_reason()
+                        .unwrap_or_else(|| "no reason reported".to_string())
                 );
                 pool.peers.remove(i);
                 pool.endpoints.remove(i);
@@ -4166,7 +4171,9 @@ impl LiveNet {
                 eprintln!("live mempool: peer {ep}: no height index (see above)");
                 continue;
             };
-            match TcpScanPeer::connect_proxied(magic, ep.clone(), index, self.proxy) {
+            // P6-V40c (finding 043b): a held session gets a bounded inbox
+            // and is dropped once it stays full between rounds.
+            match TcpScanPeer::connect_pooled(magic, ep.clone(), index, self.proxy) {
                 Ok(p) => {
                     eprintln!("live mempool: peer up {ep}");
                     pool.peers.push(p);

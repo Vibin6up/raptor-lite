@@ -711,6 +711,9 @@ day the network resumes signing.
   names, so both resolve through the proxy); one validator (`rl_core::validate_socks5_url`) covers the
   config and the GUI's Settings → SOCKS5 field (P5-FX-005, Michael's D4). The fail-closed rule covers
   gui.toml: a wrong-typed proxy value is an error (P6-G05).
+- Floods (P6-V40c, finding 043b): every peer session's inbound queue is bounded (scan peers push back; a
+  held mempool-pool peer whose queue stays full for 2 s is dropped), and a session drops a peer that sends
+  over 100 frames or 1 MiB per second of commands the wallet did not ask for (replies never count).
 
 ### 5.4 Header sync
 
@@ -816,9 +819,12 @@ mode back automatically.
   "Instant" appears only when a verified lock actually arrives (on mainnet today: never).
 - Own broadcasts open 3 peers and write the tx to the senders only — one peer is left unwritten so
   its `inv` echo stays independent — and read all three connections (one reader task per peer,
-  aborted when the send returns, so no idle connections linger). A sender's reject fails the send
-  with the reason; the listener's `inv` echo or a verified islock is success; the 30 s deadline
-  with at least one write ok is **Unconfirmed** — the send is recorded exactly like a success
+  aborted when the send returns, so no idle connections linger). Each observation carries the
+  peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
+  sender's `inv` is ignored); a reject needs every written sender, and then fails the send with
+  the first reason (a listener echo after a reject still counts as success); locks are confirmed
+  by the mempool watcher, not on this path, which cannot verify their signature (P6-G03). The
+  30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
   confirm it" (the warning rides the existing Warning event, so no contract change) (P6-F002).
   Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
@@ -1089,9 +1095,9 @@ tooltip.
 | Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
 | Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), Send / Receive buttons, recent activity |
 | Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
-| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs, label, explorer link (opt-in) |
+| Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |
 | Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |
-| Receive | QR, address, copy, new address, label, amount request → URI |
+| Receive | QR, address, copy, new address, label (saved), amount request → URI, address list |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
 | Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup, auto-hide after 5 minutes), About (includes `AboutSlint`) |

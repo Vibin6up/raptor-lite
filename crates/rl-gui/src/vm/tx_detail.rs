@@ -1,11 +1,16 @@
 //! Transaction detail screen (P5-B1-3, PLAN §7.2): amounts, fee breakdown,
 //! status word ("Unconfirmed n/6" → "Confirmed", P6-BADGE-2), inputs/outputs,
-//! label and an opt-in explorer link.
+//! label and explorer links.
 //!
 //! P6-M9 (FINDINGS M9/M12): every row with an address carries the full
 //! address for its copy icon; a foreign input shows the address its P2PKH
-//! scriptSig names (rl-core derives it) without an amount; an incoming
-//! payment's fee line reads "Paid by the sender".
+//! scriptSig names (rl-core derives it) without an amount.
+//!
+//! P6-V13: repeated amount-less input addresses share one row ("×N inputs",
+//! finding 017); the fee card shows only when the fee is known (finding 018,
+//! reverses P6-M9's "Paid by the sender"); the txid and the addresses are
+//! explorer links, on by default, with a one-time notice at the first click
+//! and a shell-free browser launch (finding 019).
 //!
 //! The VM holds the selected txid plus the `Core::tx_detail` result (and the
 //! latest tip for the status word) and renders it into the `TxDetail` global
@@ -45,6 +50,9 @@ pub struct ScriptRowView {
     /// The asset reference (short id, with the unique index when unique) or
     /// "" for RTM.
     pub asset: String,
+    /// P6-V13 (finding 017): how many inputs share this row (1 = one input;
+    /// above 1 the value reads "×N inputs"). Outputs are always 1.
+    pub count: u32,
 }
 
 /// The formatted view of the screen. Empty strings / empty lists hide their
@@ -72,20 +80,31 @@ pub struct DetailView {
     pub amount: String,
     /// The absolute time of the tx ("Jan 12, 2026, 14:30", UTC) or "—".
     pub time: String,
-    /// The miner-fee line ([`miner_fee_line`]: the fee, "Paid by the
-    /// sender", "Unknown", or "" for a zero fee).
+    /// The miner fee (P6-V13, finding 018): the formatted fee when rl-core
+    /// knows it (every input is the wallet's own) and it is above zero; ""
+    /// otherwise (an incoming payment, or a send with a foreign input) —
+    /// the row hides.
     pub miner_fee: String,
     /// The special-fee line (futures/assets, "" = none).
     pub special_fee: String,
+    /// The fee card shows (finding 018): a known miner fee or a special fee.
+    pub has_fee: bool,
     /// The user label ("" = none; read-only here, P5-B2-2 adds editing).
     pub label: String,
-    /// The input rows.
+    /// The input rows ([`input_rows`]: repeated amount-less addresses share
+    /// a row).
     pub inputs: Vec<ScriptRowView>,
+    /// The inputs heading with the total count ("Inputs (11)"), so the
+    /// number stays visible after grouping (finding 017).
+    pub inputs_title: String,
     /// The output rows.
     pub outputs: Vec<ScriptRowView>,
-    /// The explorer URL ("" = hidden — the setting is off or the network has
-    /// no public explorer).
-    pub explorer_url: String,
+    /// The txid and the addresses render as explorer links (finding 019):
+    /// the setting is on and the network has a public explorer (mainnet).
+    pub explorer_links: bool,
+    /// The one-time explorer notice is up (a link was clicked before the
+    /// notice was ever accepted; Open or Cancel closes it).
+    pub notice_open: bool,
 }
 
 /// The tx's label edit (P5-B2-2 decision 1): the address being labelled —
@@ -117,14 +136,26 @@ pub struct TxDetailVm {
     loading: bool,
     /// The latest tip height — the reference for the status word.
     tip_height: Option<u32>,
-    /// gui.toml `explorer_links` (default off → the link is hidden).
+    /// gui.toml `explorer_links` (finding 019: default on).
     explorer_links: bool,
+    /// gui.toml `explorer_notice_seen`: the one-time notice was accepted
+    /// (Open) once — later clicks open at once.
+    notice_seen: bool,
+    /// The link the open notice is holding (`Some` = the notice is up).
+    pending: Option<ExplorerTarget>,
+    /// The browser launcher ([`spawn_browser`] in production; the UI tests
+    /// put a recorder here — [`Self::set_opener`]).
+    opener: Box<BrowserOpener>,
     /// The wallet's chain — address display params and the explorer base.
     network: Chain,
     /// The label edit (P5-B2-2 decision 1) — `None` = the label renders
     /// read-only (P5-B1-3's shape).
     label_draft: Option<LabelDraft>,
 }
+
+/// The browser launcher's shape (a [`BrowserCommand`] in, the spawn result
+/// out).
+pub type BrowserOpener = dyn FnMut(&BrowserCommand) -> std::io::Result<()>;
 
 impl Default for TxDetailVm {
     fn default() -> Self {
@@ -134,12 +165,31 @@ impl Default for TxDetailVm {
             detail: None,
             loading: false,
             tip_height: None,
-            explorer_links: false,
+            // Finding 019 (Michael 11-22): on by default, with the notice.
+            explorer_links: true,
+            notice_seen: false,
+            pending: None,
+            opener: Box::new(spawn_browser),
             // Matches the gui.toml default (a gui.toml-less node is mainnet).
             network: Chain::Mainnet,
             label_draft: None,
         }
     }
+}
+
+/// What a click on an explorer link did ([`TxDetailVm::request_explorer`],
+/// [`TxDetailVm::confirm_notice`]).
+#[derive(Debug)]
+pub enum ExplorerOutcome {
+    /// Nothing: links are off, the network has no explorer, or the target is
+    /// not part of the shown transaction.
+    Ignored,
+    /// The one-time notice went up (nothing opened yet).
+    NoticeShown,
+    /// The browser was started.
+    Opened,
+    /// The launch failed or the URL was refused (the app VM toasts it).
+    Failed(std::io::Error),
 }
 
 /// The fee breakdown (P5-B1-3): the miner-fee line and the special-fee line
@@ -156,23 +206,6 @@ pub fn fee_breakdown(miner: Option<u64>, special: Option<u64>) -> (String, Strin
         .map(format::amount_string)
         .unwrap_or_default();
     (miner, special)
-}
-
-/// The miner-fee line (P6-M9, FINDINGS M12). An incoming payment (net +)
-/// was paid for by its sender — the fee is the sender's, and its inputs'
-/// values are unknown to a light wallet — so it reads "Paid by the
-/// sender". An own send shows its real fee; one whose fee cannot be
-/// computed (a foreign input among ours) reads "Unknown", never a bare
-/// label. A zero fee stays "" (as [`fee_breakdown`]).
-#[must_use]
-pub fn miner_fee_line(net_sats: i64, miner: Option<u64>) -> String {
-    if net_sats > 0 {
-        return "Paid by the sender".to_owned();
-    }
-    match miner {
-        Some(fee) => fee_breakdown(Some(fee), None).0,
-        None => "Unknown".to_owned(),
-    }
 }
 
 /// The txid row's display form (P6-UI2b): middle-truncated — the first 8
@@ -223,6 +256,7 @@ pub fn script_row(view: &ScriptView, network: Chain) -> ScriptRowView {
                 }
             })
             .unwrap_or_default(),
+        count: 1,
     }
 }
 
@@ -249,28 +283,215 @@ pub fn params_for(network: Chain) -> &'static Params {
     }
 }
 
-/// The explorer URL (P5-B1-3 decision 2): only the mainnet has a public
-/// explorer, so regtest returns "" (the link is hidden).
+/// The explorer URL of a transaction (P5-B1-3 decision 2; finding 019: the
+/// explorer's path is `/transaction/<txid>`): only the mainnet has a public
+/// explorer, so regtest returns "" (no link).
 #[must_use]
-pub fn explorer_url(network: Chain, txid: &Txid) -> String {
+pub fn explorer_tx_url(network: Chain, txid: &Txid) -> String {
     match network {
-        Chain::Mainnet => format!("{MAINNET_EXPLORER_BASE}/tx/{txid}"),
+        Chain::Mainnet => format!("{MAINNET_EXPLORER_BASE}/transaction/{txid}"),
         Chain::Regtest => String::new(),
     }
 }
 
-/// Open `url` in the system browser (xdg-open on Linux, `open` on macOS,
-/// `start` on Windows). Non-blocking: the browser is spawned, not waited on.
-pub fn open_in_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    std::process::Command::new("cmd")
-        .args(["/c", "start", "", url])
-        .spawn()?;
-    #[cfg(target_os = "macos")]
-    std::process::Command::new("open").arg(url).spawn()?;
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    std::process::Command::new("xdg-open").arg(url).spawn()?;
-    Ok(())
+/// The explorer URL of an address (finding 019: `/address/<address>`, the
+/// mainnet display form); regtest returns "".
+#[must_use]
+pub fn explorer_address_url(network: Chain, address: &Address) -> String {
+    match network {
+        Chain::Mainnet => format!(
+            "{MAINNET_EXPLORER_BASE}/address/{}",
+            address.display(&Params::MAINNET)
+        ),
+        Chain::Regtest => String::new(),
+    }
+}
+
+/// What an explorer link opens (finding 019 split b): typed values only, so
+/// no caller can hand the browser text from a peer, a label or a URI — the
+/// URL is built here from a [`Txid`] or an [`Address`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplorerTarget {
+    /// A transaction (`/transaction/<txid>`).
+    Tx(Txid),
+    /// An address (`/address/<address>`).
+    Address(Address),
+}
+
+impl ExplorerTarget {
+    /// The target's URL on `network` ("" on regtest: no public explorer).
+    #[must_use]
+    pub fn url(&self, network: Chain) -> String {
+        match self {
+            ExplorerTarget::Tx(t) => explorer_tx_url(network, t),
+            ExplorerTarget::Address(a) => explorer_address_url(network, a),
+        }
+    }
+}
+
+/// The platform whose browser launcher [`browser_command`] builds (a value,
+/// so every platform's command is unit-testable on any host).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    /// Windows: `rundll32 url.dll,FileProtocolHandler` (no shell).
+    Windows,
+    /// macOS: `open`.
+    MacOs,
+    /// Linux and the rest: `xdg-open`.
+    Other,
+}
+
+impl Platform {
+    /// The platform this binary was built for.
+    #[must_use]
+    pub const fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::Other
+        }
+    }
+}
+
+/// A browser launch: the program and its arguments, passed straight to the
+/// OS (no shell ever parses them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserCommand {
+    /// The program to run.
+    pub program: String,
+    /// Its arguments (the URL is the last one).
+    pub args: Vec<String>,
+}
+
+/// Why a URL was refused before any process started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedUrl(pub String);
+
+impl std::fmt::Display for RefusedUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused a link outside the explorer: {}", self.0)
+    }
+}
+
+/// The browser command for `url` on `platform` (finding 019 split b). The
+/// URL must be the explorer base + `/transaction/` or `/address/` + an id of
+/// ASCII letters and digits only (a txid's hex, an address's base58), so
+/// nothing a shell or `rundll32` could read as syntax can ever get through;
+/// anything else is refused. Windows runs `rundll32.exe` from
+/// `<system_root>\System32` (the full path: no PATH search) with
+/// `url.dll,FileProtocolHandler` — no `cmd.exe`, so `&`, `|`, `^` and `%`
+/// are never parsed.
+pub fn browser_command(
+    platform: Platform,
+    url: &str,
+    system_root: &str,
+) -> Result<BrowserCommand, RefusedUrl> {
+    let id = url
+        .strip_prefix(MAINNET_EXPLORER_BASE)
+        .and_then(|rest| {
+            rest.strip_prefix("/transaction/")
+                .or_else(|| rest.strip_prefix("/address/"))
+        })
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if id.is_none() {
+        return Err(RefusedUrl(url.to_owned()));
+    }
+    let url = url.to_owned();
+    Ok(match platform {
+        Platform::Windows => BrowserCommand {
+            program: format!(
+                "{}\\System32\\rundll32.exe",
+                system_root.trim_end_matches('\\')
+            ),
+            args: vec!["url.dll,FileProtocolHandler".to_owned(), url],
+        },
+        Platform::MacOs => BrowserCommand {
+            program: "open".to_owned(),
+            args: vec![url],
+        },
+        Platform::Other => BrowserCommand {
+            program: "xdg-open".to_owned(),
+            args: vec![url],
+        },
+    })
+}
+
+/// Start `cmd` (non-blocking: the browser is spawned, not waited on). On
+/// Windows the GUI-subsystem app sets `CREATE_NO_WINDOW` so no console
+/// flashes.
+pub fn spawn_browser(cmd: &BrowserCommand) -> std::io::Result<()> {
+    let mut c = std::process::Command::new(&cmd.program);
+    c.args(&cmd.args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW` (winbase.h).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c.spawn().map(|_| ())
+}
+
+/// Open `target` in the system browser on `network` through `opener` (the
+/// production opener is [`spawn_browser`]; tests record the command).
+/// Regtest (no public explorer) or a refused URL is an error, never a spawn.
+pub fn open_explorer(
+    network: Chain,
+    target: &ExplorerTarget,
+    opener: &mut dyn FnMut(&BrowserCommand) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let url = target.url(network);
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let cmd = browser_command(Platform::current(), &url, &system_root)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+    opener(&cmd)
+}
+
+/// The input rows, grouped (finding 017, MF-12): a light wallet does not
+/// know a foreign input's amount, so a sender who spent 11 coins from one
+/// address used to show that address 11 times with no value. Inputs share
+/// one row ("×11 inputs") when **every** input of that address has no
+/// amount and no asset; the row keeps the first one's position. Inputs with
+/// an amount (our own coins — each amount matters), with an asset, or with
+/// no address ("Unknown script", "Data (OP_RETURN)") are never grouped. One
+/// input stays as it was (no "×1"). Outputs are never grouped.
+#[must_use]
+pub fn input_rows(inputs: &[ScriptView], network: Chain) -> Vec<ScriptRowView> {
+    use std::collections::HashMap;
+    let rows: Vec<ScriptRowView> = inputs.iter().map(|v| script_row(v, network)).collect();
+    // Per address (its display form): may its inputs share a row?
+    let mut groupable: HashMap<&str, bool> = HashMap::new();
+    for (v, r) in inputs.iter().zip(&rows) {
+        if r.copy_address.is_empty() {
+            continue; // no address: never grouped
+        }
+        let ok = v.value_sats.is_none() && v.asset.is_none();
+        groupable
+            .entry(r.copy_address.as_str())
+            .and_modify(|g| *g &= ok)
+            .or_insert(ok);
+    }
+    let mut out: Vec<ScriptRowView> = Vec::with_capacity(rows.len());
+    // Address → the index of its grouped row in `out`.
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for r in &rows {
+        if groupable.get(r.copy_address.as_str()) == Some(&true) {
+            if let Some(&i) = at.get(&r.copy_address) {
+                out[i].count += 1;
+                continue;
+            }
+            at.insert(r.copy_address.clone(), out.len());
+        }
+        out.push(r.clone());
+    }
+    for r in &mut out {
+        if r.count > 1 {
+            r.value = format!("×{} inputs", r.count);
+        }
+    }
+    out
 }
 
 impl TxDetailVm {
@@ -292,14 +513,105 @@ impl TxDetailVm {
         self.network = network;
     }
 
-    /// gui.toml `explorer_links` (default off → the link is hidden).
+    /// gui.toml `explorer_links` (finding 019: default on). The Settings
+    /// switch pushes it here at once (no restart); turning it off also
+    /// drops a notice that is up.
     pub fn set_explorer_links(&mut self, on: bool) {
         self.explorer_links = on;
+        if !on {
+            self.pending = None;
+        }
+    }
+
+    /// gui.toml `explorer_notice_seen` (the notice was accepted before).
+    pub fn set_explorer_notice_seen(&mut self, seen: bool) {
+        self.notice_seen = seen;
+    }
+
+    /// The notice was accepted (persisted as gui.toml
+    /// `explorer_notice_seen` by the app VM).
+    #[must_use]
+    pub fn explorer_notice_seen(&self) -> bool {
+        self.notice_seen
+    }
+
+    /// Replace the browser launcher (the UI tests record the command
+    /// instead of starting a browser; production keeps [`spawn_browser`]).
+    pub fn set_opener(&mut self, opener: Box<BrowserOpener>) {
+        self.opener = opener;
+    }
+
+    /// The links render: the setting is on and the network has a public
+    /// explorer (mainnet; regtest shows no links).
+    fn links_live(&self) -> bool {
+        self.explorer_links && self.network == Chain::Mainnet
+    }
+
+    /// The typed address behind a row's display string — only an address
+    /// that is part of the shown transaction (so the browser never gets a
+    /// string the screen made up). `None` otherwise.
+    #[must_use]
+    pub fn explorer_address(&self, display: &str) -> Option<Address> {
+        let d = self.detail.as_ref()?;
+        let params = params_for(self.network);
+        d.inputs
+            .iter()
+            .chain(&d.outputs)
+            .filter_map(|v| v.address.as_ref())
+            .find(|a| a.display(params) == display)
+            .cloned()
+    }
+
+    /// The transaction id link: the shown transaction, typed.
+    #[must_use]
+    pub fn explorer_tx(&self) -> Option<ExplorerTarget> {
+        self.detail
+            .as_ref()
+            .map(|d| ExplorerTarget::Tx(d.summary.txid))
+    }
+
+    /// A link was clicked (finding 019): with the links live, open the
+    /// target — or, the first time ever, put the one-time notice up and
+    /// hold the target until Open or Cancel. `None` (no target) is ignored.
+    pub fn request_explorer(&mut self, target: Option<ExplorerTarget>) -> ExplorerOutcome {
+        let Some(target) = target.filter(|_| self.links_live()) else {
+            return ExplorerOutcome::Ignored;
+        };
+        if !self.notice_seen {
+            self.pending = Some(target);
+            return ExplorerOutcome::NoticeShown;
+        }
+        self.launch(&target)
+    }
+
+    /// The notice's Open: it is never shown again (the app VM persists
+    /// that), and the held link opens.
+    pub fn confirm_notice(&mut self) -> ExplorerOutcome {
+        let Some(target) = self.pending.take() else {
+            return ExplorerOutcome::Ignored;
+        };
+        self.notice_seen = true;
+        self.launch(&target)
+    }
+
+    /// The notice's Cancel: nothing opens; the next click asks again.
+    pub fn cancel_notice(&mut self) {
+        self.pending = None;
+    }
+
+    /// Start the browser on `target` (typed; [`open_explorer`] refuses
+    /// anything outside the explorer base).
+    fn launch(&mut self, target: &ExplorerTarget) -> ExplorerOutcome {
+        match open_explorer(self.network, target, &mut *self.opener) {
+            Ok(()) => ExplorerOutcome::Opened,
+            Err(e) => ExplorerOutcome::Failed(e),
+        }
     }
 
     /// Select a tx to show: the load goes in flight until [`Self::apply`]
     /// lands.
     pub fn open(&mut self, txid: Txid) {
+        self.pending = None;
         self.txid = Some(txid);
         self.detail = None;
         self.loading = true;
@@ -367,11 +679,12 @@ impl TxDetailVm {
             };
         };
         let s = &d.summary;
-        let (_, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
-        // P6-M9: an incoming payment's fee is the sender's ("Paid by the
-        // sender"); an own send keeps its real fee ("Unknown" if a foreign
-        // input hides it).
-        let miner_fee = miner_fee_line(s.net_sats, d.miner_fee_sats);
+        // P6-V13 (finding 018, reverses P6-M9's "Paid by the sender" /
+        // "Unknown"): the miner fee shows only when rl-core knows it — every
+        // input is ours, so the user paid it (a self-transfer included) —
+        // and it is above zero; otherwise the row (and, with no special
+        // fee, the whole card) hides.
+        let (miner_fee, special_fee) = fee_breakdown(d.miner_fee_sats, d.special_fee_sats);
         // Fable 031 (B5): no special-fee row on a RECEIVED tx — the fee is
         // charged to the sender's tx, so ours shows nothing ("" hides the
         // row). A sent tx keeps it.
@@ -394,24 +707,19 @@ impl TxDetailVm {
             instant_locked: sb.instant_locked,
             amount: format::net_amount(s.net_sats),
             time: format::absolute_time(s.timestamp),
+            has_fee: !miner_fee.is_empty() || !special_fee.is_empty(),
             miner_fee,
             special_fee,
             label: s.label.clone().unwrap_or_default(),
-            inputs: d
-                .inputs
-                .iter()
-                .map(|v| script_row(v, self.network))
-                .collect(),
+            inputs: input_rows(&d.inputs, self.network),
+            inputs_title: format!("Inputs ({})", d.inputs.len()),
             outputs: d
                 .outputs
                 .iter()
                 .map(|v| script_row(v, self.network))
                 .collect(),
-            explorer_url: if self.explorer_links {
-                explorer_url(self.network, &s.txid)
-            } else {
-                String::new()
-            },
+            explorer_links: self.links_live(),
+            notice_open: self.pending.is_some(),
         }
     }
 
@@ -536,31 +844,34 @@ pub fn sync_to_global(app: &App, vm: &TxDetailVm) {
     g.set_label_editable(vm.address().is_some());
     g.set_label_editing(vm.label_editing());
     g.set_label_edit_value(SharedString::from(vm.label_edit_value()));
+    g.set_inputs_title(SharedString::from(v.inputs_title));
     g.set_inputs(ModelRc::new(VecModel::from(
         v.inputs
             .into_iter()
-            .map(|r| ScriptRow {
-                address: SharedString::from(r.address),
-                copy_address: SharedString::from(r.copy_address),
-                value: SharedString::from(r.value),
-                ours: r.ours,
-                asset: SharedString::from(r.asset),
-            })
+            .map(script_row_model)
             .collect::<Vec<_>>(),
     )));
     g.set_outputs(ModelRc::new(VecModel::from(
         v.outputs
             .into_iter()
-            .map(|r| ScriptRow {
-                address: SharedString::from(r.address),
-                copy_address: SharedString::from(r.copy_address),
-                value: SharedString::from(r.value),
-                ours: r.ours,
-                asset: SharedString::from(r.asset),
-            })
+            .map(script_row_model)
             .collect::<Vec<_>>(),
     )));
-    g.set_explorer_url(SharedString::from(v.explorer_url));
+    g.set_has_fee(v.has_fee);
+    g.set_explorer_links(v.explorer_links);
+    g.set_explorer_notice_open(v.notice_open);
+}
+
+/// One row into the Slint struct.
+fn script_row_model(r: ScriptRowView) -> ScriptRow {
+    ScriptRow {
+        address: SharedString::from(r.address),
+        copy_address: SharedString::from(r.copy_address),
+        value: SharedString::from(r.value),
+        ours: r.ours,
+        asset: SharedString::from(r.asset),
+        count: i32::try_from(r.count).unwrap_or(i32::MAX),
+    }
 }
 
 #[cfg(test)]
@@ -658,49 +969,104 @@ mod tests {
         assert_eq!(fee_breakdown(None, None), (String::new(), String::new()));
     }
 
-    #[test]
-    fn an_incoming_payment_s_fee_is_paid_by_the_sender() {
-        // P6-M9 (FINDINGS M12): the Fee card said "Miner fee" with no
-        // amount on a receive — the fee is the sender's, unknown here.
-        assert_eq!(miner_fee_line(1_000_000_000, None), "Paid by the sender");
-        // Whatever the ledger computed, a net-positive tx's fee was paid
-        // by its sender.
-        assert_eq!(miner_fee_line(1, Some(10_000)), "Paid by the sender");
-        // Through the view: Michael's +10 RTM receive, 11 foreign inputs.
+    /// P6-V13 (finding 018): the view for `detail` — `(miner_fee, has_fee)`.
+    fn fee_of(detail: rl_core::api::TxDetail) -> (String, bool) {
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
-        vm.apply(Some(rl_core::api::TxDetail {
-            inputs: vec![foreign_p2pkh_input(); 11],
-            ..labelled_detail(None)
-        }));
-        assert_eq!(vm.view().miner_fee, "Paid by the sender");
+        vm.apply(Some(detail));
+        let v = vm.view();
+        (v.miner_fee, v.has_fee)
     }
 
     #[test]
-    fn an_own_send_keeps_its_real_fee() {
-        assert_eq!(miner_fee_line(-50_000_000, Some(10_000)), "0.0001 RTM");
-        // A send whose fee cannot be computed (a foreign input among ours)
-        // says so — never a bare "Miner fee" label.
-        assert_eq!(miner_fee_line(-50_000_000, None), "Unknown");
-        // A zero fee stays hidden, as before.
-        assert_eq!(miner_fee_line(-1, Some(0)), "");
-        // Through the view: our coin in, the payee + change out.
-        let mut vm = TxDetailVm::new();
-        vm.open(txid(1));
-        vm.apply(Some(rl_core::api::TxDetail {
+    fn an_incoming_payment_from_a_foreign_sender_has_no_fee() {
+        // Finding 018 (reverses P6-M9): Michael's +10 RTM receive, 11
+        // foreign inputs — rl-core knows no fee, so the card hides (was
+        // "Paid by the sender").
+        assert_eq!(
+            fee_of(rl_core::api::TxDetail {
+                inputs: vec![foreign_p2pkh_input(); 11],
+                ..labelled_detail(None)
+            }),
+            (String::new(), false)
+        );
+    }
+
+    /// A send from our coins: payee + change out, the given inputs/fee.
+    fn own_send(inputs: Vec<ScriptView>, fee: Option<u64>) -> rl_core::api::TxDetail {
+        rl_core::api::TxDetail {
             summary: rl_core::api::TxSummary {
                 net_sats: -1_100,
                 ..labelled_detail(None).summary
             },
-            inputs: vec![script(true, true, Some(2_000))],
+            inputs,
             outputs: vec![
                 script_at(PAYEE_TEST_ADDR, false, Some(1_000)),
                 script(true, true, Some(900)),
             ],
+            miner_fee_sats: fee,
+            special_fee_sats: None,
+        }
+    }
+
+    #[test]
+    fn an_own_send_with_all_own_inputs_shows_its_fee() {
+        assert_eq!(
+            fee_of(own_send(vec![script(true, true, Some(2_000))], Some(100))),
+            ("0.000001 RTM".to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn an_own_send_with_a_foreign_input_has_no_fee() {
+        // rl-core reports no fee (one input is not ours): no card (was
+        // "Unknown").
+        assert_eq!(
+            fee_of(own_send(
+                vec![script(true, true, Some(2_000)), foreign_p2pkh_input()],
+                None
+            )),
+            (String::new(), false)
+        );
+    }
+
+    #[test]
+    fn a_self_transfer_shows_its_fee() {
+        // Every input and output ours: the user paid the fee — shown.
+        let d = rl_core::api::TxDetail {
+            summary: rl_core::api::TxSummary {
+                net_sats: -100,
+                ..labelled_detail(None).summary
+            },
+            inputs: vec![script(true, true, Some(1_000))],
+            outputs: vec![script(true, true, Some(900))],
             miner_fee_sats: Some(100),
             special_fee_sats: None,
-        }));
-        assert_eq!(vm.view().miner_fee, "0.000001 RTM");
+        };
+        assert_eq!(fee_of(d), ("0.000001 RTM".to_owned(), true));
+        // A zero fee stays hidden, as before.
+        assert_eq!(
+            fee_of(own_send(vec![script(true, true, Some(2_000))], Some(0))),
+            (String::new(), false)
+        );
+    }
+
+    #[test]
+    fn a_special_fee_alone_keeps_the_card() {
+        // A sent future whose miner fee is unknown still shows the card for
+        // its special-fee row (the row's own rule is unchanged).
+        let mut d = own_send(
+            vec![script(true, true, Some(2_000)), foreign_p2pkh_input()],
+            None,
+        );
+        d.special_fee_sats = Some(200_000_000);
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        vm.apply(Some(d));
+        let v = vm.view();
+        assert!(v.has_fee);
+        assert_eq!(v.miner_fee, "");
+        assert_eq!(v.special_fee, "2 RTM");
     }
 
     /// A foreign P2PKH input as rl-core reports it (P6-M9): its scriptSig
@@ -729,7 +1095,15 @@ mod tests {
         assert_eq!(r.value, "", "no amount: the previous output is unknown");
         assert_eq!(r.copy_address, PAYEE_TEST_ADDR, "the copy icon's text");
         assert!(!r.ours);
-        // Through the view, every one of the 11 inputs.
+        assert_eq!(r.count, 1);
+    }
+
+    // ── P6-V13 (finding 017): repeated amount-less input addresses ─────────
+
+    #[test]
+    fn eleven_same_address_foreign_inputs_are_one_row() {
+        // Michael's +10 RTM receive: 11 coins from one sender used to be 11
+        // identical rows with no amounts (this test pinned 11 rows before).
         let mut vm = TxDetailVm::new();
         vm.open(txid(1));
         vm.apply(Some(rl_core::api::TxDetail {
@@ -737,13 +1111,91 @@ mod tests {
             ..labelled_detail(None)
         }));
         let v = vm.view();
-        assert_eq!(v.inputs.len(), 11);
-        assert!(
-            v.inputs
-                .iter()
-                .all(|r| r.address == PAYEE_TEST_ADDR && r.value.is_empty()),
-            "no input reads \"Unknown script —\""
+        assert_eq!(v.inputs.len(), 1, "one row for the one address");
+        let r = &v.inputs[0];
+        assert_eq!(r.address, PAYEE_TEST_ADDR);
+        assert_eq!(
+            r.copy_address, PAYEE_TEST_ADDR,
+            "the copy icon copies it once"
         );
+        assert_eq!(r.count, 11);
+        assert_eq!(r.value, "×11 inputs");
+        assert_eq!(v.inputs_title, "Inputs (11)", "the total stays visible");
+    }
+
+    /// A foreign amount-less input from `addr`.
+    fn foreign_from(addr: &str) -> ScriptView {
+        ScriptView {
+            address: Some(Address::parse(addr, &Params::MAINNET).expect("test address")),
+            ..foreign_p2pkh_input()
+        }
+    }
+
+    #[test]
+    fn grouping_keeps_first_seen_order_and_skips_amounts_and_unknown_scripts() {
+        let (a, b) = (PAYEE_TEST_ADDR, MAINNET_TEST_ADDR);
+        // A, B, A (no amounts) ⇒ A (×2), B — A keeps its first position.
+        let rows = input_rows(
+            &[foreign_from(a), foreign_from(b), foreign_from(a)],
+            Chain::Mainnet,
+        );
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.address.as_str(), r.count, r.value.as_str()))
+            .collect();
+        assert_eq!(got, vec![(a, 2, "×2 inputs"), (b, 1, "")]);
+
+        // An own input with an amount plus two foreign ones from one address
+        // ⇒ 2 rows (the own coin keeps its amount, never grouped).
+        let rows = input_rows(
+            &[
+                script(true, true, Some(2_000)),
+                foreign_from(a),
+                foreign_from(a),
+            ],
+            Chain::Mainnet,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].count, rows[0].value.as_str()), (1, "0.00002 RTM"));
+        assert_eq!((rows[1].count, rows[1].value.as_str()), (2, "×2 inputs"));
+
+        // One address with an amount on ANY of its inputs is not grouped.
+        let mut priced = foreign_from(a);
+        priced.value_sats = Some(5);
+        let rows = input_rows(&[foreign_from(a), priced], Chain::Mainnet);
+        assert_eq!(rows.len(), 2, "an address with a known amount stays split");
+
+        // Address-less inputs are never grouped.
+        let unknown = ScriptView {
+            script: vec![0x00, 0x47],
+            address: None,
+            value_sats: None,
+            is_ours: false,
+            asset: None,
+        };
+        let rows = input_rows(&[unknown.clone(), unknown], Chain::Mainnet);
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|r| r.address == "Unknown script" && r.count == 1)
+        );
+    }
+
+    #[test]
+    fn outputs_are_never_grouped() {
+        let mut vm = TxDetailVm::new();
+        vm.open(txid(1));
+        let out = ScriptView {
+            value_sats: None,
+            ..script_at(PAYEE_TEST_ADDR, false, None)
+        };
+        vm.apply(Some(rl_core::api::TxDetail {
+            outputs: vec![out.clone(), out],
+            ..labelled_detail(None)
+        }));
+        let v = vm.view();
+        assert_eq!(v.outputs.len(), 2);
+        assert!(v.outputs.iter().all(|r| r.count == 1));
     }
 
     #[test]
@@ -819,14 +1271,195 @@ mod tests {
         assert_eq!(r.asset, txid(7).to_display_hex());
     }
 
+    // ── P6-V13 (finding 019): explorer URLs and the safe launch ───────────
+
     #[test]
-    fn explorer_link_mainnet_only() {
+    fn explorer_urls_use_the_explorer_paths_on_mainnet_only() {
         let t = txid(1);
         assert_eq!(
-            explorer_url(Chain::Mainnet, &t),
-            format!("https://explorer.raptoreum.com/tx/{t}")
+            explorer_tx_url(Chain::Mainnet, &t),
+            format!("https://explorer.raptoreum.com/transaction/{t}")
         );
-        assert_eq!(explorer_url(Chain::Regtest, &t), "");
+        let a = Address::parse(PAYEE_TEST_ADDR, &Params::MAINNET).expect("test address");
+        assert_eq!(
+            explorer_address_url(Chain::Mainnet, &a),
+            format!("https://explorer.raptoreum.com/address/{PAYEE_TEST_ADDR}")
+        );
+        assert_eq!(explorer_tx_url(Chain::Regtest, &t), "");
+        assert_eq!(explorer_address_url(Chain::Regtest, &a), "");
+    }
+
+    #[test]
+    fn the_browser_command_per_platform_has_no_shell() {
+        let url = format!("https://explorer.raptoreum.com/transaction/{}", txid(1));
+        assert_eq!(
+            browser_command(Platform::Windows, &url, "C:\\Windows").expect("allowed"),
+            BrowserCommand {
+                program: "C:\\Windows\\System32\\rundll32.exe".to_owned(),
+                args: vec!["url.dll,FileProtocolHandler".to_owned(), url.clone()],
+            }
+        );
+        assert_eq!(
+            browser_command(Platform::MacOs, &url, "").expect("allowed"),
+            BrowserCommand {
+                program: "open".to_owned(),
+                args: vec![url.clone()],
+            }
+        );
+        let addr_url = format!("https://explorer.raptoreum.com/address/{PAYEE_TEST_ADDR}");
+        assert_eq!(
+            browser_command(Platform::Other, &addr_url, "").expect("allowed"),
+            BrowserCommand {
+                program: "xdg-open".to_owned(),
+                args: vec![addr_url],
+            }
+        );
+        for p in [Platform::Windows, Platform::MacOs, Platform::Other] {
+            let c = browser_command(p, &url, "C:\\Windows").expect("allowed");
+            assert!(
+                !c.program.contains("cmd") && !c.program.ends_with("sh"),
+                "no shell: {}",
+                c.program
+            );
+        }
+    }
+
+    #[test]
+    fn a_url_outside_the_explorer_is_refused() {
+        for bad in [
+            "",
+            "https://example.com/transaction/ab",
+            "https://explorer.raptoreum.com.evil.example/transaction/ab",
+            "https://explorer.raptoreum.com/tx/ab",
+            "https://explorer.raptoreum.com/transaction/",
+            "https://explorer.raptoreum.com/transaction/ab&calc",
+            "https://explorer.raptoreum.com/transaction/ab|x",
+            "https://explorer.raptoreum.com/address/R%20x",
+            "https://explorer.raptoreum.com/address/R^x",
+            "https://explorer.raptoreum.com/address/../x",
+            "http://explorer.raptoreum.com/transaction/ab",
+        ] {
+            for p in [Platform::Windows, Platform::MacOs, Platform::Other] {
+                assert!(
+                    browser_command(p, bad, "C:\\Windows").is_err(),
+                    "{bad:?} must be refused on {p:?}"
+                );
+            }
+        }
+        // Regtest builds no URL at all: the open is refused, never spawned.
+        let mut spawned = false;
+        let r = open_explorer(Chain::Regtest, &ExplorerTarget::Tx(txid(1)), &mut |_| {
+            spawned = true;
+            Ok(())
+        });
+        assert!(r.is_err());
+        assert!(!spawned, "nothing started");
+    }
+
+    /// The recorded launches (the opener seam).
+    type Recorded = std::rc::Rc<std::cell::RefCell<Vec<BrowserCommand>>>;
+
+    /// A VM on a loaded receive with a recording opener.
+    fn vm_with_recorder() -> (TxDetailVm, Recorded) {
+        let rec: Recorded = std::rc::Rc::default();
+        let sink = rec.clone();
+        let mut vm = TxDetailVm::new();
+        vm.set_opener(Box::new(move |c: &BrowserCommand| {
+            sink.borrow_mut().push(c.clone());
+            Ok(())
+        }));
+        vm.open(txid(1));
+        vm.apply(Some(rl_core::api::TxDetail {
+            inputs: vec![foreign_p2pkh_input(); 2],
+            ..labelled_detail(None)
+        }));
+        (vm, rec)
+    }
+
+    #[test]
+    fn links_are_on_by_default_and_follow_the_setting_and_network() {
+        let (mut vm, _) = vm_with_recorder();
+        assert!(vm.view().explorer_links, "on by default (Michael 11-22)");
+        vm.set_explorer_links(false);
+        assert!(!vm.view().explorer_links);
+        vm.set_explorer_links(true);
+        vm.set_network(Chain::Regtest);
+        assert!(!vm.view().explorer_links, "regtest shows no links");
+    }
+
+    #[test]
+    fn the_first_click_shows_the_notice_once_then_opens_directly() {
+        let (mut vm, rec) = vm_with_recorder();
+        // First click: the notice, nothing opened.
+        let t = vm.explorer_tx();
+        assert!(matches!(
+            vm.request_explorer(t),
+            ExplorerOutcome::NoticeShown
+        ));
+        assert!(vm.view().notice_open);
+        assert!(rec.borrow().is_empty());
+        // Cancel: nothing opens; the next click asks again.
+        vm.cancel_notice();
+        assert!(!vm.view().notice_open);
+        assert!(rec.borrow().is_empty());
+        let target = vm
+            .explorer_address(PAYEE_TEST_ADDR)
+            .map(ExplorerTarget::Address);
+        assert!(matches!(
+            vm.request_explorer(target),
+            ExplorerOutcome::NoticeShown
+        ));
+        // Open: the held address opens, the notice is seen for good.
+        assert!(matches!(vm.confirm_notice(), ExplorerOutcome::Opened));
+        assert!(vm.explorer_notice_seen());
+        assert!(!vm.view().notice_open);
+        // Later clicks open at once.
+        let t = vm.explorer_tx();
+        assert!(matches!(vm.request_explorer(t), ExplorerOutcome::Opened));
+        let urls: Vec<String> = rec
+            .borrow()
+            .iter()
+            .map(|c| c.args.last().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                format!("https://explorer.raptoreum.com/address/{PAYEE_TEST_ADDR}"),
+                format!("https://explorer.raptoreum.com/transaction/{}", txid(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_addresses_of_the_shown_tx_open_and_off_or_regtest_open_nothing() {
+        let (mut vm, rec) = vm_with_recorder();
+        vm.set_explorer_notice_seen(true);
+        // A string that is not an address of this tx: no target.
+        assert_eq!(vm.explorer_address("R-not-here"), None);
+        assert!(matches!(
+            vm.request_explorer(None),
+            ExplorerOutcome::Ignored
+        ));
+        vm.set_explorer_links(false);
+        let t = vm.explorer_tx();
+        assert!(matches!(vm.request_explorer(t), ExplorerOutcome::Ignored));
+        vm.set_explorer_links(true);
+        vm.set_network(Chain::Regtest);
+        let t = vm.explorer_tx();
+        assert!(matches!(vm.request_explorer(t), ExplorerOutcome::Ignored));
+        assert!(rec.borrow().is_empty(), "nothing started");
+    }
+
+    #[test]
+    fn turning_links_off_drops_an_open_notice() {
+        let (mut vm, rec) = vm_with_recorder();
+        let t = vm.explorer_tx();
+        let _ = vm.request_explorer(t);
+        assert!(vm.view().notice_open);
+        vm.set_explorer_links(false);
+        assert!(!vm.view().notice_open);
+        assert!(matches!(vm.confirm_notice(), ExplorerOutcome::Ignored));
+        assert!(rec.borrow().is_empty());
     }
 
     #[test]
@@ -853,7 +1486,7 @@ mod tests {
             },
             inputs: vec![script(true, true, Some(100_000_000))],
             outputs: vec![script(true, false, Some(50_000_000))],
-            miner_fee_sats: Some(10_000),
+            miner_fee_sats: None, // a receive: rl-core knows no fee
             special_fee_sats: None,
         };
         vm.apply(Some(d.clone()));
@@ -863,13 +1496,14 @@ mod tests {
         assert_eq!(v.badge, BadgeStatus::Confirmed);
         assert_eq!(v.badge_label, "Confirmed"); // the word, no count
         assert_eq!(v.amount, "+0.5 RTM");
-        // P6-M9: a received tx's fee was the sender's.
-        assert_eq!(v.miner_fee, "Paid by the sender");
+        // P6-V13 (finding 018): a receive shows no fee (none known).
+        assert_eq!(v.miner_fee, "");
+        assert!(!v.has_fee, "no fee card");
         assert_eq!(v.special_fee, "");
         assert_eq!(v.label, "alice");
         assert_eq!(v.inputs.len(), 1);
         assert_eq!(v.outputs.len(), 1);
-        assert_eq!(v.explorer_url, ""); // the setting defaults off
+        assert!(v.explorer_links, "finding 019: links on by default");
 
         // A TxChanged for the same txid refreshes the summary: a freshly
         // unmined payment reads "Unconfirmed 0/6".
@@ -903,35 +1537,6 @@ mod tests {
         assert!(!v.loading);
         assert!(!v.found);
         assert_eq!(v.txid, txid(9).to_display_hex());
-    }
-
-    #[test]
-    fn explorer_setting_gates_the_url() {
-        let mut vm = TxDetailVm::new();
-        vm.open(txid(1));
-        vm.apply(Some(rl_core::api::TxDetail {
-            summary: rl_core::api::TxSummary {
-                txid: txid(1),
-                status: TxStatus::Final,
-                net_sats: 0,
-                height: Some(50),
-                timestamp: 0,
-                label: None,
-                instant_locked: false,
-            },
-            inputs: vec![],
-            outputs: vec![],
-            miner_fee_sats: None,
-            special_fee_sats: None,
-        }));
-        assert_eq!(vm.view().explorer_url, "");
-        vm.set_explorer_links(true);
-        assert_eq!(
-            vm.view().explorer_url,
-            format!("https://explorer.raptoreum.com/tx/{}", txid(1))
-        );
-        vm.set_network(Chain::Regtest);
-        assert_eq!(vm.view().explorer_url, "");
     }
 
     /// A loaded RECEIVED payment (net +): the foreign payer's coin in, OUR

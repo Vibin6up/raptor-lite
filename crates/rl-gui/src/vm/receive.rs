@@ -1,89 +1,120 @@
-//! The Receive screen view model (P5-B2-1, PLAN §7.2 decisions 1–2): the
-//! current unused address and its QR symbol, Copy (cookbook pattern 25) and
-//! "New address".
+//! The Receive screen view model (P5-B2-1, PLAN §7.2 decisions 1–2; P6-V11 —
+//! Fable 015 / 038 / 062 item 9): the address the screen shows (its QR
+//! symbol, the plain address with a copy icon, the amount request and the
+//! label that SAVES), "New address", and "Your addresses" — the wallet's
+//! receiving addresses, newest first.
 //!
 //! Pure state — no Slint platform: the screen binds the `Receive` global
 //! (`ui/screens/receive.slint`) and [`sync_to_global`] writes it. The address
-//! display form uses the wallet chain's Params ([`super::tx_detail::params_for`]
-//! — the same helper the tx detail screen uses). The QR payload is the address
-//! string itself; an amount request (P5-B2-1b) switches it to a `raptoreum:`
-//! URI built by `src/vm/send::uri` (the label joins when it stands — see
-//! [`ReceiveVm::qr_payload`]).
+//! display form uses the wallet chain's Params ([`super::tx_detail::params_for`]).
+//! The QR payload is the address string itself; an amount request (P5-B2-1b)
+//! switches it to a `raptoreum:` URI built by `src/vm/send::uri` (the label
+//! joins when it stands — see [`ReceiveVm::qr_payload`]). That URI is also the
+//! "payment link" ([`ReceiveVm::payment_link`], 062 item 9): the link copied is
+//! exactly what the QR holds.
 //!
-//! Data flow (PLAN §4.5): `Core::receive_address` runs on the command thread
-//! through [`crate::core_handle::CoreHandle`]; the QR symbol is encoded in the
-//! SAME pass (P5-B0-5: off the UI thread) as a `SharedPixelBuffer`, which is
-//! the only image data that may cross threads — Slint 1.18.1's `Image` is
-//! !Send (its cache is thread-local), so [`ReceiveVm::apply_receive`] builds
-//! the `Image`
-//! on the UI thread in [`sync_to_global`].
+//! Data flow (PLAN §4.5): `Core::current_receive_address` /
+//! `new_receive_address` / `receive_addresses` / `set_label` run on the
+//! command thread through [`crate::core_handle::CoreHandle`]; the first QR
+//! symbol of an address is encoded in the SAME pass (P5-B0-5) as a
+//! `SharedPixelBuffer`, the only image data that may cross threads.
 //!
-//! Copy never happens on its own (PLAN §7 closed lane): the button's `clicked`
-//! fires `copy-requested`, and the view-model side writes through
-//! [`crate::clipboard::Clipboard`] — [`ReceiveVm::copy`] is what tests drive
-//! with a fake clipboard.
+//! Copy never happens on its own (PLAN §7 closed lane): a press fires the
+//! global's callback, and the app VM writes through
+//! [`crate::clipboard::Clipboard`] the text this model hands out
+//! ([`ReceiveVm::address_text`], [`ReceiveVm::payment_link`],
+//! [`ReceiveVm::row_address`]).
 
-use rl_core::api::CoreError;
+use std::cell::Cell;
+
+use rl_core::api::{CoreError, ReceiveAddress};
 use rl_core::{Address, Chain};
-use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::clipboard::{Clipboard, ClipboardError};
-use crate::{App, Receive as ReceiveGlobal};
+use crate::{App, Receive as ReceiveGlobal, ReceiveRow};
 
 use super::router::Screen;
-use super::send::parse_rtm_to_sats;
+use super::send::{format_rtm, parse_rtm_to_sats};
 use super::tx_detail::params_for;
 
-/// One `receive_address` result plus its QR symbol (P5-B0-5: encoded off the
-/// UI thread, in the same command pass).
+/// "Your addresses" loads this many rows per page (Fable 015: like Activity).
+pub const LIST_PAGE: u32 = 100;
+
+/// One address result plus its QR symbol (P5-B0-5: encoded off the UI
+/// thread, in the same command pass).
 #[derive(Clone, Debug)]
 pub struct ReceiveData {
-    /// The fresh unused address (`Core::receive_address`).
+    /// The address (`Core::current_receive_address` / `new_receive_address`).
     pub address: Address,
     /// The QR symbol encoding the address's display string (quiet zone
     /// included — src/qr.rs).
     pub qr: SharedPixelBuffer<Rgba8Pixel>,
-    /// The address's own label — its row in the address book's OWN half
-    /// (`Core::own_labels`, P6-BOOK-2: own labels left the book list and
-    /// belong on this screen), looked up in the same command pass;
-    /// `None` = the address is unlabelled.
+    /// The address's saved own label (`Core::own_labels`, looked up in the
+    /// same command pass); `None` = unlabelled.
     pub label: Option<String>,
 }
 
-/// The receive screen view model: the current unused address, its QR symbol
-/// and the in-flight flag for a `receive_address` call.
+/// One row of "Your addresses" as the screen shows it (every string
+/// formatted here — PLAN §7 rule 1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowView {
+    /// The label, or "No label".
+    pub title: String,
+    /// Whether the address has a label (the placeholder draws muted).
+    pub labelled: bool,
+    /// The address elided in the middle (`RM8DtKBN…Qg5UFh`).
+    pub address: String,
+    /// The full address (what a screen reader hears; what copy copies).
+    pub address_full: String,
+    /// "Unused" / "Used · 1 payment" / "Used · 3 payments".
+    pub status: String,
+    /// "Received 7.5 RTM" ("" when nothing was received).
+    pub meta: String,
+    /// Whether part 1 shows this address.
+    pub current: bool,
+}
+
+/// The receive screen view model.
 pub struct ReceiveVm {
     /// The wallet's chain (set from gui.toml by `main`): the address display
     /// form (base58Check prefix / bech32 HRP).
     network: Chain,
-    /// The current unused address (None until the first `receive_address`
-    /// lands; an error keeps the previous one).
+    /// The address part 1 shows (None until the first result lands; an
+    /// error keeps the previous one).
     address: Option<Address>,
     /// The QR symbol of the current payload (None until the first one
     /// encodes; a QR failure keeps the previous symbol).
     qr: Option<SharedPixelBuffer<Rgba8Pixel>>,
-    /// The payload the current QR symbol encodes ("" = none) — a re-encode
-    /// only happens when it changes (P5-B2-1b).
+    /// The payload the current QR symbol encodes ("" = none).
     qr_payload: String,
-    /// True while a `receive_address` call is in flight (the "New address"
-    /// button stays disabled — cookbook pattern 24).
+    /// True while an address call is in flight ("New address" disabled).
     in_flight: bool,
     /// The amount field text (raw, as typed; "" = no request).
     amount: String,
-    /// The label field text (raw, as typed; "" = none).
+    /// The label field text (raw, as typed): seeded with the shown
+    /// address's saved label; edits fold into the URI live.
     label: String,
-    /// The saved label of the current address ("" = none): its own-label row
-    /// in the address book (`Core::own_labels`, P6-BOOK-2 — own labels left
-    /// the book list and belong on this screen); lands with each
-    /// `receive_address` result.
-    address_label: String,
-    /// The amount validation line ("" = the text is empty or a valid
-    /// non-zero RTM decimal — the field's error line, the send form's rules).
+    /// The shown address's SAVED label ("" = none) — what the field is
+    /// compared with to decide whether a commit writes (Fable 015).
+    saved_label: String,
+    /// "Label saved" after a successful write for the shown address.
+    label_note: String,
+    /// The label refusal (Core's `BadLabel` text) for the shown address.
+    label_error: String,
+    /// The amount validation line ("" = empty or valid).
     amount_error: String,
-    /// The "New address" brake line (P5-FX-018, Michael's D7): shown when a
-    /// fresh allocation is refused because 20 unused addresses stand — the
-    /// screen explains itself instead of toasting ("" = none).
+    /// The "New address" brake line (P5-FX-018, Michael's D7).
     new_address_error: String,
+    /// "Your addresses", newest first (`Core::receive_addresses`).
+    rows: Vec<ReceiveAddress>,
+    /// Whether the last page came back full (another may exist).
+    more: bool,
+    /// Whether a list result has landed yet (the empty line waits for it).
+    list_loaded: bool,
+    /// The rows changed since the last [`sync_to_global`] (the model is
+    /// rebuilt only then — not on every keystroke in the fields).
+    rows_dirty: Cell<bool>,
 }
 
 impl Default for ReceiveVm {
@@ -97,9 +128,15 @@ impl Default for ReceiveVm {
             in_flight: false,
             amount: String::new(),
             label: String::new(),
-            address_label: String::new(),
+            saved_label: String::new(),
+            label_note: String::new(),
+            label_error: String::new(),
             amount_error: String::new(),
             new_address_error: String::new(),
+            rows: Vec::new(),
+            more: false,
+            list_loaded: false,
+            rows_dirty: Cell::new(true),
         }
     }
 }
@@ -123,6 +160,7 @@ impl ReceiveVm {
     /// The wallet's chain (gui.toml): the address display form.
     pub fn set_network(&mut self, network: Chain) {
         self.network = network;
+        self.rows_dirty.set(true);
     }
 
     /// The wallet's chain (a `Copy` out for the command-thread closure).
@@ -131,22 +169,18 @@ impl ReceiveVm {
         self.network
     }
 
-    /// A `receive_address` call starts (screen entry or a "New address"
-    /// press) — the "New address" button stays disabled until it lands. A
-    /// fresh request supersedes any stale brake line from an earlier
-    /// refusal.
+    /// An address call starts (screen entry or a "New address" press) —
+    /// "New address" stays disabled until it lands. A fresh request
+    /// supersedes any stale brake line from an earlier refusal.
     pub fn begin_fetch(&mut self) {
         self.in_flight = true;
         self.new_address_error.clear();
     }
 
-    /// Apply one `receive_address` outcome — exactly what the command thread
-    /// delivers (Ok: the address + its symbol; Err: the previous state stays,
-    /// the app VM toasts — EXCEPT the 20-unused brake, P5-FX-018: the screen
-    /// explains itself in its error line and no toast fires). The symbol
-    /// follows the CURRENT payload (P5-B2-1b): the command-thread buffer when
-    /// an amount/label does not stand (it is the bare-address encode,
-    /// P5-B0-5), a fresh encode otherwise.
+    /// Apply one address outcome — exactly what the command thread delivers
+    /// (Ok: the address + its symbol + its saved label; Err: the previous
+    /// state stays, the app VM toasts — EXCEPT the 20-unused brake,
+    /// P5-FX-018: the screen explains itself in its error line).
     ///
     /// Returns `true` when a `TooManyUnused` refusal was surfaced in the
     /// screen's error line (the caller must NOT toast it).
@@ -154,22 +188,13 @@ impl ReceiveVm {
         self.in_flight = false;
         match res {
             Ok(data) => {
-                // A landing address clears any stale brake line.
                 self.new_address_error.clear();
-                // The address first, then the symbol: a failed re-encode keeps
-                // the previous symbol (the P5-B2-1 rule).
                 let bare = data.address.display(params_for(self.network));
-                self.address = Some(data.address);
-                // The saved label of the address (P6-BOOK-2): the book's own
-                // half looked up in the same command pass; a next result
-                // without one clears the line.
-                self.address_label = data.label.unwrap_or_default();
+                self.show(data.address, data.label.unwrap_or_default());
                 self.rebuild_qr(Some((data.qr, bare)));
                 false
             }
             Err(CoreError::TooManyUnused { .. }) => {
-                // Michael's D7 (P5-FX-018): the 20-unused brake is explained
-                // by the screen's error line, not a toast.
                 self.new_address_error =
                     "You already have 20 unused addresses: share one of those, or wait for a payment."
                         .to_owned();
@@ -179,8 +204,32 @@ impl ReceiveVm {
         }
     }
 
-    /// The address in its display form ("" when none — the screen renders
-    /// its placeholder line instead).
+    /// Make `address` the one part 1 shows, with its saved label in the
+    /// label field (Fable 015: the field IS the address's label).
+    fn show(&mut self, address: Address, saved: String) {
+        self.address = Some(address);
+        self.label = saved.clone();
+        self.saved_label = saved;
+        self.label_note.clear();
+        self.label_error.clear();
+        self.rows_dirty.set(true);
+    }
+
+    /// A row's body (or its edit icon) was pressed: show that address in
+    /// part 1 — its QR, its label (Fable 015). The QR is encoded here (a
+    /// small, cheap encode). `false` when the index is stale.
+    pub fn select_row(&mut self, index: usize) -> bool {
+        let Some(row) = self.rows.get(index) else {
+            return false;
+        };
+        let (address, label) = (row.address.clone(), row.label.clone().unwrap_or_default());
+        self.show(address, label);
+        self.rebuild_qr(None);
+        true
+    }
+
+    /// The address part 1 shows, plain ("" when none — the screen renders
+    /// its placeholder line instead). The copy icon copies THIS (038).
     #[must_use]
     pub fn address_text(&self) -> String {
         self.address
@@ -189,25 +238,15 @@ impl ReceiveVm {
             .unwrap_or_default()
     }
 
-    /// The address for the screen's main line (P6-UI2a): the display-form
-    /// string grouped in fours, so a long address reads at a glance. DISPLAY
-    /// ONLY — Copy and the QR keep the raw [`ReceiveVm::address_text`] (a
-    /// selection of the grouped line would carry the spaces). `""` when there
-    /// is no address (the screen renders its placeholder line instead).
+    /// The address part 1 shows (None until one lands).
     #[must_use]
-    pub fn address_display_text(&self) -> String {
-        let bare = self.address_text();
-        if bare.is_empty() {
-            return String::new();
-        }
-        group_in_fours(&bare)
+    pub fn address(&self) -> Option<&Address> {
+        self.address.as_ref()
     }
 
-    /// The line under the address (P5-B2-F1 F2): "Requesting address…" while
-    /// a call is in flight; "Requests 2.5 RTM" (+ " for `<label>`") while a
-    /// VALID amount request stands — it says what the QR holds (the copy
-    /// stays on the address itself); "" otherwise (the no-address
-    /// placeholder is the screen's own business).
+    /// The line under the address (P5-B2-F1 F2): "Requesting address…"
+    /// while a call is in flight; "Requests 2.5 RTM" (+ " for `<label>`")
+    /// while a VALID amount request stands; "" otherwise.
     #[must_use]
     pub fn hint(&self) -> String {
         if self.in_flight {
@@ -226,64 +265,56 @@ impl ReceiveVm {
         note
     }
 
-    /// Whether a `receive_address` call is in flight (the "New address"
-    /// button stays disabled — pattern 24).
+    /// Whether an address call is in flight.
     #[must_use]
     pub fn in_flight(&self) -> bool {
         self.in_flight
     }
 
-    /// The amount field text (raw, as typed — the field mirrors it back).
+    /// The amount field text (raw, as typed).
     #[must_use]
     pub fn amount_text(&self) -> &str {
         &self.amount
     }
 
-    /// The label field text (raw, as typed — the field mirrors it back).
+    /// The label field text (raw, as typed).
     #[must_use]
     pub fn label_text(&self) -> &str {
         &self.label
     }
 
-    /// The saved label of the current address ("" = unlabelled): the screen
-    /// shows it under the address (P6-BOOK-2 — own labels left the book
-    /// list and belong here).
+    /// The shown address's saved label ("" = unlabelled).
     #[must_use]
     pub fn address_label(&self) -> &str {
-        &self.address_label
+        &self.saved_label
     }
 
-    /// The line the screen renders under the address (the formatting lives
-    /// here, not in the .slint — PLAN §7 rule 1): "" = unlabelled (the
-    /// screen collapses the row), otherwise ``Label: <name>``.
+    /// "Label saved" after a write for the shown address ("" otherwise).
     #[must_use]
-    pub fn address_label_line(&self) -> String {
-        if self.address_label.is_empty() {
-            String::new()
-        } else {
-            format!("Label: {}", self.address_label)
-        }
+    pub fn label_note(&self) -> &str {
+        &self.label_note
     }
 
-    /// The amount validation line ("" = the text is empty or a valid
-    /// non-zero RTM decimal — the field's error line).
+    /// The label refusal line ("" = none).
+    #[must_use]
+    pub fn label_error(&self) -> &str {
+        &self.label_error
+    }
+
+    /// The amount validation line ("" = empty or valid).
     #[must_use]
     pub fn amount_error(&self) -> &str {
         &self.amount_error
     }
 
-    /// The "New address" brake line ("" = none; the screen collapses the
-    /// row — P5-FX-018, Michael's D7).
+    /// The "New address" brake line ("" = none).
     #[must_use]
     pub fn new_address_error(&self) -> &str {
         &self.new_address_error
     }
 
-    /// An amount field change (P5-B2-1b decision 2): the raw text is stored
-    /// and re-validated against the send form's RTM rules; the QR follows —
-    /// a valid amount switches the payload to the `raptoreum:` URI, an empty
-    /// or invalid one keeps the bare address (the QR never encodes a
-    /// malformed URI; the error line explains why).
+    /// An amount field change (P5-B2-1b decision 2): stored, validated
+    /// against the send form's RTM rules; the QR follows.
     pub fn set_amount(&mut self, text: &str) {
         self.amount = text.to_owned();
         let t = text.trim();
@@ -295,46 +326,95 @@ impl ReceiveVm {
         self.rebuild_qr(None);
     }
 
-    /// A label field change (P5-FX-009: the field reports on every edit —
-    /// typing or paste): the raw text is stored and folded into the URI the
-    /// same way the amount is.
+    /// A label field change (every edit): stored and folded into the URI;
+    /// the "saved" / refusal lines clear (they described the old text).
     pub fn set_label(&mut self, text: &str) {
         self.label = text.to_owned();
+        self.label_note.clear();
+        self.label_error.clear();
         self.rebuild_qr(None);
     }
 
+    /// The label write a commit (Enter, leaving the field, leaving the
+    /// screen, switching address) must issue — `None` when the field
+    /// already holds the saved label (Fable 015). An empty field deletes
+    /// the label (`Some((addr, None))`).
+    #[must_use]
+    pub fn pending_label_write(&self) -> Option<(Address, Option<String>)> {
+        let addr = self.address.clone()?;
+        let t = self.label.trim();
+        if t == self.saved_label {
+            return None;
+        }
+        Some((addr, (!t.is_empty()).then(|| t.to_owned())))
+    }
+
+    /// Apply one label write's outcome. Success: the address's saved label
+    /// and its row update (and "Label saved" shows when it is the shown
+    /// address). A `BadLabel` refusal for the shown address lands in the
+    /// field's error line. Returns the error the app VM must toast (any
+    /// other failure), else `None`.
+    pub fn apply_label_write(
+        &mut self,
+        address: &Address,
+        label: Option<String>,
+        res: Result<(), CoreError>,
+    ) -> Option<CoreError> {
+        let shown = self.address.as_ref() == Some(address);
+        match res {
+            Ok(()) => {
+                if shown {
+                    self.saved_label = label.clone().unwrap_or_default();
+                    self.label_note = "Label saved".to_owned();
+                    self.label_error.clear();
+                }
+                for row in self.rows.iter_mut().filter(|r| &r.address == address) {
+                    row.label = label.clone();
+                }
+                self.rows_dirty.set(true);
+                None
+            }
+            Err(CoreError::BadLabel(msg)) if shown => {
+                self.label_error = msg;
+                self.label_note.clear();
+                None
+            }
+            Err(e) => Some(e),
+        }
+    }
+
     /// The QR payload for the current state (decision 2): the bare address
-    /// string, or — while a VALID amount stands — the `raptoreum:` URI built
-    /// by `send::uri::build` with the optional label ("" = no address).
+    /// string, or — while a VALID amount stands — the `raptoreum:` URI with
+    /// the optional label ("" = no address).
     #[must_use]
     pub fn qr_payload(&self) -> String {
         let addr = self.address_text();
         let amt = self.amount.trim();
-        if addr.is_empty() || amt.is_empty() {
-            return addr;
-        }
-        // An invalid amount never reaches the QR (the error line says why) —
-        // the symbol stays on the bare address.
-        if !Self::amount_ok(amt) {
+        if addr.is_empty() || amt.is_empty() || !Self::amount_ok(amt) {
             return addr;
         }
         let lab = self.label.trim();
         super::send::uri::build(&addr, Some(amt), (!lab.is_empty()).then_some(lab)).unwrap_or(addr)
     }
 
-    /// The form's RTM amount rule (the CLI's `parse_asset_amount`, via
-    /// `send::parse_rtm_to_sats`) plus > 0 (a zero request is meaningless —
-    /// the same rule `send::uri::parse` enforces on an incoming URI).
+    /// The payment link (062 item 9): the URI the QR holds while an amount
+    /// request stands — `None` while the QR is the bare address (the copy
+    /// icon covers that case).
+    #[must_use]
+    pub fn payment_link(&self) -> Option<String> {
+        let payload = self.qr_payload();
+        (!payload.is_empty() && payload != self.address_text()).then_some(payload)
+    }
+
+    /// The form's RTM amount rule plus > 0.
     fn amount_ok(amt: &str) -> bool {
         matches!(parse_rtm_to_sats(amt), Ok(s) if s > 0)
     }
 
     /// Re-encode the QR symbol when its payload changed (P5-B2-1b): the
     /// command-thread buffer is reused when it already encodes the new
-    /// payload (`apply_receive` hands it over with its payload — the P5-B0-5
-    /// off-thread encode); otherwise the symbol is encoded HERE (a small,
-    /// cheap encode — the URI only changes while the user types). A failed
-    /// encode keeps the previous symbol (the P5-B2-1 rule).
+    /// payload; otherwise the symbol is encoded HERE. A failed encode keeps
+    /// the previous symbol.
     fn rebuild_qr(&mut self, fresh: Option<(SharedPixelBuffer<Rgba8Pixel>, String)>) {
         let payload = self.qr_payload();
         if payload.is_empty() {
@@ -343,13 +423,13 @@ impl ReceiveVm {
             return;
         }
         if payload == self.qr_payload {
-            return; // the symbol already encodes this payload
+            return;
         }
         let buf = match fresh {
             Some((b, encodes)) if encodes == payload => b,
             _ => match crate::qr::qr_to_pixels(&payload) {
                 Ok(b) => b,
-                Err(_) => return, // a failed encode keeps the previous symbol
+                Err(_) => return,
             },
         };
         self.qr = Some(buf);
@@ -362,10 +442,9 @@ impl ReceiveVm {
         self.qr.as_ref()
     }
 
-    /// Copy the current address through `clipboard` (pattern 25: production
-    /// is `ArboardClipboard`; tests inject a fake). Errors when there is no
-    /// address to copy — nothing is ever written without an explicit user
-    /// action (PLAN §7 closed lane).
+    /// Copy the shown address through `clipboard` (pattern 25). Errors when
+    /// there is no address — nothing is ever written without an explicit
+    /// user action (PLAN §7 closed lane).
     pub fn copy(&self, clipboard: &mut dyn Clipboard) -> Result<(), ClipboardError> {
         let text = self.address_text();
         if text.is_empty() {
@@ -373,35 +452,132 @@ impl ReceiveVm {
         }
         clipboard.copy_text(&text)
     }
-}
 
-/// The receive screen's address line, grouped in fours (P6-UI2a): a space
-/// after every fourth character. Pure reformat — the raw string is untouched
-/// (Copy / QR read it separately); a trailing partial group is kept as-is.
-fn group_in_fours(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + s.len() / 4);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && i % 4 == 0 {
-            out.push(' ');
+    // ── "Your addresses" (Fable 015) ─────────────────────────────────────
+
+    /// Apply one `receive_addresses` page: `append` adds a "Show more"
+    /// page; otherwise the list is replaced (entry, a new address).
+    pub fn apply_list(&mut self, page: Vec<ReceiveAddress>, limit: u32, append: bool) {
+        self.more = page.len() as u64 >= u64::from(limit);
+        if append {
+            self.rows.extend(page);
+        } else {
+            self.rows = page;
         }
-        out.push(ch);
+        self.list_loaded = true;
+        self.rows_dirty.set(true);
     }
-    out
+
+    /// The `(offset, limit)` of the next "Show more" page.
+    #[must_use]
+    pub fn next_page(&self) -> (u32, u32) {
+        (
+            u32::try_from(self.rows.len()).unwrap_or(u32::MAX),
+            LIST_PAGE,
+        )
+    }
+
+    /// The `limit` of a full reload from the top (at least one page, at
+    /// least what is loaded — a reload keeps the user's paging).
+    #[must_use]
+    pub fn reload_limit(&self) -> u32 {
+        u32::try_from(self.rows.len())
+            .unwrap_or(u32::MAX)
+            .max(LIST_PAGE)
+    }
+
+    /// Whether another page may exist ("Show more").
+    #[must_use]
+    pub fn more(&self) -> bool {
+        self.more
+    }
+
+    /// The loaded rows' count.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Row `index`'s full address (what its copy icon copies).
+    #[must_use]
+    pub fn row_address(&self, index: usize) -> Option<String> {
+        self.rows
+            .get(index)
+            .map(|r| r.address.display(params_for(self.network)))
+    }
+
+    /// The line where the list would be ("" while rows show).
+    #[must_use]
+    pub fn list_note(&self) -> &'static str {
+        if !self.rows.is_empty() {
+            ""
+        } else if self.list_loaded {
+            "No addresses yet"
+        } else {
+            "Loading addresses…"
+        }
+    }
+
+    /// The rows as the screen shows them.
+    #[must_use]
+    pub fn row_views(&self) -> Vec<RowView> {
+        let params = params_for(self.network);
+        self.rows
+            .iter()
+            .map(|r| {
+                let full = r.address.display(params);
+                let status = if !r.used {
+                    "Unused".to_owned()
+                } else if r.payments == 0 {
+                    "Used".to_owned()
+                } else if r.payments == 1 {
+                    "Used · 1 payment".to_owned()
+                } else {
+                    format!("Used · {} payments", r.payments)
+                };
+                let meta = if r.received_sats > 0 {
+                    format!("Received {} RTM", format_rtm(r.received_sats))
+                } else {
+                    String::new()
+                };
+                let label = r.label.clone().unwrap_or_default();
+                RowView {
+                    title: if label.is_empty() {
+                        "No label".to_owned()
+                    } else {
+                        label.clone()
+                    },
+                    labelled: !label.is_empty(),
+                    address: elide_middle(&full),
+                    current: self.address.as_ref() == Some(&r.address),
+                    address_full: full,
+                    status,
+                    meta,
+                }
+            })
+            .collect()
+    }
 }
 
-/// Write the `Receive` global from the view model (P5-B2-1 + P5-B2-1b):
-/// the address line, the QR symbol (the Slint `Image` is built HERE on the
-/// UI thread — 1.18.1's `Image` is !Send, so only the buffer crosses the
-/// command thread; the buffer is Arc-backed, so the clone is cheap), the
-/// amount-request fields (the texts two-way bind to the screen's fields;
-/// the validation line is the VM's), the hint, the "New address" brake line
-/// (P5-FX-018) and the busy flag.
+/// An address elided in the middle for a list row (Fable 015): the first and
+/// last eight characters around an ellipsis; a short string stays whole.
+fn elide_middle(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= 20 {
+        return s.to_owned();
+    }
+    let head: String = s.chars().take(8).collect();
+    let tail: String = s.chars().skip(n - 8).collect();
+    format!("{head}…{tail}")
+}
+
+/// Write the `Receive` global from the view model: the address line, the QR
+/// symbol (the Slint `Image` is built HERE on the UI thread — 1.18.1's
+/// `Image` is !Send), the fields and their lines, the hint, the brake line,
+/// the busy flag and — only when they changed — the list rows.
 pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     let g = app.global::<ReceiveGlobal>();
     g.set_address_text(vm.address_text().into());
-    // P6-UI2a: the main line shows the grouped form (display only — Copy and
-    // the QR keep the raw address above).
-    g.set_address_display(vm.address_display_text().into());
     g.set_qr(match vm.qr.as_ref() {
         Some(buf) => slint::Image::from_rgba8(buf.clone()),
         None => slint::Image::default(),
@@ -409,10 +585,32 @@ pub fn sync_to_global(app: &App, vm: &ReceiveVm) {
     g.set_amount_value(vm.amount_text().into());
     g.set_amount_error(vm.amount_error().into());
     g.set_label_value(vm.label_text().into());
-    g.set_address_label(vm.address_label_line().into());
+    g.set_label_error(vm.label_error().into());
+    g.set_label_note(vm.label_note().into());
     g.set_hint(vm.hint().into());
+    g.set_link_active(vm.payment_link().is_some());
     g.set_new_address_error(vm.new_address_error().into());
     g.set_busy(vm.in_flight);
+    g.set_more(vm.more());
+    g.set_list_note(vm.list_note().into());
+    if vm.rows_dirty.replace(false) {
+        let items: Vec<ReceiveRow> = vm
+            .row_views()
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| ReceiveRow {
+                index: i32::try_from(i).unwrap_or(i32::MAX),
+                title: SharedString::from(r.title),
+                labelled: r.labelled,
+                address: SharedString::from(r.address),
+                address_full: SharedString::from(r.address_full),
+                status: SharedString::from(r.status),
+                meta: SharedString::from(r.meta),
+                current: r.current,
+            })
+            .collect();
+        g.set_rows(ModelRc::new(VecModel::from(items)));
+    }
 }
 
 #[cfg(test)]
@@ -435,11 +633,7 @@ mod tests {
 
     /// A mainnet vector address (test-vectors/addresses/mainnet.json,
     /// node-captured — base58 only, ADR-0004; the wallet emits no bech32):
-    /// the P2PKH entry for odd tags, the P2SH entry for even ones (the
-    /// new-address test needs two distinct addresses). Displayed with the
-    /// VM's default chain (`Chain::Mainnet`) — the tests must use the same
-    /// params or the base58 version byte differs (the old bech32 fixtures
-    /// were chain-blind, which hid this).
+    /// the P2PKH entry for odd tags, the P2SH entry for even ones.
     fn sample_address(tag: u8) -> Address {
         let s = if tag.is_multiple_of(2) {
             "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx" // p2sh
@@ -449,13 +643,33 @@ mod tests {
         Address::parse(s, &Params::MAINNET).expect("the mainnet vector parses")
     }
 
+    fn data(tag: u8, label: Option<&str>) -> ReceiveData {
+        let address = sample_address(tag);
+        let qr = crate::qr::qr_to_pixels(&address.display(params_for(Chain::Mainnet)))
+            .expect("qr encodes");
+        ReceiveData {
+            address,
+            qr,
+            label: label.map(str::to_owned),
+        }
+    }
+
+    fn row(tag: u8, label: Option<&str>, used: bool, payments: u32, sats: u64) -> ReceiveAddress {
+        ReceiveAddress {
+            address: sample_address(tag),
+            index: u32::from(tag),
+            label: label.map(str::to_owned),
+            used,
+            payments,
+            received_sats: sats,
+            last_used: None,
+        }
+    }
+
     #[test]
     fn the_dormant_bech32_arm_round_trips_through_display_and_parse() {
-        // ADR-0004: Core's chainparams define no bech32 HRP — the wallet
-        // emits base58 only, and every fixture above is a node-captured
-        // base58 vector. The bech32 arm stays for API completeness: ONE
-        // round-trip pins its codec (the only Bech32 construction left in
-        // the crate).
+        // ADR-0004: the bech32 arm stays for API completeness: ONE
+        // round-trip pins its codec.
         let addr = Address::Bech32 {
             hrp: "rtm".to_string(),
             program: vec![0u8; 20],
@@ -468,58 +682,16 @@ mod tests {
     }
 
     #[test]
-    fn copy_writes_the_display_string_to_the_clipboard() {
+    fn copy_writes_the_plain_address_to_the_clipboard() {
         let mut vm = ReceiveVm::new();
-        let addr = sample_address(1);
-        vm.apply_receive(Ok(ReceiveData {
-            address: addr.clone(),
-            qr: crate::qr::qr_to_pixels(&addr.display(params_for(Chain::Mainnet)))
-                .expect("qr encodes"),
-            label: None,
-        }));
-        let expected = addr.display(params_for(Chain::Mainnet));
-        assert!(!vm.address_text().is_empty(), "an address landed");
-
+        vm.apply_receive(Ok(data(1, None)));
+        // 038: the shown line IS the plain string (no grouping) and the copy
+        // icon copies exactly it — even while an amount request stands.
+        vm.set_amount("2.5");
         let mut fake = FakeClipboard::default();
         vm.copy(&mut fake).expect("copy succeeds");
-        assert_eq!(
-            fake.copied,
-            vec![expected.as_str()],
-            "exactly the RAW display string — the screen's grouped line (P6-UI2a) is display only"
-        );
-    }
-
-    /// The main line's grouped form (P6-UI2a): a space after every fourth
-    /// character, for the base58 display forms the wallet emits (both the
-    /// p2pkh and the p2sh vectors are 34 chars — two-char tails, so the
-    /// trailing partial group is pinned either way). The raw string is
-    /// untouched (Copy reads it — see above).
-    #[test]
-    fn the_main_line_groups_the_address_in_fours() {
-        let mut vm = ReceiveVm::new();
-        vm.apply_receive(Ok(ReceiveData {
-            address: sample_address(1), // p2pkh, 34 chars
-            qr: crate::qr::qr_to_pixels("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh").expect("qr encodes"),
-            label: None,
-        }));
-        assert_eq!(
-            vm.address_display_text(),
-            "RM8D tKBN KwKw deEP j1EJ ygtd Wrbc Qg5U Fh",
-            "34 chars: eight groups of four + a two-char tail"
-        );
-
-        vm.apply_receive(Ok(ReceiveData {
-            address: sample_address(0), // p2sh, 34 chars
-            qr: crate::qr::qr_to_pixels("7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx").expect("qr encodes"),
-            label: None,
-        }));
-        assert_eq!(
-            vm.address_display_text(),
-            "7eFg ZY4h 5zwP ea6a eYaH eAv1 pfG7 8HCL hx",
-            "the other vector groups the same way"
-        );
-        // Empty until an address lands; the placeholder is the screen's job.
-        assert_eq!(ReceiveVm::new().address_display_text(), "");
+        assert_eq!(fake.copied, vec!["RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh"]);
+        assert_eq!(vm.address_text(), "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh");
     }
 
     #[test]
@@ -530,6 +702,125 @@ mod tests {
         assert!(fake.copied.is_empty(), "nothing reached the clipboard");
     }
 
+    /// 062 item 9: the payment link is exactly what the QR holds, and only
+    /// while an amount request stands.
+    #[test]
+    fn the_payment_link_is_the_qr_uri_only_while_an_amount_stands() {
+        let mut vm = ReceiveVm::new();
+        assert_eq!(vm.payment_link(), None, "no address: no link");
+        vm.apply_receive(Ok(data(1, None)));
+        assert_eq!(vm.payment_link(), None, "bare address: the icon covers it");
+        vm.set_label("Bob");
+        assert_eq!(vm.payment_link(), None, "a label alone never makes a URI");
+        vm.set_amount("2.5");
+        let link = vm.payment_link().expect("a request stands");
+        assert_eq!(link, vm.qr_payload(), "the link IS the QR payload");
+        assert!(link.starts_with("raptoreum:"), "{link}");
+        vm.set_amount("1.2.3");
+        assert_eq!(vm.payment_link(), None, "an invalid amount: no link");
+    }
+
+    /// Fable 015: the label field is the shown address's label; a commit
+    /// writes only a change, success updates the saved label, the row and
+    /// the "Label saved" line.
+    #[test]
+    fn a_label_commit_writes_only_a_change_and_success_updates_the_row() {
+        let mut vm = ReceiveVm::new();
+        vm.apply_receive(Ok(data(1, Some("Rent"))));
+        vm.apply_list(vec![row(1, Some("Rent"), false, 0, 0)], LIST_PAGE, false);
+        assert_eq!(vm.label_text(), "Rent", "the field holds the saved label");
+        assert_eq!(vm.pending_label_write(), None, "nothing changed");
+
+        vm.set_label("  Rent from Bob ");
+        let (addr, label) = vm.pending_label_write().expect("a change");
+        assert_eq!(addr, sample_address(1));
+        assert_eq!(label.as_deref(), Some("Rent from Bob"), "trimmed");
+
+        assert!(vm.apply_label_write(&addr, label, Ok(())).is_none());
+        assert_eq!(vm.address_label(), "Rent from Bob");
+        assert_eq!(vm.label_note(), "Label saved");
+        assert_eq!(vm.row_views()[0].title, "Rent from Bob", "the row updates");
+        assert_eq!(vm.pending_label_write(), None, "saved: nothing pending");
+
+        // Clearing the field deletes the label.
+        vm.set_label("");
+        assert_eq!(vm.label_note(), "", "an edit clears the saved line");
+        assert_eq!(vm.pending_label_write(), Some((sample_address(1), None)));
+        vm.apply_label_write(&sample_address(1), None, Ok(()));
+        let v = &vm.row_views()[0];
+        assert_eq!((v.title.as_str(), v.labelled), ("No label", false));
+    }
+
+    #[test]
+    fn a_bad_label_shows_in_the_field_and_other_errors_go_to_the_toast() {
+        let mut vm = ReceiveVm::new();
+        vm.apply_receive(Ok(data(1, None)));
+        vm.set_label("x");
+        let addr = sample_address(1);
+        let shown = vm.apply_label_write(
+            &addr,
+            Some("x".into()),
+            Err(CoreError::BadLabel("too long".into())),
+        );
+        assert!(shown.is_none(), "the field explains it");
+        assert_eq!(vm.label_error(), "too long");
+        assert_eq!(vm.address_label(), "", "nothing saved");
+        let other = vm.apply_label_write(&addr, Some("x".into()), Err(CoreError::NotStarted));
+        assert!(matches!(other, Some(CoreError::NotStarted)), "toast it");
+    }
+
+    /// Fable 015: rows format status, received total, the middle-elided
+    /// address and the shown flag; a row press shows that address.
+    #[test]
+    fn rows_format_and_a_row_press_shows_that_address() {
+        let mut vm = ReceiveVm::new();
+        vm.apply_receive(Ok(data(1, None)));
+        vm.apply_list(
+            vec![
+                row(0, None, false, 0, 0),
+                row(1, Some("Shop"), true, 3, 750_000_000),
+            ],
+            LIST_PAGE,
+            false,
+        );
+        let v = vm.row_views();
+        assert_eq!(v[0].status, "Unused");
+        assert_eq!(v[0].meta, "");
+        assert_eq!(v[0].title, "No label");
+        assert!(!v[0].current);
+        assert_eq!(v[0].address, "7eFgZY4h…G78HCLhx", "elided in the middle");
+        assert_eq!(v[0].address_full, "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx");
+        assert_eq!(v[1].status, "Used · 3 payments");
+        assert_eq!(v[1].meta, "Received 7.5 RTM");
+        assert!(v[1].current, "part 1 shows this one");
+
+        let before = vm.qr_payload();
+        assert!(vm.select_row(0));
+        assert_eq!(vm.address_text(), "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx");
+        assert_ne!(vm.qr_payload(), before, "the QR swapped");
+        assert!(vm.row_views()[0].current);
+        assert_eq!(
+            vm.row_address(1).as_deref(),
+            Some("RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh")
+        );
+        assert!(!vm.select_row(9), "a stale index is ignored");
+    }
+
+    #[test]
+    fn paging_tracks_more_and_appends() {
+        let mut vm = ReceiveVm::new();
+        assert_eq!(vm.list_note(), "Loading addresses…");
+        vm.apply_list(vec![row(1, None, false, 0, 0)], 1, false);
+        assert!(vm.more(), "a full page: another may exist");
+        assert_eq!(vm.next_page(), (1, LIST_PAGE));
+        vm.apply_list(vec![], LIST_PAGE, true);
+        assert!(!vm.more());
+        assert_eq!(vm.row_count(), 1);
+        assert_eq!(vm.reload_limit(), LIST_PAGE);
+        vm.apply_list(vec![], LIST_PAGE, false);
+        assert_eq!(vm.list_note(), "No addresses yet");
+    }
+
     #[test]
     fn the_own_label_lands_with_the_address_and_clears_on_the_next() {
         // P6-BOOK-2: the address's own label (the book's OWN half —
@@ -537,7 +828,7 @@ mod tests {
         // address; a next result without one clears the line.
         let mut vm = ReceiveVm::new();
         assert_eq!(vm.address_label(), "");
-        assert_eq!(vm.address_label_line(), "", "no address yet: no line");
+        assert_eq!(vm.label_text(), "", "no address yet: an empty field");
 
         let addr = sample_address(1);
         vm.apply_receive(Ok(ReceiveData {
@@ -547,7 +838,11 @@ mod tests {
             label: Some("Rent".into()),
         }));
         assert_eq!(vm.address_label(), "Rent");
-        assert_eq!(vm.address_label_line(), "Label: Rent");
+        assert_eq!(
+            vm.label_text(),
+            "Rent",
+            "the field holds the saved label (Fable 015)"
+        );
 
         // The next address is unlabelled: the line clears.
         let second = sample_address(3);
@@ -558,7 +853,7 @@ mod tests {
             label: None,
         }));
         assert_eq!(vm.address_label(), "");
-        assert_eq!(vm.address_label_line(), "");
+        assert_eq!(vm.label_text(), "", "the field follows the shown address");
     }
 
     #[test]

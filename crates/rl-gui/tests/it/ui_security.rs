@@ -275,7 +275,7 @@ fn show_words_and_change_password_round_trip() {
         );
     }
     // Show them again for the leave-wipe below (the password every time).
-    sec().set_words_password("backup-test-1".into());
+    sec().set_words_password("Bk3!tYw8#pQz".into());
     sec().invoke_show_words_requested();
     pump_until(&vm, |v| v.security().has_words());
     assert!(sec().get_has_words());
@@ -339,12 +339,9 @@ fn show_words_and_change_password_round_trip() {
     sec().invoke_change_requested();
     assert_eq!(sec().get_change_error().as_str(), "Passwords do not match");
 
-    // Editing the new field recomputed the strength hint (live, P5-A2-1)
-    // with the drained callbacks.
-    assert!(
-        !sec().get_strength_hint().as_str().is_empty(),
-        "the hint shows"
-    );
+    // Editing the new field re-ran the checklist (live, P6-V20) with the
+    // drained callbacks.
+    assert!(sec().get_checks().ok, "the checklist passes");
 
     // The round trip: correct old, the new password twice.
     sec().set_confirm_password("Cp2!xNv7#qLm".into());
@@ -1068,6 +1065,15 @@ fn assert_change_fields_stacked(w: f32, h: f32) {
         cur.1.width
     );
     if w >= 1024.0 {
+        // P6-V20: the checklist under "New password" pushed the Show-words
+        // box down — wheel on until it is in view.
+        for _ in 0..80 {
+            if found("words-pw-field") {
+                break;
+            }
+            flick.scroll(0.0, -12.0);
+            pump();
+        }
         let words_pw = field("words-pw-field");
         assert!(
             (words_pw.1.width - cur.1.width).abs() < 0.5,

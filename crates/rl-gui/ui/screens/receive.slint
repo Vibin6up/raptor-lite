@@ -1,137 +1,129 @@
-// Receive screen (P5-B2-1, PLAN §7.2 decisions 1–2 + P5-B2-1b decision 2):
-// the current unused address and its QR symbol, Copy (cookbook pattern 25)
-// and "New address"; an amount request (with an optional label) switches the
-// QR payload to a `raptoreum:` URI — built by the view-model from
-// `src/vm/send::uri`, this screen only binds and reports the fields.
+// Receive screen (P5-B2-1, PLAN §7.2 decisions 1–2 + P5-B2-1b decision 2;
+// P6-V11 — Fable 015 / 038 / 062 item 9): one page, two parts.
+//
+// 1. The address the screen is showing: its QR symbol, the PLAIN address with a
+//    copy icon right beside it (038: no grouping, the icon copies the bare
+//    address), the request line and — while an amount request stands — "Copy
+//    payment link" (062 item 9: the link is exactly what the QR holds), the
+//    Amount and Label fields (the label SAVES: Enter or leaving the field calls
+//    Core::set_label for this address, with a "Label saved" line) and
+//    "New address".
+// 2. "Your addresses": the wallet's receiving addresses, newest first, each a
+//    KitAddressRow (the Address book's row) with a status chip, an edit-label
+//    icon and a copy icon; a click on a row shows that address in part 1.
+//    "Show more" pages 100 at a time.
 //
 // Kit components only (Claude 11-10), Theme tokens only. All formatting lives
 // in the view-model (PLAN §7 rule 1): src/vm/receive.rs feeds the `Receive`
-// global below — the address display form (the wallet chain's Params), the
-// amount validation line, the hint line and the busy flag. The QR symbol
-// carries its own white quiet zone (src/qr.rs), so it stays scannable in both
-// themes at every QR version (a URI payload is longer than the address — the
-// symbol grows in density, never in size).
+// global below. The QR symbol carries its own white quiet zone (src/qr.rs).
 //
-// Layout: the form SCROLLS at the minimum window (480x360 — the send.slint
-// pattern, P5-A3-R F1): the title, the QR and the address fit the fold, the
-// amount / label fields and the actions scroll below it (measured: the
-// column is ≈590 px tall vs 360 px). The content width is pinned to the
-// viewport (the Flickable otherwise CENTRES a child it computes narrower,
-// slicing the fields), the Theme padding rides on the column, and the stretch
-// spacer keeps the content top-aligned at larger sizes while collapsing to
-// zero when the form overflows, so it scrolls.
+// Layout: the page SCROLLS (the send.slint pattern, P5-A3-R F1): at the minimum
+// window (480x360) the title, the QR and the address fit the fold, the rest
+// scrolls. The content width is pinned to the viewport, the Theme padding rides
+// on the column, and the stretch spacer keeps the content top-aligned at larger
+// sizes while collapsing to zero when the page overflows.
 //
-// ONE column width for the whole screen (P5-B2-F1 F3): the QR, the address,
-// the fields and the buttons all take `column-width` — capped at
-// `content-max-form` (the task screens' form column, P6-UI2a) so the screen
-// reads as a single centred form column at wide windows (the rows centre
-// themselves with `alignment: center` on their own row, cookbook-verified),
-// and exactly the padded content width at the minimum window, where the cap
-// never binds (the old minimum-window layout, byte for byte). The hint line under the address (F2) collapses to 0 height when
-// empty: `visible: false` alone keeps a hidden item's footprint in 1.18.1
-// (the send.slint pattern), leaving an empty band in the form.
+// ONE column width for the whole screen (P5-B2-F1 F3): capped at
+// `content-max-form`, exactly the padded content width at the minimum window.
+// Optional lines collapse to 0 height when empty: `visible: false` alone keeps a
+// hidden item's footprint in 1.18.1 (the send.slint pattern).
 
 import { Theme } from "../theme.slint";
-import { KitButton, KitQrView, KitScrollbar } from "../components/kit.slint";
+import { KitAddressRow, KitButton, KitIconButton, KitQrView, KitScrollbar } from "../components/kit.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
 import { KitField } from "../components/field.slint";
 
-/// The receive screen's view state (the VM writes; Copy / New address / the
-/// amount and label fields fire the callbacks — src/vm/mod.rs wires them to
-/// the app VM).
+/// One row of "Your addresses" (the VM formats every string —
+/// src/vm/receive.rs): the label or "No label" (`labelled` = false draws it
+/// muted), the address elided in the middle (`address`) and in full
+/// (`address-full`, what a screen reader hears), the status chip text, the
+/// received total ("" = nothing yet) and whether part 1 shows this address.
+export struct ReceiveRow {
+    index: int,
+    title: string,
+    labelled: bool,
+    address: string,
+    address-full: string,
+    status: string,
+    meta: string,
+    current: bool,
+}
+
+/// The receive screen's view state (the VM writes; the controls fire the
+/// callbacks — src/vm/mod.rs wires them to the app VM).
 export global Receive {
-    // The address, pre-formatted for the wallet chain (empty = none yet; the
-    // screen renders its placeholder line instead). Copy and the QR encode
-    // THIS raw string.
+    // The address part 1 shows, plain (empty = none yet; the screen renders
+    // its placeholder line instead). The copy icon and the QR use THIS string.
     in property<string> address-text: "";
-    // P6-UI2a: the main line's display form — the address grouped in fours
-    // (the view-model formats it; display only, it is never copied or
-    // encoded). Empty like `address-text` until an address lands.
-    in property<string> address-display: "";
-    // The QR symbol (an empty image until the first address lands; encodes
-    // the bare address, or the raptoreum: URI while an amount request stands).
+    // The QR symbol (the bare address, or the raptoreum: URI while an amount
+    // request stands).
     in property<image> qr;
-    // The hint line under the address ("" = the normal state;
-    // "Requesting address…" while a call is in flight).
+    // The line under the address ("" = none; "Requests 2.5 RTM for Bob" while
+    // a request stands; "Requesting address…" while a call is in flight).
     in property<string> hint: "";
-    // True while a `receive_address` call is in flight (the "New address"
-    // button stays disabled — cookbook pattern 24).
+    // True while an amount request stands: the QR holds the payment link, and
+    // "Copy payment link" shows (062 item 9).
+    in property<bool> link-active: false;
+    // True while an address call is in flight ("New address" disabled).
     in property<bool> busy: false;
-    // The amount request (P5-B2-1b): the field text (two-way bound to the
-    // field) and its validation line ("" = valid/empty — the VM owns the
-    // rule, the send form's RTM decimal + > 0).
+    // The amount request: the field text and its validation line.
     in-out property<string> amount-value: "";
     in property<string> amount-error: "";
-    // The optional label for the URI (two-way bound; P5-FX-009: the field
-    // reports on every edit — the VM folds it into the URI live).
+    // The label of the address part 1 shows (two-way bound; seeded with its
+    // saved label). Edits fold into the URI live; Enter / leaving the field
+    // saves it (Fable 015).
     in-out property<string> label-value: "";
-    // The saved label of the current address (P6-BOOK-2: own labels left
-    // the book list and belong on this screen; looked up from
-    // Core::own_labels in the same command pass). "" = unlabelled — the
-    // VM owns the line's text ("Label: <name>" once non-empty; the row
-    // collapses, the hint-row pattern).
-    in property<string> address-label: "";
-    // Fired by the Copy button (pattern 25: the VM writes through the
-    // Clipboard trait on the command thread; the outcome lands as a toast).
-    callback copy-requested;
-    // Fired by "New address" (decision 1: ask Core for the next unused
-    // address — the gap window already watches it, P4F-13/P4F-21).
-    callback new-address-requested;
-    // The amount field reports every change (typing AND paste —
-    // KitAmountInput's contract); the VM re-validates and re-encodes the QR.
-    callback amount-edited(text: string);
-    // The label field reports every change (typing AND paste — the
-    // P5-FX-009 per-edit contract; the amount field's pattern).
-    callback label-edited(text: string);
-    // The "New address" brake line (P5-FX-018, Michael's D7): the 20-unused
-    // limit refuses a fresh allocation — the screen explains itself here
-    // (no toast). "" = none (the row collapses, the hint-row pattern).
+    // The label's save outcome: the refusal (Core's label rules) and the
+    // "Label saved" line ("" = none; each row collapses).
+    in property<string> label-error: "";
+    in property<string> label-note: "";
+    // The "New address" brake line (the 20-unused limit; "" = none).
     in property<string> new-address-error: "";
+    // "Your addresses" (newest first), whether another page exists, and the
+    // empty / loading line ("" = rows are showing).
+    in property<[ReceiveRow]> rows;
+    in property<bool> more: false;
+    in property<string> list-note: "";
+
+    // The copy icon beside the address (pattern 25: the VM writes through
+    // the Clipboard trait; the outcome lands as a toast).
+    callback copy-requested;
+    // "Copy payment link" (the QR's URI).
+    callback link-copy-requested;
+    callback new-address-requested;
+    callback amount-edited(text: string);
+    callback label-edited(text: string);
+    // Enter in the label field, or the field lost focus: save the label.
+    callback label-commit;
+    // A row's body (show it in part 1), its edit icon (show it, then the
+    // screen focuses the label field) and its copy icon.
+    callback row-selected(index: int);
+    callback row-copy-requested(index: int);
+    callback more-requested;
 }
 
 export component ReceiveScreen inherits Rectangle {
     background: Theme.bg;
 
-    // ONE column width for the whole screen (P5-B2-F1 F3): capped at
-    // `content-max-form` (the task screens' form column — P6-UI2a) so the QR,
-    // the address, the fields and the buttons share one centred column at wide
-    // windows; at the minimum window the content is exactly window width minus
-    // the column's own padding (s8), so the cap never binds and the
-    // minimum-window layout is unchanged.
     private property<length> column-width: Math.min(self.width - Theme.s8, Theme.content-max-form);
 
     flick := Flickable {
         width: parent.width;
         height: parent.height;
-        // Pin the scrollable content to the viewport width (there is no
-        // horizontal scroll, so the viewport width IS the content width at
-        // every size).
         content-width: self.width;
 
         content-col := VerticalLayout {
             width: parent.width;
             padding: Theme.s4;
             spacing: Theme.s3;
-            // Centre each fixed-width row (column-width) in the full-width
-            // column at wide windows (cookbook line 692 — the layout's
-            // default cross-axis alignment pins them to the left edge).
-            // The stretch spacer below is a main-axis child, so it still
-            // top-aligns the form.
             cross-axis-alignment: center;
 
-            // Header (P6-UI2a): the Back control (while there is a back step —
-            // this screen has no nav rail, so Back is the only way out beside
-            // Escape) + the title. A full-width row, so the layout's
-            // cross-axis centring has nothing to move; the QR and the form
-            // rows below keep their centred `column-width` column.
             header := KitPageHeader {
                 width: parent.width - 2 * Theme.s4;
                 title: "Receive";
             }
 
-            // The QR symbol row: a fixed 192 px symbol (the kit view never
-            // stretches) centred in the shared column.
             qr-row := HorizontalLayout {
                 width: column-width;
                 alignment: center;
@@ -140,50 +132,35 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
-            // The address line row: the GROUPED display string (P6-UI2a: the
-            // view-model's `address-display`, body 600) or the muted
-            // placeholder, centred like the QR. Copy and the QR keep the RAW
-            // address (`Receive.address-text`) — the spaces are display only,
-            // and the line stays unselectable (a selection would carry them).
+            // The address line (038): the PLAIN address (body 600, never
+            // grouped, never elided) with the copy icon right beside it,
+            // centred as a unit under the QR. The line's accessible label is
+            // the address itself.
             addr-row := HorizontalLayout {
                 width: column-width;
                 alignment: center;
+                spacing: Theme.s2;
                 address-t := Text {
-                    text: Receive.address-text != "" ? Receive.address-display : "No address yet";
+                    vertical-alignment: center;
+                    text: Receive.address-text != "" ? Receive.address-text : "No address yet";
                     color: Receive.address-text != "" ? Theme.text : Theme.muted;
                     font-size: Theme.t-body;
                     font-weight: 600;
                     accessible-role: AccessibleRole.text;
-                    accessible-label: Receive.address-text != "" ? "address" : "No address yet";
+                    accessible-label: Receive.address-text != ""
+                        ? "Receiving address " + Receive.address-text
+                        : "No address yet";
+                }
+                if Receive.address-text != "": copy-b := KitIconButton {
+                    icon: "⧉";
+                    accessible-text: "Copy address";
+                    clicked => {
+                        Receive.copy-requested();
+                    }
                 }
             }
 
-            // The saved-label line (P6-BOOK-2): the current address's own
-            // label — the address book's OWN half (Core::own_labels); the
-            // book list and the Send picker hold contacts only. The VM owns
-            // the text ("Label: <name>"); collapsed to 0 height when empty
-            // (a hidden item keeps its footprint in 1.18.1 — the hint-row
-            // pattern below), so no empty band.
-            own-label-row := HorizontalLayout {
-                width: column-width;
-                height: Receive.address-label != "" ? own-label-t.preferred-height : 0;
-                alignment: center;
-                own-label-t := Text {
-                    text: Receive.address-label;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    visible: Receive.address-label != "";
-                    accessible-role: AccessibleRole.text;
-                    accessible-label: "address label";
-                }
-            }
-
-            // The line under the address (P5-B2-F1 F2): what the QR holds
-            // while an amount request stands ("Requests 2.5 RTM", plus the
-            // label if any — the VM's `hint`; the copy stays on the address
-            // itself), or "Requesting address…" in flight. Collapsed to 0
-            // height when empty (a hidden item keeps its footprint in
-            // 1.18.1 — the send.slint pattern), so no empty band.
+            // What the QR holds while a request stands, or the in-flight line.
             hint-row := HorizontalLayout {
                 width: column-width;
                 height: Receive.hint != "" ? hint-t.preferred-height : 0;
@@ -192,16 +169,29 @@ export component ReceiveScreen inherits Rectangle {
                     text: Receive.hint;
                     color: Theme.muted;
                     font-size: Theme.t-caption;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
                     visible: Receive.hint != "";
                     accessible-role: AccessibleRole.text;
-                    accessible-label: "hint";
+                    accessible-label: Receive.hint;
                 }
             }
 
-            // The amount request (P5-B2-1b decision 2): a valid amount
-            // switches the QR payload to the raptoreum: URI; clearing it (or
-            // an invalid amount, whose error line explains why) keeps the
-            // bare address. The error line comes from the VM.
+            // 062 item 9: the payment link (exactly the QR's URI) — only
+            // while a request stands; the icon above keeps copying the bare
+            // address.
+            if Receive.link-active: link-row := HorizontalLayout {
+                width: column-width;
+                alignment: center;
+                link-b := KitButton {
+                    text: "Copy payment link";
+                    secondary: true;
+                    clicked => {
+                        Receive.link-copy-requested();
+                    }
+                }
+            }
+
             amount := KitAmountInput {
                 width: column-width;
                 label: "Amount (RTM)";
@@ -213,40 +203,44 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
-            // The optional label for the URI (P5-FX-009: KitField reports on
-            // every edit — the VM re-encodes the QR live; Enter reports too).
+            // The label of this address (Fable 015): every edit re-encodes
+            // the QR's URI; Enter or leaving the field SAVES it.
             label := KitField {
                 width: column-width;
                 label: "Label";
                 value <=> Receive.label-value;
+                error: Receive.label-error;
                 placeholder: "Optional";
                 edited(t) => {
                     Receive.label-edited(t);
                 }
                 submitted => {
                     Receive.label-edited(Receive.label-value);
+                    Receive.label-commit();
+                }
+                left-field => {
+                    Receive.label-commit();
                 }
             }
 
-            // The actions: Copy (disabled until an address exists) and
-            // "New address" (disabled while a request is in flight) —
-            // centred in the shared column.
+            label-note-row := HorizontalLayout {
+                width: column-width;
+                height: Receive.label-note != "" ? label-note-t.preferred-height : 0;
+                label-note-t := Text {
+                    text: Receive.label-note;
+                    color: Theme.success;
+                    font-size: Theme.t-caption;
+                    visible: Receive.label-note != "";
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: Receive.label-note;
+                }
+            }
+
             actions := HorizontalLayout {
                 width: column-width;
-                spacing: Theme.s3;
                 alignment: center;
 
-                copy-b := KitButton {
-                    text: "Copy";
-                    disabled: Receive.address-text == "";
-                    clicked => {
-                        Receive.copy-requested();
-                    }
-                }
-
                 new-address-b := KitButton {
-                    // Fable 031 (B2): Copy is THE action here — primary;
-                    // requesting another address is the quiet secondary one.
                     text: "New address";
                     secondary: true;
                     disabled: Receive.busy;
@@ -256,11 +250,6 @@ export component ReceiveScreen inherits Rectangle {
                 }
             }
 
-            // The "New address" brake line (P5-FX-018, Michael's D7): when
-            // the 20-unused limit refuses a fresh address the screen
-            // explains itself (no toast). Collapsed to 0 height when empty
-            // (a hidden item keeps its footprint in 1.18.1 — the hint-row
-            // pattern above).
             limit-row := HorizontalLayout {
                 width: column-width;
                 height: Receive.new-address-error != "" ? limit-t.preferred-height : 0;
@@ -269,17 +258,108 @@ export component ReceiveScreen inherits Rectangle {
                     text: Receive.new-address-error;
                     color: Theme.danger;
                     font-size: Theme.t-caption;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
                     visible: Receive.new-address-error != "";
                     accessible-role: AccessibleRole.text;
                     accessible-label: "New address error";
                 }
             }
 
-            // The stretch spacer (the send.slint pattern): absorbs the
-            // Flickable's slack at large sizes (content stays top-aligned —
-            // the old `alignment: center` look, now top-anchored like Send)
-            // and collapses to zero when the form overflows (the minimum
-            // window — the scroll case).
+            // ── Part 2: "Your addresses" (Fable 015) ─────────────────────
+            list-title := Text {
+                width: column-width;
+                text: "Your addresses";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Your addresses";
+            }
+
+            privacy-t := Text {
+                width: column-width;
+                text: "Using a new address for each payment keeps your payments harder to link.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            if Receive.list-note != "": list-note-t := Text {
+                width: column-width;
+                text: Receive.list-note;
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+
+            rows-col := VerticalLayout {
+                width: column-width;
+                spacing: Theme.s2;
+
+                for item in Receive.rows : KitAddressRow {
+                    title: item.title;
+                    title-muted: !item.labelled;
+                    address: item.address;
+                    address-accessible: item.address-full;
+                    meta: item.meta;
+                    selectable: true;
+                    selected: item.current;
+                    select-accessible: "Show " + item.address-full;
+                    clicked => {
+                        Receive.row-selected(item.index);
+                    }
+
+                    chip := Rectangle {
+                        width: chip-t.preferred-width + Theme.s3;
+                        height: Theme.s5;
+                        border-radius: self.height / 2;
+                        border-color: Theme.border;
+                        border-width: Theme.s1 / 2;
+                        chip-t := Text {
+                            text: item.status;
+                            color: Theme.muted;
+                            font-size: Theme.t-caption;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: item.status;
+                        }
+                    }
+
+                    edit-b := KitIconButton {
+                        icon: "✎";
+                        accessible-text: "Edit label of " + item.address-full;
+                        clicked => {
+                            Receive.row-selected(item.index);
+                            flick.content-y = 0;
+                            label.focus();
+                        }
+                    }
+
+                    row-copy-b := KitIconButton {
+                        icon: "⧉";
+                        accessible-text: "Copy " + item.address-full;
+                        clicked => {
+                            Receive.row-copy-requested(item.index);
+                        }
+                    }
+                }
+            }
+
+            if Receive.more: more-row := HorizontalLayout {
+                width: column-width;
+                alignment: center;
+                more-b := KitButton {
+                    text: "Show more";
+                    secondary: true;
+                    clicked => {
+                        Receive.more-requested();
+                    }
+                }
+            }
+
             spacer := Rectangle {
                 vertical-stretch: 1;
                 background: transparent;
@@ -287,8 +367,6 @@ export component ReceiveScreen inherits Rectangle {
         }
     }
 
-    // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the screen's
-    // right edge — shown while the QR and the form are taller than the window.
     scroll-bar := KitScrollbar {
         x: parent.width - self.width;
         y: flick.y;

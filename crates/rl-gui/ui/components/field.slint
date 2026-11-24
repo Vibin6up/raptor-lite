@@ -23,6 +23,12 @@ export component KitField inherits FocusScope {
     // only — no reserved label slot either (the Activity search is its only
     // such user; the labelled settings fields keep their slot).
     in property<bool> show-error-line: true;
+    // P6-V20 (finding 064): a Show/Hide toggle at the right of a password box
+    // (the new-password fields). Revealing changes only what is drawn: the
+    // accessible value and the `input-text` mirror stay empty for a password
+    // field either way.
+    in property<bool> reveal-toggle: false;
+    in-out property<bool> revealed: false;
     // P5-FX-009: the field reports BOTH ways — `submitted` on Enter (the
     // base TextInput's `accepted`, fired by a Return key press while the
     // input is focused) and `edited(text)` on EVERY change (typing, paste,
@@ -31,6 +37,9 @@ export component KitField inherits FocusScope {
     // `submitted => { … }` handler on a KitField was dead code.
     callback submitted;
     callback edited(text: string);
+    // P6-V11 (Fable 015): the input lost focus (Tab away, a click elsewhere) —
+    // Receive saves its label on blur as well as on Enter. Unhandled = no-op.
+    callback left-field;
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> input-border: input-box.border-color;
@@ -95,7 +104,7 @@ export component KitField inherits FocusScope {
     input := TextInput {
         x: input-box.x + Theme.s3;
         y: input-box.y + (input-box.height - self.height) / 2;
-        width: input-box.width - Theme.s6;
+        width: input-box.width - Theme.s6 - (eye.visible ? eye.width : 0px);
         // Explicit height: an unsized base TextInput inherits the parent's height
         // (96px here), which pushed its vertical centre — and the placeholder bound
         // to `input.y` — out of the box (1.18.1).
@@ -106,7 +115,7 @@ export component KitField inherits FocusScope {
         // at the first edit, after which the box ignored every VM write (a
         // cleared password kept its dots, a picked contact never showed).
         text <=> root.value;
-        input-type: root.password ? InputType.password : InputType.text;
+        input-type: root.password && !root.revealed ? InputType.password : InputType.text;
         color: root.disabled ? Theme.muted : Theme.text;
         font-size: Theme.t-body;
         enabled: !root.disabled;
@@ -126,6 +135,11 @@ export component KitField inherits FocusScope {
         accepted => {
             root.submitted();
         }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.left-field();
+            }
+        }
         // Headless typing (docs/reference/language/elements/text-input.mdx: keyboard
         // simulation is behind the testing backend's `ffi` feature; the documented
         // path is this accessible action, driven via set_accessible_value(..) in
@@ -135,6 +149,35 @@ export component KitField inherits FocusScope {
         accessible-action-set-value(value) => {
             root.value = value;
             root.edited(value);
+        }
+    }
+
+    // P6-V20: the Show/Hide toggle (password fields with `reveal-toggle` only).
+    eye := Rectangle {
+        visible: root.password && root.reveal-toggle;
+        width: eye-t.preferred-width + Theme.s3 * 2;
+        height: input-box.height;
+        x: input-box.x + input-box.width - self.width;
+        y: input-box.y;
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.revealed ? "Hide password" : "Show password";
+        accessible-action-default => {
+            root.revealed = !root.revealed;
+        }
+        eye-t := Text {
+            accessible-role: none;
+            text: root.revealed ? "Hide" : "Show";
+            color: Theme.accent-text;
+            font-size: Theme.t-caption;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: !root.disabled;
+            mouse-cursor: pointer;
+            clicked => {
+                root.revealed = !root.revealed;
+            }
         }
     }
 
