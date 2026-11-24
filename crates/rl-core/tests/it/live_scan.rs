@@ -36,6 +36,8 @@ use rl_store::WalletDb;
 use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 use tokio::sync::broadcast;
 
+use crate::core_guard::CoreOnly;
+
 // ---------------------------------------------------------------------------
 // fakes
 
@@ -461,7 +463,7 @@ async fn created_wallet_scans_from_its_birthday() {
         electrum_servers: vec![],
         paranoid: false,
     };
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
     let t0 = now_secs();
     core.create_wallet(CreateWallet {
         name: "w".into(),
@@ -470,7 +472,7 @@ async fn created_wallet_scans_from_its_birthday() {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    core.shutdown().await;
+    core.stop();
     let t1 = now_secs();
 
     // The creation time minus two hours is persisted as the birthday...
@@ -535,7 +537,7 @@ async fn created_wallet_with_an_ahead_clock_still_scans_the_first_payment() {
         electrum_servers: vec![],
         paranoid: false,
     };
-    let core = Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}"));
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
     core.create_wallet(CreateWallet {
         name: "w".into(),
         password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
@@ -543,7 +545,7 @@ async fn created_wallet_with_an_ahead_clock_still_scans_the_first_payment() {
     })
     .await
     .unwrap_or_else(|e| panic!("create_wallet: {e}"));
-    core.shutdown().await;
+    core.stop();
 
     // The fast clock's reading at creation = stored birthday + 2 h.
     let wdb = dir.join("main").join("wallets").join("w.sqlite");
