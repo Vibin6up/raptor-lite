@@ -725,6 +725,73 @@ pub struct AppVm {
     unlock_weak: bool,
     /// P6-V20: the weak-password notice has been shown (once per run).
     weak_notice_shown: bool,
+    /// P6-V41b (finding 069 item 1): Home global writes this run — a test
+    /// hook ([`AppVm::home_syncs`]): flushes on another screen write none.
+    home_syncs: u64,
+    /// P6-V41b: Send form syncs the AppVm ran this run (a balance flush, a
+    /// price, a Send route shown) — a test hook ([`AppVm::send_syncs`]).
+    send_syncs: u64,
+    /// P6-V41b: a flush or a price moved the Send VM while no Send route was
+    /// shown; the next `sync_all` on a Send route pushes it, once.
+    send_dirty: bool,
+    /// P6-V41b (finding 069 item 7): the month the restore screen's month
+    /// list was built for — the list is constant for a month, so it is
+    /// built once instead of on every `sync_all` pass.
+    restore_months_for: Option<onboarding_restore::Month>,
+    /// P6-V41b: how many times that list was built — a test hook.
+    restore_months_builds: u32,
+    /// P6-V41b (finding 069 item 2): the back-off of the onboarding services
+    /// screen's settings autoload, counted in pump passes.
+    services_retry: LoadRetry,
+    /// P6-V41b: the same back-off for the Settings screen's autoload.
+    settings_retry: LoadRetry,
+    /// P6-V41b: `Core::settings` loads the two autoloads issued this run —
+    /// a test hook ([`AppVm::settings_loads`]).
+    settings_loads: u64,
+}
+
+/// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
+/// that keeps failing (no wallet yet, a Core error). It counts pump passes —
+/// the 200 ms tick — never the wall clock: after the n-th failure in a row
+/// the next try waits 2^n passes, capped at [`LoadRetry::CAP`]. A success,
+/// a new wallet (create / restore / import finished) or a fresh visit of
+/// the screen starts over with an immediate try.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LoadRetry {
+    /// Failures in a row since the last success or reset.
+    failures: u32,
+    /// Pump passes left before the next try.
+    wait: u32,
+}
+
+impl LoadRetry {
+    /// The longest wait: 50 passes, 10 s at the 200 ms tick.
+    const CAP: u32 = 50;
+
+    /// One pump pass: true when a load may go out now (the wait ran out);
+    /// otherwise the wait shrinks by one pass.
+    fn ready(&mut self) -> bool {
+        if self.wait == 0 {
+            true
+        } else {
+            self.wait -= 1;
+            false
+        }
+    }
+
+    /// A load failed: wait 2, 4, 8, … passes (capped) before the next.
+    fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        self.wait = 1u32
+            .checked_shl(self.failures)
+            .unwrap_or(u32::MAX)
+            .min(Self::CAP);
+    }
+
+    /// A success or a fresh start: the next load goes out at once.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// One screen section's [`AppVm::sync_all`] state (Fable 022 item 4):
@@ -898,6 +965,14 @@ impl AppVm {
             net_pushed: (None, None),
             unlock_weak: false,
             weak_notice_shown: false,
+            home_syncs: 0,
+            send_syncs: 0,
+            send_dirty: false,
+            restore_months_for: None,
+            restore_months_builds: 0,
+            services_retry: LoadRetry::default(),
+            settings_retry: LoadRetry::default(),
+            settings_loads: 0,
         }
     }
 
@@ -1212,9 +1287,16 @@ impl AppVm {
         // resumed scan reaches its target.
         if let Some(sync) = &flush.sync {
             // Fable 022 item 4: a `Sync` line may drive the restore/import
-            // progress lines (and the Home pause banner) — mark them.
-            self.sections.onboarding_restore.dirty = true;
-            self.sections.onboarding_import.dirty = true;
+            // progress lines (and the Home pause banner) — mark them. P6-V41b
+            // (finding 069 item 1): only while that flow is in flight — at
+            // any other step each VM ignores the sync, so a wallet's sync
+            // stream no longer rewrites both onboarding globals per batch.
+            if self.onboarding_restore.step() == onboarding_restore::Step::Restoring {
+                self.sections.onboarding_restore.dirty = true;
+            }
+            if self.onboarding_import.step() == onboarding_import::Step::Importing {
+                self.sections.onboarding_import.dirty = true;
+            }
             if self.onboarding_restore.sync_progress(sync) {
                 self.finish_restore();
             }
@@ -1228,7 +1310,10 @@ impl AppVm {
         }
         if !flush.is_empty() {
             // Fable 022 item 4: a non-empty flush feeds every one of these
-            // sub-VMs — mark exactly those sections.
+            // sub-VMs — mark exactly those sections. P6-V41b (finding 069
+            // item 1): only the SHOWN screen's global is written here; a
+            // hidden one stays marked and is written by the `sync_all` pass
+            // that enters it (the pass that shows the screen).
             self.sections.home.dirty = true;
             self.sections.activity.dirty = true;
             self.sections.tx_detail.dirty = true;
@@ -1239,11 +1324,14 @@ impl AppVm {
             // Every balance flush feeds the Send form's spendable amount
             // (P5-FX-012 item 3): Core's confirmed spendable — the number
             // Home shows as Available — so the form's over-balance check
-            // and its fiat line run on real data.
-            if let (Some(bal), Some(send_vm)) = (flush.balances, &self.send_vm) {
-                let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-                g.set_spendable(bal.confirmed_sats);
-                send::sync(&self.app, &mut g);
+            // and its fiat line run on real data. The VM takes the amount at
+            // once; the form's global only while a Send route is shown.
+            if let (Some(bal), Some(send_vm)) = (flush.balances, self.send_vm.clone()) {
+                send_vm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .set_spendable(bal.confirmed_sats);
+                self.sync_send_form();
             }
             self.activity.apply_flush(flush);
             if self.route() == Screen::Activity {
@@ -1837,22 +1925,31 @@ impl AppVm {
     pub fn finish_import(&mut self) {
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
     /// Auto-load the wallet's settings while the services screen is shown
-    /// (P5-A2-3 decision 2): fired from every pump until the load lands, so
+    /// (P5-A2-3 decision 2): fired from the pump until the load lands, so
     /// a wallet that arrives later (e.g. imported while the app is open)
     /// lights the screen up without a reload click. Before any wallet
     /// exists the load fails with `NoWallet` (Fable 046) and the retry
-    /// continues (a local store read — cheap).
+    /// continues — P6-V41b (finding 069 item 2): backing off in pump passes
+    /// (2, 4, 8 … up to 50 ticks, 10 s) instead of five loads a second; a
+    /// created wallet (`finish_onboarding` / `finish_restore` /
+    /// `finish_import`) retries at once.
     pub fn autoload_services(&mut self) {
         if self.router.current() != Screen::OnboardingServices {
+            return;
+        }
+        if !self.services_retry.ready() {
             return;
         }
         if !self.onboarding_services.begin_load() {
             return;
         }
+        self.settings_loads += 1;
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -1927,6 +2024,8 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1974,6 +2073,8 @@ impl AppVm {
         // lock VM (its only public transition is the unlock result shape).
         let _ = self.lock.apply_unlock(Ok(()));
         self.sections.lock.dirty = true;
+        // P6-V41b: the wallet now exists — the services load goes out at once.
+        self.services_retry.reset();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -1983,7 +2084,8 @@ impl AppVm {
     #[must_use]
     pub fn pump_results(&mut self) -> bool {
         // The services screen auto-loads its settings (Fable 046 — retrying
-        // while it is shown, so a wallet that arrives later lights it up).
+        // while it is shown, so a wallet that arrives later lights it up;
+        // a failing load backs off, P6-V41b).
         self.autoload_services();
         // The settings screen's services section does the same (P5-B3-1b:
         // the shared VM re-reads the wallet on every visit).
@@ -2163,8 +2265,13 @@ impl AppVm {
                 VmResult::SettingsLoad(res) => {
                     self.sections.onboarding_services.dirty = true;
                     // The VM maps `NoWallet` (Fable 046) to the error line;
-                    // the next pump retries the load while the screen stays
-                    // showing.
+                    // a later pump retries the load while the screen stays
+                    // showing, after the back-off (P6-V41b).
+                    if res.is_ok() {
+                        self.services_retry.reset();
+                    } else {
+                        self.services_retry.failed();
+                    }
                     self.onboarding_services.apply_load(res);
                 }
                 VmResult::SettingsSave(res) => {
@@ -2176,8 +2283,13 @@ impl AppVm {
                 VmResult::SettingsServicesLoad(res) => {
                     self.sections.settings.dirty = true;
                     // The shared VM maps `NoWallet` (Fable 046) to the error
-                    // line; the next pump retries the load while the screen
-                    // stays showing (P5-B3-1b).
+                    // line; a later pump retries the load while the screen
+                    // stays showing (P5-B3-1b), after the back-off (P6-V41b).
+                    if res.is_ok() {
+                        self.settings_retry.reset();
+                    } else {
+                        self.settings_retry.failed();
+                    }
                     self.settings.apply_services_load(res);
                     self.sync_settings();
                 }
@@ -2456,10 +2568,12 @@ impl AppVm {
                     // line alike (the form's over-balance check keeps
                     // running on sats — the line is display only).
                     self.home.set_fiat(price.clone());
-                    if let Some(send_vm) = &self.send_vm {
-                        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
-                        g.apply_price(price);
-                        send::sync(&self.app, &mut g);
+                    if let Some(send_vm) = self.send_vm.clone() {
+                        send_vm
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .apply_price(price);
+                        self.sync_send_form();
                     }
                     self.sync_home();
                 }
@@ -3230,6 +3344,8 @@ impl AppVm {
     /// `fiat_currency` out from under a stale base since the last visit).
     pub fn enter_settings(&mut self) {
         self.settings.reset_services();
+        // P6-V41b: a fresh visit loads at once (no back-off carried over).
+        self.settings_retry.reset();
         self.start_services_load();
     }
 
@@ -3240,6 +3356,7 @@ impl AppVm {
         if !self.settings.begin_services_load() {
             return;
         }
+        self.settings_loads += 1;
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
@@ -3258,11 +3375,15 @@ impl AppVm {
     }
 
     /// Auto-load the wallet's settings while the SETTINGS screen is shown
-    /// (P5-B3-1b; mirrors `autoload_services` — fired from every pump until
+    /// (P5-B3-1b; mirrors `autoload_services` — fired from the pump until
     /// the load lands, so a wallet that arrives later lights the section up
-    /// without a reload click).
+    /// without a reload click). P6-V41b (finding 069 item 2): a failing
+    /// load backs off in pump passes, like `autoload_services`.
     pub fn autoload_settings_services(&mut self) {
         if self.router.current() != Screen::Settings {
+            return;
+        }
+        if !self.settings_retry.ready() {
             return;
         }
         self.start_services_load();
@@ -4912,6 +5033,11 @@ impl AppVm {
         self.app
             .global::<TopStripGlobal>()
             .set_wallet_locked(!self.lock.is_unlocked());
+        // P6-V41b (finding 069 item 1): a Send form left stale while no Send
+        // route was shown is pushed in the pass that shows it.
+        if self.send_dirty && Self::send_route(cur) {
+            self.sync_send_form();
+        }
         // The rail's lit row needs no mirror here: app.slint binds
         // NavRail.selected-route to Router.route (nav-rail.slint).
         //
@@ -4922,6 +5048,14 @@ impl AppVm {
         // re-reads its global — the pre-flag behaviour for the screen the
         // user is on). Security and About sync directly from their own
         // callbacks and pump arms, never through here.
+        //
+        // P6-V41b (finding 069 item 1): the wallet screens (Home, Activity,
+        // TxDetail, Futures, Settings, Receive, AddressBook, Assets) write
+        // ONLY while shown — each global is read by its own screen alone, so
+        // a hidden one keeps its dirty flag and is written by the pass that
+        // enters it (this pass also writes the route, so the screen never
+        // shows a stale frame). Lock, toast and the onboarding sections keep
+        // the dirty-or-shown rule: their wipes must land while hidden.
         if self.sections.lock.dirty || cur == Screen::Lock {
             self.sections.lock.dirty = false;
             self.sections.lock.writes += 1;
@@ -4998,12 +5132,19 @@ impl AppVm {
             // "I don't know" is selected — a full-history scan is costly, so
             // the choice must be informed.
             o.set_birthday_hint(or_.birthday_hint().into());
-            let months: Vec<SharedString> = or_
-                .month_labels()
-                .into_iter()
-                .map(SharedString::from)
-                .collect();
-            o.set_months(slint::ModelRc::from(months.as_slice()));
+            // P6-V41b (finding 069 item 7): the month list is constant for
+            // the month — built once per month, not on every pass (each new
+            // model made Slint re-create the list's rows).
+            if self.restore_months_for != Some(or_.now()) {
+                self.restore_months_for = Some(or_.now());
+                self.restore_months_builds += 1;
+                let months: Vec<SharedString> = or_
+                    .month_labels()
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                o.set_months(slint::ModelRc::from(months.as_slice()));
+            }
             o.set_mode_sel(match or_.mode() {
                 onboarding_restore::Mode::Private => 0,
                 onboarding_restore::Mode::Fast => 1,
@@ -5075,28 +5216,27 @@ impl AppVm {
             self.sections.toast.writes += 1;
             self.sync_toast();
         }
-        if self.sections.home.dirty || cur == Screen::Home {
+        if cur == Screen::Home {
             self.sections.home.dirty = false;
             self.sections.home.writes += 1;
-            self.sync_home();
+            self.write_home();
         }
-        if self.sections.activity.dirty || cur == Screen::Activity {
+        if cur == Screen::Activity {
             self.sections.activity.dirty = false;
             self.sections.activity.writes += 1;
             self.sync_activity();
         }
-        if self.sections.tx_detail.dirty || cur == Screen::TxDetail {
+        if cur == Screen::TxDetail {
             self.sections.tx_detail.dirty = false;
             self.sections.tx_detail.writes += 1;
             self.sync_tx_detail();
         }
-        if self.sections.futures.dirty || cur == Screen::Futures {
+        if cur == Screen::Futures {
             self.sections.futures.dirty = false;
             self.sections.futures.writes += 1;
             self.sync_futures();
         }
-        if self.sections.settings.dirty || cur == Screen::Settings || cur == Screen::SettingsNetwork
-        {
+        if cur == Screen::Settings || cur == Screen::SettingsNetwork {
             self.sections.settings.dirty = false;
             self.sections.settings.writes += 1;
             if cur == Screen::Settings {
@@ -5106,17 +5246,17 @@ impl AppVm {
                 self.sync_network();
             }
         }
-        if self.sections.receive.dirty || cur == Screen::Receive {
+        if cur == Screen::Receive {
             self.sections.receive.dirty = false;
             self.sections.receive.writes += 1;
             self.sync_receive();
         }
-        if self.sections.address_book.dirty || cur == Screen::AddressBook {
+        if cur == Screen::AddressBook {
             self.sections.address_book.dirty = false;
             self.sections.address_book.writes += 1;
             self.sync_address_book();
         }
-        if self.sections.assets.dirty || cur == Screen::Assets || cur == Screen::AssetDetail {
+        if cur == Screen::Assets || cur == Screen::AssetDetail {
             self.sections.assets.dirty = false;
             self.sections.assets.writes += 1;
             if cur == Screen::Assets {
@@ -5149,6 +5289,39 @@ impl AppVm {
         self.core_lock_requests
     }
 
+    /// How many times the `Home` global was written this run (P6-V41b,
+    /// finding 069 item 1) — a test hook: flushes while another screen is
+    /// shown write none; entering Home writes it once.
+    #[must_use]
+    pub fn home_syncs(&self) -> u64 {
+        self.home_syncs
+    }
+
+    /// How many Send form syncs the AppVm ran this run (P6-V41b) — a test
+    /// hook: balance flushes and prices while no Send route is shown push
+    /// nothing; showing the form pushes the latest state once.
+    #[must_use]
+    pub fn send_syncs(&self) -> u64 {
+        self.send_syncs
+    }
+
+    /// How many times the restore screen's month list was built this run
+    /// (P6-V41b, finding 069 item 7) — a test hook: once per month, not
+    /// once per `sync_all` pass.
+    #[must_use]
+    pub fn restore_months_builds(&self) -> u32 {
+        self.restore_months_builds
+    }
+
+    /// How many `Core::settings` loads the services and Settings autoloads
+    /// issued this run (P6-V41b, finding 069 item 2) — a test hook: a load
+    /// that keeps failing backs off in pump passes instead of going out on
+    /// every tick.
+    #[must_use]
+    pub fn settings_loads(&self) -> u64 {
+        self.settings_loads
+    }
+
     /// Snapshot of the per-section global-write counters (see
     /// [`SectionWrites`]) — a test hook for the dirty-flag tests.
     #[must_use]
@@ -5179,10 +5352,49 @@ impl AppVm {
         assets::sync_detail_to_global(&self.app, &mut self.assets);
     }
 
-    /// Write the `Home` global from the home VM (P5-B1-1): the balances card,
-    /// the fiat line, the sync pill and the recent-activity model.
-    fn sync_home(&self) {
+    /// Bring the `Home` global up to date with the home VM (P5-B1-1): the
+    /// balances card, the fiat line, the sync pill and the recent-activity
+    /// model. P6-V41b (finding 069 item 1): written only while Home is
+    /// shown; otherwise the section is marked and the `sync_all` pass that
+    /// enters Home writes it.
+    fn sync_home(&mut self) {
+        if self.router.current() == Screen::Home {
+            self.write_home();
+        } else {
+            self.sections.home.dirty = true;
+        }
+    }
+
+    /// Write the `Home` global now (counted for the P6-V41b test hook).
+    fn write_home(&mut self) {
+        self.home_syncs += 1;
         home::sync_to_global(&self.app, &self.home, home::unix_now());
+    }
+
+    /// The routes that show the Send form's state (the form and its review
+    /// sheets) — P6-V41b.
+    const fn send_route(s: Screen) -> bool {
+        matches!(
+            s,
+            Screen::Send | Screen::SendReview | Screen::SendReviewFuture
+        )
+    }
+
+    /// Push the send VM to the `SendForm` global (P6-V41b, finding 069 item
+    /// 1): only while a Send route is shown; otherwise the form is marked
+    /// stale and `sync_all` pushes it in the pass that shows a Send route.
+    fn sync_send_form(&mut self) {
+        let Some(send_vm) = self.send_vm.clone() else {
+            return;
+        };
+        if !Self::send_route(self.router.current()) {
+            self.send_dirty = true;
+            return;
+        }
+        self.send_dirty = false;
+        self.send_syncs += 1;
+        let mut g = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        send::sync(&self.app, &mut g);
     }
 
     /// Write the `Activity` global from the activity VM (P5-B1-2): the rows

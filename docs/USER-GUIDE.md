@@ -501,11 +501,14 @@ without the password. On Unix the data directory is created `0700` and `wallet.s
 
 ### Diagnostics log
 
-The Windows GUI opens no console window. Its diagnostic lines (peer connections, sync steps,
-errors) go to a log file in the data directory instead:
+The GUI's diagnostic lines (peer connections, sync steps, errors) go to a log file in the data
+directory — the Windows GUI opens no console window, and a Linux app started from the desktop
+has no terminal:
 
-- `%APPDATA%\RaptorLite\logs\rl-gui.log` — the current log (under `logs\` in your data
-  directory if you set `RL_DATA_DIR`).
+- Windows: `%APPDATA%\RaptorLite\logs\rl-gui.log` — the current log.
+- Linux: `~/.local/share/raptorlite/logs/rl-gui.log` (`$XDG_DATA_HOME/raptorlite/logs/` if you
+  set `XDG_DATA_HOME`).
+- If you set `RL_DATA_DIR`, the log is under `logs/` in that directory instead.
 - `rl-gui.log.1` beside it — the previous part. The log is capped at two files of 5 MiB each;
   the oldest lines are dropped first.
 
@@ -513,8 +516,6 @@ Each start of the app writes a `--- raptor-lite <version> start` line; a run tha
 error ends with an `exited with code` line. Most lines are normal: peers that are offline or
 refuse connections show up as "connect timed out" or "handshake failed", and the wallet simply
 tries other peers. The log never contains seed words, passwords or keys.
-
-On Linux the GUI prints the same lines on stderr: start it from a terminal to see them.
 
 ### "Raptor Lite is already running with this wallet folder"
 

@@ -33,16 +33,18 @@
 //! Windows (P6-M6, FINDINGS M6): a release build is a GUI-subsystem exe, so
 //! no console window opens beside the app; its diagnostics go to
 //! `<data dir>/logs/rl-gui.log` through a re-launched child (see the
-//! `log_file` module for why and how). Debug builds keep their console;
-//! Linux keeps stderr.
+//! `log_file` module for why and how). P6-V41b: a Linux release build logs
+//! the same way (`~/.local/share/raptorlite/logs/rl-gui.log` by default).
+//! Debug builds keep their console / terminal stderr.
 //!
 //! One copy per data folder (finding 012): `Core::start` (inside
-//! `bootstrap`) takes the folder's lock, so on Windows only the re-launched
-//! child — the process that runs the app — ever holds it. The parent only
+//! `bootstrap`) takes the folder's lock, so in a release build only the
+//! re-launched child — the process that runs the app — ever holds it. The parent only
 //! resolves the data dir, opens the log and waits; it never starts a Core.
 //! A second copy's child shows the "already running" window and exits
 //! non-zero, and its parent exits with that code.
-// Must match `GUI_SUBSYSTEM` below.
+// A Windows release is a GUI-subsystem exe (no console, no stderr); every
+// release build logs to the file (`log_file::logs_to_file`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -55,14 +57,15 @@ use rl_gui::config::GuiConfig;
 use rl_gui::events::UiFlush;
 use slint::ComponentHandle;
 
-/// True exactly in the builds the `windows_subsystem` attribute above makes
-/// GUI-subsystem exes (same predicate): there is no console and no stderr,
-/// so `main` re-launches itself with stderr on the log file.
-const GUI_SUBSYSTEM: bool = cfg!(all(windows, not(debug_assertions)));
+/// True in the builds whose diagnostics go to the rotating log file: every
+/// release build (the Windows GUI-subsystem exe has no stderr at all; a
+/// Linux desktop launcher drops it — P6-V41b), so `main` re-launches itself
+/// with stderr on the log file.
+const LOGS_TO_FILE: bool = log_file::logs_to_file(cfg!(debug_assertions));
 
 fn main() -> std::process::ExitCode {
     let marker = std::env::var_os(log_file::CHILD_MARKER);
-    if log_file::wants_relaunch(GUI_SUBSYSTEM, marker.as_deref())
+    if log_file::wants_relaunch(LOGS_TO_FILE, marker.as_deref())
         && let Some(code) = relaunch_with_log()
     {
         // Codes above 255 (a crash status) become 1 here; the log's last
@@ -435,7 +438,7 @@ fn smoke_drive(running: &rl_gui::bootstrap::RunningApp, cfg: &GuiConfig) -> Resu
                 Screen::OnboardingServices => {
                     // The "Done" button. Idempotent: a no-op until the
                     // autoloaded settings land (nothing to save yet — the
-                    // pump retries the load each tick), then exactly one
+                    // pump retries the load, backing off), then exactly one
                     // `set_settings` flies (the in-flight guard), and the
                     // save landing routes Home through `pump_results`.
                     v.request_services_done();

@@ -743,25 +743,19 @@ fn bootstrap_live_home_rows_and_price_off() {
         },
     );
 
-    // Item 3, on the UI surface: the Send form's Available follows the
-    // balance event (Core's confirmed spendable — the number Home shows).
-    assert_eq!(
-        running
-            .app
-            .global::<rl_gui::SendForm>()
-            .get_spendable_text()
-            .as_str(),
-        "105",
-        "the Send form's Available follows a balance event"
-    );
-    assert_eq!(
-        running
-            .app
-            .global::<rl_gui::Home>()
-            .get_available_text()
-            .as_str(),
-        "105 RTM"
-    );
+    // Item 3: the balance event reaches the VM (Core's confirmed spendable —
+    // the number Home shows). P6-V41b (finding 069 item 1): app #1 sits on
+    // Welcome, so the hidden Home and Send globals are written when their
+    // screens are entered — app #2 below checks both on screen, through
+    // the real controls.
+    {
+        let vm = running.app_vm.lock().expect("vm lock");
+        assert_eq!(
+            vm.home().balances().confirmed_sats,
+            (LIVE_FUND_RTM as u64) * 100_000_000,
+            "the balance event reached the Home VM"
+        );
+    }
 
     // Stop app #1 (the bootstrap enforces the close bound; the test asserts
     // the driver is gone).
@@ -812,8 +806,30 @@ fn bootstrap_live_home_rows_and_price_off() {
         assert_eq!(rows[0].title, "Received", "an unlabelled received row");
     }
 
+    // Home is shown: its Available is the funded balance.
+    assert_eq!(
+        running
+            .app
+            .global::<rl_gui::Home>()
+            .get_available_text()
+            .as_str(),
+        "105 RTM"
+    );
+
     // The snapshot flush (item 3) fed the Send form's Available too: same
-    // number as Home's Available, across the restart.
+    // number as Home's Available, across the restart. P6-V41b: the form is
+    // shown through Home's real Send button — the pass that shows it writes
+    // the latest amount.
+    ElementHandle::find_by_accessible_label(running.app.as_ref(), "Send")
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect("Home's Send button")
+        .mock_single_click(PointerEventButton::Left);
+    pump_until_deadline(
+        &running,
+        "Home's Send button shows the form",
+        Duration::from_secs(10),
+        |v| v.route() == Screen::Send,
+    );
     assert_eq!(
         running
             .app
