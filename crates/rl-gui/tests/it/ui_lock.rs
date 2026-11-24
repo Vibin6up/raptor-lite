@@ -434,6 +434,25 @@ fn typing_in_send_amount_postpones_auto_lock() {
 
     let (app, vm, handle, dir) = unlocked_wallet(Duration::from_secs(2));
 
+    // P6-W19: find the amount field BEFORE the idle clock starts. The
+    // search sees only the screen on show, and on the Send screen it
+    // took 0.6-0.9 s at load 11-13 in the debug build. Inside the timed
+    // window it moved the keystroke from limit − 1 s to about the limit,
+    // so the postponed lock fell past the 3.8 s bound. So: open Send,
+    // find the field, go back Home. Every screen is always built
+    // (app.slint hides the others), so the handle stays valid.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.navigate(Screen::Send);
+    }
+    let amt = ElementHandle::find_by_accessible_label(app.as_ref(), "Amount (RTM)")
+        .next()
+        .expect("the amount field");
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.nav_to(Screen::Home);
+    }
+
     // Navigate the way the user does (a user click — it resets the clock);
     // that reset is the idle clock for this test.
     let t0 = Instant::now();
@@ -448,9 +467,6 @@ fn typing_in_send_amount_postpones_auto_lock() {
     while t0.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let amt = ElementHandle::find_by_accessible_label(app.as_ref(), "Amount (RTM)")
-        .next()
-        .expect("the amount field");
     // P6-V34 (finding 063): the kit input's own edit hook (typing, paste,
     // the headless set-value action) is the real-input signal now — the
     // signal lands in the VM's idle clock here, with no window mirror.
