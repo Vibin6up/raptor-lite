@@ -1059,7 +1059,8 @@ it can be confirmed.
 **Input consolidation (finding 039).** Every transaction of every round is built and signed at confirm, inside
 the one spending window, and each is checked against what the plan showed (one output to the destination, the
 planned value and fee, under the size limit, the fee ≥ 1 sat/byte of the real size) before it is kept; the
-round-1 coins are re-checked first (still spendable and confirmed, else nothing is signed). The run then holds
+round-1 coins are re-checked first (still spendable and confirmed, else nothing is signed), and the destination
+must be an address of the wallet's loaded keys (P6-V24a-R). The run then holds
 signed transactions only, so a lock does not stop it. A later round spends the earlier round's outputs and is
 sent only after they are in a block (Core refuses more than 25 unconfirmed ancestors or 101 kB of them; one
 600-input parent is about 89 kB). A transaction still unconfirmed after 30 minutes counts as timed out, and
