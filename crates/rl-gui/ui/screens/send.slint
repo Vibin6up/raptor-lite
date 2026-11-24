@@ -21,6 +21,7 @@ import { KitField } from "../components/field.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitScrollbar } from "../components/scrollbar.slint";
 import { KitToggle } from "../components/toggle.slint";
+import { KitTextButton } from "../components/text-button.slint"; // P6-V28
 import { KitScrollbar } from "../components/scrollbar.slint"; // P6-MT1b
 
 /// The send form's view state (the VM writes; the fields read/write).
@@ -184,6 +185,12 @@ component BookRow inherits Rectangle {
 
 export component SendScreen inherits Rectangle {
     background: Theme.bg;
+    // P6-V28 (finding 032): a screen change gives the first field the focus; back from
+    // the review sheet, Next (its opener) takes it (App.focus-current).
+    forward-focus: addr;
+    public function focus-next() {
+        next-b.focus();
+    }
 
     // P6-M10 (FINDINGS M10): the screen was shown — the VM closes the
     // picker and reloads the address book, so a contact saved since (a
@@ -316,45 +323,18 @@ export component SendScreen inherits Rectangle {
                     // field's label row, right-aligned over the box (the
                     // amount row's "Available" band). Tab reaches it after
                     // the address box; Space/Return work like a click.
-                    book-btn := FocusScope {
+                    // P6-V28: the kit's KitTextButton (this button's own code,
+                    // extracted): Space/Return or a click open the picker; an underline
+                    // while it holds keyboard focus.
+                    book-btn := KitTextButton {
                         x: parent.width - self.width;
                         y: 0;
-                        width: book-t.preferred-width;
                         height: Theme.s4 + Theme.s1;
-                        key-pressed(event) => {
-                            if (event.text == Key.Space || event.text == Key.Return) {
-                                root.toggle-book();
-                                return accept;
-                            }
-                            return reject;
-                        }
-
-                        book-t := Text {
-                            x: 0;
-                            y: 0;
-                            text: "Address book";
-                            color: Theme.accent-text;
-                            font-size: Theme.t-caption;
-                            font-weight: 600;
-                            accessible-role: none;
-                        }
-                        // Keyboard focus: an underline under the words.
-                        book-focus-line := Rectangle {
-                            x: 0;
-                            y: book-t.height;
-                            width: book-t.width;
-                            height: Theme.s1 / 2;
-                            background: Theme.accent-text;
-                            visible: book-btn.has-focus;
-                        }
-                        book-touch := TouchArea {
-                            width: parent.width;
-                            height: parent.height;
-                            accessible-role: AccessibleRole.button;
-                            accessible-label: "Address book";
-                            clicked => {
-                                root.toggle-book();
-                            }
+                        text: "Address book";
+                        font-size: Theme.t-caption;
+                        font-weight: 600;
+                        clicked => {
+                            root.toggle-book();
                         }
                     }
                 }
@@ -596,27 +576,23 @@ export component SendScreen inherits Rectangle {
                     horizontal-stretch: 1;
                     visible: SendForm.offer-send-all;
                     height: SendForm.offer-send-all ? Theme.s1 + Theme.s4 : 0;
-                    offer-t := Text {
+                    // P6-V28 (finding 031): a KitTextButton — a tab stop that
+                    // Space/Return press. The offer hides once Send all is on, so the
+                    // focus moves to the Send all switch it turned on.
+                    offer-btn := KitTextButton {
                         x: 0;
                         y: Theme.s1;
+                        height: Theme.s4;
                         text: "Send all instead";
-                        color: Theme.accent-text;
+                        accessible-text: SendForm.offer-send-all ? "Send all instead" : "";
                         font-size: Theme.t-caption;
                         font-weight: 600;
-                        accessible-role: none;
-                    }
-                    offer-touch := TouchArea {
-                        x: 0;
-                        y: Theme.s1;
-                        width: offer-t.width;
-                        height: Theme.s4;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: SendForm.offer-send-all ? "Send all instead" : "";
                         clicked => {
-                            // Turn Send all on — the toggle's two-way binding
-                            // reflects it; the VM gets `max-toggled`.
                             SendForm.max = true;
                             SendForm.max-toggled(true);
+                            if (self.has-focus) {
+                                sa-toggle.focus();
+                            }
                         }
                     }
                 }

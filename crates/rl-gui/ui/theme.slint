@@ -68,6 +68,11 @@ export global Theme {
     in property<color> accent-text: p.accent-text;
     // Text/icons drawn on top of `accent`.
     in property<color> on-accent: p.on-accent;
+    // P6-V28 (finding 031): the keyboard focus ring every focusable kit control draws
+    // (KitFocusRing, focus.slint). It is `accent-text` — ≥ 3:1 (WCAG 1.4.11) against `bg`
+    // and `surface` in every palette (tests/it/ui_focus.rs recomputes it), and in Ink it stays
+    // the rust note, distinct from the near-black/near-white text and accent fills.
+    in property<color> focus-ring-color: p.accent-text;
     // TX confirmed.
     in property<color> success: p.success;
     // TX final.
@@ -90,6 +95,9 @@ export global Theme {
     in property<length> s6: 32px;
     in property<length> s7: 40px;
     in property<length> s8: 48px;
+
+    // P6-V28: the focus ring's stroke (2 px; drawn `s1` outside the control's box).
+    in property<length> focus-ring-width: 2px;
 
     // ── Radii ─────────────────────────────────────────────────────────────────────────────────
     in property<length> r-sm: 4px;

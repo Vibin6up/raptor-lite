@@ -15,6 +15,7 @@
 import { Theme } from "../theme.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitField, KitListRow, KitScrollbar } from "../components/kit.slint";
+import { KitTextButton } from "../components/kit.slint"; // P6-V28
 
 /// The import screen's view state (the VM writes; the form reads).
 export global OnboardingImport {
@@ -256,18 +257,15 @@ export component OnboardingImportScreen inherits FocusScope {
                                 placeholder: "K… (compressed)";
                             }
 
-                            wif-toggle := Text {
+                            // P6-V28 (finding 031): a KitTextButton — a tab stop that
+                            // Space/Return press (the bare Text + TouchArea was not).
+                            wif-toggle := KitTextButton {
                                 text: OnboardingImport.wif-revealed ? "Hide WIF" : "Show WIF";
-                                color: Theme.accent;
+                                accessible-text: "Toggle WIF visibility";
                                 font-size: Theme.t-caption;
                                 font-weight: 600;
-                                vertical-alignment: center;
-                                accessible-role: AccessibleRole.button;
-                                accessible-label: "Toggle WIF visibility";
-                                TouchArea {
-                                    clicked => {
-                                        OnboardingImport.wif-revealed = !OnboardingImport.wif-revealed;
-                                    }
+                                clicked => {
+                                    OnboardingImport.wif-revealed = !OnboardingImport.wif-revealed;
                                 }
                             }
                         }

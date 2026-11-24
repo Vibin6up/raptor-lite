@@ -192,6 +192,40 @@ export component App inherits Window {
     public function toast-hide() { toast.shown = false; }
     public function focus-lock-field() { lock-screen.focus-field(); }
     public function focus-lock-unlock() { lock-screen.focus-unlock(); }
+    // P6-V28 (finding 032): a route change gives the new screen the focus (screens are
+    // only hidden, never destroyed, so a focus left on a hidden screen's box swallowed
+    // Escape and Enter). It runs on every write of Router.route — the VM's sync_all and
+    // the send flow's direct writes (the review sheet's route) alike.
+    // The root scope first: it always takes the focus, so Escape (its KeyBinding) works
+    // on every screen. Then the screen's own target — its root's forward-focus: the
+    // first field on a form, the row list on a list screen — where it has one (an empty
+    // list is skipped: focusing its disabled scope dropped the focus, and Escape with it;
+    // the root keeps it). A NEW SCREEN with a target adds a
+    // forward-focus on its root and one line below. The lock screen keeps its own focus
+    // handling (focus-lock-field). Back from the send review sheet (10 / 11), the focus
+    // returns to its opener, the form's Next.
+    public function focus-current() {
+        if (Router.route == 0) {
+            return;
+        }
+        scope.focus();
+        if (Router.route == 1) { onboarding-create-screen.focus(); }
+        else if (Router.route == 2) { onboarding-restore-screen.focus(); }
+        else if (Router.route == 3) { onboarding-import-screen.focus(); }
+        else if (Router.route == 4) { onboarding-services-screen.focus(); }
+        else if (Router.route == 6 && activity-screen.has-rows) { activity-screen.focus(); }
+        else if (Router.route == 9 && (root.route-from == 10 || root.route-from == 11)) { send-screen.focus-next(); }
+        else if (Router.route == 9) { send-screen.focus(); }
+        else if (Router.route == 12 && assets-screen.has-rows) { assets-screen.focus(); }
+    }
+    property<int> route-seen: Router.route;
+    property<int> route-from: 0;
+    changed route-seen => {
+        root.focus-current();
+        root.route-from = root.route-seen;
+    }
+    // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
+    out property<bool> root-focused: scope.has-focus;
 
     // The router: every screen lives here; exactly one is visible. Each screen
     // card later edits only its own two files (ui/screens/<name>.slint +

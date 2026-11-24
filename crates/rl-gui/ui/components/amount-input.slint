@@ -11,6 +11,7 @@
 // the box never stretches unless its parent asks.
 
 import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
 import { AutoLock } from "auto-lock.slint";
 
 export component KitAmountInput inherits FocusScope {
@@ -24,6 +25,8 @@ export component KitAmountInput inherits FocusScope {
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> input-border: input-box.border-color;
+    // P6-V28: the focus ring is on screen.
+    out property<bool> focus-ring-shown: focus-ring.visible;
     out property<color> input-background: input-box.background;
     out property<color> input-text-color: input.color;
     out property<string> input-text: input.text;
@@ -31,6 +34,9 @@ export component KitAmountInput inherits FocusScope {
     min-width: Theme.s8 * 3;
     height: Theme.s4 * 3 + input-box.height + Theme.s2;
     forward-focus: input;
+    // P6-V28 (finding 031): Tab skips this wrapper scope and stops on the box itself
+    // (the wrapper took a Tab stop of its own that showed nothing).
+    focus-on-tab-navigation: false;
     enabled: !root.disabled;
 
     label-t := Text {
@@ -52,6 +58,12 @@ export component KitAmountInput inherits FocusScope {
         background: Theme.surface;
         border-color: root.error != "" ? Theme.danger : Theme.border;
         border-width: Theme.s1 / 2;
+        // P6-V28 (finding 031): the focus ring around the box while the input has focus.
+        focus-ring := KitFocusRing {
+            shown: input.has-focus;
+            target-width: parent.width;
+            target-height: parent.height;
+        }
     }
 
     input := TextInput {

@@ -10,6 +10,7 @@
 import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitBadge, KitScrollbar, BadgeStatus } from "../components/kit.slint";
+import { KitFocusRing, KitRowNav } from "../components/kit.slint"; // P6-V28
 
 // One held-asset row (the VM formats everything: src/vm/assets.rs) — the
 // title (a verified name, or "Unverified asset"), the caption (the ranges
@@ -49,6 +50,16 @@ component AssetListRow inherits Rectangle {
     in property<string> status;
     in property<bool> unverified;
     in property<length> screen-width: 0px;
+    // P6-V28 (finding 031): the current row of the keyboard list; `reveal` asks the
+    // screen to scroll it into view, `picked` reports a pointer pick.
+    in property<bool> focused-row: false;
+    callback reveal(y: length, h: length);
+    callback picked;
+    changed focused-row => {
+        if (self.focused-row) {
+            root.reveal(self.y, self.height);
+        }
+    }
     in property<bool> narrow: screen-width < Theme.s8 * 15;
 
     min-width: Theme.s8 * 4;
@@ -174,12 +185,20 @@ component AssetListRow inherits Rectangle {
         }
     }
 
+    focus-ring := KitFocusRing {
+        shown: root.focused-row;
+        gap: 0px;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
     touch := TouchArea {
         width: parent.width;
         height: parent.height;
         accessible-role: AccessibleRole.button;
         accessible-label: "Open asset details";
         clicked => {
+            root.picked();
             Assets.row-clicked(root.asset-id);
         }
     }
@@ -189,6 +208,19 @@ component AssetListRow inherits Rectangle {
 // the first-sight note, the empty state, and one row per held asset.
 export component AssetsScreen inherits Rectangle {
     background: Theme.bg;
+    // P6-V28 (finding 032): a screen change gives the asset list the focus — when it has
+    // rows (App.focus-current reads `has-rows`, as on Activity).
+    forward-focus: assets-nav;
+    out property<bool> has-rows: Assets.rows.length > 0;
+    // P6-V28 (finding 031): the rows are one keyboard list — Up/Down move the
+    // current row (scrolled into view), Return/Space open it.
+    assets-nav := KitRowNav {
+        width: parent.width;
+        height: parent.height;
+        count: Assets.rows.length;
+        activate(i) => {
+            Assets.row-clicked(Assets.rows[i].asset-id);
+        }
     flick := Flickable {
         // P6-V34 (finding 063): a wheel or drag scroll by the user is input
         // (`flicked` never fires for a programmatic viewport write).
@@ -231,8 +263,19 @@ export component AssetsScreen inherits Rectangle {
                 accessible-label: "No assets yet";
             }
 
-            for row in Assets.rows:
+            for row[idx] in Assets.rows:
             AssetListRow {
+                focused-row: assets-nav.ring-shown && assets-nav.current == idx;
+                picked => {
+                    assets-nav.pick(idx);
+                }
+                reveal(y, h) => {
+                    if (y < -flick.content-y) {
+                        flick.content-y = -y;
+                    } else if (y + h > -flick.content-y + flick.height) {
+                        flick.content-y = flick.height - y - h;
+                    }
+                }
                 asset-id: row.asset-id;
                 name: row.name;
                 amount: row.amount;
@@ -242,6 +285,7 @@ export component AssetsScreen inherits Rectangle {
                 screen-width: root.width;
             }
         }
+    }
     }
 
     // P6-MT1b (M1): the kit scrollbar (cookbook pattern 30) at the screen's
