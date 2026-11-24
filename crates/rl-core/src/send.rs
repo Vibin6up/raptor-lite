@@ -3641,7 +3641,7 @@ mod tests {
         use rl_wallet::keys::ImportedAccount;
         use std::sync::Arc;
 
-        const PW: &str = "pw";
+        const PW: &str = "Kp4!zW9#mQ2x";
 
         /// Wire a counting broadcaster into the running core.
         fn counting() -> Arc<CountingBroadcaster> {
