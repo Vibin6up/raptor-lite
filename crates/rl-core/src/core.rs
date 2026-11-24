@@ -63,10 +63,40 @@ fn slot() -> MutexGuard<'static, Option<CoreRuntime>> {
     SLOT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+// P6-G09 (finding 058): whether THIS thread is already inside
+// `with_runtime`. The slot mutex is non-reentrant, so a second
+// `with_runtime` on the same thread — a `WalletWatch` like
+// `spv::RuntimeWatch` re-entering from inside a closure — would block on
+// the lock this thread itself holds: a silent freeze. Debug builds make
+// that mistake panic at the re-entry point instead, with a message that
+// names it. (A plain comment: rustdoc does not document macro invocations.)
+#[cfg(debug_assertions)]
+thread_local! {
+    static SLOT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Run `f` against the live runtime; `NotStarted` when there is none.
 pub(crate) fn with_runtime<R>(
     f: impl FnOnce(&mut CoreRuntime) -> Result<R, CoreError>,
 ) -> Result<R, CoreError> {
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            !SLOT_HELD.with(|h| h.get()),
+            "with_runtime re-entered on one thread"
+        );
+        SLOT_HELD.with(|h| h.set(true));
+    }
+    // Clears the re-entrancy flag on every exit path, panic included
+    // (the body is empty in release builds, where the flag does not exist).
+    struct ReentryClear;
+    impl Drop for ReentryClear {
+        fn drop(&mut self) {
+            #[cfg(debug_assertions)]
+            SLOT_HELD.with(|h| h.set(false));
+        }
+    }
+    let _reentry_clear = ReentryClear;
     let mut slot = slot();
     let rt = slot.as_mut().ok_or(CoreError::NotStarted)?;
     f(rt)
