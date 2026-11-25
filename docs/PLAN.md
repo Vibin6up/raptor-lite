@@ -698,9 +698,16 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   1-input self-send is not one. Activity and Home title such a row "Input consolidation", over its label.
 
 **Encrypted wallet-file backup and its restore (P6-V23, finding 065 A; Michael 11-22 and 11-24; additive contract
-change).** Two calls, one result type and four `CoreError` variants, each with a plain-words message:
+change).** Two calls, one result type and five `CoreError` variants, each with a plain-words message:
 `BackupFileExists`, `BackupDamaged`, `BackupTooNew`, `WalletAlreadyHere` ("This wallet is already on this
-computer.").
+computer.") and `BackupOldFormat` (P6-X02, below).
+
+**Backup format version 2 (P6-X02, closing-review finding 201; Michael 11-24: "Fix in v1").** The first format's
+only check was an unkeyed SHA-256, so an edited backup (other contacts, other settings) restored cleanly. The
+backup file is now authenticated with a MAC keyed from the wallet password, over the whole file, and that MAC is
+checked before anything in the file is trusted (§6.2, ADR-0005). A format version 1 file is refused with
+`BackupOldFormat` ("This backup was made by an early test version of Raptor Lite and can't be restored. Open the
+wallet in Raptor Lite and make a new backup."): no release wrote version 1, and reading it would keep the hole.
 
 ```rust
 impl Core {
@@ -719,8 +726,11 @@ impl Core {
   folder's permissions), flushed, then moved in without replacing anything. On any error nothing stays at `dest`
   and no temporary file is left. A watch-only wallet can be backed up. No path goes into an error, a log line or
   an event.
-- `restore_backup` checks, in order: the envelope (`BackupDamaged`; a newer format is `BackupTooNew`) before any
-  byte is written; the name; the wallet schema (newer than this build: `BackupTooNew`); the password opens the
+- `restore_backup` checks, in order: the file is a regular file under the size cap, read bounded; the envelope,
+  authenticated with the password before any byte is written and before the database image is opened (not a
+  backup, changed or damaged: `BackupDamaged`; a newer format: `BackupTooNew`; format version 1:
+  `BackupOldFormat`; a wrong password: `WrongPassword`, which a change in the first 72 header bytes also reads
+  as); the name; the wallet schema (newer than this build: `BackupTooNew`); the password also opens the
   backup's vault (`WrongPassword`; the code is not asked); the same account xpub as the wallet already here
   (`WalletAlreadyHere`); a taken name, and the one-wallet-per-folder rule. Then the wallet is placed as
   `wallets/<name>.sqlite` (the store's WAL-sidecar rule), opened with its migrations, and comes up **locked**: the
@@ -1051,6 +1061,18 @@ Residual leaks the observer model accepts (documented, not mitigated):
   10 min idle (configurable 1–60; a hand-edited `gui.toml` value is clamped at load; a resume after a gap over
   60 s locks at once; P6-V19a); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
   Receive's Copy (addresses only) goes through `arboard`.
+- **The backup file (§4.7 `backup_wallet`; P6-X02, finding 201; Michael 11-24: "Fix in v1")** is a snapshot of
+  `wallet.sqlite` in an envelope of format version 2 that is authenticated with the wallet password. One
+  Argon2id run (the vault's constants, a random salt of the backup's own, both recorded in the header) gives a
+  root from which two labelled HMAC-SHA-256 keys are derived: one for a password check in the header, one for the
+  MAC over the whole file (magic, version, KDF cost, salt, password check, length, payload). The vault's
+  encryption key is never used for either. Restore reads the file bounded (a regular file, at most 1 GiB of
+  payload), then checks both tags in constant time before the image is written anywhere or opened by SQLite: a
+  wrong password is `WrongPassword`, a changed or damaged file `BackupDamaged`. Version 1 (an unkeyed SHA-256;
+  test builds only) is refused, never read (`BackupOldFormat`). The envelope authenticates; it does not encrypt:
+  the addresses, labels, history and xpub in the file stay readable, so the file is private (THREAT-MODEL §5.6).
+  Every wallet database connection is opened with `trusted_schema = OFF` and SQLite's defensive mode. Layout and
+  design note: ADR-0005.
 - While unlocked, sending still needs the 5-minute spending window (§4.7, P6-V17a): the idle auto-lock ends the
   unlocked session, the window bounds how long money can move without a fresh password or code. Both are
   mitigations against a person at an unlocked wallet, not guarantees (SECURITY.md keeps physical access to an

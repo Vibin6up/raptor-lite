@@ -28,7 +28,7 @@ pub enum StoreError {
     #[error("vault: {0}")]
     Vault(#[from] VaultError),
 
-    /// Backup envelope failure (magic / version / checksum).
+    /// Backup envelope failure (magic / version / length / password / MAC).
     #[error("backup: {0}")]
     Backup(#[from] BackupError),
 }
@@ -75,7 +75,7 @@ pub enum VaultError {
     Changed,
 }
 
-/// Backup envelope failures (header magic / version / length / checksum).
+/// Backup envelope failures (`crate::backup::decode` lists the order).
 #[derive(Debug, Error)]
 pub enum BackupError {
     /// The 8-byte magic does not match: not a Raptor Lite wallet backup.
@@ -86,12 +86,32 @@ pub enum BackupError {
     #[error("unsupported format version {0}")]
     UnsupportedVersion(u32),
 
+    /// Format version 1: its only check was an unkeyed SHA-256, so the file
+    /// cannot be told from an edited one. Never read (P6-X02, finding 201).
+    #[error("format version 1 is not authenticated and is no longer read; make a new backup")]
+    LegacyVersion,
+
     /// File is shorter (or longer) than the header declares.
     #[error("truncated or malformed file")]
     Truncated,
 
-    /// SHA-256 checksum over the payload does not match: tampered or
-    /// corrupted backup.
-    #[error("checksum mismatch (tampered or corrupted backup)")]
-    ChecksumMismatch,
+    /// The file, or the database image for a new backup, is larger than a
+    /// backup may be (`crate::backup::MAX_PAYLOAD_LEN`). Nothing was read.
+    #[error("too large for a wallet backup")]
+    TooLarge,
+
+    /// The header's KDF cost is outside the vault's bounds (or the KDF
+    /// refused to run). Checked before any KDF run.
+    #[error("invalid KDF parameters in the backup header")]
+    KdfParams,
+
+    /// The password check tag does not match: a wrong password (or a
+    /// change inside the header fields the tag covers).
+    #[error("wrong password for this backup")]
+    Authentication,
+
+    /// The password is right but the file MAC does not match: the file was
+    /// changed or damaged after it was written.
+    #[error("the backup file was changed or is damaged (MAC mismatch)")]
+    Tampered,
 }

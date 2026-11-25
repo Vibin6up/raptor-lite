@@ -328,6 +328,7 @@ pub fn kind(e: &CoreError) -> &'static str {
         CoreError::BackupDamaged => "BackupDamaged",
         CoreError::BackupTooNew => "BackupTooNew",
         CoreError::WalletAlreadyHere => "WalletAlreadyHere",
+        CoreError::BackupOldFormat => "BackupOldFormat",
         CoreError::Other(_) => "Other",
     }
 }

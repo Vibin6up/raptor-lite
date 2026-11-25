@@ -335,7 +335,7 @@ impl WalletDb {
 /// the password arrives as a `String`) stay as they are under either
 /// encoding. `Zeroizing`, with the buffer reserved up front (NFC grows a
 /// string at most 3x) so no unwiped copy is left by a reallocation.
-fn kdf_input(password: &[u8], encoding: PasswordEncoding) -> Zeroizing<Vec<u8>> {
+pub(super) fn kdf_input(password: &[u8], encoding: PasswordEncoding) -> Zeroizing<Vec<u8>> {
     match (encoding, std::str::from_utf8(password)) {
         (PasswordEncoding::Nfc, Ok(s)) => {
             let mut out = Zeroizing::new(String::with_capacity(
