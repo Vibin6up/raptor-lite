@@ -8,7 +8,10 @@ Status: **1.0.0-rc1** — release candidate; see [CHANGELOG.md](CHANGELOG.md).
 - User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md) (install, first run, restore, send, assets, settings, troubleshooting, CLI reference)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Releases are checksummed and minisign-signed — verify a download with
-  `tools/verify-release.sh` (User Guide, *Verify your download*).
+  `tools/verify-release.sh` (User Guide, *Verify your download*), or by hand with
+  `minisign -Vm <file> -P RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6`.
+  Release key id: `ED7C043C2A7A9F70`; the key file is
+  [packaging/minisign.pub](packaging/minisign.pub) (also published with each release).
 - Master plan: [docs/PLAN.md](docs/PLAN.md)
 - Security policy: [SECURITY.md](SECURITY.md) (how to report a vulnerability, supported versions)
 - Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) (what the wallet proves and trusts, known limits)

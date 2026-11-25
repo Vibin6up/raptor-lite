@@ -713,6 +713,7 @@ fn offbox_minisign_text(files: &[&Path]) -> String {
     }
     t.push_str("  3. check that folder (must exit 0), then publish its files:\n");
     t.push_str("       tools/verify-release.sh <that folder> packaging/minisign.pub\n");
+    t.push_str("       (it must print key id ED7C043C2A7A9F70, the committed release key)\n");
     t
 }
 
