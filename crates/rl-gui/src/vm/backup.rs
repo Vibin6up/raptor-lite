@@ -3,30 +3,43 @@
 //!
 //! Two pieces:
 //! - **Tools → "Back up the wallet file (encrypted)"** ([`BackupVm`], the
-//!   `ToolsBackup` global): a path field prefilled with a suggested file in
-//!   the home folder, the password box, the code box when two-step unlock
-//!   is on (or Core asked for the code), one Back up button.
+//!   `ToolsBackup` global): the password box, the code box when two-step
+//!   unlock is on (or Core asked for the code), one "Save wallet file…"
+//!   button. P6-V48 (Michael 11-24): the button opens the system's Save
+//!   dialog ([`super::file_dialog`]) on the suggested file name; the chosen
+//!   file is then written. Cancel writes nothing and says nothing.
 //! - **Welcome → "Restore from a backup file"** ([`RestoreBackupVm`], the
 //!   `OnboardingRestoreBackup` global, `Screen::OnboardingRestoreBackup`):
-//!   the backup's path, the wallet name, the backup's password. Success
-//!   opens the wallet LOCKED on the lock screen.
+//!   "Choose wallet file…" (the system's Open dialog, P6-V48), the wallet
+//!   name, the backup's password. Success opens the wallet LOCKED on the
+//!   lock screen.
 //!
-//! Secrets (008/009): each press reads the password (and code) into a
-//! `SecretString` and clears the global at once, so the box is empty on
-//! every outcome; the lock (`AppVm::clear_secret_globals`) and leaving
-//! the screen (`wipe_left_route_secrets`) clear them too. Never (065): no
-//! path, password or code in a log line, a toast or an error text — the
-//! path shows only in the success line. Nothing here backs up on its own.
+//! Overwriting (P6-V48): the Save dialog asks before it returns an existing
+//! file, so that file is the user's to replace. Core's `backup_wallet`
+//! never replaces anything, so the backup goes to a new owner-only file
+//! beside it and one rename puts it in place ([`replace_with_backup`]): the
+//! old file stays whole until the new one is complete.
+//!
+//! Secrets (008/009): when the dialog returns a file, the password (and
+//! code) go into a `SecretString` and the global clears at once, so the box
+//! is empty on every outcome of a backup; the lock
+//! (`AppVm::clear_secret_globals`) and leaving the screen
+//! (`wipe_left_route_secrets`) clear them too. Never (065): no path,
+//! password or code in a log line, a toast or an error text — the success
+//! line names the file only, never its folder. Nothing here backs up on its
+//! own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{BackupInfo, CoreError, SecretString, WalletInfo};
 use slint::{ComponentHandle, SharedString};
 use zeroize::Zeroizing;
 
+use super::file_dialog::FileFilter;
 use super::format::{TimeZone, civil_from_days, display_zone, local_days};
 use super::lock::unlock_error_message;
 use super::router::Screen;
@@ -41,11 +54,15 @@ pub const BACKUP_EXTENSION: &str = "rlbackup";
 /// The suggested file's name stem when the wallet's name is not known yet
 /// (Core has no wallet-name getter; a finished backup tells it).
 pub const DEFAULT_STEM: &str = "raptor-lite-wallet";
+/// The Save and Open dialogs' file type (P6-V48).
+pub const BACKUP_FILTER: FileFilter = FileFilter {
+    name: "Raptor Lite backup",
+    extensions: &[BACKUP_EXTENSION],
+};
 
-/// `BackupFileExists` (the brief's words).
+/// `BackupFileExists`: only for a name the dialog never asked about (the
+/// `.rlbackup` the VM adds to a name without an extension).
 pub const FILE_EXISTS: &str = "A file with that name is already there. Pick another name.";
-/// An empty path field.
-pub const ENTER_BACKUP_PATH: &str = "Enter where to save the backup file.";
 /// Core: no file name in the path.
 pub const ENTER_FILE_NAME: &str = "Enter a file name for the backup.";
 /// The backup could not be written (no folder, no permission, disk full).
@@ -66,12 +83,15 @@ pub const ALREADY_HERE: &str = "This wallet is already on this computer.";
 pub const NAME_TAKEN: &str = "A wallet with this name is already here. Pick another name.";
 /// The wallet password of the backup is wrong.
 pub const WRONG_PASSWORD: &str = "Wrong password";
-/// An empty path field on the restore screen.
-pub const ENTER_RESTORE_PATH: &str = "Enter the backup file's path.";
+/// No backup file chosen yet on the restore screen (the line under the
+/// "Choose wallet file…" button).
+pub const NO_FILE_CHOSEN: &str = "No file chosen yet.";
+/// Restore pressed before a file was chosen.
+pub const CHOOSE_BACKUP_FILE: &str = "Choose the backup file.";
 /// An empty password box on the restore screen.
 pub const ENTER_BACKUP_PASSWORD: &str = "Enter the password the backup was made with.";
 /// The backup file could not be read.
-pub const READ_FAILED: &str = "Couldn't read that file. Check the path and try again.";
+pub const READ_FAILED: &str = "Couldn't read that file. Try again or choose another file.";
 /// Core's one-wallet-per-folder rule.
 pub const ONE_WALLET: &str =
     "A wallet already exists in this folder. Restart Raptor Lite to open it.";
@@ -89,6 +109,11 @@ pub enum BackupResult {
     Backup(Result<BackupInfo, CoreError>),
     /// `restore_backup` finished.
     Restore(Result<WalletInfo, CoreError>),
+    /// The Save dialog's answer (P6-V48): the file to write, or `None`
+    /// (cancelled).
+    SaveChosen(Option<PathBuf>),
+    /// The Open dialog's answer on the restore screen (P6-V48).
+    OpenChosen(Option<PathBuf>),
 }
 
 impl std::fmt::Debug for BackupResult {
@@ -98,8 +123,80 @@ impl std::fmt::Debug for BackupResult {
             Self::TwoStep(on) => write!(f, "TwoStep({on})"),
             Self::Backup(r) => write!(f, "Backup(ok: {})", r.is_ok()),
             Self::Restore(r) => write!(f, "Restore(ok: {})", r.is_ok()),
+            Self::SaveChosen(p) => write!(f, "SaveChosen(chosen: {})", p.is_some()),
+            Self::OpenChosen(p) => write!(f, "OpenChosen(chosen: {})", p.is_some()),
         }
     }
+}
+
+/// A path's file name for the screen (never its folder).
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Where the backup of a chosen file goes (P6-V48), and whether a file
+/// there may be replaced. The dialog's own path may: the Save dialog asked
+/// about that name. A name without an extension gets `.rlbackup` (the Open
+/// dialog's filter shows only those), and that name was never asked about,
+/// so it is written only when free (Core's no-overwrite rule).
+#[must_use]
+pub fn backup_target(chosen: PathBuf) -> (PathBuf, bool) {
+    if chosen.extension().is_some() {
+        (chosen, true)
+    } else {
+        let mut p = chosen.into_os_string();
+        p.push(".");
+        p.push(BACKUP_EXTENSION);
+        (PathBuf::from(p), false)
+    }
+}
+
+/// A temporary name beside the target, never reused in this process.
+fn temp_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    format!(".rl-save-{}-{nanos:x}-{n}.tmp", std::process::id())
+}
+
+/// Write a backup to `dest`, replacing a file there atomically (P6-V48):
+/// `write` (Core's `backup_wallet`) makes a NEW owner-only file under a
+/// temporary name in the same folder — flushed, 0600 on Unix from creation
+/// — then one rename puts it at `dest`. On any error the file at `dest`
+/// stays as it was and no temporary file stays. Error texts carry no path.
+///
+/// # Errors
+/// `write`'s error, or `CoreError::Io` when the rename fails.
+pub fn replace_with_backup(
+    dest: &Path,
+    write: impl FnOnce(PathBuf) -> Result<BackupInfo, CoreError>,
+) -> Result<BackupInfo, CoreError> {
+    if dest.file_name().is_none() {
+        return Err(CoreError::Other(
+            "Choose a file name for the backup.".into(),
+        ));
+    }
+    let dir = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let temp = dir.join(temp_name());
+    // Core leaves nothing at `temp` on an error.
+    let info = write(temp.clone())?;
+    if let Err(e) = std::fs::rename(&temp, dest) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(CoreError::Io(e.kind().to_string()));
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        // The rename itself reaches the disk (best effort, as Core's own).
+        let _ = d.sync_all();
+    }
+    Ok(info)
 }
 
 /// "1 second" / "N seconds" (lock.rs's wording).
@@ -111,18 +208,11 @@ fn seconds_words(n: u64) -> String {
     }
 }
 
-/// The user's home folder (`$HOME`; `%USERPROFILE%` on Windows).
-fn home_dir() -> Option<PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
 /// The suggested backup file: `<home>/<stem>-<YYYY-MM-DD>.rlbackup` (the
 /// local date of `unix_secs` in `zone` — P6-V30b; P6-V30d/V44: the
 /// effective display zone, `format::display_zone`, in production); a bare
-/// file name without a home folder.
+/// file name without a home folder. The Save dialog gets the bare name
+/// (P6-V48: the dialog picks the folder).
 #[must_use]
 pub fn suggested_path(
     home: Option<PathBuf>,
@@ -156,13 +246,18 @@ pub fn size_words(bytes: u64) -> String {
 /// The Tools backup section's state.
 #[derive(Default)]
 pub struct BackupVm {
-    path_error: String,
+    file_error: String,
     password_error: String,
     code_error: String,
     done_text: String,
     in_flight: bool,
-    /// The user typed in the path field: entering Tools keeps their text.
-    path_edited: bool,
+    /// The Save dialog is open (its answer has not come back yet).
+    dialog_open: bool,
+    /// The page was left or locked while the dialog was open: its answer
+    /// is dropped when it comes.
+    dialog_dropped: bool,
+    /// The file being written (its name only, for the success line).
+    saving_name: String,
     /// Core's `lock_status().second_factor` (the last one read).
     hint_code: bool,
     /// Core answered a backup with a two-step answer.
@@ -181,10 +276,11 @@ impl BackupVm {
         self.hint_code || self.core_asked_code
     }
 
-    /// A backup is being written or a code wait runs.
+    /// The Save dialog is open, a backup is being written or a code wait
+    /// runs.
     #[must_use]
     pub fn busy(&self) -> bool {
-        self.in_flight || self.wait_secs > 0
+        self.in_flight || self.dialog_open || self.wait_secs > 0
     }
 
     /// The code box's line: the wait counts down in V19a's words.
@@ -201,27 +297,37 @@ impl BackupVm {
 
     /// Clear every line (a new press, leaving the page, the lock).
     fn clear_lines(&mut self) {
-        self.path_error.clear();
+        self.file_error.clear();
         self.password_error.clear();
         self.code_error.clear();
         self.done_text.clear();
     }
 
-    /// Apply a finished backup; `path` is the field's text at the press.
-    fn apply(&mut self, res: Result<BackupInfo, CoreError>, path: &str, now: Instant) {
+    /// The Save dialog's name: `<wallet>-<date>.rlbackup` (the default stem
+    /// until a finished backup told the wallet's name).
+    fn suggested_name(&self, unix_secs: i64) -> String {
+        let stem = self.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
+        suggested_path(None, stem, unix_secs, &display_zone())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Apply a finished backup; `name` is the written file's name (no
+    /// folder: the success line names the file only).
+    fn apply(&mut self, res: Result<BackupInfo, CoreError>, name: &str, now: Instant) {
         self.in_flight = false;
         let e = match res {
             Ok(info) => {
                 if !info.wallet_name.is_empty() {
                     self.wallet_name = Some(info.wallet_name);
                 }
-                self.done_text = format!("Backup saved ({}) to {path}", size_words(info.bytes));
+                self.done_text = format!("Backup saved ({}) as {name}", size_words(info.bytes));
                 return;
             }
             Err(e) => e,
         };
         match e {
-            CoreError::BackupFileExists => self.path_error = FILE_EXISTS.to_owned(),
+            CoreError::BackupFileExists => self.file_error = FILE_EXISTS.to_owned(),
             CoreError::WrongPassword => self.password_error = unlock_error_message(&e),
             CoreError::SecondFactorRequired
             | CoreError::SecondFactorWrong
@@ -237,13 +343,13 @@ impl BackupVm {
                 }
             }
             CoreError::Other(m) if m.starts_with("Choose a file name") => {
-                self.path_error = ENTER_FILE_NAME.to_owned();
+                self.file_error = ENTER_FILE_NAME.to_owned();
             }
-            CoreError::Io(_) => self.path_error = WRITE_FAILED.to_owned(),
+            CoreError::Io(_) => self.file_error = WRITE_FAILED.to_owned(),
             CoreError::NoWallet | CoreError::NotStarted | CoreError::WalletFileChanged => {
                 self.password_error = unlock_error_message(&e);
             }
-            _ => self.path_error = BACKUP_FAILED.to_owned(),
+            _ => self.file_error = BACKUP_FAILED.to_owned(),
         }
     }
 
@@ -266,16 +372,36 @@ impl BackupVm {
 /// The restore-from-backup screen's state.
 #[derive(Default)]
 pub struct RestoreBackupVm {
-    path_error: String,
+    /// The backup file the Open dialog returned (P6-V48).
+    chosen: Option<PathBuf>,
+    file_error: String,
     name_error: String,
     password_error: String,
     form_error: String,
     in_flight: bool,
+    /// The Open dialog is open (its answer has not come back yet).
+    dialog_open: bool,
+    /// The screen was left while the dialog was open: its answer is
+    /// dropped when it comes.
+    dialog_dropped: bool,
 }
 
 impl RestoreBackupVm {
+    /// The Open dialog is open or a restore runs: the form is disabled.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.in_flight || self.dialog_open
+    }
+
+    /// The chosen file's name (never its folder), or [`NO_FILE_CHOSEN`].
+    fn file_text(&self) -> String {
+        self.chosen
+            .as_deref()
+            .map_or_else(|| NO_FILE_CHOSEN.to_owned(), file_name_of)
+    }
+
     fn clear_lines(&mut self) {
-        self.path_error.clear();
+        self.file_error.clear();
         self.name_error.clear();
         self.password_error.clear();
         self.form_error.clear();
@@ -284,9 +410,9 @@ impl RestoreBackupVm {
     /// Apply a refused restore (success is handled by the app VM).
     fn apply_error(&mut self, e: &CoreError) {
         match e {
-            CoreError::BackupDamaged => self.path_error = DAMAGED.to_owned(),
-            CoreError::BackupTooNew => self.path_error = TOO_NEW.to_owned(),
-            CoreError::Io(_) => self.path_error = READ_FAILED.to_owned(),
+            CoreError::BackupDamaged => self.file_error = DAMAGED.to_owned(),
+            CoreError::BackupTooNew => self.file_error = TOO_NEW.to_owned(),
+            CoreError::Io(_) => self.file_error = READ_FAILED.to_owned(),
             CoreError::WrongPassword => self.password_error = WRONG_PASSWORD.to_owned(),
             CoreError::WalletAlreadyHere => self.form_error = ALREADY_HERE.to_owned(),
             CoreError::Other(m) if m.starts_with("A wallet with this name") => {
@@ -307,11 +433,17 @@ impl AppVm {
         &self.backup
     }
 
+    /// The restore-from-backup screen's state (a read-only test hook).
+    #[must_use]
+    pub fn restore_backup(&self) -> &RestoreBackupVm {
+        &self.restore_backup
+    }
+
     /// Push the backup section's state into the `ToolsBackup` global.
     pub(super) fn sync_backup(&self) {
         let g = self.app.global::<ToolsBackupGlobal>();
         let b = &self.backup;
-        g.set_path_error(b.path_error.as_str().into());
+        g.set_file_error(b.file_error.as_str().into());
         g.set_password_error(b.password_error.as_str().into());
         g.set_code_error(b.code_line().into());
         g.set_done_text(b.done_text.as_str().into());
@@ -323,26 +455,16 @@ impl AppVm {
     pub(super) fn sync_restore_backup(&self) {
         let g = self.app.global::<RestoreBackupGlobal>();
         let r = &self.restore_backup;
-        g.set_path_error(r.path_error.as_str().into());
+        g.set_file_text(r.file_text().into());
+        g.set_file_error(r.file_error.as_str().into());
         g.set_name_error(r.name_error.as_str().into());
         g.set_password_error(r.password_error.as_str().into());
         g.set_form_error(r.form_error.as_str().into());
-        g.set_busy(r.in_flight);
+        g.set_busy(r.busy());
     }
 
-    /// Entering Tools: suggest a file (unless the user typed one) and read
-    /// whether two-step unlock is on (the code box).
+    /// Entering Tools: read whether two-step unlock is on (the code box).
     pub(super) fn enter_backup(&mut self) {
-        if !self.backup.path_edited {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-            let stem = self.backup.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
-            let path = suggested_path(home_dir(), stem, now, &display_zone());
-            self.app
-                .global::<ToolsBackupGlobal>()
-                .set_path(path.to_string_lossy().as_ref().into());
-        }
         self.sync_backup();
         let Some(h) = &self.handle else { return };
         let tx = self.results_tx.clone();
@@ -356,41 +478,77 @@ impl AppVm {
         );
     }
 
-    /// Leaving Tools or the lock: the boxes empty and the lines clear (the
-    /// success line names the path).
+    /// Leaving Tools or the lock: the boxes empty and the lines clear; an
+    /// open Save dialog's answer will be dropped (P6-V48).
     pub(super) fn backup_on_leave(&mut self) {
         let g = self.app.global::<ToolsBackupGlobal>();
         g.set_password(SharedString::new());
         g.set_code(SharedString::new());
+        self.backup.dialog_dropped = self.backup.dialog_open;
         self.backup.clear_lines();
         self.sync_backup();
     }
 
-    /// Leaving the restore screen: the password box empties, the lines clear.
+    /// Leaving the restore screen: the password box empties, the lines
+    /// clear; an open Open dialog's answer will be dropped (P6-V48).
     pub(super) fn restore_backup_on_leave(&mut self) {
         self.app
             .global::<RestoreBackupGlobal>()
             .set_password(SharedString::new());
+        self.restore_backup.dialog_dropped = self.restore_backup.dialog_open;
         self.restore_backup.clear_lines();
         self.sync_restore_backup();
     }
 
-    fn backup_path_edited(&mut self) {
-        self.note_activity();
-        self.backup.path_edited = true;
-        if !self.backup.path_error.is_empty() || !self.backup.done_text.is_empty() {
-            self.backup.path_error.clear();
-            self.backup.done_text.clear();
-            self.sync_backup();
-        }
-    }
-
-    /// Back up: read the boxes into secrets, clear them at once, call Core.
+    /// "Save wallet file…" (or Enter in a box): an empty password box asks
+    /// for the password; otherwise the system's Save dialog opens on the
+    /// suggested name (P6-V48). The boxes keep their text until the dialog
+    /// returns a file ([`Self::backup_file_chosen`]).
     fn backup_pressed(&mut self) {
         self.note_activity();
         if self.backup.busy() {
             return; // the button is disabled anyway
         }
+        self.backup.clear_lines();
+        if self
+            .app
+            .global::<ToolsBackupGlobal>()
+            .get_password()
+            .is_empty()
+        {
+            self.backup.password_error = ENTER_PASSWORD.to_owned();
+            self.sync_backup();
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let name = self.backup.suggested_name(now);
+        self.backup.dialog_open = true;
+        self.sync_backup();
+        let tx = self.results_tx.clone();
+        self.file_dialog.save_file(
+            self.app.window(),
+            &name,
+            BACKUP_FILTER,
+            Box::new(move |chosen| {
+                let _ = tx.send(VmResult::Backup(BackupResult::SaveChosen(chosen)));
+            }),
+        );
+    }
+
+    /// The Save dialog answered. Cancel writes nothing and says nothing; a
+    /// file: read the boxes into secrets, clear them at once, call Core.
+    fn backup_file_chosen(&mut self, chosen: Option<PathBuf>) {
+        self.backup.dialog_open = false;
+        if std::mem::take(&mut self.backup.dialog_dropped) {
+            self.sync_backup();
+            return;
+        }
+        let Some(chosen) = chosen else {
+            self.sync_backup();
+            return;
+        };
         let g = self.app.global::<ToolsBackupGlobal>();
         let password: SecretString = Zeroizing::new(g.get_password().to_string());
         let code: Option<SecretString> = self
@@ -400,18 +558,14 @@ impl AppVm {
             .filter(|c| !c.is_empty());
         g.set_password(SharedString::new());
         g.set_code(SharedString::new());
-        let path = g.get_path().trim().to_owned();
         self.backup.clear_lines();
-        if path.is_empty() {
-            self.backup.path_error = ENTER_BACKUP_PATH.to_owned();
-            self.sync_backup();
-            return;
-        }
         if password.is_empty() {
             self.backup.password_error = ENTER_PASSWORD.to_owned();
             self.sync_backup();
             return;
         }
+        let (dest, replace) = backup_target(chosen);
+        self.backup.saving_name = file_name_of(&dest);
         self.backup.in_flight = true;
         self.sync_backup();
         let tx = self.results_tx.clone();
@@ -421,9 +575,16 @@ impl AppVm {
             ))));
             return;
         };
-        let dest = PathBuf::from(path);
         h.clone().call(
-            move |core, rt| rt.block_on(core.backup_wallet(dest, password, code)),
+            move |core, rt| {
+                if replace {
+                    replace_with_backup(&dest, |temp| {
+                        rt.block_on(core.backup_wallet(temp, password, code))
+                    })
+                } else {
+                    rt.block_on(core.backup_wallet(dest, password, code))
+                }
+            },
             move |res| {
                 let _ = tx.send(VmResult::Backup(BackupResult::Backup(flatten_result(res))));
             },
@@ -433,29 +594,64 @@ impl AppVm {
     fn restore_backup_edited(&mut self) {
         self.note_activity();
         let r = &mut self.restore_backup;
-        if !r.path_error.is_empty() || !r.name_error.is_empty() || !r.form_error.is_empty() {
-            r.path_error.clear();
+        if !r.file_error.is_empty() || !r.name_error.is_empty() || !r.form_error.is_empty() {
+            r.file_error.clear();
             r.name_error.clear();
             r.form_error.clear();
             self.sync_restore_backup();
         }
     }
 
+    /// "Choose wallet file…": the system's Open dialog, filtered to backup
+    /// files (P6-V48).
+    fn restore_choose_requested(&mut self) {
+        self.note_activity();
+        if self.restore_backup.busy() {
+            return;
+        }
+        self.restore_backup.dialog_open = true;
+        self.sync_restore_backup();
+        let tx = self.results_tx.clone();
+        self.file_dialog.open_file(
+            self.app.window(),
+            BACKUP_FILTER,
+            Box::new(move |chosen| {
+                let _ = tx.send(VmResult::Backup(BackupResult::OpenChosen(chosen)));
+            }),
+        );
+    }
+
+    /// The Open dialog answered: a file becomes the chosen one (its lines
+    /// clear, as an edit did); Cancel leaves the screen as it was.
+    fn restore_file_chosen(&mut self, chosen: Option<PathBuf>) {
+        let r = &mut self.restore_backup;
+        r.dialog_open = false;
+        if !std::mem::take(&mut r.dialog_dropped)
+            && let Some(p) = chosen
+        {
+            r.chosen = Some(p);
+            r.file_error.clear();
+            r.name_error.clear();
+            r.form_error.clear();
+        }
+        self.sync_restore_backup();
+    }
+
     /// Restore: check the fields, read the password, clear it, call Core.
     fn restore_backup_requested(&mut self) {
         self.note_activity();
-        if self.restore_backup.in_flight {
+        if self.restore_backup.busy() {
             return;
         }
         let g = self.app.global::<RestoreBackupGlobal>();
         let password: SecretString = Zeroizing::new(g.get_password().to_string());
         g.set_password(SharedString::new());
-        let path = g.get_path().trim().to_owned();
         let name = g.get_name().trim().to_owned();
         let r = &mut self.restore_backup;
         r.clear_lines();
-        if path.is_empty() {
-            r.path_error = ENTER_RESTORE_PATH.to_owned();
+        let chosen = r.chosen.clone();
+        if chosen.is_none() {
+            r.file_error = CHOOSE_BACKUP_FILE.to_owned();
         }
         if let Some(ne) = rl_core::wallet_name_error(&name) {
             r.name_error = ne.message().to_owned();
@@ -463,10 +659,11 @@ impl AppVm {
         if password.is_empty() {
             r.password_error = ENTER_BACKUP_PASSWORD.to_owned();
         }
-        if !r.path_error.is_empty() || !r.name_error.is_empty() || !r.password_error.is_empty() {
+        let Some(src) = chosen.filter(|_| r.name_error.is_empty() && r.password_error.is_empty())
+        else {
             self.sync_restore_backup();
             return;
-        }
+        };
         r.in_flight = true;
         self.sync_restore_backup();
         let tx = self.results_tx.clone();
@@ -476,7 +673,6 @@ impl AppVm {
             ))));
             return;
         };
-        let src = PathBuf::from(path);
         h.clone().call(
             move |core, rt| rt.block_on(core.restore_backup(src, name, password)),
             move |res| {
@@ -487,7 +683,7 @@ impl AppVm {
 
     fn restore_backup_cancelled(&mut self) {
         self.note_activity();
-        if self.restore_backup.in_flight {
+        if self.restore_backup.busy() {
             return;
         }
         // Leaving the screen wipes its password (wipe_left_route_secrets).
@@ -504,14 +700,16 @@ impl AppVm {
                 self.backup.hint_code = on;
                 self.sync_backup();
             }
+            BackupResult::SaveChosen(chosen) => self.backup_file_chosen(chosen),
+            BackupResult::OpenChosen(chosen) => self.restore_file_chosen(chosen),
             BackupResult::Backup(res) => {
                 // Both boxes empty on every outcome (008/009; they cleared
-                // at the press too).
+                // when the dialog returned the file too).
                 let g = self.app.global::<ToolsBackupGlobal>();
                 g.set_password(SharedString::new());
                 g.set_code(SharedString::new());
-                let path = g.get_path().to_string();
-                self.backup.apply(res, &path, Instant::now());
+                let name = std::mem::take(&mut self.backup.saving_name);
+                self.backup.apply(res, &name, Instant::now());
                 self.sync_backup();
             }
             BackupResult::Restore(res) => {
@@ -520,7 +718,7 @@ impl AppVm {
                 g.set_password(SharedString::new());
                 match res {
                     Ok(_info) => {
-                        g.set_path(SharedString::new());
+                        self.restore_backup.chosen = None;
                         g.set_name(SharedString::new());
                         self.restore_backup.clear_lines();
                         self.sync_restore_backup();
@@ -560,8 +758,6 @@ impl AppVm {
 pub fn wire_backup(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     let g = app.global::<ToolsBackupGlobal>();
     let v = vm.clone();
-    g.on_path_edited(move |_t| with_vm(&v, AppVm::backup_path_edited));
-    let v = vm.clone();
     g.on_backup_pressed(move || with_vm(&v, AppVm::backup_pressed));
 
     let v = vm.clone();
@@ -572,7 +768,7 @@ pub fn wire_backup(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
 
     let r = app.global::<RestoreBackupGlobal>();
     let v = vm.clone();
-    r.on_path_edited(move |_t| with_vm(&v, AppVm::restore_backup_edited));
+    r.on_choose_requested(move || with_vm(&v, AppVm::restore_choose_requested));
     let v = vm.clone();
     r.on_name_edited(move |_t| with_vm(&v, AppVm::restore_backup_edited));
     let v = vm.clone();
@@ -633,15 +829,76 @@ mod tests {
         let mut b = BackupVm::default();
         b.apply(
             Err(CoreError::BackupFileExists),
-            "/secret/place",
+            "place.rlbackup",
             Instant::now(),
         );
-        assert_eq!(b.path_error, FILE_EXISTS);
+        assert_eq!(b.file_error, FILE_EXISTS);
         assert!(b.done_text.is_empty());
         let mut r = RestoreBackupVm::default();
         r.apply_error(&CoreError::BackupDamaged);
-        assert_eq!(r.path_error, DAMAGED);
+        assert_eq!(r.file_error, DAMAGED);
         r.apply_error(&CoreError::WalletAlreadyHere);
         assert_eq!(r.form_error, ALREADY_HERE);
+    }
+
+    /// P6-V48: the dialog's own path may be replaced; a name without an
+    /// extension gets `.rlbackup` and is written only when free.
+    #[test]
+    fn a_name_without_an_extension_gets_one_and_is_never_replaced() {
+        let (p, replace) = backup_target(PathBuf::from("/d/alpha.rlbackup"));
+        assert_eq!((p, replace), (PathBuf::from("/d/alpha.rlbackup"), true));
+        let (p, replace) = backup_target(PathBuf::from("/d/alpha.bak"));
+        assert_eq!((p, replace), (PathBuf::from("/d/alpha.bak"), true));
+        let (p, replace) = backup_target(PathBuf::from("/d/alpha"));
+        assert_eq!((p, replace), (PathBuf::from("/d/alpha.rlbackup"), false));
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rl-gui-v48-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("scratch dir");
+        d
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn info() -> BackupInfo {
+        BackupInfo {
+            bytes: 3,
+            wallet_name: String::new(),
+        }
+    }
+
+    /// P6-V48: the new file lands in one rename over the old one; a failed
+    /// write leaves the old file byte-identical and no temporary file.
+    #[test]
+    fn a_replace_is_one_rename_and_a_failure_keeps_the_old_file() {
+        let d = scratch_dir("replace");
+        let dest = d.join("alpha.rlbackup");
+        std::fs::write(&dest, b"old").expect("the old file");
+
+        let res = replace_with_backup(&dest, |_temp| Err(CoreError::WrongPassword));
+        assert!(matches!(res, Err(CoreError::WrongPassword)));
+        assert_eq!(std::fs::read(&dest).expect("read"), b"old");
+        assert_eq!(names(&d), vec!["alpha.rlbackup".to_owned()]);
+
+        let res = replace_with_backup(&dest, |temp| {
+            assert_eq!(temp.parent(), Some(d.as_path()), "beside the target");
+            assert!(!temp.exists(), "a new name");
+            std::fs::write(&temp, b"new").map_err(|e| CoreError::Io(e.to_string()))?;
+            Ok(info())
+        });
+        assert!(res.is_ok());
+        assert_eq!(std::fs::read(&dest).expect("read"), b"new");
+        assert_eq!(names(&d), vec!["alpha.rlbackup".to_owned()]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

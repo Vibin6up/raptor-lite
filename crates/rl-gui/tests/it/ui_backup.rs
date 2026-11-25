@@ -1,7 +1,9 @@
 //! P6-V26b (finding 065 part A): the encrypted wallet-file backup in Tools
 //! and "Restore from a backup file" on the welcome screen, driven through
 //! the real controls (`support::input`: clicks and typed keys on visible,
-//! enabled elements).
+//! enabled elements). P6-V48: "Save wallet file…" and "Choose wallet
+//! file…" open the system's dialogs; here a `ScriptedDialog` answers them
+//! (no test opens a real dialog).
 //!
 //! The Core tests run node-less regtest Cores (the runtime slot is
 //! process-wide: one Core at a time, stopped by `StopOnDrop` even on a red
@@ -23,8 +25,10 @@ use rl_core::api::{CreateWallet, RestoreSource, RestoreWallet, SecretString};
 use rl_core::driver::LiveDriver;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::backup::{
-    ALREADY_HERE, BackupResult, DAMAGED, FILE_EXISTS, NAME_TAKEN, WRONG_PASSWORD,
+    ALREADY_HERE, BACKUP_FILTER, BackupResult, CHOOSE_BACKUP_FILE, DAMAGED, FILE_EXISTS,
+    NAME_TAKEN, NO_FILE_CHOSEN, WRONG_PASSWORD,
 };
+use rl_gui::vm::file_dialog::{DialogAsk, ScriptedDialog};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm, VmResult};
 use rl_gui::{App, OnboardingRestoreBackup, ToolsBackup};
@@ -232,19 +236,48 @@ fn open_tools(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     assert_eq!(route(vm), Screen::Tools);
 }
 
-/// Fill the backup section and press Back up; wait for Core's answer.
-fn back_up(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, dest: &Path, password: &str, code: Option<&str>) {
-    type_into(
-        app.as_ref(),
-        &field(app, "Backup file"),
-        &dest.to_string_lossy(),
-    );
+/// The scripted Save/Open dialog, installed in the VM (P6-V48); the test
+/// queues its answers on the returned clone.
+fn fake_dialog(vm: &Rc<Mutex<AppVm>>) -> ScriptedDialog {
+    let d = ScriptedDialog::new();
+    vm.lock()
+        .expect("vm lock")
+        .set_file_dialog(Box::new(d.clone()));
+    d
+}
+
+/// The Save button (P6-V48).
+const SAVE: &str = "Save wallet file…";
+/// The restore screen's Open button (P6-V48).
+const CHOOSE: &str = "Choose wallet file…";
+
+/// Fill the backup section, press "Save wallet file…" with the dialog set
+/// to answer `dest`; wait for Core's answer.
+fn back_up(
+    app: &Rc<App>,
+    vm: &Rc<Mutex<AppVm>>,
+    dialog: &ScriptedDialog,
+    dest: &Path,
+    password: &str,
+    code: Option<&str>,
+) {
     type_into(app.as_ref(), &field(app, "Wallet password"), password);
     if let Some(c) = code {
         type_into(app.as_ref(), &field(app, "Two-step code"), c);
     }
-    press(app, "Back up");
+    dialog.answer(Some(dest.to_path_buf()));
+    press(app, SAVE);
     pump_until(vm, "the backup's answer", |v| !v.backup().busy());
+}
+
+/// "Choose wallet file…" with the dialog set to answer `answer`; wait until
+/// the screen took the answer.
+fn choose(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, dialog: &ScriptedDialog, answer: Option<&Path>) {
+    dialog.answer(answer.map(Path::to_path_buf));
+    press(app, CHOOSE);
+    pump_until(vm, "the Open dialog's answer", |v| {
+        !v.restore_backup().busy()
+    });
 }
 
 /// Welcome → "Restore from a backup file".
@@ -254,13 +287,17 @@ fn open_restore(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     assert_eq!(route(vm), Screen::OnboardingRestoreBackup);
 }
 
-/// Fill the restore form and press Restore; wait for Core's answer.
-fn restore(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>, src: &Path, name: &str, password: &str) {
-    type_into(
-        app.as_ref(),
-        &field(app, "Backup file"),
-        &src.to_string_lossy(),
-    );
+/// Choose `src` in the Open dialog, fill the form and press Restore; wait
+/// for Core's answer.
+fn restore(
+    app: &Rc<App>,
+    vm: &Rc<Mutex<AppVm>>,
+    dialog: &ScriptedDialog,
+    src: &Path,
+    name: &str,
+    password: &str,
+) {
+    choose(app, vm, dialog, Some(src));
     type_into(app.as_ref(), &field(app, "Wallet name"), name);
     type_into(app.as_ref(), &field(app, "Backup password"), password);
     let app2 = app.clone();
@@ -317,8 +354,9 @@ fn a_backup_restores_in_a_fresh_folder_locked_with_the_same_addresses() {
     let balances = format!("{:?}", core_call(&h, |core, _rt| core.snapshot()).balances);
 
     let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
-    back_up(&app, &vm, &file, PW, None);
+    back_up(&app, &vm, &dialog, &file, PW, None);
     let done = app.global::<ToolsBackup>().get_done_text().to_string();
     assert!(
         done.starts_with("Backup saved ("),
@@ -336,6 +374,7 @@ fn a_backup_restores_in_a_fresh_folder_locked_with_the_same_addresses() {
     let _guard2 = StopOnDrop::new(&h2);
     assert!(wallet_files(&dir_b).is_empty(), "a fresh folder");
     let (app, vm) = app_at(Some(&h2), Screen::OnboardingWelcome, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_restore(&app, &vm);
     assert!(
         says(
@@ -344,7 +383,7 @@ fn a_backup_restores_in_a_fresh_folder_locked_with_the_same_addresses() {
         ),
         "the catch-up line"
     );
-    restore(&app, &vm, &file, "alpha", PW);
+    restore(&app, &vm, &dialog, &file, "alpha", PW);
     pump_until(&vm, "the lock screen", |v| v.route() == Screen::Lock);
     assert!(
         app.global::<OnboardingRestoreBackup>()
@@ -371,12 +410,114 @@ fn a_backup_restores_in_a_fresh_folder_locked_with_the_same_addresses() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
-/// A file that is already there is refused with the brief's sentence and
-/// left byte-identical; a wrong password writes nothing (no file, no
-/// temporary file) and says "Wrong password". Red: BackupFileExists or
-/// WrongPassword mapped to the generic sentence.
+/// P6-V48: the Save dialog's file is written — not the suggested name, not
+/// anywhere else. The dialog opened on `raptor-lite-wallet-<date>.rlbackup`
+/// with the backup filter. Red (the brief's mutation): the backup written
+/// to the suggested name, the dialog's path ignored.
 #[test]
-fn an_existing_file_is_kept_and_a_wrong_password_writes_nothing() {
+fn the_backup_goes_to_the_file_the_save_dialog_returned() {
+    let out = scratch("sv-out");
+    let chosen = out.join("my-chosen-copy.rlbackup");
+    let dir = scratch("sv");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    back_up(&app, &vm, &dialog, &chosen, PW, None);
+    let asked = dialog.asked();
+    let [
+        DialogAsk::Save {
+            suggested_name,
+            filter,
+        },
+    ] = asked.as_slice()
+    else {
+        panic!("one Save dialog: {asked:?}");
+    };
+    assert!(
+        suggested_name.starts_with("raptor-lite-wallet-")
+            && suggested_name.ends_with(".rlbackup")
+            && !suggested_name.contains(['/', '\\']),
+        "a bare suggested name: {suggested_name}"
+    );
+    assert_eq!(*filter, BACKUP_FILTER);
+    assert!(chosen.is_file(), "the chosen file was written");
+    assert_eq!(
+        files_in(&out),
+        vec!["my-chosen-copy.rlbackup".to_owned()],
+        "only the chosen file, no temporary file"
+    );
+    assert!(
+        !Path::new(suggested_name).exists(),
+        "nothing at the suggested name"
+    );
+    assert!(tools_boxes_empty(&app), "done: the boxes are empty");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-V48: Cancel in the Save dialog writes nothing and says nothing: no
+/// line, no file (not at the suggested name either), the password still in
+/// its box for the next try. Red: a cancel that goes on with the suggested
+/// name.
+#[test]
+fn cancel_in_the_save_dialog_writes_nothing_and_says_nothing() {
+    let dir = scratch("cx");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    dialog.answer(None);
+    press(&app, SAVE);
+    // Long enough for a backup Core would have written (one KDF run).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let _ = vm.lock().expect("vm lock").pump_results();
+        tick(1);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!vm.lock().expect("vm lock").backup().busy(), "not busy");
+    let g = app.global::<ToolsBackup>();
+    assert!(
+        g.get_done_text().is_empty()
+            && g.get_file_error().is_empty()
+            && g.get_password_error().is_empty()
+            && g.get_code_error().is_empty(),
+        "says nothing"
+    );
+    let asked = dialog.asked();
+    let [DialogAsk::Save { suggested_name, .. }] = asked.as_slice() else {
+        panic!("one Save dialog: {asked:?}");
+    };
+    assert!(
+        !Path::new(suggested_name).exists(),
+        "nothing at the suggested name"
+    );
+    assert!(
+        g.get_password().as_str() == PW,
+        "the password box kept its text"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-V48: a file the Save dialog returned that exists (the dialog asked,
+/// the user said replace) is replaced atomically: a wrong password leaves
+/// it byte-identical with no temporary file beside it; the right one puts
+/// the new owner-only backup in its place in one rename. A name without an
+/// extension gets `.rlbackup`, which the dialog never asked about, so an
+/// existing `.rlbackup` there is kept (V26b's sentence). Red: V26b's
+/// no-overwrite (FILE_EXISTS for the dialog's own file).
+#[test]
+fn a_confirmed_existing_file_is_replaced_atomically() {
     let out = scratch("ex-out");
     let existing = out.join("taken.rlbackup");
     std::fs::write(&existing, b"keep these bytes").expect("write the existing file");
@@ -385,32 +526,187 @@ fn an_existing_file_is_kept_and_a_wrong_password_writes_nothing() {
     let _guard = StopOnDrop::new(&h);
     create(&h, "alpha");
     let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
 
-    back_up(&app, &vm, &existing, PW, None);
+    back_up(&app, &vm, &dialog, &existing, WRONG, None);
     let g = app.global::<ToolsBackup>();
-    assert_eq!(g.get_path_error().as_str(), FILE_EXISTS);
+    assert_eq!(g.get_password_error().as_str(), WRONG_PASSWORD);
     assert!(g.get_done_text().is_empty(), "no success line");
     assert_eq!(
         std::fs::read(&existing).expect("read back"),
         b"keep these bytes",
-        "the existing file is byte-identical"
+        "wrong: the existing file is byte-identical"
     );
-    assert!(tools_boxes_empty(&app), "refused: the boxes are empty");
-
-    let fresh = out.join("fresh.rlbackup");
-    back_up(&app, &vm, &fresh, WRONG, None);
-    let g = app.global::<ToolsBackup>();
-    assert_eq!(g.get_password_error().as_str(), WRONG_PASSWORD);
     assert_eq!(
         files_in(&out),
         vec!["taken.rlbackup".to_owned()],
-        "nothing written"
+        "wrong: no temporary file"
     );
     assert!(tools_boxes_empty(&app), "wrong: the boxes are empty");
+
+    back_up(&app, &vm, &dialog, &out.join("taken"), PW, None);
+    let g = app.global::<ToolsBackup>();
+    assert_eq!(g.get_file_error().as_str(), FILE_EXISTS);
+    assert_eq!(
+        std::fs::read(&existing).expect("read back"),
+        b"keep these bytes",
+        "an added extension never replaces"
+    );
+
+    back_up(&app, &vm, &dialog, &existing, PW, None);
+    let g = app.global::<ToolsBackup>();
+    let done = g.get_done_text().to_string();
+    assert!(done.starts_with("Backup saved ("), "replaced: {done}");
+    assert!(g.get_file_error().is_empty(), "no file line");
+    let bytes = std::fs::read(&existing).expect("read back");
+    assert!(
+        bytes.len() > 64 && bytes != b"keep these bytes",
+        "the new backup is in place"
+    );
+    assert_eq!(
+        files_in(&out),
+        vec!["taken.rlbackup".to_owned()],
+        "replaced: no temporary file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&existing)
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "a new owner-only file, not the old one rewritten"
+        );
+    }
+    assert!(tools_boxes_empty(&app), "done: the boxes are empty");
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-V48: the success line names the file only — never its folder.
+/// Red: the line naming the whole path (V26b's "to <path>").
+#[test]
+fn the_success_line_names_the_file_only() {
+    let out = scratch("nm-out");
+    let file = out.join("named-copy.rlbackup");
+    let dir = scratch("nm");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    back_up(&app, &vm, &dialog, &file, PW, None);
+    let done = app.global::<ToolsBackup>().get_done_text().to_string();
+    assert!(
+        done.starts_with("Backup saved (") && done.ends_with(") as named-copy.rlbackup"),
+        "the line: {done}"
+    );
+    let folder = out.to_string_lossy().into_owned();
+    assert!(
+        !done.contains(folder.as_str()) && !done.contains(['/', '\\']),
+        "no folder in the line: {done}"
+    );
+    assert!(says(&app, &done), "the line shows");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-V48: the restore screen opens the file the Open dialog returned
+/// (Core reads it: a junk file is refused as damaged), and Cancel in a
+/// second Open dialog leaves the screen as it was (the file, the typed name
+/// and password). Restore before any file asks for one. Red: an Open answer
+/// that is dropped, or a cancel that forgets the chosen file.
+#[test]
+fn restore_opens_the_chosen_file_and_cancel_keeps_the_screen() {
+    let out = scratch("op-out");
+    let junk = out.join("picked-junk.rlbackup");
+    std::fs::write(&junk, b"not a backup at all").expect("write junk");
+    let dir = scratch("op");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm) = app_at(Some(&h), Screen::OnboardingWelcome, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_restore(&app, &vm);
+    assert!(says(&app, NO_FILE_CHOSEN), "no file yet");
+
+    type_into(app.as_ref(), &field(&app, "Wallet name"), "gamma");
+    type_into(app.as_ref(), &field(&app, "Backup password"), PW);
+    press(&app, "Restore");
+    tick(2);
+    let g = app.global::<OnboardingRestoreBackup>();
+    assert_eq!(g.get_file_error().as_str(), CHOOSE_BACKUP_FILE);
+
+    choose(&app, &vm, &dialog, Some(&junk));
+    assert_eq!(
+        dialog.asked(),
+        vec![DialogAsk::Open {
+            filter: BACKUP_FILTER
+        }]
+    );
+    assert!(says(&app, "picked-junk.rlbackup"), "the chosen file's name");
+    let g = app.global::<OnboardingRestoreBackup>();
+    assert!(g.get_file_error().is_empty(), "the file line cleared");
+    type_into(app.as_ref(), &field(&app, "Backup password"), PW);
+
+    choose(&app, &vm, &dialog, None);
+    let g = app.global::<OnboardingRestoreBackup>();
+    assert!(says(&app, "picked-junk.rlbackup"), "cancel: the file stays");
+    assert_eq!(g.get_name().as_str(), "gamma", "cancel: the name stays");
+    assert!(!g.get_password().is_empty(), "cancel: the password stays");
+    assert!(
+        g.get_file_error().is_empty() && g.get_form_error().is_empty(),
+        "cancel: no line"
+    );
+    assert_eq!(route(&vm), Screen::OnboardingRestoreBackup);
+
+    let app2 = app.clone();
+    press(&app, "Restore");
+    pump_until(&vm, "the restore's answer", move |_| {
+        !app2.global::<OnboardingRestoreBackup>().get_busy()
+    });
+    let g = app.global::<OnboardingRestoreBackup>();
+    assert_eq!(
+        g.get_file_error().as_str(),
+        DAMAGED,
+        "Core read the chosen file"
+    );
+    assert!(wallet_files(&dir).is_empty(), "no wallet was created");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-V48: the lock while the Save dialog is open drops its answer: no
+/// backup starts and no line shows behind the lock screen. Red: the answer
+/// applied after the lock (the emptied box then says "Enter the wallet
+/// password").
+#[test]
+fn a_save_answer_after_the_lock_is_dropped() {
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    dialog.answer(Some(PathBuf::from("/nowhere/late.rlbackup")));
+    // The answer waits in the result channel until the next pump.
+    press(&app, SAVE);
+    vm.lock().expect("vm lock").show_lock();
+    tick(2);
+    pump_until(&vm, "the dropped answer", |v| !v.backup().busy());
+    let g = app.global::<ToolsBackup>();
+    assert!(
+        g.get_password_error().is_empty() && g.get_file_error().is_empty(),
+        "no line"
+    );
+    assert!(tools_boxes_empty(&app), "locked: both boxes are empty");
+    assert_eq!(route(&vm), Screen::Lock);
 }
 
 /// Two-step unlock on: the code box shows (Core's hint); the password alone
@@ -443,18 +739,26 @@ fn a_two_step_wallet_needs_the_code() {
     assert!(st.second_factor, "two-step unlock is on");
 
     let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     pump_until(&vm, "the code box", |v| v.backup().code_shown());
     tick(2);
     assert!(shown(&app, "Two-step code", AccessibleRole::TextInput).is_some());
 
-    back_up(&app, &vm, &file, PW, None);
+    back_up(&app, &vm, &dialog, &file, PW, None);
     let code_error = app.global::<ToolsBackup>().get_code_error().to_string();
     assert!(!code_error.is_empty(), "the code is asked for");
     assert!(!file.exists(), "nothing written without the code");
     assert!(tools_boxes_empty(&app));
 
-    back_up(&app, &vm, &file, PW, Some(&code_at(&key, step + 1)));
+    back_up(
+        &app,
+        &vm,
+        &dialog,
+        &file,
+        PW,
+        Some(&code_at(&key, step + 1)),
+    );
     let done = app.global::<ToolsBackup>().get_done_text().to_string();
     assert!(
         done.starts_with("Backup saved ("),
@@ -495,24 +799,25 @@ fn restore_refusals_show_their_text_and_create_no_wallet() {
     core_backup(&h, &beta_file);
     let before = wallet_files(&dir_b);
     let (app, vm) = app_at(Some(&h), Screen::OnboardingWelcome, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_restore(&app, &vm);
 
-    restore(&app, &vm, &junk, "gamma", PW);
+    restore(&app, &vm, &dialog, &junk, "gamma", PW);
     let g = app.global::<OnboardingRestoreBackup>();
-    assert_eq!(g.get_path_error().as_str(), DAMAGED);
+    assert_eq!(g.get_file_error().as_str(), DAMAGED);
     assert!(g.get_password().is_empty());
 
-    restore(&app, &vm, &alpha_file, "gamma", WRONG);
+    restore(&app, &vm, &dialog, &alpha_file, "gamma", WRONG);
     let g = app.global::<OnboardingRestoreBackup>();
     assert_eq!(g.get_password_error().as_str(), WRONG_PASSWORD);
     assert!(g.get_password().is_empty());
 
-    restore(&app, &vm, &beta_file, "delta", PW);
+    restore(&app, &vm, &dialog, &beta_file, "delta", PW);
     let g = app.global::<OnboardingRestoreBackup>();
     assert_eq!(g.get_form_error().as_str(), ALREADY_HERE);
     assert!(says(&app, ALREADY_HERE), "the form line shows");
 
-    restore(&app, &vm, &alpha_file, "beta", PW);
+    restore(&app, &vm, &dialog, &alpha_file, "beta", PW);
     let g = app.global::<OnboardingRestoreBackup>();
     assert_eq!(g.get_name_error().as_str(), NAME_TAKEN);
 
@@ -554,12 +859,13 @@ fn a_watch_only_wallet_backs_up() {
     })
     .expect("a watch-only wallet restores from the xpub");
     let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     assert!(
         says(&app, WATCH_LINE),
         "the line says the file holds no keys"
     );
-    back_up(&app, &vm, &file, PW, None);
+    back_up(&app, &vm, &dialog, &file, PW, None);
     let done = app.global::<ToolsBackup>().get_done_text().to_string();
     assert!(
         done.starts_with("Backup saved ("),
@@ -588,15 +894,17 @@ fn fill_tools_boxes(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     );
 }
 
-/// A refused press (no Core here: the runtime is not available) empties
+/// A refused backup (no Core here: the runtime is not available) empties
 /// both boxes; one appended key is then the box's whole text. Red: the
-/// press and its answer not clearing the boxes.
+/// dialog's file and Core's answer not clearing the boxes.
 #[test]
 fn tools_boxes_are_empty_after_a_refusal() {
     let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_tools(&app, &vm);
     fill_tools_boxes(&app, &vm);
-    press(&app, "Back up");
+    dialog.answer(Some(PathBuf::from("/nowhere/x.rlbackup")));
+    press(&app, SAVE);
     pump_until(&vm, "the refusal", |v| !v.backup().busy());
     assert!(tools_boxes_empty(&app), "refused: both boxes are empty");
     assert!(
@@ -638,6 +946,7 @@ fn tools_boxes_are_empty_after_the_lock() {
 #[test]
 fn restore_box_is_empty_after_back_and_a_refusal() {
     let (app, vm) = app_at(None, Screen::OnboardingWelcome, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
     open_restore(&app, &vm);
     type_into(app.as_ref(), &field(&app, "Backup password"), PW);
     press(&app, "Back");
@@ -651,7 +960,14 @@ fn restore_box_is_empty_after_back_and_a_refusal() {
     );
 
     open_restore(&app, &vm);
-    restore(&app, &vm, Path::new("/nowhere/x.rlbackup"), "gamma", PW);
+    restore(
+        &app,
+        &vm,
+        &dialog,
+        Path::new("/nowhere/x.rlbackup"),
+        "gamma",
+        PW,
+    );
     let g = app.global::<OnboardingRestoreBackup>();
     assert!(g.get_password().is_empty(), "refused: the box is empty");
     assert!(!g.get_form_error().is_empty(), "the refusal shows");
@@ -712,15 +1028,19 @@ fn reach(app: &App, label: &str, role: AccessibleRole, (w, h): (f32, f32), steps
 fn the_backup_screens_fit_both_window_sizes() {
     for (size, steps) in [((1024.0_f32, 700.0_f32), 0), ((480.0, 360.0), 30)] {
         let (app, _vm) = app_at(None, Screen::Tools, size.0, size.1);
-        for f in ["Backup file", "Wallet password"] {
-            reach(&app, f, AccessibleRole::TextInput, size, steps);
-        }
-        reach(&app, "Back up", AccessibleRole::Button, size, steps);
+        reach(
+            &app,
+            "Wallet password",
+            AccessibleRole::TextInput,
+            size,
+            steps,
+        );
+        reach(&app, SAVE, AccessibleRole::Button, size, steps);
         let (app, _vm) = app_at(None, Screen::OnboardingRestoreBackup, size.0, size.1);
-        for f in ["Backup file", "Wallet name", "Backup password"] {
+        for f in ["Wallet name", "Backup password"] {
             reach(&app, f, AccessibleRole::TextInput, size, steps);
         }
-        for b in ["Restore", "Back"] {
+        for b in [CHOOSE, "Restore", "Back"] {
             reach(&app, b, AccessibleRole::Button, size, steps);
         }
     }

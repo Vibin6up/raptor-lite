@@ -65,6 +65,11 @@ arboard = { version = "3.7", default-features = false }
 # advisory ignores). The system zone, /usr/share/zoneinfo on Linux, the bundled tzdb on
 # Windows only. Unlicense OR MIT.
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# P6-V48 (card-named): native Save/Open dialogs for the wallet backup and CSV export; Michael 11-24.
+# `xdg-portal` = the desktop portal on Linux through libdbus loaded at run time (rfd falls back to
+# zenity), so no GTK build dependency; `wayland` = the dialog's parent window on Wayland. Never
+# `gtk3`/`gtk4` (C libraries and headers at build time).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 toml = { version = "1.1" }
 directories = { version = "6" }
 cc = { version = "1.10" }

@@ -27,6 +27,7 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod file_dialog;
 pub mod format;
 pub mod futures;
 pub mod home;
@@ -814,6 +815,10 @@ pub struct AppVm {
     backup: backup::BackupVm,
     /// The welcome screen's "Restore from a backup file" form (P6-V26b).
     restore_backup: backup::RestoreBackupVm,
+    /// The system's Save/Open dialogs (P6-V48): [`file_dialog::NoDialog`]
+    /// until `bootstrap` installs [`file_dialog::RfdDialog`]; the tests
+    /// install a [`file_dialog::ScriptedDialog`] ([`AppVm::set_file_dialog`]).
+    file_dialog: Box<dyn file_dialog::FileDialog>,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1060,12 +1065,16 @@ impl AppVm {
             second_factor: second_factor::SecondFactorVm::default(),
             backup: backup::BackupVm::default(),
             restore_backup: backup::RestoreBackupVm::default(),
+            file_dialog: Box::new(file_dialog::NoDialog),
         }
     }
 
     /// Sync every global once (call right after construction / wiring).
     pub fn start(&mut self) {
         self.sync_all();
+        // P6-V48: the restore screen's file line ("No file chosen yet.");
+        // every later change syncs it.
+        self.sync_restore_backup();
         // P6-V19a: an app that opens on the lock screen asks Core whether
         // the code box shows (and whether a code wait is still running).
         if self.router.current() == Screen::Lock {
@@ -1557,7 +1566,8 @@ impl AppVm {
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
         // P6-V26b: the backup section's lines clear (its success line names
-        // the path); its boxes cleared just above.
+        // the file); its boxes cleared just above. P6-V48: an open Save
+        // dialog's answer is dropped when it comes.
         self.backup_on_leave();
         // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
         // offer (Core forgets its drafts and the refused send on lock).
@@ -5409,6 +5419,12 @@ impl AppVm {
     #[must_use]
     pub fn results_sender(&self) -> mpsc::Sender<VmResult> {
         self.results_tx.clone()
+    }
+
+    /// Install the Save/Open dialogs (P6-V48): `bootstrap` installs
+    /// [`file_dialog::RfdDialog`]; the tests a [`file_dialog::ScriptedDialog`].
+    pub fn set_file_dialog(&mut self, dialog: Box<dyn file_dialog::FileDialog>) {
+        self.file_dialog = dialog;
     }
 
     /// Apply a `Core::draft_asset_send` result (P5-A4-1b, the

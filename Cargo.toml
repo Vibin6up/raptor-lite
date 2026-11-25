@@ -97,6 +97,9 @@ arboard = { version = "3.7", default-features = false }
 # the tzdb only where the OS has none (Windows). Off: tz-fat (heap), tzdb-concatenated
 # (Android), perf-inline (binary size).
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# P6-V48 (Michael 11-24): native Save/Open dialogs for the wallet backup and CSV export. Linux uses
+# the XDG desktop portal (libdbus loaded at run time, zenity as rfd's fallback): no GTK at build time.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 toml = "1.1"
 directories = "6"
 cc = "1.10"

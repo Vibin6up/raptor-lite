@@ -33,6 +33,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "P6-V06: vm/send.rs priority_again_text formats \"Send again at {} ({} sat/vB)\" from \
          Core's Priority preset (no copy of the rate); ui_send_review asserts the exact text",
     ),
+    (
+        "Back up",
+        "P6-V48 renamed the Tools button to \"Save wallet file…\" (system Save dialog); docs are \
+         P6-X12's (closing-review docs touch), which rewrites the guide's backup steps and drops this entry",
+    ),
 ];
 
 /// P6-V22 (findings 011, 064, 066; lock-2fa spec §6): the lock, sending-window, two-step
@@ -77,7 +82,6 @@ const SECURITY_LABELS: &[&str] = &[
     "Passphrase (optional)",
     // The encrypted backup file (P6-V26b).
     "Two-step code",
-    "Back up",
     "Restore from a backup file",
 ];
 
