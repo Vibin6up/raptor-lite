@@ -1,0 +1,6 @@
+# P6-W37 — W33b review follow-up (test only): scenario 6 asserts the fund's IS lock like scenario 1 (no
+# mainnet-mode branch: settle and the chainlock wait need spork 19); lock_lines matches IS/mempool/ChainLock
+# lines by name, not every "block" line; .cards/P6-W33.owns mode 100755 -> 100644.
+crates/rl-cli/tests/e2e_regtest.rs
+.cards/P6-W33.owns
+.cards/P6-W37.*

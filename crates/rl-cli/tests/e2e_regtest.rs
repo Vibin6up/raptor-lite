@@ -18,7 +18,8 @@
 //!    broadcaster dials the address book's handshake-passed peers (best
 //!    score first, ≤ 8) and the node — running `-acceptnonstdtxn=0`, the
 //!    mainnet relay policy (P4-T2 decision 1) — accepts the tx.
-//! 6. An uncompressed imported key: own address, sync sees the coin, sweep.
+//! 6. An uncompressed imported key: own address, sync sees the coin, sweep
+//!    (full mode: the fund's IS lock is asserted as in 1, P6-W37).
 //! 7. Two-step unlock (P6-V18): a wallet with 2FA turned on through the
 //!    Core API in-process; a wrong code sends nothing, the right code by
 //!    `--code` and by `$RL_2FA_CODE` sends.
@@ -445,14 +446,28 @@ fn sync(dir: &str, endpoints: &str) -> String {
 const LOCK_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// The runtime's stderr lines that say what happened to a lock in one sync
-/// run: the mempool phase (peers, spork 2, settle, dropped locks) and
-/// finality.
+/// run: the mempool phase (peers, spork 2, settle, dropped IS locks: each
+/// line says `mempool`, a dropped lock also `isdlock`) and finality (`live:
+/// chainlock …`, the tip's ChainLock). Matched by these names, not by a bare
+/// "lock", which also took every "block" (and "unlock") line and buried the
+/// lock lines (P6-W37).
+const LOCK_LINE_KEYS: [&str; 7] = [
+    "mempool",
+    "isdlock",
+    "islock",
+    "instantsend",
+    "instant lock",
+    "chainlock",
+    "finality",
+];
+
+/// The [`LOCK_LINE_KEYS`] lines of one sync run's stderr.
 fn lock_lines(stderr: &str) -> String {
     stderr
         .lines()
         .filter(|l| {
             let l = l.to_ascii_lowercase();
-            l.contains("mempool") || l.contains("lock") || l.contains("finality")
+            LOCK_LINE_KEYS.iter().any(|k| l.contains(k))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -464,6 +479,32 @@ fn runs_lock_lines(runs: &[String]) -> String {
         .map(|s| lock_lines(s))
         .collect::<Vec<_>>()
         .join("\n--\n")
+}
+
+/// P6-W37 (offline, no harness): [`lock_lines`] keeps the mempool phase,
+/// the dropped IS locks and the ChainLock line of a sync run (the shapes
+/// P6-W33b's diagnostics printed), and drops the runtime's "block",
+/// "unlock" and file-lock lines that a bare "lock" match took.
+#[test]
+fn lock_lines_keep_the_lock_lines_and_drop_block_lines() {
+    let kept = [
+        "live: chainlock accepted at 311 (event Finalized(Hash256([30, 13])))",
+        "live mempool: 311 stored headers, spork 2 active (4 peers' filters)",
+        "live mempool: peer up 127.0.0.1:13855",
+        "mempool: isdlock dropped (peer 0): txid 07de2d53, cycle height 300 (tip 311): \
+         isdlock rejected by every quorum (peer 0): txid 07de2d53",
+        "mempool: quiet after 3.3s — confirming rescan",
+        "live mempool: settled after 6.3s, 2 events, 2 locks dropped",
+    ];
+    let dropped = [
+        "hidden-catchup: height 305: bad block (Timeout); will retry",
+        "scan-resolve: height 306: block failed verification (BadMerkle); the cap stands",
+        "live: pruned 40 headers below 270 (base is now 270)",
+        "raptor-lite: pending WAL checkpoint still busy on lock: database is locked",
+        "raptor-lite: could not save the two-step unlock hint: denied",
+    ];
+    let stderr = [&kept[..2], &dropped[..], &kept[2..]].concat().join("\n");
+    assert_eq!(lock_lines(&stderr), kept.join("\n"));
 }
 
 /// Full mode only, once node0 holds the fund tx's IS lock: the wallet's row
@@ -1466,10 +1507,9 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     let locked = if locked {
         true
     } else {
-        // Full mode: give the lock the scenario 1 bounded fallback (the
-        // pending DKG may complete only now). A mainnet-mode run never
-        // locks — the fund tx then rides the 600 s age path, like
-        // scenario 2.
+        // Give the lock the scenario 1 bounded fallback (the pending DKG
+        // may complete only now). Never mine it unlocked: like scenario 1,
+        // scenario 6 runs in full mode and asserts the lock (P6-W37).
         eprintln!(
             "[scenario 6] fund reported instantlock=false (txid={txid}); \
             settling and waiting up to 120 s for the lock"
@@ -1477,56 +1517,50 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
         settle();
         wait_fund_lock(nodes, &txid, 120)
     };
+    // Full mode only, like scenario 1: the settle steps above need
+    // ChainLocks (spork 19) and so does the chainlock wait below, so there
+    // is no mainnet-mode run of scenario 6 (an `$E2E_ONLY` subset with 2 or
+    // 3 but not 4 leaves the harness in mainnet mode and fails at the first
+    // settle). Before P6-W37 a fund that never locked took a mainnet-mode
+    // branch here and skipped every lock check.
+    assert!(
+        locked,
+        "scenario 6 runs in full mode — the faucet tx must IS-lock: {out}"
+    );
 
-    // Sync sees the coin: the wallet owns UNCOMPRESSED_ADDR. In full
-    // mode the IS-locked fund tx reads "unconfirmed 0/6" WITH the
-    // instant_locked flag before its mine (scenario 1's shape); a
-    // mainnet-mode run reads the same word unlocked (P6-BADGE-2: both are
-    // pre-block now — the lock is the flag, not a word). A locked run waits
-    // (bounded) for the flag to land (P6-W33: a loaded gate may need a
-    // second sync); a mainnet-mode run expects no lock and never waits.
+    // Sync sees the coin: the wallet owns UNCOMPRESSED_ADDR. The IS-locked
+    // fund tx reads "unconfirmed 0/6" WITH the instant_locked flag before
+    // its mine (scenario 1's shape; P6-BADGE-2: the lock is the flag, not a
+    // word). Wait (bounded) for the flag to land (P6-W33: a loaded gate may
+    // need a second sync).
     let first = sync(&w6, endpoints);
     let fund_state = row_status(&w6, &txid);
     assert_eq!(
         fund_state, "unconfirmed 0/6",
         "the fund tx must be in history as unmined after the first sync (finding 028 regression: a compressed-form address would not own the coin)"
     );
-    if locked {
-        wait_instant_locked(&w6, endpoints, &txid, first);
-    }
+    wait_instant_locked(&w6, endpoints, &txid, first);
     assert_eq!(
         row_for(&w6, &txid)["net_sats"].as_i64().unwrap_or(0),
         1_000_000_000,
         "10 RTM credit on the uncompressed form's address"
     );
-    if locked {
-        // Instant finality: an IS-locked fund tx reads confirmed before
-        // its mine (scenario 1's shape) — instant lock is the guarantee.
-        assert_eq!(
-            confirmed_sats(&w6),
-            inherited + 1_000_000_000,
-            "IS-locked ⇒ the 10 RTM already reads confirmed before the mine (plus the inherited balance)"
-        );
-    } else {
-        assert_eq!(
-            confirmed_sats(&w6),
-            inherited,
-            "pending ⇒ only the inherited balance is confirmed"
-        );
-    }
-    if !locked {
-        // No IS lock (mainnet mode): age past the 600 s rule so the
-        // mine-tx verb's age path carries the fund tx (scenario 2).
-        mocktime(700);
-    }
+    // Instant finality: an IS-locked fund tx reads confirmed before
+    // its mine (scenario 1's shape) — instant lock is the guarantee.
+    assert_eq!(
+        confirmed_sats(&w6),
+        inherited + 1_000_000_000,
+        "IS-locked ⇒ the 10 RTM already reads confirmed before the mine (plus the inherited balance)"
+    );
+    // The fund tx must land: mine it only once node0 holds its IS lock
+    // (P4-T5-F1), as scenario 1 does. The lock makes it "confirmed" from
+    // its first block.
     mine_tx(&[&txid]);
     sync(&w6, endpoints);
-    // Locked: the lock is enough for "confirmed" from its first block;
-    // unlocked: one confirmation under six.
     let mined_state = row_status(&w6, &txid);
-    assert!(
-        matches!(mined_state.as_str(), "confirmed" | "unconfirmed 1/6"),
-        "the fund tx must be mined after mine_tx (got '{mined_state}')"
+    assert_eq!(
+        mined_state, "confirmed",
+        "the IS-locked fund tx reads confirmed from its first block after mine_tx"
     );
     wait_tip_chainlocked(&w6, endpoints);
     sync(&w6, endpoints);
