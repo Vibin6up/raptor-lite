@@ -313,8 +313,10 @@ impl RunState {
     /// The outcome of transaction `i`'s broadcast. `Ok` ⇒ `Sent` (finding
     /// 040's accepted and unconfirmed outcomes both: the wired broadcaster
     /// registered it as own). A node's rejection ⇒ `NotAccepted`; it does
-    /// not stop the round. Any other error is tried again twice, 5 s apart,
-    /// then `NotSent` (at once after a Stop).
+    /// not stop the round. A rejection for its fee also sets `fee_too_low`
+    /// (P6-X06, finding 101: the Priority offer at the run's end). Any
+    /// other error is tried again twice, 5 s apart, then `NotSent` (at once
+    /// after a Stop).
     pub(super) fn record(&mut self, i: usize, result: Result<Txid, CoreError>, now: i64) {
         if self.in_flight == Some(i) {
             self.in_flight = None;
@@ -329,14 +331,13 @@ impl RunState {
                     self.last_broadcast = Some(now);
                 }
                 Err(CoreError::BroadcastRejected(reason)) => {
+                    // P6-X06 (finding 101): the broadcaster reports every
+                    // peer reject as `BroadcastRejected` (nothing builds
+                    // `CoreError::FeeTooLow`), so the fee refusal is read
+                    // from the reason, as the plain send does (V06).
                     t.state = S::NotAccepted;
+                    self.fee_too_low |= crate::broadcast::is_fee_too_low(&reason);
                     self.last_reason = Some(reason);
-                }
-                Err(CoreError::FeeTooLow) => {
-                    // What V06's classifier makes of a fee rejection.
-                    t.state = S::NotAccepted;
-                    self.fee_too_low = true;
-                    self.last_reason = Some(CoreError::FeeTooLow.to_string());
                 }
                 Err(e) => {
                     t.failures = t.failures.saturating_add(1);
@@ -956,6 +957,50 @@ mod tests {
             Some("bad-txns-in-belowout")
         );
         assert!(!p.fee_too_low);
+    }
+
+    /// P6-X06 (finding 101): a node's refusal for the fee (rl-spv words a
+    /// peer's reject `"{message}: {reason}"`) sets `fee_too_low`, the flag
+    /// behind "Plan again at Priority" and the CLI's hint. A later refusal
+    /// for another reason does not clear it; neither stops the round.
+    #[test]
+    fn a_fee_refusal_sets_fee_too_low_and_the_round_goes_on() {
+        let mut r = build(3, &[&[0, 1], &[2]]);
+        assert_eq!(r.step(T0, &none), Step::Broadcast(0));
+        r.record(
+            0,
+            Err(CoreError::BroadcastRejected(
+                "tx: min relay fee not met".into(),
+            )),
+            T0,
+        );
+        assert!(r.progress().fee_too_low, "a fee refusal offers Priority");
+        assert_eq!(r.step(T0, &none), Step::Broadcast(1));
+        r.record(
+            1,
+            Err(CoreError::BroadcastRejected(
+                "tx: bad-txns-in-belowout".into(),
+            )),
+            T0,
+        );
+        assert!(r.progress().fee_too_low, "a later refusal keeps it");
+        let (sent, step) = flush(&mut r, T0, &none);
+        assert_eq!(
+            (sent, step),
+            (vec![2], Step::Wait),
+            "a rejection does not stop the round"
+        );
+        let m = HashMap::from([(r.txs[2].txid, LedgerStatus::Confirmed)]);
+        let (sent, step) = flush(&mut r, T0 + 120, &by(&m));
+        assert_eq!((sent, step), (vec![4], Step::Done));
+        let p = r.progress();
+        assert_eq!(p.end, Some(ConsolidationEnd::Partial));
+        assert_eq!((p.sent, p.not_accepted, p.not_sent), (2, 2, 1));
+        assert!(p.fee_too_low, "the ended run offers Priority");
+        assert_eq!(
+            r.status().last_reason.as_deref(),
+            Some("tx: bad-txns-in-belowout")
+        );
     }
 
     /// Rule 2: a transaction sent MORE than 30 minutes ago and in no block

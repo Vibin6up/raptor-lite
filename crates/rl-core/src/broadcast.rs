@@ -87,12 +87,14 @@ pub fn send_warnings(notes: &SendNotes) -> Vec<CoreWarning> {
 /// (`MAX_REJECT_MESSAGE_LENGTH`), plus the command prefix (`"tx: "`).
 const SHOWN_REASON_MAX: usize = 120;
 
-/// A peer's reject text as the user sees it: no control characters, at most
+/// A peer's reject text as the user sees it: printable ASCII only, at most
 /// [`SHOWN_REASON_MAX`] characters — the text is the peer's, so a hostile
-/// one must not fill the warning.
+/// one must not fill the line, nor reorder or hide part of it (P6-X06,
+/// finding 115: control, bidi-override, zero-width and other format
+/// characters are dropped; Core's reject reasons are ASCII).
 fn shown_reason(r: &str) -> String {
     r.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
         .take(SHOWN_REASON_MAX)
         .collect()
 }
@@ -165,13 +167,21 @@ impl Broadcaster for P2pBroadcaster {
         Box::pin(async move {
             rl_spv::broadcast::broadcast_tx(magic, &endpoints, tx, socks5)
                 .await
-                .map_err(|e| match e {
-                    rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {
-                        CoreError::BroadcastRejected(reason)
-                    }
-                    other => CoreError::Io(other.to_string()),
-                })
+                .map_err(core_error)
         })
+    }
+}
+
+/// A broadcast failure as Core reports it. A peer's reject keeps only its
+/// cleaned text ([`shown_reason`], P6-X06 finding 115): the send's failure
+/// line, the fee classifier ([`is_fee_too_low`]) and a consolidation's last
+/// reason all read this one string.
+fn core_error(e: rl_spv::broadcast::BroadcastError) -> CoreError {
+    match e {
+        rl_spv::broadcast::BroadcastError::Rejected { reason, .. } => {
+            CoreError::BroadcastRejected(shown_reason(&reason))
+        }
+        other => CoreError::Io(other.to_string()),
     }
 }
 
@@ -265,6 +275,44 @@ mod tests {
         };
         assert!(m.contains("(tx: abxxx"), "control chars dropped: {m}");
         assert!(m.len() < 300, "capped: {} bytes", m.len());
+    }
+
+    /// P6-X06 (finding 115): a peer's reject text keeps printable ASCII
+    /// only — a bidi override (U+202E), an isolate (U+2066), zero-width
+    /// characters (U+200B, U+FEFF) and controls are dropped — in the
+    /// warning and in the rejection the failure line and a consolidation
+    /// show. The fee classifier reads the same cleaned text; the cap holds.
+    #[test]
+    fn a_peers_reject_text_keeps_printable_ascii_only() {
+        let hostile = "tx: min\u{200B} relay \u{202E}fee not met\u{2066}\t!\u{FEFF}";
+        let clean = "tx: min relay fee not met!";
+        assert_eq!(shown_reason(hostile), clean);
+        let w = send_warnings(&SendNotes {
+            unconfirmed: true,
+            reject_reason: Some(hostile.into()),
+            ..SendNotes::default()
+        });
+        let [CoreWarning::Message(m)] = w.as_slice() else {
+            panic!("one warning: {w:?}");
+        };
+        assert!(m.contains(&format!("({clean})")), "warning: {m:?}");
+        let rejected = |reason: String| {
+            core_error(rl_spv::broadcast::BroadcastError::Rejected {
+                endpoint: "127.0.0.1:1".into(),
+                reason,
+            })
+        };
+        let e = rejected(hostile.into());
+        let CoreError::BroadcastRejected(r) = &e else {
+            panic!("a reject stays BroadcastRejected: {e:?}");
+        };
+        assert_eq!(r, clean, "the rejection carries the cleaned text");
+        assert!(is_fee_too_low(r));
+        let e = rejected(format!("tx: {}", "x".repeat(500)));
+        assert!(
+            matches!(&e, CoreError::BroadcastRejected(r) if r.len() == SHOWN_REASON_MAX),
+            "capped: {e:?}"
+        );
     }
 
     #[tokio::test]
