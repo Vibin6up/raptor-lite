@@ -12,6 +12,8 @@
 //! (No-SegWit; ADR-0004).
 //! P1-B2 implements the behaviour; this file freezes the shapes.
 
+use std::fmt;
+
 use crate::encoding::DecodeError;
 use crate::hash::Hash160;
 use crate::network::Params;
@@ -248,29 +250,62 @@ impl PaymentUri {
         s
     }
 
-    /// Parse and validate a `raptoreum:` URI. Frozen shape; P1-B2 implements.
-    ///
-    /// The scheme matches case-insensitively (RFC 3986: schemes are
-    /// case-insensitive; Core's `QUrl` compares the same way) — uppercase QR
-    /// codes are common — while the address part keeps its original case
-    /// (base58 is case-sensitive).
+    /// Parse a `raptoreum:` URI. Frozen shape; P1-B2 implements. The same
+    /// reading as [`PaymentUri::parse_link`], with the refusal as a
+    /// [`DecodeError`].
     pub fn parse(s: &str) -> Result<Self, DecodeError> {
+        Self::parse_link(s).map_err(DecodeError::from)
+    }
+
+    /// Parse a `raptoreum:` payment link: the one parser the app ships
+    /// (the GUI's Send form reads links through it) and the one the `uri`
+    /// fuzz target runs (P6-V30, finding 055 item 2). It reads the link's
+    /// structure only; a caller adds its own rules on top (the GUI: the
+    /// address is valid for the network, the amount is an RTM amount above
+    /// zero).
+    ///
+    /// Shape: `raptoreum:<address>[?<key>=<value>&…]`. The answers to the
+    /// cases where the GUI's old copy and this parser disagreed:
+    /// - **Scheme case:** ignored (RFC 3986; upper-case QR codes are
+    ///   common, and Core's `QUrl` compares the same way). The address
+    ///   keeps its case (base58 is case-sensitive); [`render`] writes
+    ///   `raptoreum:` in lower case.
+    /// - **Unknown parameters:** ignored, as are bare flags without `=`
+    ///   (a payer's wallet may add fields we don't know). A required one —
+    ///   any key starting `req-` (BIP-21), with or without a value —
+    ///   refuses the link: the payer set a condition we don't understand.
+    /// - **`message`:** read into [`PaymentUri::message`], like `label`.
+    ///   The GUI doesn't show it.
+    /// - **Repeats:** a second `amount` refuses the link, even if either is
+    ///   blank (wallets differ on which one they take, and it is money). A
+    ///   repeated `label` or `message`: the last one wins (as Core's Qt
+    ///   wallet does).
+    /// - **Trailing `?`, empty pairs** (`?`, `&&`, a trailing `&`): skipped.
+    ///   `raptoreum:<address>?` is a link with no parameters.
+    /// - **Bad percent escapes:** a `%` not followed by two hex digits stays
+    ///   as typed (`100%`); decoded bytes that are not UTF-8 become U+FFFD.
+    ///   Values are percent-decoded; keys and the address are not.
+    /// - **Whitespace:** kept. Every field is its decoded text, verbatim,
+    ///   so [`render`] → parse round-trips; the caller trims what it shows
+    ///   or uses (the GUI trims the address, amount and label, and treats a
+    ///   blank value as absent).
+    ///
+    /// Refused: no `raptoreum:` scheme, an empty address, a `req-`
+    /// parameter, a repeated `amount`.
+    ///
+    /// [`render`]: PaymentUri::render
+    pub fn parse_link(s: &str) -> Result<Self, PaymentUriError> {
         const SCHEME: &str = "raptoreum:";
         let Some(prefix) = s.get(..SCHEME.len()) else {
-            return Err(DecodeError::Invalid("missing raptoreum: scheme".into()));
+            return Err(PaymentUriError::NotALink);
         };
         if !prefix.eq_ignore_ascii_case(SCHEME) {
-            return Err(DecodeError::Invalid("not a raptoreum: URI".into()));
+            return Err(PaymentUriError::NotALink);
         }
         let s = &s[SCHEME.len()..];
-        let (addr_part, query) = match s.split_once('?') {
-            Some((a, q)) => (a, Some(q)),
-            None => (s, None),
-        };
+        let (addr_part, query) = s.split_once('?').unwrap_or((s, ""));
         if addr_part.is_empty() {
-            return Err(DecodeError::Invalid(
-                "no address after the raptoreum: scheme".into(),
-            ));
+            return Err(PaymentUriError::NoAddress);
         }
         let mut out = PaymentUri {
             address: addr_part.to_string(),
@@ -278,45 +313,62 @@ impl PaymentUri {
             label: None,
             message: None,
         };
-        if let Some(query) = query {
-            if query.is_empty() {
-                return Err(DecodeError::Invalid(
-                    "trailing '?' with no query pairs".into(),
-                ));
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = match pair.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (pair, None),
+            };
+            if key.starts_with("req-") {
+                return Err(PaymentUriError::UnknownRequirement(key.to_owned()));
             }
-            for pair in query.split('&') {
-                let (key, value) = pair.split_once('=').ok_or_else(|| {
-                    DecodeError::Invalid(format!("query pair {pair:?} has no '=' separator"))
-                })?;
-                let value = percent_decode(value)?;
-                match key {
-                    "amount" => {
-                        if out.amount.is_some() {
-                            return Err(DecodeError::Invalid("duplicate amount parameter".into()));
-                        }
-                        out.amount = Some(value);
-                    }
-                    "label" => {
-                        if out.label.is_some() {
-                            return Err(DecodeError::Invalid("duplicate label parameter".into()));
-                        }
-                        out.label = Some(value);
-                    }
-                    "message" => {
-                        if out.message.is_some() {
-                            return Err(DecodeError::Invalid("duplicate message parameter".into()));
-                        }
-                        out.message = Some(value);
-                    }
-                    other => {
-                        return Err(DecodeError::Invalid(format!(
-                            "unknown query parameter {other:?}"
-                        )));
-                    }
+            let Some(value) = value else {
+                continue; // a bare flag
+            };
+            let field = match key {
+                "amount" if out.amount.is_some() => {
+                    return Err(PaymentUriError::AmountRepeated);
                 }
-            }
+                "amount" => &mut out.amount,
+                "label" => &mut out.label,
+                "message" => &mut out.message,
+                _ => continue, // an unknown optional parameter
+            };
+            *field = Some(percent_decode(value));
         }
         Ok(out)
+    }
+}
+
+/// Why [`PaymentUri::parse_link`] refused a link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaymentUriError {
+    /// The text does not start with `raptoreum:` (any case).
+    NotALink,
+    /// Nothing between the scheme and the `?`.
+    NoAddress,
+    /// A `req-` parameter (BIP-21): a condition of the payment this wallet
+    /// does not know. Holds the key.
+    UnknownRequirement(String),
+    /// `amount` appears more than once.
+    AmountRepeated,
+}
+
+impl fmt::Display for PaymentUriError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PaymentUriError::NotALink => f.write_str("not a raptoreum: URI"),
+            PaymentUriError::NoAddress => f.write_str("no address after the raptoreum: scheme"),
+            PaymentUriError::UnknownRequirement(k) => {
+                write!(f, "unknown required parameter {k:?}")
+            }
+            PaymentUriError::AmountRepeated => f.write_str("duplicate amount parameter"),
+        }
+    }
+}
+
+impl From<PaymentUriError> for DecodeError {
+    fn from(e: PaymentUriError) -> Self {
+        DecodeError::Invalid(e.to_string())
     }
 }
 
@@ -596,21 +648,20 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// Inverse of [`percent_encode`]. `+` stays `+` (BIP-21 is not form
-/// encoding); a `%XX` escape must be a valid hex pair and the decoded
-/// bytes must be valid UTF-8.
-fn percent_decode(s: &str) -> Result<String, DecodeError> {
+/// encoding). A `%` that does not start a hex pair stays as typed, and
+/// decoded bytes that are not UTF-8 become U+FFFD ([`PaymentUri::parse_link`]:
+/// a link is read, never refused, for its label's spelling).
+fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 3 > bytes.len() {
-                return Err(DecodeError::Invalid("truncated percent escape".into()));
-            }
-            let hi = hex_val(bytes[i + 1])
-                .ok_or_else(|| DecodeError::Invalid("bad percent escape".into()))?;
-            let lo = hex_val(bytes[i + 2])
-                .ok_or_else(|| DecodeError::Invalid("bad percent escape".into()))?;
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex_val),
+                bytes.get(i + 2).copied().and_then(hex_val),
+            )
+        {
             out.push(hi << 4 | lo);
             i += 3;
         } else {
@@ -618,8 +669,7 @@ fn percent_decode(s: &str) -> Result<String, DecodeError> {
             i += 1;
         }
     }
-    String::from_utf8(out)
-        .map_err(|_| DecodeError::Utf8("percent-decoded field is not valid UTF-8".into()))
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -1023,18 +1073,13 @@ mod tests {
         assert!(PaymentUri::parse("bitcoin:R…").is_err());
         // empty address
         assert!(PaymentUri::parse("raptoreum:").is_err());
-        // duplicate key
+        // duplicate amount
         assert!(PaymentUri::parse("raptoreum:R…?amount=1&amount=2").is_err());
-        // unknown key
-        assert!(PaymentUri::parse("raptoreum:R…?foo=1").is_err());
-        // malformed percent escape
-        assert!(PaymentUri::parse("raptoreum:R…?amount=%ZZ").is_err());
-        // trailing empty pair
-        assert!(PaymentUri::parse("raptoreum:R…?amount=1&").is_err());
-        // missing '='
-        assert!(PaymentUri::parse("raptoreum:R…?amount").is_err());
-        // empty query (trailing '?')
-        assert!(PaymentUri::parse("raptoreum:R…?").is_err());
+        // P6-V30: an unknown key, a bad percent escape, a trailing empty
+        // pair, a key without '=' and a trailing '?' are no longer refused
+        // (the GUI's answers; see the link_* tests below). A required
+        // parameter is.
+        assert!(PaymentUri::parse("raptoreum:R…?req-foo=1").is_err());
         // a wrong scheme in ANY case is still rejected
         assert!(PaymentUri::parse("BITCOIN:RM8D…UFh").is_err());
         assert!(PaymentUri::parse("Bitcoin:RM8D…UFh").is_err());
@@ -1055,6 +1100,133 @@ mod tests {
             // the render stays canonical lowercase
             assert_eq!(p.render(), format!("raptoreum:{ADDR}?amount=1.5"));
         }
+    }
+
+    // P6-V30 (finding 055 item 2): the one link parser's answers, one test
+    // per difference the GUI copy and this one had (see `PaymentUri::parse`).
+
+    const LINK_ADDR: &str = "RM8DtKBNKwKwdeEPj1EJygtdWrbcQg5UFh";
+
+    fn link(query: &str) -> Result<PaymentUri, DecodeError> {
+        PaymentUri::parse(&format!("raptoreum:{LINK_ADDR}{query}"))
+    }
+
+    fn fields(query: &str) -> (Option<String>, Option<String>, Option<String>) {
+        let p = link(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(p.address, LINK_ADDR, "{query}");
+        (p.amount, p.label, p.message)
+    }
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_owned())
+    }
+
+    #[test]
+    fn link_unknown_parameters_are_ignored_unless_required() {
+        // BIP-21: an unknown optional parameter (or a bare flag) is ignored...
+        assert_eq!(
+            fields("?amount=2&future=1&conf=6&bare"),
+            (some("2"), None, None)
+        );
+        assert_eq!(
+            fields("?reqConf=6"),
+            (None, None, None),
+            "no dash: optional"
+        );
+        // ...an unknown required one (`req-`) refuses the link.
+        for q in ["?req-foo=1", "?req-", "?amount=1&req-x=2", "?req-amount=1"] {
+            assert!(link(q).is_err(), "{q}");
+        }
+    }
+
+    #[test]
+    fn link_message_is_read_and_optional() {
+        assert_eq!(
+            fields("?message=thanks%20for%20lunch"),
+            (None, None, some("thanks for lunch"))
+        );
+        // Last one wins, like label.
+        assert_eq!(fields("?message=a&message=b"), (None, None, some("b")));
+    }
+
+    #[test]
+    fn link_duplicate_label_last_wins_but_amount_must_be_single() {
+        assert_eq!(fields("?label=a&label=b"), (None, some("b"), None));
+        // Two amounts are ambiguous between wallets: refused, even blank.
+        for q in [
+            "?amount=1&amount=2",
+            "?amount=1&amount=1",
+            "?amount=&amount=5",
+        ] {
+            assert!(link(q).is_err(), "{q}");
+        }
+    }
+
+    #[test]
+    fn link_trailing_question_mark_and_empty_pairs_are_skipped() {
+        assert_eq!(fields("?"), (None, None, None));
+        assert_eq!(fields("?amount=1&"), (some("1"), None, None));
+        assert_eq!(fields("?&&amount=1&&label=x"), (some("1"), some("x"), None));
+        // `amount` without `=` is a bare flag: ignored, like any other.
+        assert_eq!(fields("?amount"), (None, None, None));
+    }
+
+    #[test]
+    fn link_bad_percent_escapes_pass_through() {
+        // A `%` that is not a hex pair stays as typed ("100%" off...).
+        assert_eq!(fields("?label=100%"), (None, some("100%"), None));
+        assert_eq!(fields("?label=%ZZ%4"), (None, some("%ZZ%4"), None));
+        assert_eq!(fields("?amount=%ZZ"), (some("%ZZ"), None, None));
+        // Bytes that are not UTF-8 become U+FFFD; good escapes decode.
+        assert_eq!(fields("?label=%FF"), (None, some("\u{FFFD}"), None));
+        assert_eq!(fields("?label=caf%C3%A9"), (None, some("café"), None));
+    }
+
+    #[test]
+    fn link_whitespace_is_kept_verbatim() {
+        // The parser trims nothing (so render → parse round-trips); a
+        // caller that shows or uses a value trims it.
+        assert_eq!(
+            fields("?amount=%201%20&label=%20rent%20"),
+            (some(" 1 "), some(" rent "), None)
+        );
+        let p = PaymentUri::parse(&format!("raptoreum: {LINK_ADDR} ?label=x"))
+            .unwrap_or_else(|e| panic!("spaced address: {e}"));
+        assert_eq!(p.address, format!(" {LINK_ADDR} "));
+    }
+
+    #[test]
+    fn link_scheme_case_is_ignored_and_rendered_lowercase() {
+        for prefix in ["RAPTOREUM:", "rApToReUm:"] {
+            let p = PaymentUri::parse(&format!("{prefix}{LINK_ADDR}?label=x"))
+                .unwrap_or_else(|e| panic!("{prefix}: {e}"));
+            assert_eq!(p.address, LINK_ADDR);
+            assert_eq!(p.render(), format!("raptoreum:{LINK_ADDR}?label=x"));
+        }
+        for wrong in ["raptoreum", "raptor:x", " raptoreum:x", "RAPTOREUMx:"] {
+            assert!(PaymentUri::parse(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn link_refusals_are_typed_for_the_gui() {
+        use super::PaymentUriError as E;
+        let refused = |s: &str| PaymentUri::parse_link(s).err();
+        assert_eq!(refused("bitcoin:x"), Some(E::NotALink));
+        assert_eq!(refused("raptoreum:?amount=1"), Some(E::NoAddress));
+        assert_eq!(
+            refused(&format!("raptoreum:{LINK_ADDR}?req-x")),
+            Some(E::UnknownRequirement("req-x".to_owned()))
+        );
+        assert_eq!(
+            refused(&format!("raptoreum:{LINK_ADDR}?amount=1&amount=1")),
+            Some(E::AmountRepeated)
+        );
+        // `parse` refuses exactly what `parse_link` refuses.
+        assert!(matches!(
+            PaymentUri::parse("raptoreum:?x"),
+            Err(DecodeError::Invalid(m)) if m == "no address after the raptoreum: scheme"
+        ));
     }
 
     // P6-FIN (Fable 004): input edges never panic.

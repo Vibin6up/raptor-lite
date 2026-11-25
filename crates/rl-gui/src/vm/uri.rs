@@ -6,26 +6,24 @@
 //! raptoreum:<address>[?amount=<rtm decimal>&label=<text>]
 //! ```
 //!
-//! - The scheme is exactly `raptoreum:` — matched **case-insensitively**
-//!   (RFC 3986: schemes are case-insensitive; uppercase QR codes are
-//!   common), but the address part keeps its original case (base58 is
-//!   case-sensitive). Anything else is rejected, never guessed.
-//! - `<address>` is validated with the SAME parser the form uses
+//! P6-V30 (finding 055 item 2): the link's structure is read by the one
+//! parser, [`PaymentUri::parse_link`](rl_core::PaymentUri::parse_link) in
+//! rl-primitives — the one the `uri` fuzz targets run. Its doc comment
+//! gives the answers (scheme case,
+//! unknown and `req-` parameters, `message`, repeats, a trailing `?`, bad
+//! percent escapes, whitespace). On top, the Send form adds its own rules:
+//! - `<address>` (trimmed) is validated with the SAME parser the form uses
 //!   (`Address::parse` with the chain's `Params`), so the URI inherits the
 //!   mainnet/regtest prefix rule.
-//! - `amount` is a plain RTM decimal (the form's own rules, ×10^8, ≤ 8
-//!   places, > 0) and may appear at most ONCE — a repeated `amount` is
-//!   ambiguous between wallets (one may take the first, another the last)
-//!   and is rejected. `label` is the destination label.
-//! - Unknown **optional** params are ignored — a payer's wallet may add
-//!   fields we do not know. Unknown **required** params (`req-…`, BIP-21)
-//!   are NOT ignored: the payer states a condition of the payment we do
-//!   not understand, so the URI is invalid.
+//! - `amount` (trimmed; blank = absent) is an RTM amount by the form's own
+//!   rule (`rl_core::amount`, ≤ 8 places) and above zero.
+//! - `label` (trimmed; blank = absent) is the destination label.
+//!   `message` is not shown.
 //!
-//! Values are percent-decoded (`%20` → space). Building re-encodes the
-//! label; the amount is a plain decimal and passes through unchanged.
+//! Building re-encodes the label; the amount is a plain decimal and passes
+//! through unchanged.
 
-use rl_core::Params;
+use rl_core::{Params, PaymentUri, PaymentUriError};
 
 use super::parse_rtm_to_sats;
 use crate::vm::messages;
@@ -42,80 +40,42 @@ pub struct UriParts {
     pub label: Option<String>,
 }
 
-/// Parse a `raptoreum:` URI against `params` (the chain's address rule).
+/// Parse a `raptoreum:` URI against `params` (the chain's address rule):
+/// [`PaymentUri::parse_link`], then the form's rules (module doc).
 ///
 /// Returns a user-facing error message — the form shows it under the
 /// address field.
 pub fn parse(uri: &str, params: &Params) -> Result<UriParts, String> {
-    const SCHEME: &str = "raptoreum:";
-    // Case-insensitive scheme match (RFC 3986 / uppercase QR codes); the
-    // tail keeps the address's original case.
-    let Some(prefix) = uri.get(..SCHEME.len()) else {
-        return Err(messages::LINK_NOT_A_LINK.to_owned());
-    };
-    if !prefix.eq_ignore_ascii_case(SCHEME) {
-        return Err(messages::LINK_NOT_A_LINK.to_owned());
-    }
-    let tail = &uri[SCHEME.len()..];
-    let (addr_part, query) = match tail.split_once('?') {
-        Some((a, q)) => (a, Some(q)),
-        None => (tail, None),
-    };
-    let address = addr_part.trim();
+    let link = PaymentUri::parse_link(uri).map_err(|e| match e {
+        PaymentUriError::NotALink => messages::LINK_NOT_A_LINK.to_owned(),
+        PaymentUriError::NoAddress => messages::LINK_NO_ADDRESS.to_owned(),
+        PaymentUriError::UnknownRequirement(k) => messages::link_unknown_requirement(&k).to_owned(),
+        PaymentUriError::AmountRepeated => messages::LINK_AMOUNT_REPEATED.to_owned(),
+    })?;
+    let address = link.address.trim();
     if address.is_empty() {
         return Err(messages::LINK_NO_ADDRESS.to_owned());
     }
     if let Some(m) = messages::link_address_error(address, params) {
         return Err(m.to_owned());
     }
-    let mut amount: Option<String> = None;
-    let mut label: Option<String> = None;
-    if let Some(q) = query {
-        for kv in q.split('&') {
-            if kv.is_empty() {
-                continue;
+    let amount = match link.amount.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(v) => {
+            let sats =
+                parse_rtm_to_sats(v).map_err(|_| messages::LINK_AMOUNT_INVALID.to_owned())?;
+            if sats == 0 {
+                return Err(messages::LINK_AMOUNT_ZERO.to_owned());
             }
-            let Some((k, v)) = kv.split_once('=') else {
-                // A bare flag (no `=`): an unknown required param is still
-                // invalid; any other bare flag is ignored.
-                if kv.starts_with("req-") {
-                    return Err(messages::link_unknown_requirement(kv).to_owned());
-                }
-                continue;
-            };
-            // BIP-21: an unknown REQUIRED param (the `req-` prefix) makes
-            // the URI invalid — a condition of the payment we do not
-            // understand. Unknown optional params are ignored.
-            if k.starts_with("req-") {
-                return Err(messages::link_unknown_requirement(k).to_owned());
-            }
-            let v = percent_decode(v);
-            match k {
-                "amount" => {
-                    if amount.is_some() {
-                        // A repeated amount is ambiguous between wallets —
-                        // reject it rather than silently taking one.
-                        return Err(messages::LINK_AMOUNT_REPEATED.to_owned());
-                    }
-                    let v = v.trim();
-                    if v.is_empty() {
-                        continue;
-                    }
-                    let sats = parse_rtm_to_sats(v)
-                        .map_err(|_| messages::LINK_AMOUNT_INVALID.to_owned())?;
-                    if sats == 0 {
-                        return Err(messages::LINK_AMOUNT_ZERO.to_owned());
-                    }
-                    amount = Some(v.to_owned());
-                }
-                "label" => {
-                    let v = v.trim().to_owned();
-                    label = (!v.is_empty()).then_some(v);
-                }
-                _ => { /* unknown optional param: ignored */ }
-            }
+            Some(v.to_owned())
         }
-    }
+    };
+    let label = link
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned);
     Ok(UriParts {
         address: address.to_owned(),
         amount,
@@ -147,29 +107,6 @@ pub fn build(address: &str, amount: Option<&str>, label: Option<&str>) -> Result
         }
     }
     Ok(out)
-}
-
-/// Decode `%XX` sequences (BIP-21's percent encoding) at the byte level
-/// (UTF-8 survives intact); everything else passes through. Bad escape
-/// bytes stay as-is.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let hex = |b: u8| (b as char).to_digit(16);
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-        {
-            out.push(hi as u8 * 16 + lo as u8);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Encode the URI-unfriendly bytes of `s` (BIP-21's percent encoding, the
@@ -292,6 +229,38 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// P6-V30 (finding 055 item 2): the GUI reads links through the one
+    /// parser in rl-primitives. A second `amount` is refused even when the
+    /// first is blank (this copy used to skip a blank one and take the
+    /// second); the GUI trims what it shows and treats a blank as absent.
+    #[test]
+    fn the_gui_reads_links_through_the_shared_parser() {
+        let regtest = params(Chain::Regtest);
+        let e = parse(
+            &format!("raptoreum:{REGTEST_ADDR}?amount=&amount=5"),
+            &regtest,
+        )
+        .expect_err("two amounts");
+        assert_eq!(e, messages::LINK_AMOUNT_REPEATED);
+        let p = parse(
+            &format!("raptoreum: {REGTEST_ADDR} ?amount=%201.5%20&label=%20rent%20&message=hi"),
+            &regtest,
+        )
+        .expect("spaces are trimmed");
+        assert_eq!(p.address, REGTEST_ADDR);
+        assert_eq!(p.amount.as_deref(), Some("1.5"));
+        assert_eq!(p.label.as_deref(), Some("rent"));
+        let p = parse(
+            &format!("raptoreum:{REGTEST_ADDR}?amount=&label=%20"),
+            &regtest,
+        )
+        .expect("blank values");
+        assert_eq!((p.amount, p.label), (None, None));
+        // ".5" is an amount like any other (P6-V30: one amount rule).
+        let p = parse(&format!("raptoreum:{REGTEST_ADDR}?amount=.5"), &regtest).expect(".5");
+        assert_eq!(p.amount.as_deref(), Some(".5"));
     }
 
     #[test]

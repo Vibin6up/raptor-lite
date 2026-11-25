@@ -574,6 +574,11 @@ fn steady_tick(v: &mut AppVm) {
 /// `Theme.m-normal`) ticks at the steady clock pair too: this replaces the
 /// handler `vm::wire` installed, which reads the real wall clock.
 fn steady_autolock(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>) {
+    // P6-W29: fix the steady base NOW, before the unlock and every later
+    // activity stamp. A base taken at the first tick could come after a
+    // stamp, and a wall step between the two would then ADD to the wall
+    // reading (see [`steady_wall`]: only a step after the base is harmless).
+    let _ = steady_wall();
     let v = vm.clone();
     app.global::<rl_gui::AutoLock>().on_tick(move || {
         let mut guard = v.lock().unwrap_or_else(|p| p.into_inner());
@@ -700,6 +705,11 @@ fn send_all_balance_flush_does_not_postpone_auto_lock() {
 /// every 250 ms through a 1 s limit for 3.5 s — the scaled-down shape of
 /// "every 10 s through a 1-minute limit". Before the fix a wheel event never
 /// reached an activity hook and the wallet locked after 1 s.
+///
+/// P6-W29: it ticks at the steady clock pair ([`steady_tick`], P6-W26's
+/// shape): under load WSL steps the wall clock forward, and a step inside
+/// the 1 s window locked it mid-scroll ("1416 ms in", once "103 ms in").
+/// A key press right before the first scroll starts the idle clock.
 #[test]
 fn wheel_scrolling_postpones_auto_lock() {
     init_no_event_loop();
@@ -724,10 +734,13 @@ fn wheel_scrolling_postpones_auto_lock() {
     let (p, s) = (flick.absolute_position(), flick.size());
     let over = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
 
-    // P6-G32: the About navigation is the last user input; the idle clock
-    // starts here. P6-W19's typing test shape: every wait is a bounded
-    // wait that checks its condition on each poll — sleeps only as poll
-    // intervals, never a fixed duration.
+    // P6-W29: one real key press is the last input before the scrolls; the
+    // idle clock starts here. The About navigation noted activity too, but
+    // under load the page's first render (above) took ~1 s of the 1 s
+    // limit. P6-W19's typing test shape: every wait is a bounded wait that
+    // checks its condition on each poll — sleeps only as poll intervals,
+    // never a fixed duration.
+    user_key_press(&app);
     let t0 = Instant::now();
     let mut down = true;
     while Instant::now() < t0 + Duration::from_millis(3500) {
@@ -744,7 +757,7 @@ fn wheel_scrolling_postpones_auto_lock() {
         while Instant::now() < phase_end {
             let requests = {
                 let mut v = vm.lock().expect("vm lock");
-                v.on_auto_lock_tick();
+                steady_tick(&mut v);
                 v.core_lock_requests()
             };
             assert_eq!(
@@ -770,7 +783,7 @@ fn wheel_scrolling_postpones_auto_lock() {
     while Instant::now() < lock_by {
         let requests = {
             let mut v = vm.lock().expect("vm lock");
-            v.on_auto_lock_tick();
+            steady_tick(&mut v);
             v.core_lock_requests()
         };
         if requests > 0 || app.get_route_mirror() == Screen::Lock.discriminant() {

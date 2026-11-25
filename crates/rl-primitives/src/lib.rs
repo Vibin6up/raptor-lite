@@ -29,6 +29,7 @@
 //! (see [`hash`]).
 
 pub mod address;
+pub mod amount;
 pub mod block;
 pub mod ecdsa;
 pub mod encoding;
