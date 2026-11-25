@@ -4,7 +4,9 @@
 //! **all three** connections until the unwritten listener echoes the txid
 //! as an `inv` (independent propagation). Each observation carries the
 //! peer's role (P6-G03): a sender's `inv` is ignored, a reject ends the
-//! send only when every written sender rejected our txid, and locks are
+//! send only when every written sender rejected our txid (a lone written
+//! sender's reject first asks one second-opinion peer on another /16,
+//! P6-X01 finding 110), and locks are
 //! left to the mempool watcher (this path cannot verify them). A send that
 //! reached at least one peer but was not echoed within the budget is
 //! `Unconfirmed`: it is returned `Ok` and flagged for the recording layer,
@@ -159,6 +161,14 @@ async fn open(
 ///   sender (distinct endpoints) has sent a `reject` for our txid, with the
 ///   first reason. A listener's reject, or one for another hash, is
 ///   ignored. A listener echo after a reject is still `Accepted`.
+/// - One written sender never decides alone (P6-X01, finding 110): when
+///   only one sender took the write and it rejects, the tx is written to
+///   one **second-opinion** peer from the endpoints not used yet, on a /16
+///   different from the rejecting sender's and the listener's
+///   (`pick_second_opinion`). It is a written sender from then on, so
+///   its reject makes the send `Rejected` (two written senders agree). No
+///   such peer, a failed write, or no answer in the budget is Unconfirmed
+///   with the one-peer note and the reject reason.
 /// - `islock` / `isdlock` frames are ignored: this path cannot verify a
 ///   quorum signature; the mempool watcher confirms locks later.
 ///
@@ -205,20 +215,122 @@ pub async fn broadcast_tx(
     // is relaying (relay: true) so any of them can serve as the random echo
     // listener — a non-relaying peer could never echo (see `open`).
     let mut peers: Vec<(Endpoint, Transport)> = Vec::with_capacity(3);
-    for (host, port) in endpoints {
-        if peers.len() == 3 {
-            break;
-        }
+    let mut walk = endpoints.iter();
+    for (host, port) in walk.by_ref() {
         let ep = Endpoint::new(host.clone(), *port);
         match open(magic, &ep, true, proxy).await {
             Ok(t) => peers.push((ep, t)),
             Err(e) => eprintln!("rl-spv broadcast: skipping {ep}: {e}"),
         }
+        if peers.len() == 3 {
+            break;
+        }
     }
     if peers.len() < 3 {
         return Err(BroadcastError::NotEnoughOpen { n: peers.len() });
     }
-    send_and_watch(peers, &frame, txid, pick_listener).await
+    // P6-X01 (finding 110): the endpoints not walked yet are the only
+    // source of a second-opinion peer. It is opened through the same proxy.
+    let second = SecondOpinion {
+        magic,
+        proxy,
+        rest: walk
+            .map(|(host, port)| Endpoint::new(host.clone(), *port))
+            .collect(),
+    };
+    send_and_watch(peers, &frame, txid, pick_listener, second).await
+}
+
+/// What a second opinion needs (P6-X01, finding 110): how to open a peer,
+/// and the endpoints [`broadcast_tx`] was given and has not used, in order.
+struct SecondOpinion {
+    magic: [u8; 4],
+    proxy: Proxy,
+    rest: Vec<Endpoint>,
+}
+
+/// What reaches the coordinator of one send.
+enum Msg {
+    /// A frame a peer sent, classified, with the peer's role and endpoint.
+    Peer(Obs, Role, String),
+    /// The second-opinion peer (this endpoint) took the write: it is a
+    /// written sender from now on.
+    SecondWritten(String),
+    /// No second opinion: no eligible peer opened, or its write failed.
+    SecondNone,
+}
+
+/// Read `t` until it drops or the coordinator is gone, feeding each frame
+/// (classified against `txid`) to `out` under `role`. `read_frame` is not
+/// cancel-safe, so this loop owns the transport inside its own task.
+async fn read_into(
+    mut t: Transport,
+    role: Role,
+    who: String,
+    txid: Hash256,
+    out: tokio::sync::mpsc::Sender<Msg>,
+) {
+    loop {
+        let raw = match t.read_frame().await {
+            Ok(r) => r,
+            Err(_) => break, // reader-side drop: stop feeding
+        };
+        let obs = classify(&raw, &txid);
+        if out.send(Msg::Peer(obs, role, who.clone())).await.is_err() {
+            break; // coordinator finished (accepted / rejected)
+        }
+    }
+}
+
+/// The second opinion (P6-X01, finding 110): open the first eligible peer
+/// of `so.rest` ([`pick_second_opinion`]; a dead one is skipped, one stderr
+/// line, and the next eligible one is tried), write it the tx once, and
+/// read it as a written sender. Exactly one peer is written at most. The
+/// coordinator's deadline bounds this task (it is aborted on return).
+async fn second_opinion(
+    so: SecondOpinion,
+    rejecting: Endpoint,
+    listener: Endpoint,
+    frame: Frame,
+    txid: Hash256,
+    out: tokio::sync::mpsc::Sender<Msg>,
+) {
+    let mut rest = so.rest.as_slice();
+    let mut opened = None;
+    while let Some(i) = pick_second_opinion(rest, &rejecting.host, &listener.host) {
+        let ep = rest[i].clone();
+        rest = &rest[i + 1..];
+        match open(so.magic, &ep, true, so.proxy).await {
+            Ok(t) => {
+                opened = Some((ep, t));
+                break;
+            }
+            Err(e) => eprintln!("rl-spv broadcast: skipping second-opinion peer {ep}: {e}"),
+        }
+    }
+    let Some((ep, mut t)) = opened else {
+        let _ = out.send(Msg::SecondNone).await;
+        return;
+    };
+    match tokio::time::timeout(BROADCAST_TIMEOUT, t.write_frame(&frame)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("rl-spv broadcast: write to second-opinion peer {ep}: {e}");
+            let _ = out.send(Msg::SecondNone).await;
+            return;
+        }
+        Err(_) => {
+            eprintln!("rl-spv broadcast: write timeout to second-opinion peer {ep}");
+            let _ = out.send(Msg::SecondNone).await;
+            return;
+        }
+    }
+    let who = ep.to_string();
+    eprintln!("rl-spv broadcast: second-opinion peer {who} written");
+    if out.send(Msg::SecondWritten(who.clone())).await.is_err() {
+        return;
+    }
+    read_into(t, Role::Sender, who, txid, out).await;
 }
 
 /// The send after the opens: pick the listener (`pick`, which tests fix),
@@ -228,6 +340,7 @@ async fn send_and_watch(
     frame: &Frame,
     txid: Hash256,
     pick: fn(&[Endpoint]) -> usize,
+    second: SecondOpinion,
 ) -> Result<Hash256, BroadcastError> {
     // The echo listener is picked at random among the open peers,
     // preferring a /16 different from the senders (a diversity measure).
@@ -277,8 +390,9 @@ async fn send_and_watch(
     // peer only" on every `Ok` below.
     let one_peer = senders_ok == 1;
     // P6-G03: a reject ends the send only once every written sender
-    // (distinct endpoints) has rejected our txid.
-    let written: std::collections::HashSet<String> = peers
+    // (distinct endpoints) has rejected our txid. A second-opinion peer
+    // joins this set when it takes the write (P6-X01).
+    let mut written: std::collections::HashSet<String> = peers
         .iter()
         .zip(&roles)
         .filter(|(_, r)| **r == Role::Sender)
@@ -290,37 +404,34 @@ async fn send_and_watch(
     // endpoint (P6-G03). `read_frame` is not cancel-safe, so each reader
     // loops inside its own task and the main path `select!`s over the
     // (cancel-safe) channel receive and the deadline.
-    let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel::<(Role, String, Obs)>(16);
-    // P6-F002-R note 2: every return path below aborts the readers, so no
-    // connection outlives the send (see [`AbortOnDrop`]).
-    let mut readers = AbortOnDrop(Vec::with_capacity(peers.len()));
+    let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel::<Msg>(16);
+    // P6-F002-R note 2: every return path below aborts the readers (and the
+    // second-opinion task), so no connection outlives the send (see
+    // [`AbortOnDrop`]).
+    let mut readers = AbortOnDrop(Vec::with_capacity(peers.len() + 1));
     for ((ep, t), role) in peers.into_iter().zip(roles) {
-        let rx = obs_tx.clone();
-        let our = txid;
-        let who = ep.to_string();
-        readers.0.push(tokio::spawn(async move {
-            let mut t = t;
-            loop {
-                let raw = match t.read_frame().await {
-                    Ok(r) => r,
-                    Err(_) => break, // reader-side drop: stop feeding
-                };
-                let obs = classify(&raw, &our);
-                if rx.send((role, who.clone(), obs)).await.is_err() {
-                    break; // coordinator finished (accepted / rejected)
-                }
-            }
-        }));
+        readers.0.push(tokio::spawn(read_into(
+            t,
+            role,
+            ep.to_string(),
+            txid,
+            obs_tx.clone(),
+        )));
     }
-    drop(obs_tx);
+    // P6-X01 (finding 110): the second opinion is asked at most once; it
+    // needs a sender of its own, so both are kept until then. Only a send
+    // with ONE written sender can ever ask.
+    let mut second = one_peer.then_some((second, obs_tx));
 
     // Wait for an outcome or the budget (P6-G03):
     // - the listener's `inv` echo of our txid → Accepted (even after a
     //   sender's reject); a sender's `inv` is not independent → ignored;
     // - every written sender rejected → Rejected with the first reason; a
     //   listener's or unwritten peer's reject is ignored. With only ONE
-    //   written sender its reject is not proof: Unconfirmed at once, with
-    //   the reason (P6-X01, finding 110);
+    //   written sender its reject is not proof: one second-opinion peer on
+    //   another /16 is written, and only its reject too makes it Rejected;
+    //   without that peer the send is Unconfirmed at once, with the reason
+    //   (P6-X01, finding 110);
     // - the deadline → Unconfirmed, with the first reject reason (if any)
     //   on stderr.
     let deadline = tokio::time::Instant::now() + BROADCAST_TIMEOUT;
@@ -343,56 +454,101 @@ async fn send_and_watch(
                 });
                 return Ok(txid);
             }
-            Some((role, endpoint, obs)) = obs_rx.recv() => match (obs, role) {
-                (Obs::Echo, Role::Listener) => {
-                    if one_peer {
+            Some(msg) = obs_rx.recv() => match msg {
+                Msg::Peer(Obs::Echo, Role::Listener, _) => {
+                    // One written sender only (no second-opinion peer took
+                    // the write): the one-peer note (P6-V40b).
+                    if written.len() == 1 {
                         note(txid, |n| n.one_peer = true);
                     }
                     return Ok(txid);
                 }
-                (Obs::Echo, _) => {
+                Msg::Peer(Obs::Echo, _, endpoint) => {
                     eprintln!("rl-spv broadcast: ignoring inv from sender {endpoint} (not an independent echo)");
                 }
-                (Obs::Rejected { reason }, Role::Sender) => {
+                Msg::Peer(Obs::Rejected { reason }, Role::Sender, endpoint) => {
                     if first_reject.is_none() {
                         first_reject = Some((endpoint.clone(), reason));
                     }
                     rejected.insert(endpoint);
-                    if written.is_subset(&rejected)
-                        && let Some((endpoint, reason)) = first_reject.take()
-                    {
-                        // P6-X01 (closing-review finding 110, Michael
-                        // 11-24): with ONE written sender, its reject alone
-                        // proves nothing — that peer may be dishonest or out
-                        // of step and relay the tx itself. `Rejected` makes
-                        // the wallet undo its record of the send and free
-                        // the coins, so one peer must never decide it. The
-                        // send ends at once as Unconfirmed (no echo wait):
-                        // it stays recorded, its coins stay held, and the
-                        // user reads the reject reason and "may still go
-                        // through". Two written senders that both reject
-                        // still fail the send at once.
-                        if one_peer {
-                            eprintln!(
-                                "rl-spv broadcast: the only written sender {endpoint} rejected the tx ({reason}); unconfirmed"
-                            );
-                            note(txid, |n| {
-                                n.unconfirmed = true;
-                                n.one_peer = true;
-                                n.reject_reason = Some(reason);
-                            });
-                            return Ok(txid);
-                        }
+                    if !written.is_subset(&rejected) {
+                        continue;
+                    }
+                    let Some((endpoint, reason)) = first_reject.clone() else {
+                        continue;
+                    };
+                    // Two written senders (the first round's two, or the
+                    // lone one and the second opinion) all rejected.
+                    if written.len() >= 2 {
                         return Err(BroadcastError::Rejected { endpoint, reason });
                     }
+                    // P6-X01 (closing-review finding 110, Michael 11-25):
+                    // with ONE written sender, its reject alone proves
+                    // nothing — that peer may be dishonest or out of step
+                    // and relay the tx itself. `Rejected` makes the wallet
+                    // undo its record of the send and free the coins, so one
+                    // peer must never decide it. One second-opinion peer on
+                    // another /16 than this sender and the listener is
+                    // written (once); with no such peer the send ends at
+                    // once as Unconfirmed: it stays recorded, its coins stay
+                    // held, and the user reads the reject reason and "may
+                    // still go through".
+                    let Some((so, out)) = second.take() else {
+                        continue; // already asked: its answer is awaited
+                    };
+                    let rejecting = eps.iter().find(|ep| ep.to_string() == endpoint).filter(|r| {
+                        pick_second_opinion(&so.rest, &r.host, &listener_ep.host).is_some()
+                    });
+                    let Some(rejecting) = rejecting else {
+                        eprintln!(
+                            "rl-spv broadcast: the only written sender {endpoint} rejected the tx ({reason}); no peer on another subnet for a second opinion, unconfirmed"
+                        );
+                        return Ok(lone_reject_unconfirmed(txid, reason));
+                    };
+                    eprintln!(
+                        "rl-spv broadcast: the only written sender {endpoint} rejected the tx ({reason}); asking a second-opinion peer"
+                    );
+                    readers.0.push(tokio::spawn(second_opinion(
+                        so,
+                        rejecting.clone(),
+                        listener_ep.clone(),
+                        frame.clone(),
+                        txid,
+                        out,
+                    )));
                 }
-                (Obs::Rejected { reason }, _) => {
+                Msg::Peer(Obs::Rejected { reason }, _, endpoint) => {
                     eprintln!("rl-spv broadcast: ignoring reject from non-sender {endpoint}: {reason}");
                 }
-                (Obs::Ignored, _) => {}
+                Msg::Peer(Obs::Ignored, _, _) => {}
+                Msg::SecondWritten(endpoint) => {
+                    written.insert(endpoint);
+                }
+                Msg::SecondNone => {
+                    // No peer on another subnet opened, or its write
+                    // failed: the lone reject stays one peer's word.
+                    if let Some((endpoint, reason)) = first_reject.clone() {
+                        eprintln!(
+                            "rl-spv broadcast: no second opinion on {endpoint}'s reject ({reason}); unconfirmed"
+                        );
+                        return Ok(lone_reject_unconfirmed(txid, reason));
+                    }
+                }
             },
         }
     }
+}
+
+/// The outcome of a lone written sender's reject that no second opinion
+/// settled (P6-X01, finding 110): Unconfirmed, with the one-peer note and
+/// the reject reason. Returns `txid` for the `Ok`.
+fn lone_reject_unconfirmed(txid: Hash256, reason: String) -> Hash256 {
+    note(txid, |n| {
+        n.unconfirmed = true;
+        n.one_peer = true;
+        n.reject_reason = Some(reason);
+    });
+    txid
 }
 
 /// A peer's part in one broadcast (P6-G03).
@@ -509,6 +665,19 @@ fn pick_listener(endpoints: &[Endpoint]) -> usize {
     rand::random_range(0..n)
 }
 
+/// Pick the second-opinion peer (P6-X01, finding 110): the index of the
+/// first of `candidates` whose subnet ([`subnet_key`], the same /16 rule
+/// as [`pick_listener`]) differs from both the rejecting sender's and the
+/// listener's — one operator or one network area must not cast both
+/// votes. `None` when every candidate shares a subnet with either: there
+/// is no fallback to a same-subnet peer.
+fn pick_second_opinion(candidates: &[Endpoint], rejecting: &str, listener: &str) -> Option<usize> {
+    let taken = [subnet_key(rejecting), subnet_key(listener)];
+    candidates
+        .iter()
+        .position(|ep| !taken.contains(&subnet_key(&ep.host)))
+}
+
 /// What the recording layer must tell the user about a send that went out
 /// (`Ok` from [`broadcast_tx`]): the typed side of its outcome (P6-F002,
 /// P6-V40b finding 040). All `false` / `None` is a plain Accepted send.
@@ -517,7 +686,8 @@ pub struct SendNotes {
     /// No listener echo within the budget: Unconfirmed (P6-F002).
     pub unconfirmed: bool,
     /// Only one of the two senders took the write: "sent to one peer
-    /// only" (P6-V40b). A warning, never a failure.
+    /// only" (P6-V40b). A warning, never a failure. Also set when that
+    /// one sender rejected and no second opinion settled it (P6-X01).
     pub one_peer: bool,
     /// The first written sender's reject reason (node-side text) on an
     /// Unconfirmed send — one reject and no echo (P6-G03). A warning, not
@@ -876,7 +1046,19 @@ mod tests {
         preset: Vec<Vec<u8>>,
         delay: Duration,
     ) -> (String, u16) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        spawn_mock_peer_on("127.0.0.1", magic, preset, delay).await
+    }
+
+    /// [`spawn_mock_peer_after`] bound to `host`: any `127.x.y.z` is
+    /// loopback, so `127.9.0.1` is a peer on another /16 than `127.0.0.1`
+    /// (P6-X01, the second-opinion tests).
+    async fn spawn_mock_peer_on(
+        host: &str,
+        magic: [u8; 4],
+        preset: Vec<Vec<u8>>,
+        delay: Duration,
+    ) -> (String, u16) {
+        let listener = tokio::net::TcpListener::bind((host, 0))
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -934,6 +1116,19 @@ mod tests {
         pick: fn(&[Endpoint]) -> usize,
         broken: &[usize],
     ) -> Result<Hash256, BroadcastError> {
+        send_fixed_second(magic, endpoints, tx, pick, broken, &[]).await
+    }
+
+    /// [`send_fixed_broken`] with `rest`: the endpoints not used yet, the
+    /// source of a second-opinion peer (P6-X01, finding 110).
+    async fn send_fixed_second(
+        magic: [u8; 4],
+        endpoints: &[(String, u16)],
+        tx: &RawTx,
+        pick: fn(&[Endpoint]) -> usize,
+        broken: &[usize],
+        rest: &[(String, u16)],
+    ) -> Result<Hash256, BroadcastError> {
         use tokio::io::AsyncWriteExt;
         let mut enc = Encoder::new();
         tx.encode(&mut enc).expect("encode tx");
@@ -948,7 +1143,41 @@ mod tests {
             }
             peers.push((ep, t));
         }
-        send_and_watch(peers, &frame, tx.txid(), pick).await
+        let second = SecondOpinion {
+            magic,
+            proxy: Proxy::None,
+            rest: rest
+                .iter()
+                .map(|(h, p)| Endpoint::new(h.clone(), *p))
+                .collect(),
+        };
+        send_and_watch(peers, &frame, tx.txid(), pick, second).await
+    }
+
+    /// A listening socket on `host` that only records whether anyone
+    /// connected to it (it never handshakes).
+    async fn spawn_untouched_peer(
+        host: &str,
+    ) -> ((String, u16), Arc<std::sync::atomic::AtomicBool>) {
+        let listener = tokio::net::TcpListener::bind((host, 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = touched.clone();
+        tokio::spawn(async move {
+            if listener.accept().await.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        ((addr.ip().to_string(), addr.port()), touched)
+    }
+
+    /// A loopback endpoint nobody listens on (bound, then dropped).
+    fn dead_endpoint(host: &str) -> (String, u16) {
+        let l = std::net::TcpListener::bind((host, 0)).expect("bind");
+        let addr = l.local_addr().expect("addr");
+        (addr.ip().to_string(), addr.port())
     }
 
     /// A test tx of its own (`nlocktime` = `n`): the notes are a
@@ -1103,20 +1332,122 @@ mod tests {
         );
     }
 
-    /// P6-X01 (closing-review finding 110): one sender's write fails and
-    /// the only written sender rejects. One peer never decides that a send
-    /// failed: the outcome is Unconfirmed (`Ok`), at once (no echo wait),
-    /// with the one-peer note and the reject reason. Before: `Rejected`.
+    /// P6-X01 (closing-review finding 110, Michael 11-25): the pick takes
+    /// the first candidate on a /16 that is neither the rejecting sender's
+    /// nor the listener's, and returns none when only same-subnet peers
+    /// remain (no fallback).
+    #[test]
+    fn pick_second_opinion_wants_another_subnet() {
+        let (rejecting, listener) = ("10.0.1.1", "192.168.1.1");
+        let eps = vec![
+            Endpoint::new("10.0.9.9", 1),    // the rejecting sender's /16
+            Endpoint::new("192.168.7.7", 2), // the listener's /16
+            Endpoint::new("172.16.0.1", 3),  // another /16
+            Endpoint::new("172.17.0.1", 4),
+        ];
+        assert_eq!(pick_second_opinion(&eps, rejecting, listener), Some(2));
+        // After a dead pick the walk goes on behind it.
+        assert_eq!(pick_second_opinion(&eps[3..], rejecting, listener), Some(0));
+        // Only same-subnet peers remain: no second opinion.
+        assert_eq!(pick_second_opinion(&eps[..2], rejecting, listener), None);
+        assert_eq!(pick_second_opinion(&[], rejecting, listener), None);
+        // Sender and listener on one /16: only that /16 is barred.
+        assert_eq!(pick_second_opinion(&eps, rejecting, "10.0.2.2"), Some(1));
+        // A hostname is its own subnet (the `subnet_key` rule), but not
+        // against the same hostname.
+        let named = vec![Endpoint::new("seed.example.com", 5)];
+        assert_eq!(pick_second_opinion(&named, rejecting, listener), Some(0));
+        assert_eq!(
+            pick_second_opinion(&named, "seed.example.com", listener),
+            None
+        );
+    }
+
+    /// P6-X01 (finding 110): one sender's write fails, the only written
+    /// sender rejects, and the second-opinion peer (another /16) rejects
+    /// too → `Rejected` at once with the FIRST reason: two written senders
+    /// agree. The same-subnet candidate ahead of it is never connected.
     #[tokio::test]
-    async fn the_only_written_senders_reject_is_unconfirmed_at_once() {
+    async fn lone_reject_and_second_opinion_reject_is_rejected() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_111);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let (near, near_touched) = spawn_untouched_peer("127.0.0.1").await;
+        let far = spawn_mock_peer_on(
+            "127.9.0.1",
+            magic,
+            vec![reject_frame(magic, txid, "second-says-no")],
+            Duration::ZERO,
+        )
+        .await;
+
+        let t0 = std::time::Instant::now();
+        let e = send_fixed_second(magic, &[p0, p1.clone(), p2], &tx, third, &[0], &[near, far])
+            .await
+            .unwrap_err();
+        assert!(
+            t0.elapsed().as_secs() < 20,
+            "two rejects end the send at once: {:?}",
+            t0.elapsed()
+        );
+        match &e {
+            BroadcastError::Rejected { endpoint, reason } => {
+                assert_eq!(reason, "tx: bad-txns", "the first reason is reported");
+                assert_eq!(endpoint, &format!("{}:{}", p1.0, p1.1));
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        assert!(
+            !near_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "a same-subnet peer is never asked"
+        );
+        assert_eq!(take_send_notes(txid), SendNotes::default());
+    }
+
+    /// P6-X01 (finding 110): the lone sender rejects, the second-opinion
+    /// peer takes the write and stays silent, then the listener echoes → a
+    /// normal success: no unconfirmed flag, no one-peer note (two peers
+    /// were written), no reason.
+    #[tokio::test]
+    async fn lone_reject_then_listener_echo_after_the_second_write_is_a_plain_success() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_112);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer_after(magic, vec![inv_frame(magic, txid)], Duration::from_secs(5))
+            .await;
+        let far = spawn_mock_peer_on("127.9.0.1", magic, vec![], Duration::ZERO).await;
+
+        let t0 = std::time::Instant::now();
+        let r = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[0], &[far]).await;
+        assert_eq!(r, Ok(txid));
+        assert!(
+            t0.elapsed().as_secs() >= 4,
+            "the send waited for the echo: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(take_send_notes(txid), SendNotes::default());
+    }
+
+    /// P6-X01 (finding 110): the lone sender rejects and the only unused
+    /// peer shares its /16 → no second opinion and no fallback: Unconfirmed
+    /// (`Ok`) at once with the one-peer note and the reason, and the
+    /// same-subnet peer is never connected. (First version of this card:
+    /// `the_only_written_senders_reject_is_unconfirmed_at_once`; before the
+    /// card: `Rejected`.)
+    #[tokio::test]
+    async fn lone_reject_with_no_other_subnet_peer_is_unconfirmed_at_once() {
         let magic = Params::REGTEST.magic;
         let (tx, txid) = test_tx_n(40_110);
         let p0 = spawn_mock_peer(magic, vec![]).await;
         let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
         let p2 = spawn_mock_peer(magic, vec![]).await;
+        let (near, near_touched) = spawn_untouched_peer("127.0.0.1").await;
 
         let t0 = std::time::Instant::now();
-        let r = send_fixed_broken(magic, &[p0, p1, p2], &tx, third, &[0]).await;
+        let r = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[0], &[near]).await;
         assert_eq!(r, Ok(txid), "a lone sender's reject does not fail the send");
         assert!(
             t0.elapsed().as_secs() < 20,
@@ -1130,6 +1461,117 @@ mod tests {
                 one_peer: true,
                 reject_reason: Some("tx: bad-txns".into()),
             }
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !near_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "a same-subnet peer is never asked"
+        );
+    }
+
+    /// P6-X01 (finding 110): a dead second-opinion candidate is skipped and
+    /// the next other-subnet peer is asked; its reject makes it `Rejected`.
+    #[tokio::test]
+    async fn a_dead_second_opinion_peer_is_skipped() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_113);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let dead = dead_endpoint("127.9.0.1");
+        let far = spawn_mock_peer_on(
+            "127.8.0.1",
+            magic,
+            vec![reject_frame(magic, txid, "bad-txns")],
+            Duration::ZERO,
+        )
+        .await;
+
+        let e = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[0], &[dead, far])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, BroadcastError::Rejected { .. }),
+            "expected Rejected, got {e:?}"
+        );
+    }
+
+    /// P6-X01 (finding 110): every other-subnet candidate is dead → no
+    /// second opinion: Unconfirmed at once with the one-peer note and the
+    /// reason.
+    #[tokio::test]
+    async fn an_unreachable_second_opinion_is_unconfirmed() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_114);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let dead = dead_endpoint("127.9.0.1");
+
+        let t0 = std::time::Instant::now();
+        let r = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[0], &[dead]).await;
+        assert_eq!(r, Ok(txid));
+        assert!(t0.elapsed().as_secs() < 20, "at once: {:?}", t0.elapsed());
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                unconfirmed: true,
+                one_peer: true,
+                reject_reason: Some("tx: bad-txns".into()),
+            }
+        );
+    }
+
+    /// P6-X01 (finding 110): the second-opinion peer takes the write and
+    /// neither it nor the listener answers → Unconfirmed at the deadline,
+    /// with the one-peer note and the first reject reason.
+    #[tokio::test]
+    async fn lone_reject_and_a_silent_second_opinion_is_unconfirmed_at_the_deadline() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_115);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let far = spawn_mock_peer_on("127.9.0.1", magic, vec![], Duration::ZERO).await;
+
+        let t0 = std::time::Instant::now();
+        let r = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[0], &[far]).await;
+        assert_eq!(r, Ok(txid));
+        assert!(
+            t0.elapsed().as_secs() >= 25,
+            "the second opinion had the whole budget: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                unconfirmed: true,
+                one_peer: true,
+                reject_reason: Some("tx: bad-txns".into()),
+            }
+        );
+    }
+
+    /// P6-X01 (finding 110): two written senders that both reject fail the
+    /// send at once WITHOUT a second opinion — the unused other-subnet
+    /// peer is never connected.
+    #[tokio::test]
+    async fn two_rejecting_senders_ask_no_second_opinion() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_116);
+        let p0 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+        let (far, far_touched) = spawn_untouched_peer("127.9.0.1").await;
+
+        let e = send_fixed_second(magic, &[p0, p1, p2], &tx, third, &[], &[far])
+            .await
+            .unwrap_err();
+        assert!(matches!(e, BroadcastError::Rejected { .. }), "got {e:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !far_touched.load(std::sync::atomic::Ordering::SeqCst),
+            "no second opinion when two written senders reject"
         );
     }
 

@@ -898,10 +898,14 @@ mode back automatically.
   aborted when the send returns, so no idle connections linger). Each observation carries the
   peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
   sender's `inv` is ignored); a reject needs every written sender, and then fails the send with
-  the first reason (a listener echo after a reject still counts as success) — but only when two
-  senders were written: when one sender took the write and it rejects, one peer does not decide,
-  and the send ends at once as Unconfirmed with the reject reason (P6-X01, closing-review finding
-  110; no extra echo wait); locks are confirmed
+  the first reason (a listener echo after a reject still counts as success). One written sender
+  never decides alone (P6-X01, closing-review finding 110; Michael 11-25: a second opinion from
+  another network neighborhood, "to be sure it's not a neighborhood issue"): when one sender took
+  the write and it rejects, the tx is written to ONE second-opinion peer from the endpoints not
+  used yet, on a /16 different from the rejecting sender's and the listener's (never a same-subnet
+  fallback). That peer rejects too → Rejected at once (record undone, coins spendable, reason
+  shown); the listener echoes → a normal send; no such peer, a failed write or no answer within
+  the 30 s budget → Unconfirmed with the one-peer note and the reject reason; locks are confirmed
   by the mempool watcher, not on this path, which cannot verify their signature (P6-G03). The
   30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
