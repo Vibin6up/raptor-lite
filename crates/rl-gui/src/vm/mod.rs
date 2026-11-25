@@ -27,6 +27,7 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod date_pick; // P6-V45: the kit date picker's date math
 pub mod file_dialog;
 pub mod format;
 pub mod futures;
