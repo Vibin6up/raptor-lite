@@ -1,0 +1,12 @@
+# P6-X10 — closing review v1: dist hardening + path remap (findings 320, 321, 323, 324; J3-B, J3-F, J3-G),
+# plus finding 326 (J3-R, Claude's scope add 11-24).
+# 320: fresh staging folders, stale artifacts deleted, tool exit codes checked. 323: every tag on HEAD,
+# dirty/untagged refused when signing (--allow-dirty), -dirty build commit. 321: the GUI smoke reads
+# <data>/logs/rl-gui.log; deb binaries must be executable. 324 (Michael 11-24): --remap-path-prefix in
+# dist's builds, a dist step that fails on builder paths in the binaries, fixed zip entry times.
+# 326: rl-gui.exe's version strings under StringFileInfo\040904E4 (the declared translation);
+# dist reads them back (CompanyName, ProductVersion); checks.rs pins the new block.
+xtask/src/dist.rs
+crates/rl-gui/build.rs
+xtask/src/checks.rs
+.cards/P6-X10.*
