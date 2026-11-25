@@ -172,6 +172,7 @@ export component KitSelect inherits VerticalLayout {
             enabled: !root.disabled;
             mouse-cursor: pointer;
             clicked => {
+                AutoLock.activity(); // P6-V46b: a click on the drop-down is input (as P6-V34b's switch)
                 root.keyboard-focus = false;
                 if (root.is-open) {
                     root.close-list();
