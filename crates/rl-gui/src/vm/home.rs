@@ -90,7 +90,8 @@ pub struct HomeVm {
     /// first report — the pill reads "Connecting…").
     peers: Option<PeerSummary>,
     /// P6-V15: Network's "Show peers on Home" (gui.toml
-    /// `show_peers_on_home`, default off) — the pill exists only while on.
+    /// `show_peers_on_home`, default on since P6-W27) — the pill exists only
+    /// while on.
     show_peers: bool,
 }
 
@@ -104,10 +105,14 @@ impl HomeVm {
         Self::SCREEN.title()
     }
 
-    /// A fresh model (zero balances, no sync, no fiat, no rows).
+    /// A fresh model (zero balances, no sync, no fiat, no rows). The peers
+    /// pill starts on, like gui.toml's `show_peers_on_home` default (P6-W27).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            show_peers: true,
+            ..Self::default()
+        }
     }
 
     /// The latest balances (zero until the first update).

@@ -4,7 +4,7 @@
 //! defaults off), `electrum { enabled, servers }` (servers prefilled with the
 //! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
-//! (default false), `show_peers_on_home` (default off), `time_format`
+//! (default false), `show_peers_on_home` (default on, P6-W27), `time_format`
 //! (`"12h"` | `"24h"`, default `"12h"`), `time_zone_manual` (default off),
 //! `time_zone` (an IANA name, unset by default — P6-V44), `connect`
 //! (default unset — the normal seeds + address book, as on mainnet;
@@ -203,7 +203,8 @@ pub struct GuiConfig {
     /// click on an explorer link shows it).
     pub explorer_notice_seen: bool,
     /// Whether Home shows the peers pill under the sync pill (P6-V15,
-    /// finding 024; default off).
+    /// finding 024; default on since P6-W27: the peer count shows a first
+    /// sync is working while the percentage jumps 0 -> 100).
     pub show_peers_on_home: bool,
     /// The hour format of every time shown (P6-V44; default 12-hour).
     pub time_format: TimeFormat,
@@ -311,7 +312,7 @@ impl GuiConfig {
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
-            show_peers_on_home: false,
+            show_peers_on_home: true,
             time_format: TimeFormat::H12,
             time_zone_manual: false,
             time_zone: None,
@@ -473,7 +474,8 @@ impl GuiConfig {
             Some(v) => v.as_bool().ok_or_else(|| {
                 ConfigError::InvalidValue("show_peers_on_home must be a boolean".into())
             })?,
-            None => false,
+            // P6-W27: on by default, so an absent key is on too.
+            None => true,
         };
         // P6-V44: the time settings.
         cfg.time_format = match value.get("time_format") {

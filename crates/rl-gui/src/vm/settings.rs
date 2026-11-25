@@ -234,7 +234,7 @@ impl Default for SettingsVm {
             peers: None,
             socks5_input: String::new(),
             socks5_enabled: false,
-            show_peers_on_home: false,
+            show_peers_on_home: true,
             time: TimeSettingsVm::new(),
             socks5_error: String::new(),
             electrum_enabled: false,
