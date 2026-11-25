@@ -6,9 +6,9 @@
 // src/vm/settings.rs (the auto-lock field — the `gui.toml` owner).
 //
 // Closed lane (seed words, passwords, signing, confirm): the words model is
-// read-only — no selection, no copy button, no file export (Michael's
-// sign-off 10: the backup is the words only); the VM clears them when you
-// leave the screen. The password fields are masked kit inputs (P5-A2-1's
+// read-only — no selection, no copy button, and the words are never written
+// to a file (the encrypted wallet-file backup is Tools', src/vm/backup.rs:
+// P6-V26b, P6-V48); the VM clears them when you leave the screen. The password fields are masked kit inputs (P5-A2-1's
 // rules): the values are user input, read once at the click.
 //
 // P6-V19c (findings 011 + 066, lock-2fa spec §5 V19): "Lock now" beside the
