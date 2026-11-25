@@ -1,0 +1,3 @@
+# P6-W32 (Claude by hand): the scanner Instant import is debug-only (release-build warning)
+crates/rl-spv/src/scan/scanner.rs
+.cards/P6-W32.owns
