@@ -504,3 +504,222 @@ async fn an_older_watch_only_vault_binds_once_at_its_first_unlock() {
     core.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------
+// P6-X05 (closing-review finding 120): the Receive screen's address list
+// (`Core::receive_addresses`) is checked against the keys too.
+
+/// Swap one stored address text in the plain `addresses` table, the way
+/// someone with write access to the wallet file (and no password) would.
+fn swap_address_text(dir: &Path, from: &str, to: &str) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    let n = db
+        .conn()
+        .execute(
+            "UPDATE addresses SET address = ?1 WHERE address = ?2",
+            rusqlite::params![to, from],
+        )
+        .unwrap();
+    assert_eq!(n, 1, "one address row to swap");
+}
+
+/// Change the stored index of one address row.
+fn set_address_index(dir: &Path, address: &str, index: i64) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    let n = db
+        .conn()
+        .execute(
+            "UPDATE addresses SET derivation_index = ?1 WHERE address = ?2",
+            rusqlite::params![index, address],
+        )
+        .unwrap();
+    assert_eq!(n, 1, "one address row to change");
+}
+
+/// The list must refuse with `WalletFileChanged`; whatever it answers, it
+/// never shows one of `foreign`.
+async fn assert_list_refused(core: &CoreOnly, foreign: &[String], why: &str) {
+    match core.receive_addresses(0, 100).await {
+        Err(CoreError::WalletFileChanged) => {}
+        Ok(rows) => {
+            let shown: Vec<String> = rows.iter().map(|r| r.address.display(&params())).collect();
+            let bad: Vec<&String> = shown.iter().filter(|s| foreign.contains(s)).collect();
+            panic!(
+                "{why}: the list answered ({} rows, foreign shown: {bad:?})",
+                shown.len()
+            );
+        }
+        Err(other) => panic!("{why}: expected WalletFileChanged, got {other:?}"),
+    }
+}
+
+/// Allocate the first three external addresses and return the list's text.
+async fn allocate_three(core: &CoreOnly) -> Vec<String> {
+    core.current_receive_address().await.unwrap();
+    core.new_receive_address().await.unwrap();
+    core.new_receive_address().await.unwrap();
+    core.receive_addresses(0, 100)
+        .await
+        .unwrap_or_else(|e| panic!("receive_addresses: {e}"))
+        .iter()
+        .map(|r| r.address.display(&params()))
+        .collect()
+}
+
+/// A swapped address text in the plain table never reaches the list: not
+/// while unlocked (checked against the keychain), not while locked, and not
+/// after a restart (checked against the account key).
+#[tokio::test]
+async fn the_address_list_refuses_a_swapped_address_text() {
+    let _g = lock().await;
+    let dir = fresh_dir("list-swap");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    let foreign = external_addresses(FOREIGN_WORDS, 3);
+    // Untouched: the list is the wallet's own addresses, newest first.
+    let listed = allocate_three(&core).await;
+    assert_eq!(listed, vec![own[2].clone(), own[1].clone(), own[0].clone()]);
+
+    swap_address_text(&dir, &own[1], &foreign[1]);
+    assert_list_refused(&core, &foreign, "unlocked").await;
+    core.lock().await;
+    assert_list_refused(&core, &foreign, "locked").await;
+    core.stop();
+
+    let core = start(&dir);
+    assert_list_refused(&core, &foreign, "after a restart, locked").await;
+    core.unlock(pw()).await.unwrap();
+    assert_list_refused(&core, &foreign, "after a restart, unlocked").await;
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A row whose index cannot be a derivation index is a changed file. It is
+/// never read as address 0.
+#[tokio::test]
+async fn the_address_list_refuses_a_bad_index() {
+    let _g = lock().await;
+    let dir = fresh_dir("list-index");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+
+    // Address 0's own text under an index that does not fit: reading the
+    // index as 0 would make this row pass.
+    for bad in [-1_i64, i64::from(u32::MAX) + 1] {
+        set_address_index(&dir, &own[0], bad);
+        assert_list_refused(&core, &[], "a bad index").await;
+    }
+    // An in-range index that is not the address's own is refused as well.
+    set_address_index(&dir, &own[0], 7);
+    assert_list_refused(&core, &[], "a wrong index").await;
+    // Put back, the list works again: nothing was latched or repaired.
+    set_address_index(&dir, &own[0], 0);
+    let rows = core.receive_addresses(0, 100).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].index, 0);
+    assert_eq!(rows[2].address.display(&params()), own[0]);
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A watch-only wallet's list keeps working, locked and unlocked, and is
+/// checked against its account key.
+#[tokio::test]
+async fn a_watch_only_wallet_lists_its_addresses_and_refuses_a_swap() {
+    let _g = lock().await;
+    let dir = fresh_dir("list-watch");
+    let core = start(&dir);
+    restore(&core, RestoreSource::Xpub(account_xpub(OWN_WORDS))).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    let foreign = external_addresses(FOREIGN_WORDS, 3);
+    let want = vec![own[2].clone(), own[1].clone(), own[0].clone()];
+    assert_eq!(allocate_three(&core).await, want);
+    core.lock().await;
+    let locked: Vec<String> = core
+        .receive_addresses(0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.address.display(&params()))
+        .collect();
+    assert_eq!(locked, want);
+    // Paging is unchanged: one row from offset 1.
+    let page = core.receive_addresses(1, 1).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].index, 1);
+
+    swap_address_text(&dir, &own[2], &foreign[2]);
+    assert_list_refused(&core, &foreign, "watch-only, locked").await;
+    core.unlock(pw()).await.unwrap();
+    assert_list_refused(&core, &foreign, "watch-only, unlocked").await;
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After a refused unlock the list refuses like every other receive call,
+/// with rows to list and with none (an empty list is an answer too).
+#[tokio::test]
+async fn the_address_list_refuses_after_a_refused_unlock() {
+    let _g = lock().await;
+    for with_rows in [false, true] {
+        let dir = fresh_dir("list-refused");
+        let core = start(&dir);
+        restore(&core, own_words()).await;
+        if with_rows {
+            allocate_three(&core).await;
+        } else {
+            assert!(core.receive_addresses(0, 100).await.unwrap().is_empty());
+        }
+        core.lock().await;
+        plant_xpub_row(&dir, &account_xpub(FOREIGN_WORDS));
+        assert_eq!(
+            core.unlock(pw()).await.unwrap_err(),
+            CoreError::WalletFileChanged
+        );
+        let why = format!("after the refused unlock (rows: {with_rows})");
+        assert_list_refused(&core, &[], &why).await;
+        core.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The locked-wallet address cache is rebuilt from the row an unlock
+/// verified. A cache built from a swapped row at start does not survive
+/// the row being put back: after the unlock and a lock, the next address
+/// is the wallet's own.
+#[tokio::test]
+async fn a_verified_unlock_replaces_a_cache_built_from_a_swapped_row() {
+    let _g = lock().await;
+    let dir = fresh_dir("stale-cache");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    core.stop();
+    let own = external_addresses(OWN_WORDS, 25);
+    let foreign = external_addresses(FOREIGN_WORDS, 25);
+
+    // Start on the swapped row (the cache is built from it), then the
+    // genuine row is put back before the unlock, so the unlock passes.
+    plant_xpub_row(&dir, &account_xpub(FOREIGN_WORDS));
+    let core = start(&dir);
+    plant_xpub_row(&dir, &account_xpub(OWN_WORDS));
+    core.unlock(pw()).await.unwrap();
+    core.lock().await;
+    match core.new_receive_address().await {
+        Ok(addr) => {
+            let shown = addr.display(&params());
+            assert!(!foreign.contains(&shown), "a foreign address: {shown}");
+            assert!(own.contains(&shown), "not one of the wallet's own: {shown}");
+        }
+        Err(e) => panic!("the locked wallet could not hand out an address: {e}"),
+    }
+    let rows = core.receive_addresses(0, 100).await.unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| own.contains(&r.address.display(&params())))
+    );
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
