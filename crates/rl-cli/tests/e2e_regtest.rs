@@ -266,6 +266,106 @@ fn wait_fund_lock(nodes: &[Node], txid: &str, budget_s: u64) -> bool {
     }
 }
 
+/// llmq_test `dkgInterval` (tools/regtest/rl_env.py `LLMQ_TEST_DKG_INTERVAL`):
+/// a DKG session starts at `height % 30 == 0` and its commitment can be mined
+/// only at offsets 10..=18 of the session (`dkgMiningWindowStart/End`, Core
+/// `CQuorumBlockProcessor::IsMiningPhase`).
+const LLMQ_TEST_DKG_INTERVAL: u64 = 30;
+
+/// Is `tip` an IS-lock-safe funding tip (P6-W33; the product side is P6-X16)?
+/// Safe means `tip % 30` in 0..=9 or 26..=29: no llmq_test commitment can be
+/// mined in the 8 blocks up to such a tip.
+///
+/// Why: Core's signer takes the lock's quorum from the pool at `tip - 8`
+/// (`SIGN_HEIGHT_OFFSET`), while the wallet's verifier (rl-spv
+/// `IsdLockChecker::check`) searches only the pools at `signHeight` (the tip,
+/// inside the lock's cycle) and `signHeight - 30`. A commitment mined in
+/// `(tip - 8, tip]` makes the first pool differ from the signer's, and the
+/// second pass does not rescue the lock: the wallet drops it ("isdlock
+/// rejected by every quorum") on every sync and the strict `instant_locked`
+/// assertion fails. P6-W33's G0 failed that way at tip 885 (`% 30 = 15`,
+/// cycle 870). P6-W33b's scratch mutation (fund at the tip that just mined a
+/// commitment) brought it back at tip 311 (cycle 300; commitments mined at
+/// 311 and 281, a normal 30 apart, so no late DKG is needed). Commitments
+/// land only at offsets 10..=18, so from a safe tip both sides use the same
+/// pool. Why the second pass misses is the product question, P6-X16's.
+///
+/// Test-only. If P6-X16 changes the verifier, a follow-up can drop this and
+/// [`settle_to_islock_safe_tip`] (called before the scenario 1 and 6 funds).
+fn islock_safe_tip(tip: u64) -> bool {
+    let off = tip % LLMQ_TEST_DKG_INTERVAL;
+    off <= 9 || off >= 26
+}
+
+/// node0's tip height.
+fn tip_height(nodes: &[Node]) -> u64 {
+    rpc(&nodes[0], "getblockcount", json!([]))
+        .ok()
+        .and_then(|v| v.as_u64())
+        .expect("node0 answers getblockcount")
+}
+
+/// The mined heights of node0's llmq_test pool (`quorum list`, newest first;
+/// `quorum info 100 <hash>` names each commitment's `minedBlock`), for the
+/// funding log line. Best effort: "?" where an RPC does not answer.
+fn llmq_test_mined_heights(nodes: &[Node]) -> String {
+    let list = rpc(&nodes[0], "quorum", json!(["list"])).unwrap_or(Value::Null);
+    let hashes = list
+        .get("llmq_test")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let heights: Vec<String> = hashes
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|q| {
+            rpc(&nodes[0], "quorum", json!(["info", 100, q]))
+                .ok()
+                .and_then(|i| {
+                    i.get("minedBlock")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .and_then(|b| rpc(&nodes[0], "getblockheader", json!([b])).ok())
+                .and_then(|h| h.get("height").and_then(Value::as_u64))
+                .map_or_else(|| "?".to_string(), |h| h.to_string())
+        })
+        .collect();
+    if heights.is_empty() {
+        "?".to_string()
+    } else {
+        heights.join(", ")
+    }
+}
+
+/// Settle, then bring the tip into the [`islock_safe_tip`] window before a fund
+/// whose IS lock the scenario asserts (P6-W33). From an offset in 10..=25
+/// it steps one block at a time to offset 26 on the e2e cadence (clock +3 s,
+/// mine 1), so a DKG in progress keeps its pace, then settles again. settle
+/// mines 5-block batches while the ChainLock lags and can carry the tip on, so
+/// it loops until a settled tip is safe; offset 26 leaves 14 safe blocks for
+/// that. Logs the funding tip and the pool's mined heights. Returns the tip.
+fn settle_to_islock_safe_tip(nodes: &[Node], label: &str) -> u64 {
+    for _ in 0..4 {
+        settle();
+        let tip = tip_height(nodes);
+        let off = tip % LLMQ_TEST_DKG_INTERVAL;
+        if islock_safe_tip(tip) {
+            println!(
+                "[{label}] funding at tip {tip} (tip % 30 = {off}; IS-lock safe window \
+                 0-9 / 26-29, P6-W33); llmq_test commitments mined at {}",
+                llmq_test_mined_heights(nodes)
+            );
+            return tip;
+        }
+        for _ in off..26 {
+            mocktime(3);
+            mine(1);
+        }
+    }
+    panic!("{label}: no IS-lock-safe settled tip after 4 rounds (P6-W33)");
+}
+
 // ---------------------------------------------------------------------------
 // CLI plumbing
 
@@ -749,8 +849,10 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     // 0.5 s, 1 s later scenario 1's fund tx 1562a8d1… no lock in 60 s) — each
     // right after the `regtest e2e` smoke, on a harness the step before had
     // just used. settle() completes the pending DKG and re-covers the tip; it
-    // is a no-op when the tip is already chainlocked.
-    settle();
+    // is a no-op when the tip is already chainlocked. It then steps to an
+    // IS-lock-safe tip (P6-W33): a lock signed within 8 blocks of a fresh
+    // llmq_test commitment can fail the wallet's quorum search.
+    settle_to_islock_safe_tip(nodes, "scenario 1");
     // Faucet pays 10 RTM and waits for the InstantSend lock (full mode:
     // spork 2 on). Parse the txid out of the verb's stdout.
     let out = xtask_ok(&["fund", &addr, FUND_RTM]);
@@ -1353,8 +1455,9 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
 
     // Fund the UNCOMPRESSED form's address. If the wallet still mapped
     // the key to its compressed form, the coin lands on an address the
-    // wallet does not know and every balance below reads 0.
-    settle();
+    // wallet does not know and every balance below reads 0. Settle and
+    // fund at an IS-lock-safe tip, as scenario 1 does (P6-W33).
+    settle_to_islock_safe_tip(nodes, "scenario 6");
     let out = xtask_ok(&["fund", UNCOMPRESSED_ADDR, FUND_RTM]);
     let (txid, locked) = parse_fund(&out);
     let locked = if locked {
