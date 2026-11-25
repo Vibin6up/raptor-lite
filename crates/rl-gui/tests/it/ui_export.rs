@@ -746,8 +746,7 @@ fn the_range_rows_and_file_name_follow_the_zone_where_utc_and_local_days_differ(
     let out = scratch("zone-days-out");
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
-    let (app, vm, dialog) =
-        unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
+    let (app, vm, dialog) = unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
     assert!(
         !rl_gui::vm::format::time_settings().hour24,
         "the app shows 12-hour times"
@@ -780,7 +779,11 @@ fn the_range_rows_and_file_name_follow_the_zone_where_utc_and_local_days_differ(
     // one notch on the day wheel.
     open_sheet(&app, &vm);
     press(&app, "From: First transaction");
-    assert_eq!(picker_day(&app), Ymd::new(2026, 1, 5), "the local first day");
+    assert_eq!(
+        picker_day(&app),
+        Ymd::new(2026, 1, 5),
+        "the local first day"
+    );
     scroll(&app, "Day", -60.0);
     press(&app, "Done");
     pump_until(&vm, "the Jan 6 count", |v| {
@@ -843,8 +846,7 @@ fn the_zone_line_follows_the_zone_and_the_time_settings() {
     let gui = scratch("zone-line-gui");
     let h = core_on(&dir);
     let _guard = StopOnDrop::new(&h);
-    let (app, vm, _dialog) =
-        unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
+    let (app, vm, _dialog) = unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
 
     open_sheet(&app, &vm);
     assert!(says(&app, PHOENIX_LINE), "the zone line");
@@ -867,20 +869,30 @@ fn the_zone_line_follows_the_zone_and_the_time_settings() {
 
     // Settings → Time by real input: the switch on, Kolkata picked.
     press(&app, "Cancel");
-    click(app.as_ref(), &get(&app, "Settings", AccessibleRole::ListItem));
+    click(
+        app.as_ref(),
+        &get(&app, "Settings", AccessibleRole::ListItem),
+    );
     tick(2);
     click(
         app.as_ref(),
         &get(&app, "Manually adjust time zone", AccessibleRole::Switch),
     );
     tick(2);
-    click(app.as_ref(), &get(&app, "Time zone", AccessibleRole::Combobox));
+    click(
+        app.as_ref(),
+        &get(&app, "Time zone", AccessibleRole::Combobox),
+    );
     tick(2);
     get(&app, "Search Time zone", AccessibleRole::TextInput).set_accessible_value("kolkata");
     tick(2);
     click(
         app.as_ref(),
-        &get(&app, "Asia/Kolkata (IST, UTC+5:30)", AccessibleRole::RadioButton),
+        &get(
+            &app,
+            "Asia/Kolkata (IST, UTC+5:30)",
+            AccessibleRole::RadioButton,
+        ),
     );
     tick(2);
     click(app.as_ref(), &get(&app, "Tools", AccessibleRole::ListItem));
@@ -907,7 +919,10 @@ fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
     let _guard = StopOnDrop::new(&h);
     let (app, vm, _dialog) = unlocked_at_tools(&h);
     open_sheet(&app, &vm);
-    assert!(says(&app, "Time zone: EST (UTC-5)"), "the pinned zone's line");
+    assert!(
+        says(&app, "Time zone: EST (UTC-5)"),
+        "the pinned zone's line"
+    );
 
     let info = button(&app, ZONE_INFO);
     assert_eq!(info.accessible_description().as_deref(), Some(ZONE_TIP));
@@ -922,7 +937,10 @@ fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
     press(&app, ZONE_INFO);
     key(&app, slint::platform::Key::Escape);
     assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
-    assert!(vm.lock().expect("vm lock").export().is_open(), "not the sheet");
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "not the sheet"
+    );
     key(&app, slint::platform::Key::Space);
     assert!(says(&app, ZONE_NOTE), "Space on the button opens it again");
 

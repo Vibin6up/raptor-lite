@@ -1899,10 +1899,26 @@ mod tests {
         for (i, z) in zones.iter().enumerate() {
             for d in days {
                 let (s, e) = (z.day_start(d), z.day_end(d));
-                assert_eq!(z.local_day(s), d, "zone {i} {d:?}: the From bound is on the day");
-                assert_ne!(z.local_day(s - 1), d, "zone {i} {d:?}: a second earlier is not");
-                assert_eq!(z.local_day(e), d, "zone {i} {d:?}: the To bound is on the day");
-                assert_eq!(z.local_day(e + 1), next(d), "zone {i} {d:?}: a second later is the next");
+                assert_eq!(
+                    z.local_day(s),
+                    d,
+                    "zone {i} {d:?}: the From bound is on the day"
+                );
+                assert_ne!(
+                    z.local_day(s - 1),
+                    d,
+                    "zone {i} {d:?}: a second earlier is not"
+                );
+                assert_eq!(
+                    z.local_day(e),
+                    d,
+                    "zone {i} {d:?}: the To bound is on the day"
+                );
+                assert_eq!(
+                    z.local_day(e + 1),
+                    next(d),
+                    "zone {i} {d:?}: a second later is the next"
+                );
             }
         }
         let gap = &zones[1];
