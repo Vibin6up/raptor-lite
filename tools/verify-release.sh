@@ -133,8 +133,9 @@ if [ "${#subdirs[@]}" -gt 0 ]; then
 fi
 
 # key_id FILE — prints the minisign key id (keynum) of a public key file as
-# 16 hex digits: the same little-endian number minisign itself prints
-# (le64_load + %016PRIX64 in minisign.c). Read from the public key blob —
+# 16 upper-case hex digits: the same little-endian number, in the same form,
+# minisign itself prints (le64_load + %016PRIX64 in minisign.c) and its key
+# file's comment line holds (J3-C). Read from the public key blob —
 # the 8 bytes after the 2-byte "Ed" signature algorithm, standard base64,
 # 42 bytes total — which every minisign version writes, so the printed id
 # matches the key that produced the signatures. Returns non-zero for
@@ -152,7 +153,7 @@ key_id() {
     for i in 14 12 10 8 6 4 2 0; do
         rev+="${k:$i:2}"
     done
-    printf '%s\n' "$rev"
+    printf '%s\n' "${rev^^}"
 }
 
 # 4. Public key: the argument, else packaging/minisign.pub at the repo root.

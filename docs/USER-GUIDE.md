@@ -53,12 +53,21 @@ exe. That warning says nothing about whether the file is genuine, so *verify you
 
 Every release is checksummed and signed with minisign. Each platform has its own checksum file,
 `SHA256SUMS-linux` or `SHA256SUMS-windows`, and every artifact and checksum file has a `.minisig`
-signature beside it. Download the files you want, their platform's checksum file and all their
-`.minisig` files into one folder.
+signature beside it. Download every file your platform's checksum file lists, that checksum file
+and all their `.minisig` files into one folder: the script below checks every listed file, so a
+folder with only some of them fails.
 
-The release public key is `packaging/minisign.pub` in the source repository; never use a key that
-came inside the download folder. Its key id is published in two independent places (the release
-notes and the project's announcement): check that both match the id below before you trust a file.
+The release public key is `packaging/minisign.pub` in the source repository, and the same key is
+published with each release; never use a key that came inside the download folder. Its key id is
+published in two independent places (the release notes and the project's announcement): check that
+both match the id below before you trust a file.
+
+The release key id is `ED7C043C2A7A9F70`. Its public key line (the second line of
+`minisign.pub`) is:
+
+```
+RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6
+```
 
 *With bash* (Linux, or WSL / Git Bash on Windows):
 
@@ -68,7 +77,7 @@ tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned]
 
 It verifies each checksum file's `.minisig` first, then checks every listed artifact against its
 checksum and its `.minisig`, with the public key you pass (or `packaging/minisign.pub` — the
-committed release key), and prints the key id to match against the published one. A key planted
+committed release key), and prints the key id, which must be `ED7C043C2A7A9F70`. A key planted
 inside the folder is ignored. Exit codes: `0` ok — or an unsigned release accepted with
 `--allow-unsigned`; `1` a checksum or signature failed, a file in the folder is not listed, or
 signatures exist but no usable key verifies them; `2` no `SHA256SUMS-*` file or an invalid key;
@@ -79,15 +88,18 @@ signatures exist but no usable key verifies them; `2` no `SHA256SUMS-*` file or 
 project's releases), in the download folder:
 
 ```
-minisign -Vm SHA256SUMS-windows -p minisign.pub
+minisign -Vm SHA256SUMS-windows -P RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6
 Get-FileHash -Algorithm SHA256 raptor-lite-<version>-setup.exe
-minisign -Vm raptor-lite-<version>-setup.exe -p minisign.pub
+minisign -Vm raptor-lite-<version>-setup.exe -P RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6
 ```
 
 The hash `Get-FileHash` prints must equal the file's line in `SHA256SUMS-windows` (upper or lower
 case does not matter), and each `minisign` line must print "Signature and comment signature
-verified". Do the same for the zip if you use it. The key id is the hex after "minisign public
-key" on the first line of `minisign.pub`.
+verified". Do the same for the zip if you use it. `-P` takes the public key line above, so no key
+file is needed. To use the repository's key file instead, pass `-p` with its path in your clone of
+the repository, never a `minisign.pub` from the download folder
+(`minisign -Vm <file> -p C:\src\raptor-lite\packaging\minisign.pub`). The key id is the hex after "minisign public key" on the
+first line of `minisign.pub`: it must be `ED7C043C2A7A9F70`.
 
 ### Data directory
 

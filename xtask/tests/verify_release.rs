@@ -310,3 +310,108 @@ fn checksum_mismatch_exit_1() {
     let o = f.run(&["--allow-unsigned"]);
     assert_eq!(code(&o), 1, "{}", show(&o));
 }
+
+// J3-C (closing-review finding 330): the committed release key.
+
+/// Standard base64 (RFC 4648, the alphabet minisign writes), `=` padding
+/// optional. `None` on any other character or non-zero leftover bits.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (acc == 0).then_some(out)
+}
+
+/// `packaging/minisign.pub` is the real release key, not the P6-F008
+/// placeholder, in the shape `minisign -G` writes: the comment line, then a
+/// base64 line of 42 bytes ("Ed", the 8-byte key id, the 32-byte Ed25519
+/// key). Its key id (the id bytes reversed, upper hex, as minisign and
+/// verify-release.sh print it) equals the comment's id and is the id the
+/// README, the user guide and `xtask dist`'s off-box text tell people to
+/// match; the README and the guide also show the key line itself. Std only:
+/// no minisign needed.
+#[test]
+fn committed_release_key_is_real_and_its_id_is_the_documented_one() {
+    let root = match Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        Some(root) => root.to_path_buf(),
+        None => panic!("test fixture setup failed: xtask has no parent dir"),
+    };
+    let read = |rel: &str| ok(fs::read_to_string(root.join(rel)), rel);
+    let pubkey = read("packaging/minisign.pub");
+    assert!(
+        !pubkey.contains("PLACEHOLDER"),
+        "packaging/minisign.pub is still the placeholder: commit the release public key"
+    );
+    let lines: Vec<&str> = pubkey.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "packaging/minisign.pub: want minisign's comment line and key line, got {lines:?}"
+    );
+    let Some(comment_id) = lines[0].strip_prefix("untrusted comment: minisign public key ") else {
+        panic!(
+            "packaging/minisign.pub line 1 is not minisign's comment: {:?}",
+            lines[0]
+        );
+    };
+    let key_line = lines[1];
+    let Some(blob) = base64_decode(key_line) else {
+        panic!("packaging/minisign.pub line 2 is not base64: {key_line:?}");
+    };
+    assert_eq!(blob.len(), 42, "a minisign public key is 42 bytes");
+    assert_eq!(
+        &blob[..2],
+        b"Ed",
+        "signature algorithm must be Ed (Ed25519)"
+    );
+    let id: String = blob[2..10]
+        .iter()
+        .rev()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    assert_eq!(
+        id, comment_id,
+        "the key id in the blob must match the comment line"
+    );
+    for doc in ["README.md", "docs/USER-GUIDE.md"] {
+        let text = read(doc);
+        assert!(
+            text.contains(&id),
+            "{doc} must name the release key id {id}"
+        );
+        assert!(
+            text.contains(key_line),
+            "{doc} must show the release public key line {key_line}"
+        );
+    }
+    assert!(
+        read("xtask/src/dist.rs").contains(&format!("key id {id}")),
+        "xtask dist's off-box verify step must name the release key id {id}"
+    );
+    // verify-release.sh, with no key passed, falls back to the committed key
+    // and prints its id exactly as the docs write it (minisign's upper hex).
+    let f = Fixture::new("relkey");
+    unsigned_release(&f);
+    let o = f.run(&["--allow-unsigned"]);
+    assert!(
+        stdout(&o).contains(&format!("minisign public key id {id} (from ")),
+        "verify-release.sh must print the committed key id {id}\n{}",
+        show(&o)
+    );
+}
