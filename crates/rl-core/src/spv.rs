@@ -1418,7 +1418,8 @@ impl SpvRuntime {
         self.reload_own_unmined()?;
         // P6-X03 (finding 213): a fork rewind an earlier attempt could not
         // write comes first — no phase below may scan (and move the marker
-        // forward) while it stands above the fork.
+        // forward) while it stands above the fork. P6-X15: or a growth
+        // rollback (the same hold).
         if let Some(f) = self.pending_rewind {
             self.rewind_scanned_height(f)?;
         }
@@ -2077,7 +2078,12 @@ impl SpvRuntime {
                                 // were scanned with the narrow window, so roll
                                 // the resume point back to pre-scan — an
                                 // interruption mid-rescan then re-covers them.
-                                self.persist_scanned_height(start.saturating_sub(1));
+                                // P6-X15 (X03-R): a rollback that cannot be
+                                // written stops the startup (`pending_rewind`
+                                // holds it; the retry writes it before any
+                                // phase runs, and the Scan phase then re-reads
+                                // the grown watch and starts from the floor).
+                                self.rewind_scanned_height(start.saturating_sub(1))?;
                                 self.set_watch(grown.clone());
                                 watch = grown;
                                 continue; // rescan the same range, wider window
@@ -2581,7 +2587,7 @@ impl SpvRuntime {
                 Ok(())
             }
             Err(e) => Err(CoreError::Io(format!(
-                "spv: the scan resume point could not be moved back to the fork at height {fork} ({e}); the scan waits until it can"
+                "spv: the scan resume point could not be moved back to height {fork} ({e}); the scan waits until it can"
             ))),
         }
     }
@@ -2589,6 +2595,9 @@ impl SpvRuntime {
     /// P6-X03 (finding 213): [`Self::cap_scanned_height`] for a running
     /// round. A failed rewind is remembered in `pending_rewind` (the lowest
     /// fork wins), so the next round retries it before anything else.
+    /// P6-X15: a growth rollback (the gap window grew, the range goes back
+    /// to its floor for the rescan) takes the same path; once on disk, the
+    /// next round re-scans from it as from a fork.
     fn rewind_scanned_height(&mut self, fork: u64) -> Result<(), CoreError> {
         let fork = self.pending_rewind.map_or(fork, |p| p.min(fork));
         match self.cap_scanned_height(fork) {
@@ -2604,9 +2613,10 @@ impl SpvRuntime {
     }
 
     /// P4-A6-2: persist the scan resume point (`scanned_height`) — called
-    /// per scan batch, on a growth rollback, and after a clean scan.
-    /// Best-effort: a write failure only means the next start rescans
-    /// from an older height, never skips.
+    /// per scan batch and after a clean scan. Best-effort: a write failure
+    /// only means the next start rescans from an older height, never skips.
+    /// Never for a backward move (a fork, a growth rollback): that goes
+    /// through [`Self::rewind_scanned_height`], which fails (P6-X15).
     fn persist_scanned_height(&self, height: u64) {
         let Some(path) = self.wallet_db.as_deref() else {
             return;
@@ -3841,7 +3851,9 @@ impl SpvRuntime {
         // write is retried before the side runs. While it fails the round
         // stops here (nothing is scanned, no marker moves); once it is on
         // disk this round re-scans from the fork like the round that found
-        // it.
+        // it. P6-X15: a growth rollback the last round could not write
+        // waits here the same way; its re-scan from the floor runs with the
+        // grown set, which that round already handed to the side.
         let mut fork_at: Option<u64> = None;
         if let Some(f) = self.pending_rewind {
             self.rewind_scanned_height(f)?;
@@ -4020,7 +4032,15 @@ impl SpvRuntime {
                 // narrow window: roll the resume point back to the
                 // round's floor so an interruption mid-rescan re-covers
                 // them (the startup loop's rollback).
-                self.persist_scanned_height(start.saturating_sub(1));
+                // P6-X15 (X03-R): NOT best-effort. A rollback that fails
+                // leaves the marker over blocks the grown set never
+                // scanned, and an interrupted rescan would never come
+                // back for them. It stops the round like a failed fork
+                // rewind: `pending_rewind` holds it, the next round
+                // retries it before anything else, and once it is on disk
+                // that round re-scans from the floor with the grown set
+                // (already handed to the side above).
+                self.rewind_scanned_height(start.saturating_sub(1))?;
                 let mut grown = grown;
                 let mut paused = false;
                 for pass in 0..SCAN_GROWTH_MAX_PASSES {
@@ -9746,6 +9766,10 @@ mod v41a_tests {
         step: u64,
         txs: BTreeMap<u64, Vec<RawTx>>,
         hook: Mutex<Option<Hook>>,
+        /// P6-X15: `scan_batch` calls so far, and the call number that
+        /// fails (0 = none) — a peer error between two passes.
+        calls: AtomicU32,
+        fail_on_call: AtomicU32,
     }
 
     impl ScriptSide {
@@ -9755,6 +9779,8 @@ mod v41a_tests {
                 step,
                 txs,
                 hook: Mutex::new(None),
+                calls: AtomicU32::new(0),
+                fail_on_call: AtomicU32::new(0),
             }
         }
     }
@@ -9798,9 +9824,17 @@ mod v41a_tests {
             if let Some(hook) = self.hook.lock().expect("hook lock").as_mut() {
                 hook(start);
             }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == self.fail_on_call.load(Ordering::SeqCst) {
+                return Err(SpvError::Phase {
+                    phase: "scan",
+                    message: format!("injected failure on batch call {call}"),
+                });
+            }
             let end = (start + self.step - 1).min(self.tip);
             let mut events = Vec::new();
-            for (height, txs) in self.txs.range(start..=end) {
+            // A start past the tip (a resume point at the tip) scans nothing.
+            for (height, txs) in self.txs.range(start..).take_while(|(h, _)| **h <= end) {
                 for t in txs {
                     events.push(SpvEvent::ScanTx {
                         tx: t.clone(),
@@ -9960,6 +9994,22 @@ mod v41a_tests {
                 .as_ref()
                 .expect("watch-only xpub")
                 .window_hashes(internal)[index]
+        }
+
+        /// P6-X15: the derived external hash at any `index` — from a
+        /// separate watch-only copy of the same xpub, so the runtime's own
+        /// window (and so its watch set) stays where the gap policy has it.
+        fn hash_beyond(&self, index: u32) -> Hash160 {
+            let kc = rl_wallet::keys::Keychain::from_seed(&[0u8; 64], &Params::REGTEST)
+                .expect("keychain");
+            let wo = rl_wallet::keys::WatchOnly::from_xpub(
+                &kc.xpub_for_account(0).expect("xpub").to_string(),
+                0,
+                &Params::REGTEST,
+            )
+            .expect("xpub imports");
+            wo.extend_window(false, index + 1).expect("index extends");
+            wo.window_hashes(false)[index as usize]
         }
 
         /// A sync runtime on the fixture's wallet: its own ledger
@@ -10215,6 +10265,9 @@ mod v41a_tests {
         txs: BTreeMap<u64, Vec<RawTx>>,
         reorg: Mutex<Option<u64>>,
         rounds: AtomicU32,
+        /// P6-X15: how many of the next `scan` calls (the growth pass's
+        /// batches go through it) fail — a peer error mid-rescan.
+        fail_scans: AtomicU32,
     }
 
     impl PumpSide {
@@ -10225,6 +10278,7 @@ mod v41a_tests {
                 txs,
                 reorg: Mutex::new(None),
                 rounds: AtomicU32::new(0),
+                fail_scans: AtomicU32::new(0),
             }
         }
 
@@ -10276,6 +10330,16 @@ mod v41a_tests {
         }
 
         fn scan(&self, _watch: &WatchSet, start: u64) -> Result<ScanPhase, SpvError> {
+            if self
+                .fail_scans
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(SpvError::Phase {
+                    phase: "scan",
+                    message: "injected failure".into(),
+                });
+            }
             Ok(ScanPhase {
                 scanned: self.tip.load(Ordering::SeqCst),
                 events: self.events_from(start),
@@ -10513,5 +10577,167 @@ mod v41a_tests {
         );
         assert_eq!(fx.count("SELECT COUNT(*) FROM utxos"), 1);
         assert_eq!(fx.scanned_height(), Some(105));
+    }
+
+    // ---- P6-X15 (X03-R follow-ups): the quiet round, the growth rollback ----
+
+    /// A round with nothing to book still moves the marker: tip 100 -> 105,
+    /// no payment, one pump -> the stored resume point is 105. A marker that
+    /// moved only with events would leave every quiet stretch to be scanned
+    /// again by the next round.
+    #[test]
+    fn p6_x15_quiet_round_moves_the_marker() {
+        let fx = Fixture::new("x15-quiet");
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        side.tip.store(105, Ordering::SeqCst);
+        spv.pump(&watch).expect("the quiet round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            0,
+            "nothing to book"
+        );
+        assert_eq!(
+            fx.scanned_height(),
+            Some(105),
+            "the quiet round moved the marker to the tip"
+        );
+    }
+
+    /// The marker trigger both growth tests use: any `scanned_height`
+    /// write below `floor` fails (the rollback), the forward marker passes.
+    fn block_rollback(fx: &Fixture, floor: u64) {
+        fx.db()
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER norollback BEFORE INSERT ON settings
+                 WHEN NEW.key = 'scanned_height' AND CAST(NEW.value AS INTEGER) < {floor}
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+            ))
+            .expect("trigger installs");
+    }
+
+    fn unblock_rollback(fx: &Fixture) {
+        fx.db()
+            .conn()
+            .execute_batch("DROP TRIGGER norollback;")
+            .expect("trigger drops");
+    }
+
+    /// The steady round's growth rollback (X03-R, Low, older than X03). A
+    /// payment to external 45 grows the gap window; the grown window also
+    /// covers a payment to external 60 in the same blocks, which only the
+    /// rescan with the grown set books. The rollback to the round's floor
+    /// cannot be written and the rescan is cut by a peer error. Before
+    /// P6-X15 the failed rollback was only logged: the marker stayed at 105
+    /// over a range the grown set never scanned, the next round started past
+    /// it, and the payment to 60 was never booked. Now the failed rollback
+    /// stops the round like a failed fork rewind (P6-X03): no round scans
+    /// until it is on disk, then the range is re-scanned with the grown set.
+    #[test]
+    fn p6_x15_failed_growth_rollback_stops_the_round() {
+        let fx = Fixture::new("x15-pump-grow");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(103, vec![near]);
+        txs.insert(104, vec![far]);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, txs));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        side.tip.store(105, Ordering::SeqCst);
+        side.fail_scans.store(1, Ordering::SeqCst);
+        block_rollback(&fx, 105);
+        assert!(spv.pump(&watch).is_err(), "the round fails");
+        assert_eq!(
+            spv.pending_rewind,
+            Some(100),
+            "the unwritten rollback is held, like a fork rewind"
+        );
+        side.fail_scans.store(0, Ordering::SeqCst);
+        // While the rollback cannot be written, a round does not even scan.
+        let asked = side.rounds.load(Ordering::SeqCst);
+        let err = spv.pump(&watch).expect_err("still stopped");
+        assert!(matches!(err, CoreError::Io(_)), "a typed error: {err:?}");
+        assert_eq!(
+            side.rounds.load(Ordering::SeqCst),
+            asked,
+            "the side was not asked"
+        );
+
+        unblock_rollback(&fx);
+        spv.pump(&watch)
+            .expect("the round completes once the rollback is stored");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the grown range was re-scanned: the payment to external 60 is booked"
+        );
+        assert_eq!(
+            fx.count("SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL"),
+            300_000,
+            "both coins, once"
+        );
+        assert_eq!(fx.scanned_height(), Some(105));
+    }
+
+    /// The startup scan's growth rollback, the same fault: pass 1 books the
+    /// payment to external 45 (the window grows), the rollback to the
+    /// range's start cannot be written, and pass 2 is cut by a peer error.
+    /// Before P6-X15 the retry resumed past the range (marker 100) and the
+    /// payment to external 60, visible only to the grown window, was never
+    /// booked. Now the failed rollback stops the startup; the retry waits
+    /// for it, then re-scans the range with the grown set.
+    #[test]
+    fn p6_x15_failed_startup_growth_rollback_stops_the_scan() {
+        let fx = Fixture::new("x15-start-grow");
+        let near = tx(&[], &[(fx.hash(false, 45), 100_000)], 1);
+        let far = tx(&[], &[(fx.hash_beyond(60), 200_000)], 2);
+        let mut txs = BTreeMap::new();
+        txs.insert(50, vec![near]);
+        txs.insert(60, vec![far]);
+        let side = Arc::new(ScriptSide::new(100, 100, txs));
+        side.fail_on_call.store(2, Ordering::SeqCst);
+        block_rollback(&fx, 100);
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        assert!(spv.startup(&watch).is_err(), "the startup stops");
+        assert_eq!(
+            spv.pending_rewind,
+            Some(0),
+            "the unwritten rollback is held, like a fork rewind"
+        );
+        side.fail_on_call.store(0, Ordering::SeqCst);
+        // While the rollback cannot be written, the retry scans nothing.
+        let asked = side.calls.load(Ordering::SeqCst);
+        let err = spv.startup(&watch).expect_err("still stopped");
+        assert!(matches!(err, CoreError::Io(_)), "a typed error: {err:?}");
+        assert_eq!(
+            side.calls.load(Ordering::SeqCst),
+            asked,
+            "nothing was scanned"
+        );
+
+        unblock_rollback(&fx);
+        spv.startup(&watch)
+            .expect("the startup completes once the rollback is stored");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            2,
+            "the grown range was re-scanned: the payment to external 60 is booked"
+        );
+        assert_eq!(
+            fx.count("SELECT COALESCE(SUM(amount_sat), 0) FROM utxos WHERE spent_by_txid IS NULL"),
+            300_000,
+            "both coins, once"
+        );
+        assert_eq!(fx.scanned_height(), Some(100));
     }
 }
