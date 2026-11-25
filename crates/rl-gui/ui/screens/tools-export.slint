@@ -176,16 +176,25 @@ component ExportSideRow inherits HorizontalLayout {
 /// P6-V46b (Michael 11-24): the zone the file's dates use, with an info button
 /// (the Activity status-legend pattern: a plain "i", a tooltip that is also its
 /// accessible description) whose press opens or closes a short note on how to
-/// change the zone. The note closing gives the focus back to the button (P6-V28);
-/// a button that holds it already keeps it as it is (no ring after a pointer press).
+/// change the zone.
+/// P6-W35 (the P6-V28 rule: the ring follows keyboard focus only): a keyboard close
+/// (Escape, or Space/Return on the button) gives the focus to the button, with its
+/// ring; a button that holds it already keeps it. A pointer close (the button's
+/// second click) leaves the focus where it is: a click never focuses the button (its
+/// touch area takes the press), so no ring shows. The note also closes with the
+/// sheet (Cancel, the lock, leaving Tools): then nothing in the sheet takes the focus.
 component ExportZoneRow inherits VerticalLayout {
     spacing: Theme.s2;
 
+    // The button's click that closes the note was a pointer click (the next change
+    // reads it, then drops it).
+    property<bool> pointer-close: false;
     property<bool> note-seen: ToolsExport.zone-note-open;
     changed note-seen => {
-        if (!self.note-seen && !zone-info.has-focus) {
+        if (!self.note-seen && !self.pointer-close && ToolsExport.open && !zone-info.has-focus) {
             zone-info.focus();
         }
+        self.pointer-close = false;
     }
 
     HorizontalLayout {
@@ -209,7 +218,14 @@ component ExportZoneRow inherits VerticalLayout {
                 tooltip: "How to change the time zone";
                 tooltip-end: true;
                 clicked => {
+                    // A pointer press drops the ring before its click (icon-button.slint):
+                    // a click without a ring on an open note is a pointer close. The VM
+                    // answers at once; a press that left the note open sets no flag.
+                    root.pointer-close = ToolsExport.zone-note-open && !self.focus-ring-shown;
                     ToolsExport.zone-info-pressed();
+                    if (ToolsExport.zone-note-open) {
+                        root.pointer-close = false;
+                    }
                 }
             }
         }

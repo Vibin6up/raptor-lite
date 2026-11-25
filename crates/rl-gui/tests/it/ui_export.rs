@@ -1026,8 +1026,8 @@ fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
     press(&app, ZONE_INFO);
     assert!(!says(&app, ZONE_NOTE), "a second press closes it");
 
-    // Escape closes the note first; the sheet stays, the button keeps the
-    // focus (Space opens the note again).
+    // Escape closes the note first; the sheet stays, the focus goes to the
+    // button (Space opens the note again).
     press(&app, ZONE_INFO);
     key(&app, slint::platform::Key::Escape);
     assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
@@ -1054,6 +1054,130 @@ fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
     key(&app, slint::platform::Key::Escape);
     key(&app, slint::platform::Key::Escape);
     assert!(!vm.lock().expect("vm lock").export().is_open());
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The visible focus rings' boxes (x, y, w, h). The testing backend has no
+/// focus query, so the focus is read as a user sees it (the ui_focus way):
+/// element queries skip hidden items, and `KitFocusRing` is visible only
+/// while its control holds keyboard focus.
+fn rings(app: &App) -> Vec<(f32, f32, f32, f32)> {
+    ElementHandle::find_by_element_type_name(app, "KitFocusRing")
+        .map(|e| {
+            let (p, s) = (e.absolute_position(), e.size());
+            (p.x, p.y, s.width, s.height)
+        })
+        .filter(|b| b.2 > 0.0 && b.3 > 0.0)
+        .collect()
+}
+
+/// A ring is drawn around `el` (its box holds the element's).
+fn ring_on(app: &App, el: &ElementHandle) -> bool {
+    const T: f32 = 0.75;
+    let (p, s) = (el.absolute_position(), el.size());
+    rings(app).iter().any(|&(x, y, w, h)| {
+        p.x >= x - T && p.y >= y - T && p.x + s.width <= x + w + T && p.y + s.height <= y + h + T
+    })
+}
+
+/// Who holds the focus: the visible rings, and whether the app's root scope
+/// (the Escape KeyBinding) holds it.
+fn focus_state(app: &App) -> (Vec<(f32, f32, f32, f32)>, bool) {
+    (rings(app), app.get_root_focused())
+}
+
+/// (e) P6-W35: the ring follows KEYBOARD focus only (P6-V28). A pointer
+/// close — the info button's second click — leaves the focus where the
+/// clicks left it (a click never focuses the button) and draws no ring on
+/// the button; a keyboard close — Escape, or Space on the button — gives the
+/// focus to the button with its ring. Red: the V46b focus return (the
+/// second click moved the focus to the button and its ring showed).
+#[test]
+fn a_pointer_close_of_the_zone_note_draws_no_ring_and_a_key_close_does() {
+    let dir = scratch("zone-ring");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_at_tools(&h);
+    open_sheet(&app, &vm);
+    let info = button(&app, ZONE_INFO);
+    let before = focus_state(&app);
+    assert!(!ring_on(&app, &info), "no ring on the info button at first");
+
+    // By pointer: a click opens the note, a second click closes it.
+    press(&app, ZONE_INFO);
+    tick(2);
+    assert!(says(&app, ZONE_NOTE), "a click opens the note");
+    press(&app, ZONE_INFO);
+    tick(2);
+    assert!(!says(&app, ZONE_NOTE), "a second click closes it");
+    assert!(
+        !ring_on(&app, &info),
+        "no ring on the info button after a pointer close"
+    );
+    assert_eq!(
+        focus_state(&app),
+        before,
+        "the focus stays where the clicks left it"
+    );
+
+    // By keyboard: Escape closes a note the pointer opened; the focus goes
+    // to the button, with its ring.
+    press(&app, ZONE_INFO);
+    tick(2);
+    key(&app, slint::platform::Key::Escape);
+    assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "not the sheet"
+    );
+    assert_eq!(rings(&app).len(), 1, "one ring after the Escape close");
+    assert!(ring_on(&app, &info), "the ring is on the info button");
+    assert!(!app.get_root_focused(), "the button holds the focus");
+
+    // Space on the button opens the note, Space again closes it: the button
+    // keeps the focus and its ring.
+    key(&app, slint::platform::Key::Space);
+    assert!(says(&app, ZONE_NOTE), "Space opens the note");
+    key(&app, slint::platform::Key::Space);
+    assert!(!says(&app, ZONE_NOTE), "Space closes it");
+    assert_eq!(rings(&app).len(), 1, "one ring after the Space close");
+    assert!(ring_on(&app, &info), "the ring stays on the info button");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (f) P6-W35: the note closes with the sheet (Cancel while it is open), and
+/// its focus return waits for an open sheet: nothing in the closing sheet
+/// takes the focus, so it stays where it was. Red: without the
+/// `ToolsExport.open` guard the closing sheet's info button took the focus
+/// and the sheet's teardown dropped it (no ring, not the root scope).
+#[test]
+fn a_sheet_closed_with_the_note_open_takes_no_focus() {
+    let dir = scratch("zone-close");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_at_tools(&h);
+    open_sheet(&app, &vm);
+    press(&app, ZONE_INFO);
+    tick(2);
+    assert!(says(&app, ZONE_NOTE), "the note is open");
+    let before = focus_state(&app);
+
+    press(&app, "Cancel");
+    tick(4);
+    assert!(
+        !vm.lock().expect("vm lock").export().is_open(),
+        "the sheet closed"
+    );
+    assert!(!says(&app, ZONE_NOTE));
+    assert_eq!(focus_state(&app), before, "the focus stays where it was");
+    let (r, root) = focus_state(&app);
+    assert_eq!(
+        r.len() + usize::from(root),
+        1,
+        "one element holds the focus (rings {r:?}, root scope {root})"
+    );
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
