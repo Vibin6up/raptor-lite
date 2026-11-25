@@ -4,11 +4,9 @@
 //! defaults off), `electrum { enabled, servers }` (servers prefilled with the
 //! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
-//! (default false), `show_peers_on_home` (default off), `connect` (default
+//! (default false), `show_peers_on_home` (default on, P6-W27), `connect` (default
 //! unset — the normal seeds + address book, as on mainnet; P5-A2-E) and
 //! `two_step_nudge` (P6-V21, default unasked; written only by its own save).
-//! (default false), `show_peers_on_home` (default on, P6-W27) and `connect` (default
-//! unset — the normal seeds + address book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
