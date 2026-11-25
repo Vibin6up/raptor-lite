@@ -1,74 +1,179 @@
 //! Portable wallet backup: a copy of `wallet.sqlite` wrapped in a
-//! self-describing envelope with an integrity checksum verified BEFORE
-//! restore (PLAN §6.2; format in ADR-0005).
+//! self-describing envelope that is authenticated with the wallet password
+//! and verified BEFORE anything in it is used (PLAN §6.2; format and design
+//! note in ADR-0005; closing-review finding 201, P6-X02).
 //!
-//! Envelope layout (all little-endian):
+//! Envelope **version 2** (all integers little-endian):
 //! ```text
-//! [8]  magic            = "RTMVLT01"
-//! [4]  format version   = 1
-//! [8]  payload length N (bytes of the following file image)
-//! [N]  payload          = the wallet database file (a VACUUM INTO snapshot)
-//! [32] SHA-256(payload)
+//! off  len
+//!   0    8  magic            = "RTMVLT01"
+//!   8    4  format version   = 2
+//!  12    4  Argon2id memory cost (KiB)
+//!  16    4  Argon2id iterations
+//!  20    4  Argon2id parallelism
+//!  24   16  salt (random, new for every backup)
+//!  40   32  password check   = HMAC-SHA-256(check key, bytes 0..40)
+//!  72    8  payload length N
+//!  80    N  payload          = the wallet database file (a VACUUM INTO snapshot)
+//! 80+N  32  file MAC         = HMAC-SHA-256(MAC key, bytes 0..80+N)
 //! ```
 //!
+//! Keys: `root = Argon2id(NFC(password), salt, the recorded cost)` (the
+//! vault's KDF, [`crate::vault`]), then two labelled HMAC-SHA-256 outputs
+//! of `root`: the check key and the MAC key. The salt is the backup's own,
+//! so `root` is never the vault's encryption key, and the labels keep the
+//! two backup keys apart from each other and from any other use.
+//!
+//! [`decode`] trusts nothing before the MAC passes: it reads only the
+//! fixed header fields it needs to run the KDF (each one bounded), and it
+//! returns the payload only after both tags compared equal in constant
+//! time. The **password check** exists for the error text alone: a wrong
+//! password fails it ([`BackupError::Authentication`]), while a file that
+//! was changed or damaged after the header fails the file MAC
+//! ([`BackupError::Tampered`]). A change inside bytes 0..72 that still
+//! parses reads as a wrong password. Neither tag can be made without the
+//! password.
+//!
+//! Version 1 (magic, version, length, payload, an unkeyed SHA-256) could be
+//! edited and re-summed by anyone. No release ever wrote it, and a reader
+//! for it would let an attacker hand over a "version 1" file to skip the
+//! MAC, so it is refused with [`BackupError::LegacyVersion`].
+//!
 //! The secrets inside stay AEAD-encrypted under the wallet password; the
-//! envelope adds integrity (magic + checksum), not a second encryption
-//! layer. The SHA-256 comes from the `bitcoin::hashes` module (AGENTS rule
-//! 6 allows `hashes`).
+//! envelope adds authenticity, not a second encryption layer. HMAC and
+//! SHA-256 come from the `bitcoin::hashes` module (AGENTS rule 6).
 
+use std::io::Read;
 use std::path::Path;
 
+use bitcoin::hashes::hmac::{Hmac, HmacEngine};
 use bitcoin::hashes::{Hash, HashEngine, sha256::Hash as Sha256};
+use zeroize::Zeroizing;
 
 use crate::db::WalletDb;
 use crate::error::{BackupError, StoreError};
+use crate::vault::{self, KEY_LEN, KdfParams, SALT_LEN};
 
 /// 8-byte envelope magic.
 pub const MAGIC: &[u8; 8] = b"RTMVLT01";
-/// Envelope format version.
-pub const FORMAT_VERSION: u32 = 1;
-/// Header size: magic + version + payload length.
-pub const HEADER_LEN: usize = 8 + 4 + 8;
-/// Trailing checksum size (SHA-256).
-pub const CHECKSUM_LEN: usize = 32;
+/// Envelope format version (the only one written, the only one read).
+pub const FORMAT_VERSION: u32 = 2;
+/// The unauthenticated first format: refused ([`BackupError::LegacyVersion`]).
+pub const LEGACY_FORMAT_VERSION: u32 = 1;
+/// HMAC-SHA-256 tag size.
+pub const MAC_LEN: usize = 32;
+/// Header size: magic, version, KDF cost (3 x u32), salt, password check,
+/// payload length.
+pub const HEADER_LEN: usize = 8 + 4 + 12 + SALT_LEN + MAC_LEN + 8;
+/// Largest database image a backup may hold (1 GiB). A wallet file is a few
+/// megabytes; the cap bounds what a restore reads into memory from a file
+/// the user picked, and the writer refuses to make a backup it could not
+/// read back.
+pub const MAX_PAYLOAD_LEN: u64 = 1 << 30;
+/// Largest backup file ([`read_file`] refuses a larger one unread).
+pub const MAX_FILE_LEN: u64 = HEADER_LEN as u64 + MAX_PAYLOAD_LEN + MAC_LEN as u64;
 
-/// Wrap a database file image into the backup envelope (magic, version,
-/// length, payload, SHA-256).
-pub fn encode(payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER_LEN + payload.len() + CHECKSUM_LEN);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    out.extend_from_slice(payload);
-    out.extend_from_slice(&sha256(payload));
-    out
+/// End of the bytes the password check covers (magic .. salt).
+const CHECKED_PREFIX: usize = 8 + 4 + 12 + SALT_LEN;
+/// Bytes that hold the magic and the version.
+const VERSION_END: usize = 12;
+
+/// Labels that derive the two backup keys from the KDF output.
+const CHECK_LABEL: &[u8] = b"Raptor Lite backup v2: password check key";
+const MAC_LABEL: &[u8] = b"Raptor Lite backup v2: file MAC key";
+
+/// The two keys of one backup, wiped on drop.
+struct Keys {
+    check: Zeroizing<[u8; MAC_LEN]>,
+    mac: Zeroizing<[u8; MAC_LEN]>,
 }
 
-/// Parse and verify a backup envelope; returns the database file image.
-/// Fails closed: bad magic, unknown version, length mismatch or checksum
-/// mismatch are all distinct typed errors — the payload is never returned
-/// unverified. The disk-supplied length field is compared with checked
-/// arithmetic, so a crafted oversized value can only ever yield
-/// `BackupError::Truncated`, never a panic (AGENTS rule 5).
-pub fn decode(file: &[u8]) -> Result<&[u8], BackupError> {
-    if file.len() < HEADER_LEN + CHECKSUM_LEN {
+impl Keys {
+    /// One Argon2id run over the NFC form of `password` (the vault's rule
+    /// for a new write), then one labelled HMAC per key. `params` is
+    /// validated by the KDF before it runs: hostile values are a typed
+    /// error, never a large allocation.
+    fn derive(params: &KdfParams, password: &[u8], salt: &[u8]) -> Result<Self, BackupError> {
+        let root: Zeroizing<[u8; KEY_LEN]> =
+            vault::derive_nfc_key(params, password, salt).map_err(|_| BackupError::KdfParams)?;
+        Ok(Self {
+            check: Zeroizing::new(hmac(&root[..], &[CHECK_LABEL])),
+            mac: Zeroizing::new(hmac(&root[..], &[MAC_LABEL])),
+        })
+    }
+}
+
+/// Wrap a database file image into the version 2 envelope under `password`,
+/// with the current KDF cost and a fresh random salt.
+pub fn encode(payload: &[u8], password: &[u8]) -> Result<Vec<u8>, BackupError> {
+    encode_with_params(payload, password, &KdfParams::current())
+}
+
+/// [`encode`] with an explicit KDF cost (recorded in the header, so
+/// [`decode`] derives with the same values). Tests use a cheap cost.
+pub fn encode_with_params(
+    payload: &[u8],
+    password: &[u8],
+    params: &KdfParams,
+) -> Result<Vec<u8>, BackupError> {
+    if payload.len() as u64 > MAX_PAYLOAD_LEN {
+        return Err(BackupError::TooLarge);
+    }
+    let salt = vault::random_salt();
+    let keys = Keys::derive(params, password, &salt)?;
+    let mut out = Vec::with_capacity(HEADER_LEN + payload.len() + MAC_LEN);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&params.m_kib.to_le_bytes());
+    out.extend_from_slice(&params.t.to_le_bytes());
+    out.extend_from_slice(&params.p.to_le_bytes());
+    out.extend_from_slice(&salt);
+    let check = hmac(&keys.check[..], &[&out]);
+    out.extend_from_slice(&check);
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(payload);
+    let mac = hmac(&keys.mac[..], &[&out]);
+    out.extend_from_slice(&mac);
+    Ok(out)
+}
+
+/// Parse and authenticate a backup envelope; returns the database file
+/// image. Fails closed, in this order, each with its own typed error:
+///
+/// 1. shorter than magic + version: `Truncated`; a wrong magic: `BadMagic`;
+/// 2. version 1: `LegacyVersion`; any other version but 2:
+///    `UnsupportedVersion`;
+/// 3. shorter than a version 2 header + MAC, or the declared payload length
+///    does not match the file: `Truncated` (compared in `u64` with checked
+///    arithmetic, so a crafted length can never overflow or panic; AGENTS
+///    rule 5);
+/// 4. KDF cost outside the vault's bounds: `KdfParams`, before any KDF run;
+/// 5. the password check differs: `Authentication` (a wrong password);
+/// 6. the file MAC differs: `Tampered`.
+///
+/// Both tags are compared in constant time, and the payload is not read,
+/// parsed or handed out before step 6 passes.
+pub fn decode<'a>(file: &'a [u8], password: &[u8]) -> Result<&'a [u8], BackupError> {
+    if file.len() < VERSION_END {
         return Err(BackupError::Truncated);
     }
     if &file[0..8] != MAGIC {
         return Err(BackupError::BadMagic);
     }
-    let version = u32::from_le_bytes([file[8], file[9], file[10], file[11]]);
+    let version = le_u32(&file[8..12]);
+    if version == LEGACY_FORMAT_VERSION {
+        return Err(BackupError::LegacyVersion);
+    }
     if version != FORMAT_VERSION {
         return Err(BackupError::UnsupportedVersion(version));
     }
+    if file.len() < HEADER_LEN + MAC_LEN {
+        return Err(BackupError::Truncated);
+    }
     let mut len_bytes = [0_u8; 8];
-    len_bytes.copy_from_slice(&file[12..20]);
-    // The length is disk-supplied: compare in u64 with checked arithmetic so
-    // a crafted `declared` near u64::MAX is rejected with the typed error
-    // instead of overflowing the usize length check (P2-B1-R F1; AGENTS rule
-    // 5 — never panic on data from disk).
+    len_bytes.copy_from_slice(&file[HEADER_LEN - 8..HEADER_LEN]);
     let declared = u64::from_le_bytes(len_bytes);
-    let total = match declared.checked_add((HEADER_LEN + CHECKSUM_LEN) as u64) {
+    let total = match declared.checked_add((HEADER_LEN + MAC_LEN) as u64) {
         Some(t) => t,
         None => return Err(BackupError::Truncated),
     };
@@ -77,26 +182,66 @@ pub fn decode(file: &[u8]) -> Result<&[u8], BackupError> {
     }
     // `total == file.len()` proves `declared < total <= usize::MAX`, so this
     // cast cannot truncate.
-    let declared = declared as usize;
-    let payload = &file[HEADER_LEN..HEADER_LEN + declared];
-    let mut checksum = [0_u8; CHECKSUM_LEN];
-    checksum.copy_from_slice(&file[HEADER_LEN + declared..]);
-    if checksum != sha256(payload) {
-        return Err(BackupError::ChecksumMismatch);
+    let mac_at = HEADER_LEN + declared as usize;
+
+    let params = KdfParams {
+        m_kib: le_u32(&file[12..16]),
+        t: le_u32(&file[16..20]),
+        p: le_u32(&file[20..24]),
+    };
+    let salt = &file[24..CHECKED_PREFIX];
+    let keys = Keys::derive(&params, password, salt)?;
+
+    let check = Zeroizing::new(hmac(&keys.check[..], &[&file[..CHECKED_PREFIX]]));
+    if !ct_eq(&check[..], &file[CHECKED_PREFIX..CHECKED_PREFIX + MAC_LEN]) {
+        return Err(BackupError::Authentication);
     }
-    Ok(payload)
+    let mac = Zeroizing::new(hmac(&keys.mac[..], &[&file[..mac_at]]));
+    if !ct_eq(&mac[..], &file[mac_at..]) {
+        return Err(BackupError::Tampered);
+    }
+    Ok(&file[HEADER_LEN..mac_at])
 }
 
-/// Checksum a backup file (verify only; does not touch the target).
-pub fn verify(backup_path: &Path) -> Result<(), StoreError> {
-    let data = std::fs::read(backup_path)?;
-    decode(&data)?;
+/// Read a backup file the user picked, bounded: a regular file of at most
+/// [`MAX_FILE_LEN`] bytes. The size is checked on the open handle before
+/// anything is read, and the read itself stops at the cap, so a huge or
+/// growing file is `BackupError::TooLarge` and never fills memory. A
+/// folder, pipe or device is an `InvalidInput` I/O error (checked before
+/// the open, so a pipe cannot block it). No path goes into an error.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, StoreError> {
+    let not_a_file = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file");
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_a_file().into());
+    }
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_file().into());
+    }
+    if meta.len() > MAX_FILE_LEN {
+        return Err(BackupError::TooLarge.into());
+    }
+    let mut data = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_FILE_LEN + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_FILE_LEN {
+        return Err(BackupError::TooLarge.into());
+    }
+    Ok(data)
+}
+
+/// Authenticate a backup file with `password` (verify only; does not touch
+/// any target).
+pub fn verify(backup_path: &Path, password: &[u8]) -> Result<(), StoreError> {
+    let data = read_file(backup_path)?;
+    decode(&data, password)?;
     Ok(())
 }
 
 /// Write a portable backup of `db` to `out_path`: a consistent snapshot of
-/// the database, wrapped in the envelope. Returns the payload (database
-/// image) byte length.
+/// the database, wrapped in the version 2 envelope under `password` (the
+/// wallet password; the caller has checked it). Returns the payload
+/// (database image) byte length.
 ///
 /// P6-V23-F1: the snapshot comes from `VACUUM INTO`, which runs in one read
 /// transaction. Checkpointing and then reading the main file could tear the
@@ -104,17 +249,23 @@ pub fn verify(backup_path: &Path) -> Result<(), StoreError> {
 /// auto-checkpoints at the same moment, and failed while it held a read
 /// transaction. The snapshot file sits next to the database (the wallets
 /// folder is owner-only) and is removed on every path.
-pub fn backup(db: &WalletDb, out_path: &Path) -> Result<usize, StoreError> {
+pub fn backup(db: &WalletDb, out_path: &Path, password: &[u8]) -> Result<usize, StoreError> {
     let snap = snapshot_path(db.path());
     let _ = std::fs::remove_file(&snap);
-    let taken = db
-        .snapshot_into(&snap)
-        .and_then(|()| Ok(std::fs::read(&snap)?));
+    let taken = db.snapshot_into(&snap).and_then(|()| read_snapshot(&snap));
     let _ = std::fs::remove_file(&snap);
     let data = taken?;
-    let encoded = encode(&data);
+    let encoded = encode(&data, password)?;
     std::fs::write(out_path, &encoded)?;
     Ok(data.len())
+}
+
+/// The snapshot's bytes, refused unread when larger than a backup may hold.
+fn read_snapshot(snap: &Path) -> Result<Vec<u8>, StoreError> {
+    if std::fs::metadata(snap)?.len() > MAX_PAYLOAD_LEN {
+        return Err(BackupError::TooLarge.into());
+    }
+    Ok(std::fs::read(snap)?)
 }
 
 /// `<wallet file>.backup-snapshot`: never named `*.sqlite`, so the wallet
@@ -125,16 +276,17 @@ fn snapshot_path(db: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
-/// Restore a backup into `target_path`. The envelope is verified (magic,
-/// version, length, checksum) BEFORE any byte is written; a tampered file
-/// leaves the target untouched. Before writing, the target's WAL sidecars
+/// Restore a backup into `target_path`. The envelope is authenticated with
+/// `password` ([`decode`]) BEFORE any byte is written: a file that was
+/// changed, a wrong password and a version 1 file all leave the target
+/// untouched. Before writing, the target's WAL sidecars
 /// (`<target>-wal`, `<target>-shm`) are removed: SQLite replays a stale WAL
 /// onto the restored image on the next open, so un-checkpointed rows from a
 /// previous life would leak back into the restored wallet (Fable F5) — the
 /// same sidecar handling `wallet_runtime.rs::discard_wallet_files` applies.
-pub fn restore(backup_path: &Path, target_path: &Path) -> Result<(), StoreError> {
-    let data = std::fs::read(backup_path)?;
-    let payload = decode(&data)?;
+pub fn restore(backup_path: &Path, target_path: &Path, password: &[u8]) -> Result<(), StoreError> {
+    let data = read_file(backup_path)?;
+    let payload = decode(&data, password)?;
     for p in [
         target_path.with_extension("sqlite-wal"),
         target_path.with_extension("sqlite-shm"),
@@ -145,8 +297,77 @@ pub fn restore(backup_path: &Path, target_path: &Path) -> Result<(), StoreError>
     Ok(())
 }
 
-fn sha256(data: &[u8]) -> [u8; CHECKSUM_LEN] {
-    let mut engine = Sha256::engine();
-    engine.input(data);
-    Sha256::from_engine(engine).to_byte_array()
+fn le_u32(b: &[u8]) -> u32 {
+    let mut a = [0_u8; 4];
+    a.copy_from_slice(b);
+    u32::from_le_bytes(a)
+}
+
+/// HMAC-SHA-256 of the concatenated `parts` under `key`.
+fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; MAC_LEN] {
+    let mut engine = HmacEngine::<Sha256>::new(key);
+    for part in parts {
+        engine.input(part);
+    }
+    Hmac::<Sha256>::from_engine(engine).to_byte_array()
+}
+
+/// Compare two tags without an early exit: the time does not depend on
+/// where they differ. The lengths are public.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_compares_whole_tags() {
+        let a = [7_u8; MAC_LEN];
+        assert!(ct_eq(&a, &a));
+        for i in 0..MAC_LEN {
+            let mut b = a;
+            b[i] ^= 0x80;
+            assert!(!ct_eq(&a, &b), "a difference at byte {i}");
+        }
+        assert!(!ct_eq(&a, &a[..MAC_LEN - 1]));
+    }
+
+    /// The two backup keys differ from each other and from the KDF output
+    /// they come from (which is what a vault key would be for that salt).
+    #[test]
+    fn the_backup_keys_are_separate_from_each_other_and_from_the_kdf_output() {
+        let params = KdfParams {
+            m_kib: 8,
+            t: 1,
+            p: 1,
+        };
+        let salt = [3_u8; SALT_LEN];
+        let keys = Keys::derive(&params, b"a test password", &salt).unwrap();
+        let root = vault::derive_nfc_key(&params, b"a test password", &salt).unwrap();
+        assert_ne!(keys.check[..], keys.mac[..]);
+        assert_ne!(keys.check[..], root[..]);
+        assert_ne!(keys.mac[..], root[..]);
+        let other = Keys::derive(&params, b"a test password", &[4_u8; SALT_LEN]).unwrap();
+        assert_ne!(keys.mac[..], other.mac[..], "the salt enters the keys");
+    }
+
+    /// RFC 4231 test case 2 (HMAC-SHA-256, key "Jefe").
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        let tag = hmac(b"Jefe", &[b"what do ya want ", b"for nothing?"]);
+        assert_eq!(
+            tag[..8],
+            [0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e],
+            "{tag:02x?}"
+        );
+    }
 }
