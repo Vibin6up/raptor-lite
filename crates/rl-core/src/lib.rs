@@ -87,24 +87,35 @@ pub use crate::live::validate_socks5_url;
 /// this list). Electrum stays off by default either way.
 pub const CURATED_ELECTRUM_SERVERS: &[&str] = &["x1.raptoreum.com:50002", "x2.raptoreum.com:50002"];
 
-/// The shipped TLS key pins of [`CURATED_ELECTRUM_SERVERS`] (P6-V31): each
-/// server's leaf SubjectPublicKeyInfo SHA-256, lowercase hex. A shipped
-/// fingerprint acts as the server's pin until the user trusts a new one in
-/// Settings → Network ([`electrum_pins`]). Fetched 2026-11-24 with
-/// `openssl s_client -connect <server> | openssl x509 -pubkey -noout |
-/// openssl pkey -pubin -outform der | sha256sum`; both servers answered
-/// (Let's Encrypt ECDSA leaves, expiring 2027-01-13 and 2027-01-10), so
-/// there is no gap. A renewal that keeps the key still matches; one with a
-/// new key is refused until trusted (the restore falls back meanwhile).
+/// The shipped TLS key pins of [`CURATED_ELECTRUM_SERVERS`] (P6-V31; several
+/// per server since P6-X08, Michael 11-24 "Build multi-pin + I ask ops"):
+/// one `(server, leaf SubjectPublicKeyInfo SHA-256 in lowercase hex)` line
+/// per accepted key. A server may have several lines (its current key and a
+/// next or backup key); any of them passes, and a shipped key passes even
+/// over a key the user trusted later in Settings → Network
+/// ([`electrum_pins`]). A key outside every line (and outside the user's
+/// trusted one) is refused.
+///
+/// **To add a key, add one line below** (data only, no code change); the
+/// `electrum_pins` unit test `shipped_fingerprints_are_well_formed` checks
+/// it (64 lowercase hex, a curated server, the lower-case host spelling, no
+/// repeat).
+///
+/// Fetched 2026-11-24 with `openssl s_client -connect <server> | openssl
+/// x509 -pubkey -noout | openssl pkey -pubin -outform der | sha256sum`; both
+/// servers answered (Let's Encrypt ECDSA leaves, expiring 2027-01-13 and
+/// 2027-01-10), so there is no gap. A renewal that keeps the key still
+/// matches; one with a new key is refused until trusted or until a release
+/// adds its line (the restore falls back meanwhile). Whether the operators'
+/// renewals keep the key, and a second-channel confirmation of both
+/// fingerprints, is Michael's open question to them (11-24). Capture a next
+/// key with `openssl s_client -connect <server> -servername <host>
+/// -verify_return_error -verify_hostname <host>` so the chain and the host
+/// name are checked.
+#[rustfmt::skip]
 pub const CURATED_ELECTRUM_PINS: &[(&str, &str)] = &[
-    (
-        "x1.raptoreum.com:50002",
-        "f6876f9d12796b97f99cf2a45f9a4b460d8b3811757886496d2217d1c5f3bae8",
-    ),
-    (
-        "x2.raptoreum.com:50002",
-        "e1401f4bdb269695a14a94e2a7f9f8b3b32e3c1ab9c027529dd0e72750d5b3de",
-    ),
+    ("x1.raptoreum.com:50002", "f6876f9d12796b97f99cf2a45f9a4b460d8b3811757886496d2217d1c5f3bae8"),
+    ("x2.raptoreum.com:50002", "e1401f4bdb269695a14a94e2a7f9f8b3b32e3c1ab9c027529dd0e72750d5b3de"),
 ];
 
 /// Built-in seed endpoints for `chain` (mainnet: the committed

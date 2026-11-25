@@ -937,10 +937,14 @@ recomputed from the new heights.
   warning (P4F-7).
 - **TLS keys are pinned, trust on first use per server** (P6-V31, Michael 11-22): the leaf's public key
   (SPKI SHA-256, so a renewal that keeps the key still matches) is recorded at the first TLS connection in
-  `<data_dir>/electrum-pins.txt`; the curated servers ship their fingerprints (`CURATED_ELECTRUM_PINS`).
-  A changed key is refused and the server is handled like an unreachable one (the next server, or the P2P
-  scan), with one plain sentence; Settings → Network can trust the new key after a confirm step. The
-  first use of a non-curated server is still trusted. Plain TCP (50001) carries no certificate.
+  `<data_dir>/electrum-pins.txt`; the curated servers ship their fingerprints (`CURATED_ELECTRUM_PINS`,
+  several per server allowed: P6-X08, Michael 11-24 "Build multi-pin + I ask ops"; a shipped key always
+  passes, also over a stale recorded one, and a next key is one data line). A key outside every pin is
+  refused and the server is handled like an unreachable one (the next server, or the P2P scan), with one
+  plain sentence per server and key; Settings → Network lists every refused server and can trust a new
+  key after a confirm step. The first use of a non-curated server is still trusted, but only once its key
+  is saved (an unwritable pin file refuses it). Servers are keyed with the host lower-cased and one
+  trailing dot dropped. Plain TCP (50001) carries no certificate.
 - **Branches are length-capped** (P6-G04): a merkle branch over 32 siblings is refused before folding
   (`UnprovenKind::BranchTooLong`), so a hostile server can't overflow the fold's shift.
 - **Exchanges are deadline-bounded** (P6-G04): a `request_many` burst with no caller deadline is given one

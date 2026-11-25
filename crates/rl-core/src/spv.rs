@@ -906,10 +906,11 @@ pub struct SpvRuntime {
     /// PLAN §5.11). `ensure_spv` opens the data dir's pin file; the default
     /// keeps the same rule in memory (test runtimes without a data dir).
     electrum_pins: Arc<crate::electrum_pins::ElectrumPins>,
-    /// P6-V31: servers whose refused-key sentence this runtime already
-    /// emitted (one per server per runtime; a refused server is otherwise
-    /// handled exactly like an unreachable one).
-    cert_refusals_warned: std::sync::Mutex<BTreeSet<String>>,
+    /// P6-V31: (server, offered key) pairs whose refused-key sentence this
+    /// runtime already emitted (once per pair per runtime — P6-X08: a third
+    /// key offered after the user trusted a second one is warned again; a
+    /// refused server is otherwise handled exactly like an unreachable one).
+    cert_refusals_warned: std::sync::Mutex<BTreeSet<(String, String)>>,
     /// P5-FX-016e (RESTORE-R F1): this runtime's Electrum fast restore
     /// was attempted once and failed — from now on the scan phase runs
     /// the P2P fallback as 016b designed it without re-running the
@@ -1273,9 +1274,9 @@ impl SpvRuntime {
     }
 
     /// P6-V31: a connect error that is a pin refusal emits its plain
-    /// sentence once per server (Settings → Network offers the trust step;
-    /// the CLI prints it). The caller has already moved on to the next
-    /// server, exactly as for an unreachable one.
+    /// sentence once per (server, offered key) (P6-X08; Settings → Network
+    /// offers the trust step; the CLI prints it). The caller has already
+    /// moved on to the next server, exactly as for an unreachable one.
     fn note_cert_refusal(&self, e: &rl_electrum::ElectrumError) {
         let Some(refused) = rl_electrum::CertRefused::from_error(e) else {
             return;
@@ -1284,7 +1285,7 @@ impl SpvRuntime {
             .cert_refusals_warned
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(refused.server().to_string());
+            .insert((refused.server().to_string(), refused.seen().to_string()));
         if first {
             self.emit(Event::Warning(CoreWarning::Message(
                 crate::electrum_pins::refusal_sentence(refused),
@@ -7801,6 +7802,46 @@ pub(crate) mod tests {
         b.push(0); // empty scriptPubKey
         b.extend_from_slice(&0u32.to_le_bytes()); // locktime
         RawTx::decode(&mut Decoder::new(&b)).expect("minimal tx decodes")
+    }
+
+    /// P6-X08 (finding 214): a pin refusal warns once per (server, offered
+    /// key), so a third key offered after the user trusted a second one in
+    /// the same session is not refused silently.
+    #[test]
+    fn a_cert_refusal_warns_once_per_server_and_offered_key() {
+        let (tx, mut rx) = broadcast::channel::<Event>(16);
+        let rt = SpvRuntime::new(
+            Chain::Regtest,
+            Arc::new(NullSide),
+            None,
+            tx,
+            Box::new(|| 1_000_000),
+            None,
+        );
+        let refused = |server: &str, seen: char| {
+            rl_electrum::ElectrumError::Tls(Box::new(rl_electrum::CertRefused::Changed {
+                server: server.into(),
+                pinned: "a".repeat(64),
+                seen: seen.to_string().repeat(64),
+            }))
+        };
+        rt.note_cert_refusal(&refused("h.example:50002", 'b'));
+        rt.note_cert_refusal(&refused("h.example:50002", 'b')); // same pair: quiet
+        rt.note_cert_refusal(&refused("h.example:50002", 'c')); // a third key
+        rt.note_cert_refusal(&refused("g.example:50002", 'b')); // another server
+        rt.note_cert_refusal(&rl_electrum::ElectrumError::Timeout); // not a refusal
+        let mut warned = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let Event::Warning(CoreWarning::Message(m)) = ev {
+                warned.push(m);
+            }
+        }
+        assert_eq!(warned.len(), 3, "{warned:?}");
+        assert!(
+            warned
+                .iter()
+                .all(|m| crate::electrum_pins::is_refusal_message(m))
+        );
     }
 
     /// A side whose phases are all no-ops — `on_event` never touches it.

@@ -27,17 +27,23 @@ impl SettingsNetworkVm {
     }
 }
 
-/// P6-V31: a refused Electrum server on Settings → Network. The state is
-/// read from rl-core's pin store (`<data_dir>/electrum-pins.txt`): the
-/// first refused server's plain sentence (the same words the CLI prints),
-/// and "Trust the new certificate", which first opens a confirm step with
-/// the old and new short fingerprints — the pin is replaced only on
-/// Confirm, never on the first click.
+/// P6-V31: refused Electrum servers on Settings → Network. The state is
+/// read from rl-core's pin store (`<data_dir>/electrum-pins.txt`): every
+/// refused server's plain sentence, one per line (the same words the CLI
+/// prints; P6-X08: all of them, not only the first), and "Trust the new
+/// certificate", which first opens a confirm step naming one server with
+/// its old and new short fingerprints — the pin is replaced only on
+/// Confirm, never on the first click. Cancel moves the next "Trust" to the
+/// next refused server (by name, wrapping), so each one is reachable
+/// without trusting the others.
 #[derive(Debug, Default)]
 pub struct CertPinVm {
     data_dir: Option<PathBuf>,
-    /// The first refused server (by name), if any.
-    refusal: Option<Refusal>,
+    /// Every refused server, by name.
+    refusals: Vec<Refusal>,
+    /// The server of the last cancelled confirm step: the next one opens
+    /// on the refused server after it.
+    cancelled: Option<String>,
     /// The pin file is damaged (P6-G16 rule: never overwritten; shown as
     /// one sentence, with no trust action).
     damaged: bool,
@@ -62,50 +68,66 @@ impl CertPinVm {
         match electrum_pins::load(dir) {
             Ok(file) => {
                 self.damaged = false;
-                self.refusal = file.refusals().into_iter().next();
+                self.refusals = file.refusals();
             }
             Err(_) => {
                 self.damaged = true;
-                self.refusal = None;
+                self.refusals.clear();
             }
         }
-        if self.confirming.is_some() && self.confirming != self.refusal {
+        if let Some(c) = &self.confirming
+            && !self.refusals.contains(c)
+        {
             self.confirming = None;
         }
     }
 
-    /// The plain sentence for the refused server ("" = nothing refused).
+    /// Every refused server's plain sentence, one per line ("" = nothing
+    /// refused).
     #[must_use]
     pub fn refused_text(&self) -> String {
         if self.damaged {
             return electrum_pins::DAMAGED_SENTENCE.to_owned();
         }
-        self.refusal.as_ref().map_or_else(String::new, |r| {
-            electrum_pins::refusal_sentence(&CertRefused::Changed {
-                server: r.server.clone(),
-                pinned: r.old.clone(),
-                seen: r.new.clone(),
+        self.refusals
+            .iter()
+            .map(|r| {
+                electrum_pins::refusal_sentence(&CertRefused::Changed {
+                    server: r.server.clone(),
+                    pinned: r.old.clone(),
+                    seen: r.new.clone(),
+                })
             })
-        })
+            .collect::<Vec<String>>()
+            .join("\n")
     }
 
     /// Whether "Trust the new certificate" is offered (a changed key; not
     /// for a damaged file).
     #[must_use]
     pub fn can_trust(&self) -> bool {
-        !self.damaged && self.refusal.is_some()
+        !self.damaged && !self.refusals.is_empty()
     }
 
     /// "Trust the new certificate" clicked: open the confirm step (nothing
-    /// is written yet).
+    /// is written yet) for the refused server after the last cancelled one
+    /// (wrapping; the first one when none was cancelled).
     pub fn open_confirm(&mut self) {
         self.refresh();
-        self.confirming = self.refusal.clone();
+        let next = self.cancelled.as_ref().and_then(|after| {
+            self.refusals
+                .iter()
+                .find(|r| r.server.as_str() > after.as_str())
+        });
+        self.confirming = next.or_else(|| self.refusals.first()).cloned();
     }
 
-    /// Cancel: close the confirm step; the old pin stays.
+    /// Cancel: close the confirm step; the old pin stays, and the next
+    /// "Trust" opens on the next refused server.
     pub fn cancel(&mut self) {
-        self.confirming = None;
+        if let Some(r) = self.confirming.take() {
+            self.cancelled = Some(r.server);
+        }
     }
 
     /// Confirm: replace the pin with the key the confirm step showed.
@@ -223,6 +245,51 @@ mod tests {
         assert!(file.refused.is_empty());
         assert_eq!(vm.refused_text(), "");
         assert!(!vm.confirm().unwrap(), "nothing left to confirm");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X08 (finding 214): with two servers refused (the January case),
+    /// both sentences show, and the second is reachable without trusting
+    /// the first: cancel the first, confirm the second, and only the
+    /// second's pin changes.
+    #[test]
+    fn every_refusal_shows_and_each_is_reachable() {
+        let dir = dir_with(
+            "two",
+            &format!(
+                "pin a.example:50002 {OLD} 2026-11-01\npin b.example:50002 {OLD} 2026-11-01\n\
+                 refused a.example:50002 {NEW} 2026-11-24\nrefused b.example:50002 {NEW} 2026-11-24\n"
+            ),
+        );
+        let mut vm = CertPinVm::default();
+        vm.set_data_dir(dir.clone());
+        let lines: Vec<String> = vm.refused_text().lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("The certificate of a.example:50002 changed"));
+        assert!(lines[1].starts_with("The certificate of b.example:50002 changed"));
+        vm.open_confirm();
+        assert!(vm.confirm_question().contains("a.example:50002"));
+        vm.cancel();
+        vm.open_confirm();
+        assert!(
+            vm.confirm_question().contains("b.example:50002"),
+            "{}",
+            vm.confirm_question()
+        );
+        assert!(vm.confirm().unwrap());
+        let file = electrum_pins::load(&dir).unwrap();
+        assert_eq!(file.effective_pin("a.example:50002").as_deref(), Some(OLD));
+        assert_eq!(file.effective_pin("b.example:50002").as_deref(), Some(NEW));
+        assert!(
+            vm.refused_text()
+                .starts_with("The certificate of a.example:50002 changed")
+        );
+        assert_eq!(vm.refused_text().lines().count(), 1);
+        // Cancelling past the last refused server wraps to the first.
+        vm.open_confirm();
+        vm.cancel();
+        vm.open_confirm();
+        assert!(vm.confirm_question().contains("a.example:50002"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
