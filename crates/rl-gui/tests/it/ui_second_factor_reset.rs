@@ -384,3 +384,23 @@ fn the_reset_form_fits_1024x700_and_480x360() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-W31 (the focus join): the reset form (P6-V21, route 24) never joined
+/// `focus-current()`. "Lost your authenticator?" (a real click on the lock
+/// screen) opens it with the focus in its first box, "Recovery words".
+#[test]
+fn the_reset_form_focuses_its_first_box_on_arrival() {
+    let (handle, _stop, dir) = new_wallet("reset-focus", None);
+    let _ = core_two_step(&handle);
+    let (app, vm) = app_locked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_reset(&app, &vm, ResetKind::Words);
+    let ring = crate::ui_focus::one_ring(&app, "the reset form");
+    assert!(
+        ring.marks(&crate::ui_focus::Bx::of(&input(&app, "Recovery words"))),
+        "the words box holds the focus (ring {ring:?})"
+    );
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

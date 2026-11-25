@@ -40,6 +40,15 @@ export global LockReset {
 export component LockResetScreen inherits Rectangle {
     background: Theme.bg;
 
+    // P6-W31 (focus-current join, route 24): arriving puts the focus in the first
+    // box — Recovery words, or Reset code for that kind. The kind can arrive after
+    // the navigation, so the boxes sit in `if`s: the ask is a counter each watches,
+    // and a box that appears while the page is shown takes the focus itself.
+    property<int> focus-ask: 0;
+    public function focus-first() {
+        root.focus-ask += 1;
+    }
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
@@ -76,6 +85,16 @@ export component LockResetScreen inherits Rectangle {
                 }
 
                 if !LockReset.code-kind: words-field := KitField {
+                    // P6-W31: the arrival focus (focus-first above).
+                    property<int> asked: root.focus-ask;
+                    changed asked => {
+                        self.focus();
+                    }
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
                     label: "Recovery words";
                     value <=> LockReset.words;
                     placeholder: "Your words, separated by spaces";
@@ -99,6 +118,16 @@ export component LockResetScreen inherits Rectangle {
                 }
 
                 if LockReset.code-kind: code-field := KitField {
+                    // P6-W31: the arrival focus (focus-first above).
+                    property<int> asked: root.focus-ask;
+                    changed asked => {
+                        self.focus();
+                    }
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
                     label: "Reset code";
                     value <=> LockReset.reset-code;
                     placeholder: "The code you saved";

@@ -712,6 +712,25 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
 /// A wrong password keeps the sheet and the plan: the same PlanId goes to
 /// Core again, nothing re-plans, the box is empty. Red: treating
 /// WrongPassword like other refusals (closing the sheet) fails here.
+/// P6-W31 (the focus join, V47's sheet): "Input Consolidation" (a real
+/// click) opens the review sheet with the focus in its Password box, the
+/// box Confirm needs (the focus stayed on the opener hidden under the
+/// sheet before, and the next key dropped it).
+#[test]
+fn the_review_sheet_opens_with_the_focus_in_its_password_box() {
+    let (app, _vm, _fake) = setup();
+    open_tools(&app);
+    press(&app, "Input Consolidation");
+    tick(1);
+    assert!(says(&app, "Review input consolidation"));
+    let ring = crate::ui_focus::one_ring(&app, "the review sheet on opening");
+    let password = get(&app, "Password", AccessibleRole::TextInput);
+    assert!(
+        ring.marks(&crate::ui_focus::Bx::of(&password)),
+        "the sheet's Password box holds the focus (ring {ring:?})"
+    );
+}
+
 #[test]
 fn a_wrong_password_keeps_the_plan() {
     let (app, _vm, fake) = setup();

@@ -59,6 +59,9 @@ export component OnboardingImportScreen inherits FocusScope {
     // name field. Both step groups are always DECLARED (visibility is bound),
     // so the forward-focus target always exists (P5-A2-1 pattern).
     forward-focus: name-field;
+    // P6-W31 (left from V28): the root is no Tab stop of its own (it drew no ring);
+    // focus() still forwards to the first control.
+    focus-on-tab-navigation: false;
 
     // Test mirror (PLAN §7): did focus land in the name field.
     out property<bool> name-focused: name-field.has-focus;

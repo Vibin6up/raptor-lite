@@ -1,0 +1,26 @@
+# P6-W31 (keyboard focus join + closing-review 309 and 301)
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/field.slint
+crates/rl-gui/ui/components/focus.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/components/nav-rail.slint
+crates/rl-gui/ui/components/scrollbar.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/lock-reset.slint
+crates/rl-gui/ui/screens/onboarding-create.slint
+crates/rl-gui/ui/screens/onboarding-import.slint
+crates/rl-gui/ui/screens/onboarding-restore-backup.slint
+crates/rl-gui/ui/screens/onboarding-restore.slint
+crates/rl-gui/ui/screens/onboarding-services.slint
+crates/rl-gui/ui/screens/second-factor-setup.slint
+crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/tests/it/ui_focus.rs
+crates/rl-gui/tests/it/ui_scrollbars_main.rs
+crates/rl-gui/tests/it/ui_second_factor.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+.cards/P6-W31.*
+.cards/P6-W31.owns

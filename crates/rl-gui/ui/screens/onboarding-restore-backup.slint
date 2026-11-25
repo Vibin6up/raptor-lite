@@ -37,6 +37,9 @@ export global OnboardingRestoreBackup {
 
 export component OnboardingRestoreBackupScreen inherits FocusScope {
     forward-focus: choose-btn;
+    // P6-W31 (left from V28): the root is no Tab stop of its own (it drew no ring);
+    // focus() still forwards to the first control.
+    focus-on-tab-navigation: false;
 
     background := Rectangle {
         width: parent.width;

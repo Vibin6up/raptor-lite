@@ -42,7 +42,7 @@ import { ActivityScreen } from "screens/activity.slint";
 import { TxDetailScreen } from "screens/tx-detail.slint";
 import { FuturesScreen } from "screens/futures.slint";
 import { SendScreen } from "screens/send.slint";
-import { SendReviewScreen } from "screens/send-review.slint";
+import { SendReviewScreen, SendReview } from "screens/send-review.slint";
 import { SendReviewFutureScreen } from "screens/send-review-future.slint";
 import { AssetsScreen } from "screens/assets.slint";
 import { AssetDetailScreen } from "screens/asset-detail.slint";
@@ -172,6 +172,9 @@ export component App inherits Window {
     // P6-V10: the strip's Home button holds focus / draws its focus ring.
     out property<bool> strip-home-focused: topbar.home-focused;
     out property<bool> strip-home-ring-shown: topbar.home-ring-shown;
+    // P6-W31 (finding 309 item 2): the rail's Home row — its focus ring's colour and its fill.
+    out property<color> rail-home-ring-color: rail.home-ring-color;
+    out property<color> rail-home-fill-color: rail.home-fill-color;
     out property<bool> toast-visible: toast.shown;
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;
@@ -228,12 +231,38 @@ export component App inherits Window {
         else if (Router.route == 9 && (root.route-from == 10 || root.route-from == 11)) { send-screen.focus-next(); }
         else if (Router.route == 9) { send-screen.focus(); }
         else if (Router.route == 12 && assets-screen.has-rows) { assets-screen.focus(); }
+        // P6-W31 (the screens added after P6-V28): the send reviews' password / code
+        // box (10 plain, 11 future: the same sheet; with the window open, or before the
+        // draft is in, the root keeps the focus), the backup-file restore's Choose file, the
+        // two-step setup's code box and the authenticator reset's first box. Those
+        // boxes sit in `if`s, so the screens ask them through a function (focus-box /
+        // focus-first), not their root's forward-focus.
+        else if (Router.route == 10) { send-review-screen.focus-box(); }
+        else if (Router.route == 11) { send-review-future-screen.focus-box(); }
+        else if (Router.route == 22) { onboarding-restore-backup-screen.focus(); }
+        else if (Router.route == 23) { second-factor-screen.focus-first(); }
+        else if (Router.route == 24) { lock-reset-screen.focus-first(); }
     }
     property<int> route-seen: Router.route;
     property<int> route-from: 0;
     changed route-seen => {
         root.focus-current();
         root.route-from = root.route-seen;
+    }
+    // P6-W31: the send review's box can come after its route. The door posts
+    // SendSheetOpen on the result channel and the draft through the event loop
+    // (either can run first), and Core's spend status lands on its own (the row,
+    // the password box or the code box). When the sheet's box changes on 10 / 11
+    // (none: the panel hidden or the window open; password; code), the focus is
+    // asked again: the box, or the root when there is none (a box that goes away
+    // takes the focus with it, and Escape stops working).
+    property<int> send-box-seen: !SendReview.sheet-open ? 0
+        : SendReview.unlocked ? 1
+        : SendReview.code-shown ? 3 : 2;
+    changed send-box-seen => {
+        if (Router.route == 10 || Router.route == 11) {
+            root.focus-current();
+        }
     }
     // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
     out property<bool> root-focused: scope.has-focus;

@@ -677,6 +677,14 @@ export component ToolsScreen inherits Rectangle {
 
                 // The window shut, two-step unlock off: the password.
                 if !Tools.unlocked && !Tools.code-shown : password-field := KitField {
+                    // P6-W31 (the focus join, V47's sheet): the sheet opens with the
+                    // focus in its box (the opener, Input Consolidation, is hidden
+                    // under it, so the focus left there was dropped at the next key).
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
                     label: "Password";
                     password: true;
                     value <=> Tools.password;
@@ -693,6 +701,12 @@ export component ToolsScreen inherits Rectangle {
                 // window and the rounds are signed inside it (the Send
                 // sheet's box and words).
                 if !Tools.unlocked && Tools.code-shown : code-field := KitField {
+                    // P6-W31: the sheet's box takes the focus (password-field above).
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
                     label: "Code";
                     value <=> Tools.code;
                     error: Tools.confirm-error;
