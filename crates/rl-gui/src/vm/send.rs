@@ -1615,85 +1615,20 @@ pub fn apply_book_result(
 }
 
 // ---------------------------------------------------------------------------
-// amount parsing (the CLI's `parse_asset_amount` rules, RTM scale ×10^8)
+// amount parsing: `rl_core::amount`'s one rule (P6-V30), the GUI's wording
 
-/// Parse a plain RTM decimal (`1.5`, `3`, `0.00000001`) into sats
-/// (value × 10^8). Same rules as the CLI's `parse_asset_amount`: up to 8
-/// decimal places, digits only, overflow refused.
+/// Parse a plain RTM decimal (`1.5`, `3`, `.5`, `0.00000001`) into sats
+/// (value × 10^8): `rl_core::amount::parse`, the rule the CLI's `--amount`
+/// and the asset form share (up to 8 decimal places, digits only, overflow
+/// refused).
 pub fn parse_rtm_to_sats(s: &str) -> Result<u64, String> {
-    let s = s.trim();
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (s, ""),
-    };
-    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
-    if int_part.is_empty() && frac_part.is_empty() {
-        return Err(AmountProblem::Empty.message());
-    }
-    if !digits(int_part) || !digits(frac_part) {
-        return Err(AmountProblem::NotANumber.message());
-    }
-    if frac_part.len() > 8 {
-        return Err(AmountProblem::TooManyDecimals(8).message());
-    }
-    // An empty whole part (".5") is still refused here, as on main; it
-    // reads as "not a number", not "too large" (P6-V29a: messages only).
-    let int: u128 = int_part.parse().map_err(|_| {
-        if int_part.is_empty() {
-            AmountProblem::NotANumber.message()
-        } else {
-            AmountProblem::TooLarge.message()
-        }
-    })?;
-    let frac: u128 = if frac_part.is_empty() {
-        0
-    } else {
-        let padded = format!("{frac_part:0<8}");
-        padded.parse().unwrap_or(0)
-    };
-    let base = int
-        .checked_mul(10u128.pow(8))
-        .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| AmountProblem::TooLarge.message())?;
-    u64::try_from(base).map_err(|_| AmountProblem::TooLarge.message())
+    rl_core::amount::parse(s).map_err(AmountProblem::of)
 }
 
 /// Parse a fiat amount (same decimal shape, ≤ 8 places) into integer units
 /// at 10^-8 scale — the fixed-point input for [`fiat_to_sats`].
 pub fn parse_fiat_units(s: &str) -> Result<u128, String> {
-    let s = s.trim();
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (s, ""),
-    };
-    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
-    if int_part.is_empty() && frac_part.is_empty() {
-        return Err(AmountProblem::Empty.message());
-    }
-    if !digits(int_part) || !digits(frac_part) {
-        return Err(AmountProblem::NotANumber.message());
-    }
-    if frac_part.len() > 8 {
-        return Err(AmountProblem::TooManyDecimals(8).message());
-    }
-    // An empty whole part (".5") is still refused here, as on main; it
-    // reads as "not a number", not "too large" (P6-V29a: messages only).
-    let int: u128 = int_part.parse().map_err(|_| {
-        if int_part.is_empty() {
-            AmountProblem::NotANumber.message()
-        } else {
-            AmountProblem::TooLarge.message()
-        }
-    })?;
-    let frac: u128 = if frac_part.is_empty() {
-        0
-    } else {
-        let padded = format!("{frac_part:0<8}");
-        padded.parse().unwrap_or(0)
-    };
-    int.checked_mul(10u128.pow(8))
-        .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| AmountProblem::TooLarge.message())
+    rl_core::amount::parse_units(s, rl_core::amount::DECIMALS).map_err(AmountProblem::of)
 }
 
 /// Fiat → sats at `price` (RTM per unit of currency), **rounded half up**
@@ -1727,17 +1662,7 @@ pub fn fiat_to_sats(fiat: &str, price: f64) -> Option<u64> {
 /// [`amount_display`] instead (the grouped form Home uses).
 #[must_use]
 pub fn format_rtm(sats: u64) -> String {
-    let int = sats / 100_000_000;
-    let frac = sats % 100_000_000;
-    if frac == 0 {
-        int.to_string()
-    } else {
-        let mut f = format!("{frac:08}");
-        while f.ends_with('0') {
-            f.pop();
-        }
-        format!("{int}.{f}")
-    }
+    rl_core::amount::format(sats)
 }
 
 /// The display number for an RTM amount, without the unit (the screen or

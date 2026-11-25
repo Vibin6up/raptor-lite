@@ -109,7 +109,8 @@ pub fn link_unknown_requirement(param: &str) -> &'static str {
 // amounts (Send, Receive, the asset Send form; a payment link has its own)
 
 /// Why an amount field's text is refused. Only the wording lives here: what
-/// each parser accepts stays in the parser (P6-V30 unifies them later).
+/// is accepted is `rl_core::amount`'s one rule (P6-V30), whose
+/// [`AmountError`](rl_core::amount::AmountError) maps one to one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AmountProblem {
     /// Nothing to read (`""`, `"."`).
@@ -122,7 +123,25 @@ pub enum AmountProblem {
     TooLarge,
 }
 
+impl From<rl_core::amount::AmountError> for AmountProblem {
+    fn from(e: rl_core::amount::AmountError) -> Self {
+        use rl_core::amount::AmountError;
+        match e {
+            AmountError::Empty => AmountProblem::Empty,
+            AmountError::NotANumber => AmountProblem::NotANumber,
+            AmountError::TooManyDecimals(d) => AmountProblem::TooManyDecimals(d),
+            AmountError::TooLarge => AmountProblem::TooLarge,
+        }
+    }
+}
+
 impl AmountProblem {
+    /// The error line for a refusal of the shared amount parser.
+    #[must_use]
+    pub fn of(e: rl_core::amount::AmountError) -> String {
+        Self::from(e).message()
+    }
+
     /// The field's error line.
     #[must_use]
     pub fn message(self) -> String {
@@ -517,18 +536,68 @@ mod tests {
 
     #[test]
     fn amounts_accepted_stay_accepted() {
-        // Only the wording changed (P6-V30 unifies the parsers later).
+        // Only the wording changed (P6-V29a); P6-V30 unified the parsers.
         assert_eq!(parse_rtm_to_sats("5."), Ok(500_000_000));
         assert_eq!(parse_rtm_to_sats("0.00000001"), Ok(1));
         assert_eq!(parse_rtm_to_sats("184467440737.09551615"), Ok(u64::MAX));
         assert_eq!(parse_asset_amount_to_base("12.5", 2), Ok(1_250_000_000));
-        // A leading dot is refused by both parsers today (the RTM one used to
-        // say "'.5' is too large"): it stays refused, now with the
-        // not-a-number sentence. P6-V30 decides what ".5" does.
-        let m = "Enter a number like 1.5".to_owned();
-        assert_eq!(parse_rtm_to_sats(".5"), Err(m.clone()));
-        assert_eq!(parse_fiat_units(".5"), Err(m.clone()));
-        assert_eq!(parse_asset_amount_to_base(".5", 2), Err(m));
+        // P6-V30 decided ".5": half a coin, in every amount box (it was
+        // refused as not a number).
+        assert_eq!(parse_rtm_to_sats(".5"), Ok(50_000_000));
+        assert_eq!(parse_fiat_units(".5"), Ok(50_000_000));
+        assert_eq!(parse_asset_amount_to_base(".5", 2), Ok(50_000_000));
+    }
+
+    /// P6-V30 (finding 068 item 1): one amount rule. Send in RTM, Send in
+    /// fiat and the asset Send form (8 decimals) read every string the same
+    /// way; rl-cli's `amount_rule_matches_the_gui` runs the same table
+    /// through `--amount`. ".5" is accepted everywhere.
+    #[test]
+    fn one_amount_rule_for_every_entry_point() {
+        use AmountProblem::{Empty, NotANumber, TooLarge, TooManyDecimals};
+        // `Ok` = value × 10^8 (sats for RTM; base units for an asset).
+        let rows: [(&str, Result<u128, AmountProblem>); 12] = [
+            ("1", Ok(100_000_000)),
+            ("1.", Ok(100_000_000)),
+            (".5", Ok(50_000_000)),
+            ("0.123456789", Err(TooManyDecimals(8))),
+            ("1,5", Err(NotANumber)),
+            (" 1 ", Ok(100_000_000)),
+            ("1e3", Err(NotANumber)),
+            ("-1", Err(NotANumber)),
+            ("+1", Err(NotANumber)),
+            ("", Err(Empty)),
+            (".", Err(Empty)),
+            // The largest amount every entry point holds (an asset amount
+            // is an i64).
+            ("92233720368.54775807", Ok(i64::MAX as u128)),
+        ];
+        let mut wrong = Vec::new();
+        for (input, want) in rows {
+            let want = want.map_err(AmountProblem::message);
+            let got = [
+                ("send", parse_rtm_to_sats(input).map(u128::from)),
+                ("fiat", parse_fiat_units(input)),
+                (
+                    "asset",
+                    parse_asset_amount_to_base(input, 8).map(|v| v.unsigned_abs().into()),
+                ),
+            ];
+            for (entry, got) in got {
+                if got != want {
+                    wrong.push(format!("{entry} {input:?}: got {got:?}, want {want:?}"));
+                }
+            }
+        }
+        // Past each type's top: "too large", never a wrapped number.
+        let too_large = TooLarge.message();
+        if parse_rtm_to_sats("184467440737.09551616") != Err(too_large.clone()) {
+            wrong.push("send: u64::MAX + 1 sat".to_owned());
+        }
+        if parse_asset_amount_to_base("92233720368.54775808", 8) != Err(too_large) {
+            wrong.push("asset: i64::MAX + 1".to_owned());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
