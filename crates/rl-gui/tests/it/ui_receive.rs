@@ -277,6 +277,56 @@ fn a_failed_fetch_keeps_the_previous_address_and_toasts() {
     );
 }
 
+/// P6-X17 round 2: when Core refuses the current address (or "New address")
+/// because the wallet file changed, the toast is Core's own sentence and it
+/// stays until dismissed, as on the address list. Any other failure keeps
+/// the short "Failed to get a receive address" toast. The address and QR
+/// from before stay either way. Red before: the short generic toast.
+#[test]
+fn a_changed_wallet_file_on_the_current_address_toasts_and_stays() {
+    let (app, vm) = setup();
+    let receive = || app.global::<rl_gui::Receive>();
+    enter_receive(&app, &vm);
+    let expected = sample_address(0).display(&Params::MAINNET);
+    vm.lock().expect("vm lock").apply_receive(Ok(data_for(0)));
+    let wait = |secs: u32| {
+        for _ in 0..secs * 5 {
+            mock_elapsed_time(Duration::from_millis(200));
+        }
+    };
+
+    // Another failure: the short toast, as before.
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(CoreError::Other("database is locked".into())));
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to get a receive address"
+    );
+    assert_eq!(app.get_toast_ticks(), 20, "it goes after 4 s");
+    wait(5);
+    assert!(!app.get_toast_visible(), "the short toast went");
+
+    vm.lock()
+        .expect("vm lock")
+        .apply_receive(Err(CoreError::WalletFileChanged));
+    assert!(app.get_toast_visible(), "a toast");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        CoreError::WalletFileChanged.to_string(),
+        "Core's own sentence"
+    );
+    assert_eq!(app.get_toast_ticks(), i32::MAX, "sticky");
+    assert_eq!(
+        receive().get_address_text().as_str(),
+        expected.as_str(),
+        "the address stays"
+    );
+    assert!(receive().get_qr().to_rgba8().is_some(), "the QR stays");
+    wait(6);
+    assert!(app.get_toast_visible(), "it stays past 4 s");
+}
+
 #[test]
 fn too_many_unused_explains_the_limit_in_the_error_line() {
     let (app, vm) = setup();

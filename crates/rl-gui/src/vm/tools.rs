@@ -514,7 +514,9 @@ impl ToolsVm {
         }
     }
 
-    /// "Unused address" landed: the box shows it and the plan pays it.
+    /// "Unused address" landed: the box shows it and the plan pays it. A
+    /// changed wallet file leaves the line alone (the app VM toasts it,
+    /// P6-X17 round 2: "Try again" would not help).
     pub fn apply_unused(&mut self, res: Result<Address, CoreError>) {
         match res {
             Ok(a) => {
@@ -524,6 +526,9 @@ impl ToolsVm {
                     self.destination = d;
                     self.input_changed();
                 }
+            }
+            Err(CoreError::WalletFileChanged) => {
+                tracing::warn!("tools: current_receive_address failed: the wallet file changed");
             }
             Err(e) => {
                 tracing::warn!("tools: current_receive_address failed: {e}");
@@ -1549,7 +1554,13 @@ impl AppVm {
                 }
                 self.tools.apply_addresses(res);
             }
-            ToolsResult::Unused(res) => self.tools.apply_unused(res),
+            ToolsResult::Unused(res) => {
+                // P6-X17 round 2: the same toast for "Unused address".
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                self.tools.apply_unused(res);
+            }
         }
         self.sync_tools();
     }

@@ -249,8 +249,10 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
     }
 }
 
-/// P6-X17: the toast for an address list Core refused with
-/// `WalletFileChanged` (the stored addresses no longer match the keys). It
+/// P6-X17: the toast for a receive call Core refused with
+/// `WalletFileChanged` (the stored addresses no longer match the keys): the
+/// address list, the current or a new address, and Tools' destination list
+/// and "Unused address". It
 /// is Core's own sentence, the one the lock screen and the backup sheet show
 /// ([`lock::unlock_error_message`]), and it stays until dismissed like those
 /// lines do: a tampered wallet file is not a passing hiccup.
@@ -5170,7 +5172,8 @@ impl AppVm {
     /// symbol — or the error. The 20-unused brake (P5-FX-018, Michael's
     /// D7) is explained by the screen's error line, NOT a toast (the VM
     /// reports it back); every other failure toasts with the previous state
-    /// kept.
+    /// kept. P6-X17 round 2: a changed wallet file says so, and stays
+    /// ([`wallet_file_changed_toast`]), as on the address list.
     pub fn apply_receive(&mut self, res: Result<receive::ReceiveData, CoreError>) {
         match res {
             Ok(data) => {
@@ -5183,10 +5186,14 @@ impl AppVm {
             Err(e) => {
                 if !self.receive.apply_receive(Err(e.clone())) {
                     tracing::error!("receive_address failed: {e}");
-                    self.push_toast(Toast {
-                        kind: ToastKind::Error,
-                        message: "Failed to get a receive address".into(),
-                        sticky: false,
+                    self.push_toast(if matches!(e, CoreError::WalletFileChanged) {
+                        wallet_file_changed_toast()
+                    } else {
+                        Toast {
+                            kind: ToastKind::Error,
+                            message: "Failed to get a receive address".into(),
+                            sticky: false,
+                        }
                     });
                 }
             }

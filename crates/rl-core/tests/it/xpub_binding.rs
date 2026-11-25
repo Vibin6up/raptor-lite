@@ -632,6 +632,148 @@ async fn the_address_list_refuses_a_bad_index() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-X17 round 2: the wallet's own external address at any index (the
+/// keychain's private path: one derivation, however far the index).
+fn external_address_at(words: &str, index: u32) -> String {
+    let m = Mnemonic::from_words(words).unwrap();
+    let kc = Keychain::from_mnemonic(&m, "", &params()).unwrap();
+    kc.address(0, false, index, &params()).unwrap()
+}
+
+/// Remove one address row.
+fn delete_address_row(dir: &Path, address: &str) {
+    let db = WalletDb::open(wallet_path(dir)).unwrap();
+    let n = db
+        .conn()
+        .execute(
+            "DELETE FROM addresses WHERE address = ?1",
+            rusqlite::params![address],
+        )
+        .unwrap();
+    assert_eq!(n, 1, "one address row to delete");
+}
+
+/// Far indexes a planted row may carry: a mid value and the last normal
+/// child number.
+const FAR: [u32; 2] = [5_000_000, (1 << 31) - 1];
+
+/// The bound one locked check must meet in a debug build. Before P6-X17
+/// round 2 a locked check derived (and kept) every address below the row's
+/// index first: minutes at 5,000,000, hours and out of memory at 2^31 - 1.
+fn assert_quick(started: std::time::Instant, what: &str) {
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "{what}: took {took:?} (bound: 2 s)"
+    );
+}
+
+/// P6-X17 round 2 (the locked-path hang from P6-X05): while locked, a row
+/// planted at a far normal index is checked with one derivation from the
+/// account key, never by growing the address cache up to it. The answer is
+/// as before: the wrong text at that index is a changed file, and the
+/// index's own text is listed. Red before: the first call never came back.
+#[tokio::test]
+async fn a_locked_list_checks_a_far_index_at_once() {
+    let _g = lock().await;
+    let dir = fresh_dir("list-far");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+    core.lock().await;
+    for far in FAR {
+        // Address 2's text under the far index: not that index's address.
+        set_address_index(&dir, &own[2], i64::from(far));
+        let what = format!("index {far}, wrong text");
+        let t = std::time::Instant::now();
+        assert_list_refused(&core, &[], &what).await;
+        assert_quick(t, &what);
+        // The far index's own address: listed, newest first.
+        let theirs = external_address_at(OWN_WORDS, far);
+        swap_address_text(&dir, &own[2], &theirs);
+        let t = std::time::Instant::now();
+        let rows = core.receive_addresses(0, 100).await.unwrap();
+        assert_quick(t, &format!("index {far}, its own text"));
+        let shown: Vec<(u32, String)> = rows
+            .iter()
+            .map(|r| (r.index, r.address.display(&params())))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                (far, theirs.clone()),
+                (1, own[1].clone()),
+                (0, own[0].clone())
+            ]
+        );
+        // Put back for the next round.
+        swap_address_text(&dir, &theirs, &own[2]);
+        set_address_index(&dir, &own[2], 2);
+    }
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X17 round 2: the Receive screen's current address (the lowest unpaid
+/// row) is checked the same way while locked. "New address" after a row at
+/// the last normal index fails at once (the next index is no child number)
+/// and stores nothing, instead of deriving every address up to it.
+#[tokio::test]
+async fn a_locked_current_address_checks_a_far_index_at_once() {
+    let _g = lock().await;
+    let dir = fresh_dir("current-far");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+    core.lock().await;
+    // Only address 2's row is left, so it is the lowest unpaid one.
+    delete_address_row(&dir, &own[0]);
+    delete_address_row(&dir, &own[1]);
+    for far in FAR {
+        set_address_index(&dir, &own[2], i64::from(far));
+        let what = format!("index {far}, wrong text");
+        let t = std::time::Instant::now();
+        assert_eq!(
+            core.current_receive_address().await.unwrap_err(),
+            CoreError::WalletFileChanged,
+            "{what}"
+        );
+        assert_quick(t, &what);
+        let theirs = external_address_at(OWN_WORDS, far);
+        swap_address_text(&dir, &own[2], &theirs);
+        let t = std::time::Instant::now();
+        let got = core.current_receive_address().await.unwrap();
+        assert_quick(t, &format!("index {far}, its own text"));
+        assert_eq!(got.display(&params()), theirs);
+        if far == FAR[1] {
+            let t = std::time::Instant::now();
+            assert!(core.new_receive_address().await.is_err(), "no index 2^31");
+            assert_quick(t, "a new address after the last index");
+            assert_eq!(
+                core.receive_addresses(0, 100).await.unwrap().len(),
+                1,
+                "nothing stored"
+            );
+        }
+        swap_address_text(&dir, &theirs, &own[2]);
+        set_address_index(&dir, &own[2], 2);
+    }
+    // 2^31 fits a u32 but is no normal child number: a changed file, at
+    // once (it was an `Other` key error, after the hang).
+    set_address_index(&dir, &own[2], 1_i64 << 31);
+    let t = std::time::Instant::now();
+    assert_eq!(
+        core.current_receive_address().await.unwrap_err(),
+        CoreError::WalletFileChanged,
+        "index 2^31"
+    );
+    assert_quick(t, "index 2^31");
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A watch-only wallet's list keeps working, locked and unlocked, and is
 /// checked against its account key.
 #[tokio::test]

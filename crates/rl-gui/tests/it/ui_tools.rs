@@ -92,6 +92,8 @@ struct Fake {
     rows: Vec<ReceiveAddress>,
     /// P6-X17: when set, `addresses` answers this error instead of `rows`.
     addresses_err: Mutex<Option<CoreError>>,
+    /// P6-X17 round 2: when set, `unused_address` answers this error.
+    unused_err: Mutex<Option<CoreError>>,
     unused_calls: AtomicU32,
     now: AtomicI64,
 }
@@ -128,6 +130,7 @@ impl Fake {
                 row(SHOP, 4, Some("Shop"), true),
             ],
             addresses_err: Mutex::new(None),
+            unused_err: Mutex::new(None),
             unused_calls: AtomicU32::new(0),
             now: AtomicI64::new(T0),
         })
@@ -241,7 +244,8 @@ impl ToolsDoor for Fake {
 
     fn unused_address(&self, done: ToolsDone<Address>) {
         self.unused_calls.fetch_add(1, Ordering::SeqCst);
-        done(Ok(addr(UNUSED)));
+        let err = self.unused_err.lock().unwrap().clone();
+        done(err.map_or_else(|| Ok(addr(UNUSED)), Err));
     }
 
     fn now_unix(&self) -> i64 {
@@ -613,6 +617,43 @@ fn the_destination_list_shows_used_or_labelled_own_addresses() {
         plans,
         "the same destination does not re-plan"
     );
+}
+
+/// P6-X17 round 2: "Unused address" refused because the wallet file changed
+/// says so with Core's own sentence, in a toast that stays until dismissed,
+/// and with no "Try again" line under the box; any other failure keeps that
+/// line (and no toast). Red before: the "Try again" line and no toast.
+#[test]
+fn a_changed_wallet_file_on_unused_address_toasts_and_stays() {
+    const TRY_AGAIN: &str = "Couldn't get an unused address. Try again";
+    let (app, _vm, fake) = setup();
+    open_tools(&app);
+
+    *fake.unused_err.lock().unwrap() = Some(CoreError::WalletFileChanged);
+    press(&app, "Unused address");
+    tick(5);
+    assert!(app.get_toast_visible(), "a toast");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        CoreError::WalletFileChanged.to_string(),
+        "Core's own sentence"
+    );
+    assert_eq!(app.get_toast_ticks(), i32::MAX, "sticky");
+    assert!(!says(&app, TRY_AGAIN), "no \"Try again\" line");
+    tick(30); // 6 s: past a short toast's 4 s
+    assert!(app.get_toast_visible(), "it stays");
+
+    // Another failure: the line, as before, and no toast of its own (the
+    // sticky one is still the one shown).
+    *fake.unused_err.lock().unwrap() = Some(CoreError::Other("database is locked".into()));
+    press(&app, "Unused address");
+    tick(5);
+    assert!(says(&app, TRY_AGAIN), "the line");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        CoreError::WalletFileChanged.to_string()
+    );
+    assert_eq!(fake.unused_calls.load(Ordering::SeqCst), 2);
 }
 
 /// P6-X17: when Core refuses the destination list because the wallet file

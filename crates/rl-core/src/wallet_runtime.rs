@@ -933,6 +933,10 @@ impl CoreRuntime {
                 let stored = Address::parse(&s, &self.params)
                     .map_err(|e| CoreError::Other(e.to_string()))?;
                 let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
+                // P6-X17 round 2: a real index is a normal child number,
+                // as in `receive_addresses` (2^31 and up was an `Other`
+                // key error).
+                ChildNumber::from_normal_idx(index).map_err(|_| CoreError::WalletFileChanged)?;
                 if self.derive_external(index)? != stored {
                     return Err(CoreError::WalletFileChanged);
                 }
@@ -1188,8 +1192,11 @@ impl CoreRuntime {
         // P6-X17 (P6-X05 review note 3): while unlocked, the external
         // chain's key comes from the keychain once per call, and each row
         // is one public step from it (was: the full path from the master
-        // per row, ~0.25 ms a row). Locked, the rows come from the address
-        // cache built from the verified row ([`Self::derive_external`]).
+        // per row, ~0.25 ms a row). Locked, each row goes through
+        // [`Self::derive_external`]: the address cache built from the
+        // verified row where it already reaches, else one derivation from
+        // the account key (P6-X17 round 2: the cache is never grown up to a
+        // stored index).
         let secp = Secp256k1::verification_only();
         let unlocked_chain = self
             .keychain
@@ -1255,6 +1262,13 @@ impl CoreRuntime {
     /// (a watch-only wallet, or an HD wallet while locked — public
     /// derivation), else the first imported key (needs the unlocked
     /// material). After an unlock found the row changed, it refuses.
+    ///
+    /// P6-X17 round 2: the stored xpub row's address comes from the
+    /// address cache only where the cache already reaches `index`; further
+    /// out it is derived straight from the account key and the cache is
+    /// left as it is ([`watch_only_external`]). The index often comes from
+    /// a stored row, and a planted far index must not make the cache grow
+    /// up to it.
     fn derive_external(&self, index: u32) -> Result<Address, CoreError> {
         if self.file_changed {
             return Err(CoreError::WalletFileChanged);
@@ -1263,7 +1277,7 @@ impl CoreRuntime {
             kc.address(DEFAULT_ACCOUNT, false, index, &self.params)
                 .map_err(map_key)?
         } else if let Some(wo) = &self.watch_only {
-            wo.address(false, index, &self.params).map_err(map_key)?
+            return watch_only_external(wo, index, &self.params);
         } else if let Some(k) = self.imported.as_ref().and_then(|a| a.keys().next()) {
             k.address(&self.params).map_err(map_key)?
         } else {
@@ -1697,6 +1711,32 @@ fn chain_address<C: Verification>(
     Ok(Address::p2pkh(Hash160::from_stored(hash160(
         &pk.serialize(),
     ))))
+}
+
+/// P6-X17 round 2 (the locked-path hang from P6-X05): the external address
+/// at `index` from a watch-only cache. Where the cache already reaches
+/// `index` it is a lookup, as before; further out the address is derived
+/// straight from the account key (its chain 0, then one public step) and
+/// the cache is left as it is. `WatchOnly::address` grows the cache up to
+/// the index it is asked for, so a stored row planted at a far normal
+/// index (2^31 - 1) made a locked check derive and keep every address
+/// below it: hours of work and out of memory on the command thread. An
+/// index of 2^31 or more fails at once, with the same typed key error the
+/// cache gave once it got there.
+fn watch_only_external(wo: &WatchOnly, index: u32, params: &Params) -> Result<Address, CoreError> {
+    let (covered, _, _) = wo.index_extent();
+    if usize::try_from(index).is_ok_and(|i| i < covered) {
+        let s = wo.address(false, index, params).map_err(map_key)?;
+        return Address::parse(&s, params).map_err(|e| CoreError::Other(e.to_string()));
+    }
+    let secp = Secp256k1::verification_only();
+    let child = ChildNumber::from_normal_idx(index).map_err(|e| map_key(e.into()))?;
+    let chain = ChildNumber::from_normal_idx(0).map_err(|e| map_key(e.into()))?;
+    let chain_key = wo
+        .root()
+        .ckd_pub(&secp, chain)
+        .map_err(|e| map_key(e.into()))?;
+    chain_address(&chain_key, child, &secp)
 }
 
 /// Store the account-xpub on both chains (B1's keychain storage).
