@@ -9,29 +9,29 @@
 //! to [`format::set_time_settings`], the one effective zone and hour format
 //! every time text reads ([`format::time_settings`]).
 //!
-//! The drop-down lists every tzdb zone ([`format::all_zones`], sorted by
-//! name), each with its abbreviation and offset now; the search line filters
+//! The drop-down lists every tzdb zone ([`format::zone_ids`], sorted by
+//! ID), each with its abbreviation and offset now; the search line filters
 //! it. While the switch is off the drop-down is disabled and shows the
 //! detected zone; turning it on with no zone saved preselects the detected
 //! one, and turning it off keeps the saved zone (but stops using it).
 //!
-//! No time crate here: zones are [`format::ZoneId`] / [`format::DisplayZone`]
-//! (P6-V30d swaps the crate behind them).
+//! No time crate here: zones are IANA IDs, and [`format`]'s functions
+//! (P6-V30d) look them up, describe them and hold the effective one.
 
 use std::cell::Cell;
 
 use crate::config::{GuiConfig, TimeFormat};
-use crate::vm::format::{self, DisplayZone};
+use crate::vm::format::{self, TimeZone};
 use crate::vm::settings::SettingsSaveError;
 
 /// The zone a fresh manual switch falls back to when the detected zone has
 /// no tzdb name (an unreadable or POSIX-rule system zone).
 const FALLBACK_ZONE: &str = "UTC";
 
-/// One drop-down row: the zone's IANA name and its line.
+/// One drop-down row: the zone's IANA ID and its line.
 #[derive(Clone, Debug)]
 struct ZoneRow {
-    name: &'static str,
+    name: String,
     label: String,
 }
 
@@ -114,7 +114,7 @@ impl TimeSettingsVm {
     }
 
     /// The manual zone in use: the saved one while the switch is on.
-    fn manual_zone(&self) -> Option<format::ZoneId> {
+    fn manual_zone(&self) -> Option<TimeZone> {
         if self.manual {
             self.zone.as_deref().and_then(format::zone_by_id)
         } else {
@@ -171,9 +171,9 @@ impl TimeSettingsVm {
             g.time_zone_manual = on;
             if on && g.time_zone.is_none() {
                 g.time_zone = Some(
-                    format::detected_zone()
-                        .known_zone()
-                        .map_or_else(|| FALLBACK_ZONE.to_owned(), |z| z.name().to_owned()),
+                    format::zone_name(&format::detected_zone())
+                        .and_then(|id| format::canonical_zone_id(&id))
+                        .unwrap_or_else(|| FALLBACK_ZONE.to_owned()),
                 );
             }
         })?;
@@ -202,7 +202,7 @@ impl TimeSettingsVm {
         let (Some(row), true) = (row, self.manual) else {
             return Ok(());
         };
-        let name = row.name.to_owned();
+        let name = row.name.clone();
         let saved = Self::persist(gui, |g| g.time_zone = Some(name))?;
         self.zone = saved.time_zone;
         // A pick closes the list: the next open shows every zone again.
@@ -227,11 +227,11 @@ impl TimeSettingsVm {
     }
 
     fn build_rows(&mut self, now: i64) {
-        self.rows = format::all_zones()
+        self.rows = format::zone_ids()
             .into_iter()
-            .map(|z| ZoneRow {
-                name: z.name(),
-                label: DisplayZone::Named(z).describe(now),
+            .filter_map(|id| {
+                let label = format::describe_zone(&format::zone_by_id(&id)?, now);
+                Some(ZoneRow { name: id, label })
             })
             .collect();
         self.refilter();
@@ -281,10 +281,8 @@ impl TimeSettingsVm {
     /// (`"America/New_York (EST, UTC-5)"`).
     #[must_use]
     pub fn button_text(&self, now: i64) -> String {
-        match self.manual_zone() {
-            Some(z) => DisplayZone::Named(z).describe(now),
-            None => format::detected_zone().describe(now),
-        }
+        let zone = self.manual_zone().unwrap_or_else(format::detected_zone);
+        format::describe_zone(&zone, now)
     }
 
     /// Whether the global's list must be rewritten (it moved since the last

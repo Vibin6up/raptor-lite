@@ -495,11 +495,11 @@ impl GuiConfig {
             None => false,
         };
         cfg.time_zone = match value.get("time_zone") {
-            Some(v) => match v.as_str() {
-                Some(name) if crate::vm::format::zone_by_id(name).is_some() => {
-                    Some(name.to_owned())
-                }
-                _ => {
+            // The tzdb's spelling (the lookup ignores ASCII case), so the
+            // drop-down marks the saved row.
+            Some(v) => match v.as_str().and_then(crate::vm::format::canonical_zone_id) {
+                Some(id) => Some(id),
+                None => {
                     return Err(ConfigError::InvalidValue(format!(
                         "time_zone must be an IANA time zone name such as \
                          \"America/New_York\" (got {v})"

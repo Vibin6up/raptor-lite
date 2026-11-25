@@ -881,6 +881,9 @@ impl ActivityVm {
     pub fn visible(&self, now: i64) -> Vec<Row> {
         let futures_by_txid: HashMap<&Txid, &FutureLock> =
             self.futures.iter().map(|l| (&l.txid, l)).collect();
+        // P6-V30d: the zone once per refresh, not per row — the effective
+        // display zone (P6-V44).
+        let zone = format::display_zone();
         self.view_rows()
             .into_iter()
             .map(|r| {
@@ -905,7 +908,7 @@ impl ActivityVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title,
-                    subtitle: format::relative_time(s.timestamp, now),
+                    subtitle: format::relative_time_in(s.timestamp, now, &zone),
                     countdown,
                     trailing: format::net_amount(s.net_sats),
                     txid: s.txid.to_display_hex(),

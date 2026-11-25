@@ -1,4 +1,4 @@
-# P6-V44 (Settings > Time: 12/24-hour, manual time zone drop-down, KitSelect) — stacked on P6-V30c (on P6-V30b, on P6-V30).
+# P6-V44 (Settings > Time: 12/24-hour, manual time zone drop-down, KitSelect) — stacked on P6-V30c (on P6-V30b, on P6-V30), with P6-V30d (jiff) merged.
 #
 # This card's files:
 .cards/P6-V44.*
@@ -55,3 +55,11 @@ crates/rl-gui/fuzz/fuzz_targets/uri.rs
 xtask/src/checks.rs
 xtask/src/gate.rs
 xtask/src/main.rs
+#
+# Carried from P6-V30d (jiff, merged; until it is in main):
+.cards/P6-V30d.*
+.cards/P6-V30d.owns
+.cards/P6-W30.*
+.cards/P6-W30.owns
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs

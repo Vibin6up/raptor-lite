@@ -404,9 +404,9 @@ pub fn fiat_line(amount_sats: u64, price: &FiatPrice) -> String {
 /// Relative time against a fixed `now` (Unix seconds — the caller pins it,
 /// tests do): `< 60 s` → `"just now"`, minutes/hours/days while the count is
 /// small, then `"Mon D"` (`"Dec 18, 2022"` when the year differs from
-/// `now`'s) — the LOCAL day (P6-V30b, [`local_offset_at`]). Future
-/// timestamps clamp to `"just now"`; non-positive ones (no mined time, no
-/// first-seen time) show `"—"`.
+/// `now`'s) — the LOCAL day (P6-V30b; the machine's zone, [`system_zone`]).
+/// Future timestamps clamp to `"just now"`; non-positive ones (no mined
+/// time, no first-seen time) show `"—"`.
 ///
 /// P6-V44: "local" is the effective display zone ([`time_settings`]: the
 /// manual zone while Settings > Time turns it on, else the detected one).
@@ -415,11 +415,11 @@ pub fn relative_time(timestamp: i64, now: i64) -> String {
     time_settings().relative_time(timestamp, now)
 }
 
-/// [`relative_time`] with the zone as a parameter (the test seam, as
+/// [`relative_time`] in the zone `zone` (the test seam, as
 /// [`absolute_time_in`]): the `"Mon D"` fallback names each instant's day
-/// on the wall clock `zone` gives at that instant.
+/// on `zone`'s wall clock at that instant.
 #[must_use]
-pub fn relative_time_in(timestamp: i64, now: i64, zone: impl Fn(i64) -> Option<i32>) -> String {
+pub fn relative_time_in(timestamp: i64, now: i64, zone: &TimeZone) -> String {
     if timestamp <= 0 {
         return "—".to_owned();
     }
@@ -439,8 +439,8 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: impl Fn(i64) -> Option<i
     if dt < 604_800 {
         return format!("{} d ago", dt / 86_400);
     }
-    let (y, m, d) = civil_from_days(local_days(timestamp, &zone));
-    let (ny, _, _) = civil_from_days(local_days(now, &zone));
+    let (y, m, d) = civil_from_days(local_days(timestamp, zone));
+    let (ny, _, _) = civil_from_days(local_days(now, zone));
     let mon = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ][(m - 1) as usize];
@@ -456,15 +456,18 @@ pub fn relative_time_in(timestamp: i64, now: i64, zone: impl Fn(i64) -> Option<i
 /// seconds). The day part reuses `civil_from_days`; non-positive timestamps
 /// (no mined time) show `"—"`.
 ///
-/// P6-V30b: local time, at the offset [`local_offset_at`] finds for THAT
-/// instant (a July tx read in November shows summer time). When the zone
-/// can't be read the time is UTC and says so (`"Jan 12, 2026, 14:30 UTC"`).
+/// P6-V30b: local time, at the offset the zone has at THAT instant
+/// ([`offset_at`]: a July tx read in November shows summer time). When the
+/// zone can't be read the time is UTC and says so (`"Jan 12, 2026, 14:30
+/// UTC"`).
 ///
 /// P6-V30c (Michael 11-24: times near a date rollover or a DST change may go
 /// into a tax record): the time carries its zone, named for THAT instant —
 /// `"Jul 4, 2026, 12:00 EDT"`, `"Dec 15, 2026, 09:00 EST"` — by
-/// [`zone_label`] from the machine's zone ID ([`system_zone_id`]). The offset
-/// stays [`local_offset_at`]'s: the name only labels it.
+/// [`zone_label`].
+///
+/// P6-V30d: the machine's zone ([`system_zone`]) gives both the offset and
+/// the name.
 ///
 /// P6-V44: in the effective display zone and hour format
 /// ([`time_settings`]) — 12-hour by default (`"Nov 24, 2026, 2:30 PM EST"`),
@@ -474,78 +477,59 @@ pub fn absolute_time(timestamp: i64) -> String {
     time_settings().absolute_time(timestamp)
 }
 
-/// [`absolute_time`] with the zone as parameters (the test seam): `zone`
-/// maps an instant to the UTC offset in force then (seconds east), `None`
-/// when unknown; `zone_id` is the IANA zone ID the label is named from
-/// (`"America/New_York"`), `None` when it can't be read.
+/// [`absolute_time`] in the zone `zone` (the test seam; a zone the user
+/// picks, [`zone_by_id`]). The offset `zone` has at `timestamp` gives the
+/// wall time, and [`zone_label`] names it from the same zone at the same
+/// instant. An instant outside the tzdb's range (past the year 9999) has no
+/// offset: UTC, labelled.
 ///
-/// The offset is read once and drives both the wall time and the label, so
-/// the two can't disagree: [`zone_label`] shows letters only when the zone's
-/// rule puts that same offset at that instant.
-///
-/// P6-V44: the 24-hour text (the V30b/V30c tests' format); the screens go
+/// P6-V44: the 24-hour text (the V30b-V30d tests' format); the screens go
 /// through [`absolute_time_with`] and the hour setting.
 #[must_use]
-pub fn absolute_time_in(
-    timestamp: i64,
-    zone: impl Fn(i64) -> Option<i32>,
-    zone_id: Option<&str>,
-) -> String {
-    absolute_time_with(timestamp, zone, zone_id, true)
+pub fn absolute_time_in(timestamp: i64, zone: &TimeZone) -> String {
+    absolute_time_with(timestamp, zone, true)
 }
 
 /// [`absolute_time_in`] with the hour format (P6-V44): `hour24` false is
 /// the 12-hour text (`"Nov 24, 2026, 2:30 PM EST"`), true the 24-hour one
 /// (`"Nov 24, 2026, 14:30 EST"`).
 #[must_use]
-pub fn absolute_time_with(
-    timestamp: i64,
-    zone: impl Fn(i64) -> Option<i32>,
-    zone_id: Option<&str>,
-    hour24: bool,
-) -> String {
+pub fn absolute_time_with(timestamp: i64, zone: &TimeZone, hour24: bool) -> String {
     if timestamp <= 0 {
         return "—".to_owned();
     }
-    match zone(timestamp) {
+    match offset_at(timestamp, zone) {
         Some(offset) => format!(
             "{} {}",
             wall_time(timestamp, offset, hour24),
-            zone_label(timestamp, offset, zone_id)
+            zone_label(timestamp, offset, zone)
         ),
         None => format!("{} UTC", wall_time(timestamp, 0, hour24)),
     }
 }
 
 /// The zone label after a time shown at `offset` (seconds east) for the
-/// instant `timestamp` (P6-V30c): the tzdb abbreviation `zone_id` has AT
+/// instant `timestamp` (P6-V30c): the tzdb abbreviation `zone` has AT
 /// THAT INSTANT (`"EDT"` in July, `"EST"` in December) when it is letters
 /// and the zone's rule gives the same offset then; otherwise the offset
 /// itself, [`utc_offset_label`] (`"UTC+4"`, `"UTC-3:30"`). So a numeric
-/// tzdb abbreviation (`"+04"`), an unread or unknown zone ID, or a rule
-/// that disagrees with the clock (an OS with DST adjustment off, a `TZ`
-/// unlike the system zone) never shows letters: a letter label always names
-/// the offset the time was shown at.
+/// tzdb abbreviation (`"+04"`), a fixed-offset zone (jiff names it
+/// `"-05:00"`), or an offset from anywhere but `zone`'s rule never shows
+/// letters: a letter label always names the offset the time was shown at.
 #[must_use]
-pub fn zone_label(timestamp: i64, offset: i32, zone_id: Option<&str>) -> String {
-    zone_id
-        .and_then(|id| zone_abbreviation(timestamp, offset, id))
-        .unwrap_or_else(|| utc_offset_label(offset))
+pub fn zone_label(timestamp: i64, offset: i32, zone: &TimeZone) -> String {
+    zone_abbreviation(timestamp, offset, zone).unwrap_or_else(|| utc_offset_label(offset))
 }
 
-/// `zone_id`'s tzdb abbreviation at `timestamp`, if it is letters and the
-/// zone's offset then is `offset`. chrono-tz's lookup is a table search
-/// that never panics (every instant falls in exactly one span).
-fn zone_abbreviation(timestamp: i64, offset: i32, zone_id: &str) -> Option<String> {
-    use chrono::{DateTime, Offset as _, TimeZone as _};
-    use chrono_tz::{OffsetName as _, Tz};
-    let tz: Tz = zone_id.parse().ok()?;
-    let utc = DateTime::from_timestamp(timestamp, 0)?.naive_utc();
-    let at = tz.offset_from_utc_datetime(&utc);
-    if at.fix().local_minus_utc() != offset {
+/// `zone`'s tzdb abbreviation at `timestamp`, if it is letters and the
+/// zone's offset then is `offset`. jiff's lookup is a table search with no
+/// OS call that never panics; an instant outside its range has no name.
+fn zone_abbreviation(timestamp: i64, offset: i32, zone: &TimeZone) -> Option<String> {
+    let at = zone.to_offset_info(jiff::Timestamp::from_second(timestamp).ok()?);
+    if at.offset().seconds() != offset {
         return None;
     }
-    let abbr = at.abbreviation()?;
+    let abbr = at.abbreviation();
     (!abbr.is_empty() && abbr.bytes().all(|b| b.is_ascii_alphabetic())).then(|| abbr.to_owned())
 }
 
@@ -566,209 +550,133 @@ pub fn utc_offset_label(offset: i32) -> String {
     }
 }
 
-/// The machine's IANA zone ID (`"America/New_York"`), the source of zone
-/// NAMES (P6-V30c), or `None` when it can't be read. On Unix a set `TZ`
-/// wins, as it does for chrono's `Local` (the offset source), so the name
-/// and the offset come from the same zone; otherwise iana-time-zone asks
-/// the OS (`/etc/localtime`, the Windows zone). A `TZ` the tzdb doesn't
-/// name (a POSIX rule, a file path) gets no letters: [`zone_label`] falls
-/// back to the offset.
+/// The time zone every time text is shown in (P6-V30d): jiff's zone — the
+/// tzdb rule (each instant's offset and abbreviation) of the machine's zone
+/// ([`system_zone`]) or of one looked up by IANA ID ([`zone_by_id`]).
+/// Every time-text function here takes one.
+pub use jiff::tz::TimeZone;
+
+/// The machine's zone (P6-V30d), or UTC when it can't be read — the time
+/// then shows as UTC, labelled `"UTC"` (P6-V30b's fallback). jiff reads it
+/// alike on every platform: a set `TZ` wins (an IANA ID, a TZif path, a
+/// POSIX rule); else `/etc/localtime` on Unix, and on Windows the system
+/// zone mapped to its IANA ID (CLDR) in the bundled tzdb. jiff caches it
+/// for 5 minutes.
 #[must_use]
-pub fn system_zone_id() -> Option<String> {
-    #[cfg(unix)]
-    {
-        if let Ok(tz) = std::env::var("TZ") {
-            return Some(tz.strip_prefix(':').unwrap_or(&tz).to_owned());
-        }
-    }
-    iana_time_zone::get_timezone().ok()
+pub fn system_zone() -> TimeZone {
+    TimeZone::try_system().unwrap_or(TimeZone::UTC)
 }
 
-/// The machine's UTC offset (seconds east) in force AT `timestamp` — the
-/// zone's rule for that instant, so past dates get their own DST — or
-/// `None` when the zone can't say (an out-of-range instant, a failed OS
-/// lookup). P6-V30b: the one zone source for every absolute time and date
-/// the GUI shows.
-///
-/// chrono's UTC→local call unwraps its OS lookup (a panic on Windows when
-/// that fails), so this asks the non-panicking local→offset direction: the
-/// offsets in force near `timestamp` are candidates, and the one whose
-/// local wall time maps back to `timestamp` wins.
+/// The zone with the IANA ID `id` (`"America/New_York"`; jiff matches it
+/// ignoring ASCII case), or `None` when the tzdb doesn't have it: an empty
+/// or made-up ID, a POSIX rule, a file path, `"Etc/Unknown"` (P6-V30d).
 #[must_use]
-pub fn local_offset_at(timestamp: i64) -> Option<i32> {
-    use chrono::{DateTime, Local, TimeDelta, TimeZone as _};
-    let utc = DateTime::from_timestamp(timestamp, 0)?.naive_utc();
-    let day = TimeDelta::try_days(1)?;
-    // The UTC wall time read as local time, and a day either side: an
-    // offset change between them still leaves a probe on each side.
-    let probes = [
-        Some(utc),
-        utc.checked_sub_signed(day),
-        utc.checked_add_signed(day),
-    ];
-    for probe in probes.into_iter().flatten() {
-        let near = Local.offset_from_local_datetime(&probe);
-        for cand in [near.earliest(), near.latest()].into_iter().flatten() {
-            let secs = cand.local_minus_utc();
-            let Some(wall) =
-                TimeDelta::try_seconds(i64::from(secs)).and_then(|d| utc.checked_add_signed(d))
-            else {
-                continue;
-            };
-            let back = Local.offset_from_local_datetime(&wall);
-            if back.earliest() == Some(cand) || back.latest() == Some(cand) {
-                return Some(secs);
-            }
-        }
-    }
-    None
+pub fn zone_by_id(id: &str) -> Option<TimeZone> {
+    jiff::tz::db().get(id).ok().filter(|tz| !tz.is_unknown())
 }
 
-/// `timestamp`'s calendar day (days since 1970-01-01) on the wall clock
-/// `zone` gives AT that instant; UTC when it has none.
-pub(crate) fn local_days(timestamp: i64, zone: &impl Fn(i64) -> Option<i32>) -> i64 {
+/// Every zone ID the tzdb has, sorted, each once (P6-V30d): the system's
+/// `/usr/share/zoneinfo` on Linux, the bundled copy on Windows; empty when
+/// there is no tzdb. Each one is found again by [`zone_by_id`]. Three files
+/// that aren't places are left out: `localtime` (a link to the machine's
+/// zone), `posixrules` (the POSIX default rule) and `Factory` (no zone,
+/// `"-00"`).
+#[must_use]
+pub fn zone_ids() -> Vec<String> {
+    const NOT_ZONES: [&str; 3] = ["Factory", "localtime", "posixrules"];
+    let mut ids: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.as_str().to_owned())
+        .filter(|id| !NOT_ZONES.contains(&id.as_str()))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The UTC offset (seconds east) `zone` has AT `timestamp` — the zone's
+/// rule for that instant, so past dates get their own DST — or `None` for
+/// an instant outside jiff's range (the years −9999 to 9999). P6-V30b's one
+/// offset source for every absolute time and date the GUI shows; on jiff
+/// (P6-V30d) a table lookup with no OS call that never panics.
+#[must_use]
+pub fn offset_at(timestamp: i64, zone: &TimeZone) -> Option<i32> {
+    let at = jiff::Timestamp::from_second(timestamp).ok()?;
+    Some(zone.to_offset(at).seconds())
+}
+
+/// `timestamp`'s calendar day (days since 1970-01-01) on `zone`'s wall
+/// clock AT that instant; UTC when it has no offset.
+pub(crate) fn local_days(timestamp: i64, zone: &TimeZone) -> i64 {
     timestamp
-        .saturating_add(i64::from(zone(timestamp).unwrap_or(0)))
+        .saturating_add(i64::from(offset_at(timestamp, zone).unwrap_or(0)))
         .div_euclid(86_400)
 }
 
-// ── P6-V44: the time settings (12/24-hour, a manual zone) ─────────────────
+// ── P6-V44: the effective time settings ───────────────────────────────────
 //
-// Settings > Time (Michael 11-24): 12-hour times by default, a 24-hour
-// choice, and a "Manually adjust time zone" switch with a zone picked from
-// the tzdb list. ONE effective zone feeds every time and date the GUI shows
+// Settings > Time (Michael 11-24) picks the hour format and, with "Manually
+// adjust time zone" on, a zone. One effective zone feeds every time text
 // (tx detail, Home/Activity "Mon D", futures "about <date>", the backup
-// file name): the manual zone while the switch is on, else the detected
-// one. The time crate stays inside this module (P6-V30d swaps it): the rest
-// of the GUI sees [`ZoneId`], [`DisplayZone`] and [`TimeSettings`].
+// file name, the two-step reset date): the manual zone while the switch is
+// on, else the detected one. The zones are this module's [`TimeZone`]
+// (P6-V30d); the rest of the GUI names them by IANA ID.
 
-/// A tzdb zone the time crate knows (P6-V44) — built only by
-/// [`zone_by_id`] and [`all_zones`], so it always names a real zone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZoneId(chrono_tz::Tz);
-
-impl ZoneId {
-    /// The IANA name (`"Asia/Tokyo"`).
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        self.0.name()
-    }
-
-    /// The zone's UTC offset (seconds east) at `timestamp`, `None` out of
-    /// the time crate's range. A table search: never panics.
-    #[must_use]
-    pub fn offset_at(&self, timestamp: i64) -> Option<i32> {
-        use chrono::{DateTime, Offset as _, TimeZone as _};
-        let utc = DateTime::from_timestamp(timestamp, 0)?.naive_utc();
-        Some(
-            self.0
-                .offset_from_utc_datetime(&utc)
-                .fix()
-                .local_minus_utc(),
-        )
-    }
-}
-
-/// The zone named `id` (an exact IANA name, `"America/New_York"`), or
-/// `None` when the tzdb has no such zone (P6-V44: `gui.toml`'s `time_zone`
-/// must pass this).
+/// `zone`'s IANA ID (`"Asia/Tokyo"`), or `None` for a zone without one (a
+/// fixed offset, a POSIX `TZ` rule) — P6-V44.
 #[must_use]
-pub fn zone_by_id(id: &str) -> Option<ZoneId> {
-    id.parse::<chrono_tz::Tz>().ok().map(ZoneId)
+pub fn zone_name(zone: &TimeZone) -> Option<String> {
+    zone.iana_name().map(str::to_owned)
 }
 
-/// Every zone the tzdb ships, sorted by name (P6-V44: the drop-down's list
-/// — Michael: "use the list of options we already have").
+/// The tzdb's own spelling of the zone ID `id` ([`zone_by_id`] matches
+/// ignoring ASCII case: `"asia/tokyo"` → `"Asia/Tokyo"`), or `None` when
+/// the tzdb has no such zone (P6-V44: `gui.toml`'s `time_zone`).
 #[must_use]
-pub fn all_zones() -> Vec<ZoneId> {
-    let mut zones: Vec<ZoneId> = chrono_tz::TZ_VARIANTS.iter().copied().map(ZoneId).collect();
-    zones.sort_by(|a, b| a.name().cmp(b.name()));
-    zones
+pub fn canonical_zone_id(id: &str) -> Option<String> {
+    let zone = zone_by_id(id)?;
+    Some(zone_name(&zone).unwrap_or_else(|| id.to_owned()))
 }
 
-/// Where the GUI reads its times (P6-V44).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DisplayZone {
-    /// The machine's zone: [`local_offset_at`]'s offsets, named by
-    /// [`system_zone_id`] (V30b/V30c).
-    System,
-    /// A tzdb zone: the manual pick, or a test's injected "detected" zone.
-    Named(ZoneId),
-}
-
-impl DisplayZone {
-    /// The UTC offset (seconds east) in force at `timestamp`; `None` when
-    /// the zone can't say (the times then show UTC, labelled).
-    #[must_use]
-    pub fn offset_at(&self, timestamp: i64) -> Option<i32> {
-        match self {
-            DisplayZone::System => local_offset_at(timestamp),
-            DisplayZone::Named(z) => z.offset_at(timestamp),
-        }
-    }
-
-    /// The IANA name the labels come from (`None`: the OS gave none).
-    #[must_use]
-    pub fn id(&self) -> Option<String> {
-        match self {
-            DisplayZone::System => system_zone_id(),
-            DisplayZone::Named(z) => Some(z.name().to_owned()),
-        }
-    }
-
-    /// The tzdb zone this is, when the tzdb knows it (the machine's zone ID
-    /// may be a POSIX rule or unreadable): the switch preselects it.
-    #[must_use]
-    pub fn known_zone(&self) -> Option<ZoneId> {
-        match self {
-            DisplayZone::System => system_zone_id().and_then(|id| zone_by_id(&id)),
-            DisplayZone::Named(z) => Some(z.clone()),
-        }
-    }
-
-    /// The zone as one line for the Settings drop-down, read at `now`:
-    /// `"Asia/Tokyo (JST, UTC+9)"`; `"Asia/Dubai (UTC+4)"` when the tzdb
-    /// abbreviation is a number; the machine's zone with no readable name is
-    /// `"System time zone (UTC-5)"`.
-    #[must_use]
-    pub fn describe(&self, now: i64) -> String {
-        let id = self.id();
-        let offset = self.offset_at(now).unwrap_or(0);
-        let off = utc_offset_label(offset);
-        let name = id.as_deref().unwrap_or("System time zone");
-        match id
-            .as_deref()
-            .and_then(|i| zone_abbreviation(now, offset, i))
-        {
-            Some(abbr) if abbr != off => format!("{name} ({abbr}, {off})"),
-            _ => format!("{name} ({off})"),
-        }
+/// `zone` as one line for the Settings drop-down, read at `now` (P6-V44):
+/// `"Asia/Tokyo (JST, UTC+9)"`; `"Asia/Dubai (UTC+4)"` when the tzdb
+/// abbreviation is a number; a zone with no ID is `"System time zone
+/// (UTC-5)"`.
+#[must_use]
+pub fn describe_zone(zone: &TimeZone, now: i64) -> String {
+    let id = zone_name(zone);
+    let offset = offset_at(now, zone).unwrap_or(0);
+    let off = utc_offset_label(offset);
+    let name = id.as_deref().unwrap_or("System time zone");
+    match zone_abbreviation(now, offset, zone) {
+        Some(abbr) if abbr != off => format!("{name} ({abbr}, {off})"),
+        _ => format!("{name} ({off})"),
     }
 }
 
 /// The time settings the screens format with (P6-V44): the hour format and
 /// the effective zone. [`time_settings`] reads the current ones.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct TimeSettings {
     /// 24-hour times (`gui.toml` `time_format = "24h"`); false = 12-hour
     /// am/pm, the default.
     pub hour24: bool,
     /// The effective zone: the manual one while the switch is on and a zone
     /// is saved, else the detected one.
-    pub zone: DisplayZone,
+    pub zone: TimeZone,
 }
 
 impl TimeSettings {
     /// The effective zone's UTC offset (seconds east) at `timestamp`.
     #[must_use]
     pub fn offset_at(&self, timestamp: i64) -> Option<i32> {
-        self.zone.offset_at(timestamp)
+        offset_at(timestamp, &self.zone)
     }
 
-    /// The effective zone's IANA name, if any.
+    /// The effective zone's IANA ID, if it has one.
     #[must_use]
     pub fn zone_id(&self) -> Option<String> {
-        self.zone.id()
+        zone_name(&self.zone)
     }
 
     /// The zone label for a time shown at `timestamp` (`"EST"`, `"UTC+4"`;
@@ -777,7 +685,7 @@ impl TimeSettings {
     #[must_use]
     pub fn zone_label_at(&self, timestamp: i64) -> String {
         match self.offset_at(timestamp) {
-            Some(offset) => zone_label(timestamp, offset, self.zone_id().as_deref()),
+            Some(offset) => zone_label(timestamp, offset, &self.zone),
             None => "UTC".to_owned(),
         }
     }
@@ -786,18 +694,13 @@ impl TimeSettings {
     /// EST"`, or `"… 14:30 EST"` with 24-hour times); `"—"` for no time.
     #[must_use]
     pub fn absolute_time(&self, timestamp: i64) -> String {
-        absolute_time_with(
-            timestamp,
-            |t| self.offset_at(t),
-            self.zone_id().as_deref(),
-            self.hour24,
-        )
+        absolute_time_with(timestamp, &self.zone, self.hour24)
     }
 
     /// [`relative_time`] in this zone (the `"Mon D"` day).
     #[must_use]
     pub fn relative_time(&self, timestamp: i64, now: i64) -> String {
-        relative_time_in(timestamp, now, |t| self.offset_at(t))
+        relative_time_in(timestamp, now, &self.zone)
     }
 }
 
@@ -805,9 +708,9 @@ impl TimeSettings {
 /// `gui.toml` and from each Settings change; every time text reads them.
 struct TimeState {
     hour24: bool,
-    manual: Option<ZoneId>,
+    manual: Option<TimeZone>,
     /// A test's stand-in for the machine's zone (never set in production).
-    detected: Option<ZoneId>,
+    detected: Option<TimeZone>,
 }
 
 static TIME_STATE: std::sync::RwLock<TimeState> = std::sync::RwLock::new(TimeState {
@@ -838,45 +741,42 @@ fn write_time_state(f: impl FnOnce(&mut TimeState)) {
 /// [`TimeSettings::hour24`] build any other layout in the same zone.
 #[must_use]
 pub fn time_settings() -> TimeSettings {
-    read_time_state(|s| TimeSettings {
-        hour24: s.hour24,
-        zone: match (&s.manual, &s.detected) {
-            (Some(z), _) | (None, Some(z)) => DisplayZone::Named(z.clone()),
-            (None, None) => DisplayZone::System,
-        },
-    })
+    let (hour24, zone) =
+        read_time_state(|s| (s.hour24, s.manual.clone().or_else(|| s.detected.clone())));
+    TimeSettings {
+        hour24,
+        zone: zone.unwrap_or_else(system_zone),
+    }
 }
 
-/// The effective zone's UTC offset at `timestamp` — [`time_settings`]'s,
-/// as a plain `fn` for the `zone` parameters (`about_date`, the backup
-/// file name).
+/// The effective zone alone — [`time_settings`]'s, for the callers that
+/// take a zone (`about_date`, the backup file name, a list refresh that
+/// reads it once for all its rows).
 #[must_use]
-pub fn display_offset_at(timestamp: i64) -> Option<i32> {
-    time_settings().offset_at(timestamp)
+pub fn display_zone() -> TimeZone {
+    time_settings().zone
 }
 
 /// Set the hour format and the manual zone (P6-V44: the settings VM calls
 /// this on load and on every change; `None` = use the detected zone).
-pub fn set_time_settings(hour24: bool, manual: Option<ZoneId>) {
+pub fn set_time_settings(hour24: bool, manual: Option<TimeZone>) {
     write_time_state(|s| {
         s.hour24 = hour24;
         s.manual = manual;
     });
 }
 
-/// The detected zone: the machine's, or a test's stand-in.
+/// The detected zone: the machine's ([`system_zone`]), or a test's
+/// stand-in.
 #[must_use]
-pub fn detected_zone() -> DisplayZone {
-    read_time_state(|s| match &s.detected {
-        Some(z) => DisplayZone::Named(z.clone()),
-        None => DisplayZone::System,
-    })
+pub fn detected_zone() -> TimeZone {
+    read_time_state(|s| s.detected.clone()).unwrap_or_else(system_zone)
 }
 
 /// The test seam (P6-V44): treat `zone` as the machine's zone (`None` =
 /// the real one again). UI tests inject one so the drop-down and the times
 /// never depend on the machine running them.
-pub fn set_detected_zone(zone: Option<ZoneId>) {
+pub fn set_detected_zone(zone: Option<TimeZone>) {
     write_time_state(|s| s.detected = zone);
 }
 
@@ -1102,18 +1002,29 @@ mod tests {
         for (offset, want) in cases {
             assert_eq!(absolute_time_at(ts, offset), want, "offset {offset}");
         }
-        // P6-V30c: offset 0 with no zone name is labelled "UTC".
+        // P6-V30c: offset 0 with no zone name is labelled "UTC" (P6-V30d:
+        // the UTC zone, also what an unreadable machine zone falls back to).
         assert_eq!(
-            absolute_time_in(ts, |_| Some(0), None),
+            absolute_time_in(ts, &TimeZone::UTC),
+            "Nov 22, 2026, 15:20 UTC"
+        );
+        assert_eq!(
+            absolute_time_in(ts, &zone("UTC")),
             "Nov 22, 2026, 15:20 UTC"
         );
         assert_eq!(absolute_time_at(0, 3600), "—");
     }
 
+    /// The zone with IANA ID `id`, through the app's own lookup
+    /// ([`zone_by_id`]) — never the machine's zone (P6-V30d).
+    fn zone(id: &str) -> TimeZone {
+        zone_by_id(id).unwrap_or_else(|| panic!("the tzdb has no {id}"))
+    }
+
     /// New York's 2026 rule, written out by hand (P6-V30b's test zone): EDT
     /// (UTC−4) from Mar 8 07:00 UTC to Nov 1 06:00 UTC, else EST (UTC−5).
-    /// The P6-V30c tests pair it with chrono-tz's `America/New_York`, so a
-    /// letter label also proves the two agree on the offset.
+    /// P6-V30d: the fixed expected offsets for the tzdb's `America/New_York`
+    /// ([`ny`]).
     fn new_york_2026(t: i64) -> Option<i32> {
         Some(if (1_772_953_200..1_793_512_800).contains(&t) {
             -14_400
@@ -1122,156 +1033,31 @@ mod tests {
         })
     }
 
-    /// The injected zone ID for [`new_york_2026`] — never the machine's.
-    const NY: Option<&str> = Some("America/New_York");
-
-    /// P6-V44: the 12-hour text (the default) and the 24-hour one — no
-    /// leading zero on the 12-hour hour, midnight 12 AM, noon 12 PM.
-    #[test]
-    fn wall_time_has_a_12_and_a_24_hour_form() {
-        let day = 1_795_478_400; // Nov 24, 2026, 00:00 UTC
-        let cases = [
-            (0, "Nov 24, 2026, 12:00 AM", "Nov 24, 2026, 00:00"),
-            (5 * 60, "Nov 24, 2026, 12:05 AM", "Nov 24, 2026, 00:05"),
-            (9 * 3600, "Nov 24, 2026, 9:00 AM", "Nov 24, 2026, 09:00"),
-            (12 * 3600, "Nov 24, 2026, 12:00 PM", "Nov 24, 2026, 12:00"),
-            (
-                14 * 3600 + 1800,
-                "Nov 24, 2026, 2:30 PM",
-                "Nov 24, 2026, 14:30",
-            ),
-            (
-                23 * 3600 + 59 * 60,
-                "Nov 24, 2026, 11:59 PM",
-                "Nov 24, 2026, 23:59",
-            ),
-        ];
-        for (secs, h12, h24) in cases {
-            assert_eq!(wall_time(day + secs, 0, false), h12, "+{secs} s");
-            assert_eq!(wall_time(day + secs, 0, true), h24, "+{secs} s");
-        }
-        assert_eq!(wall_time(0, 0, false), "—");
-        // The brief's sample: 19:30 UTC is 2:30 PM EST.
-        let t = day + 19 * 3600 + 1800;
-        assert_eq!(
-            absolute_time_with(t, new_york_2026, NY, false),
-            "Nov 24, 2026, 2:30 PM EST"
-        );
-        assert_eq!(
-            absolute_time_with(t, new_york_2026, NY, true),
-            "Nov 24, 2026, 14:30 EST"
-        );
-    }
-
-    /// P6-V44: a named zone's own offsets and label — Tokyo across the UTC
-    /// midnight, New York's DST from the tzdb (EDT in July, EST in
-    /// December) — and the settings' 12/24-hour switch.
-    #[test]
-    fn time_settings_format_in_their_zone() {
-        let tokyo = TimeSettings {
-            hour24: false,
-            zone: DisplayZone::Named(zone_by_id("Asia/Tokyo").expect("tzdb zone")),
-        };
-        let t = 1_794_346_200; // Nov 10, 2026, 21:30 UTC
-        assert_eq!(tokyo.absolute_time(t), "Nov 11, 2026, 6:30 AM JST");
-        assert_eq!(tokyo.relative_time(t, t + 30 * 86_400), "Nov 11");
-        assert_eq!(tokyo.zone_label_at(t), "JST");
-        let ny = TimeSettings {
-            hour24: true,
-            zone: DisplayZone::Named(zone_by_id("America/New_York").expect("tzdb zone")),
-        };
-        assert_eq!(ny.absolute_time(t), "Nov 10, 2026, 16:30 EST");
-        assert_eq!(ny.relative_time(t, t + 30 * 86_400), "Nov 10");
-        let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
-        assert_eq!(ny.absolute_time(july), "Jul 4, 2026, 12:00 EDT");
-        assert_eq!(ny.offset_at(july), Some(-14_400));
-        assert_eq!(ny.absolute_time(0), "—");
-        assert_eq!(ny.offset_at(i64::MAX), None, "out of range: no zone");
-    }
-
-    /// P6-V44: the drop-down's list is every tzdb zone, sorted by name and
-    /// found again by name; a name the tzdb lacks is refused.
-    #[test]
-    fn the_zone_list_is_the_sorted_tzdb() {
-        let zones = all_zones();
-        assert!(zones.len() > 400, "the whole tzdb ({} zones)", zones.len());
-        assert!(
-            zones.windows(2).all(|w| w[0].name() < w[1].name()),
-            "sorted"
-        );
-        for z in &zones {
-            assert_eq!(zone_by_id(z.name()).as_ref(), Some(z), "{}", z.name());
-        }
-        assert!(zones.iter().any(|z| z.name() == "Asia/Tokyo"));
-        for bad in [
-            "",
-            "asia/tokyo",
-            "Mars/Olympus_Mons",
-            "EST5EDT,M3.2.0,M11.1.0",
-        ] {
-            assert!(zone_by_id(bad).is_none(), "{bad:?}");
-        }
-    }
-
-    /// P6-V44: one drop-down line per zone — the name, the abbreviation now
-    /// and the offset; a numeric abbreviation shows the offset once.
-    #[test]
-    fn a_zone_describes_itself_for_the_drop_down() {
-        let nov = 1_795_478_400; // Nov 24, 2026
-        let named = |id: &str| DisplayZone::Named(zone_by_id(id).expect("tzdb zone"));
-        assert_eq!(named("Asia/Tokyo").describe(nov), "Asia/Tokyo (JST, UTC+9)");
-        assert_eq!(
-            named("America/New_York").describe(nov),
-            "America/New_York (EST, UTC-5)"
-        );
-        assert_eq!(
-            named("America/New_York").describe(1_783_180_800),
-            "America/New_York (EDT, UTC-4)"
-        );
-        assert_eq!(named("Asia/Dubai").describe(nov), "Asia/Dubai (UTC+4)");
-        assert_eq!(
-            named("Asia/Kolkata").describe(nov),
-            "Asia/Kolkata (IST, UTC+5:30)"
-        );
-        assert_eq!(named("UTC").describe(nov), "UTC (UTC)");
-        assert_eq!(
-            named("Asia/Tokyo").known_zone().map(|z| z.name()),
-            Some("Asia/Tokyo")
-        );
+    /// The injected New York zone, looked up by ID — never the machine's.
+    fn ny() -> TimeZone {
+        zone("America/New_York")
     }
 
     /// P6-V30b: the local path asks the zone about the tx's OWN instant, so
-    /// a July tx shows summer time whatever today's offset is; no zone →
-    /// UTC, labelled. The zone is New York's 2026 rule, injected — no TZ
-    /// variable. P6-V30c: the label is named for that instant too.
+    /// a July tx shows summer time whatever today's offset is (and a
+    /// December one winter time, in any season the test runs); no zone →
+    /// UTC, labelled. The zone is New York's, injected — no TZ variable.
+    /// P6-V30c: the label is named for that instant too.
     #[test]
     fn absolute_time_reads_the_zone_at_the_given_instant() {
-        use std::cell::Cell;
-        let asked = Cell::new(0i64);
-        let new_york = |t: i64| {
-            asked.set(t);
-            new_york_2026(t)
-        };
+        let new_york = ny();
         let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
-        assert_eq!(
-            absolute_time_in(july, new_york, NY),
-            "Jul 4, 2026, 12:00 EDT"
-        );
-        assert_eq!(
-            asked.get(),
-            july,
-            "the zone is asked about the tx's instant"
-        );
+        assert_eq!(absolute_time_in(july, &new_york), "Jul 4, 2026, 12:00 EDT");
+        assert_eq!(offset_at(july, &new_york), Some(-14_400));
         let nov = 1_795_360_800; // Nov 22, 2026, 15:20 UTC (after the change back)
+        assert_eq!(absolute_time_in(nov, &new_york), "Nov 22, 2026, 10:20 EST");
+        let dec = 1_797_343_200; // Dec 15, 2026, 14:00 UTC
+        assert_eq!(offset_at(dec, &new_york), Some(-18_000));
         assert_eq!(
-            absolute_time_in(nov, new_york, NY),
-            "Nov 22, 2026, 10:20 EST"
-        );
-        assert_eq!(
-            absolute_time_in(nov, |_| None, NY),
+            absolute_time_in(nov, &TimeZone::UTC),
             "Nov 22, 2026, 15:20 UTC"
         );
-        assert_eq!(absolute_time_in(0, new_york, NY), "—");
+        assert_eq!(absolute_time_in(0, &new_york), "—");
     }
 
     /// P6-V30c: New York's zone is named for the tx's instant — EDT in
@@ -1294,24 +1080,25 @@ mod tests {
             (1_793_516_340, "Nov 1, 2026, 01:59 EST"), // 06:59 UTC
             (1_793_516_400, "Nov 1, 2026, 02:00 EST"), // 07:00 UTC
         ];
+        let new_york = ny();
         for (t, want) in cases {
-            assert_eq!(absolute_time_in(t, new_york_2026, NY), want, "t = {t}");
+            assert_eq!(absolute_time_in(t, &new_york), want, "t = {t}");
         }
     }
 
     /// P6-V30c: one source of truth — every half hour of 2026 the shown
-    /// text is V30b's wall time at the offset, plus the name chrono-tz
-    /// gives New York then, and that name matches the offset (EDT ⇔ UTC−4).
-    /// A tzdb rule that disagreed with the offset would show "UTC-4"/"UTC-5"
-    /// here instead of a letter name, and fail.
+    /// text is V30b's wall time at the hand-written offset, plus the name
+    /// the tzdb gives New York then, and that name matches the offset (EDT
+    /// ⇔ UTC−4). A wrong offset or name would show here, and fail.
     #[test]
     fn the_zone_name_agrees_with_the_offset_all_year() {
+        let new_york = ny();
         let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
         for t in (start..start + 365 * 86_400).step_by(1800) {
             let offset = new_york_2026(t).unwrap_or_default();
             let name = if offset == -14_400 { "EDT" } else { "EST" };
             let want = format!("{} {name}", absolute_time_at(t, offset));
-            assert_eq!(absolute_time_in(t, new_york_2026, NY), want, "t = {t}");
+            assert_eq!(absolute_time_in(t, &new_york), want, "t = {t}");
         }
     }
 
@@ -1330,11 +1117,9 @@ mod tests {
             (0, "Europe/London", "Nov 22, 2026, 15:20 GMT"),
         ];
         for (offset, id, want) in cases {
-            assert_eq!(
-                absolute_time_in(ts, |_| Some(offset), Some(id)),
-                want,
-                "{id}"
-            );
+            let z = zone(id);
+            assert_eq!(offset_at(ts, &z), Some(offset), "{id}");
+            assert_eq!(absolute_time_in(ts, &z), want, "{id}");
         }
     }
 
@@ -1358,90 +1143,122 @@ mod tests {
         }
     }
 
-    /// P6-V30c: a zone ID that can't be read, or that chrono-tz doesn't
-    /// know, falls back to V30b's offset ("UTC-5"); with no offset either,
-    /// V30b's UTC text stays.
+    /// P6-V30c: a zone ID the tzdb doesn't know is no zone (P6-V30d:
+    /// [`zone_by_id`] gives `None`); a zone with an offset but no letter
+    /// name (a fixed offset, an `Etc/GMT+5`) shows V30b's offset ("UTC-5");
+    /// with no zone at all (UTC, the unreadable-machine fallback), V30b's
+    /// UTC text stays.
     #[test]
     fn an_unknown_zone_id_falls_back_to_the_offset() {
         let ts = 1_795_360_800; // Nov 22, 2026, 15:20 UTC
         let ids = [
-            None,
-            Some(""),
-            Some("Mars/Olympus_Mons"),
-            Some("EST5EDT,M3.2.0,M11.1.0"),
-            Some("/usr/share/zoneinfo/America/New_York"),
+            "",
+            "Mars/Olympus_Mons",
+            "EST5EDT,M3.2.0,M11.1.0",
+            "/usr/share/zoneinfo/America/New_York",
+            "Etc/Unknown",
         ];
         for id in ids {
-            assert_eq!(
-                absolute_time_in(ts, |_| Some(-18_000), id),
-                "Nov 22, 2026, 10:20 UTC-5",
-                "zone id {id:?}"
-            );
+            assert!(zone_by_id(id).is_none(), "zone id {id:?}");
+        }
+        let fixed = TimeZone::fixed(jiff::tz::Offset::from_seconds(-18_000).expect("in range"));
+        for z in [fixed, zone("Etc/GMT+5")] {
+            assert_eq!(absolute_time_in(ts, &z), "Nov 22, 2026, 10:20 UTC-5");
         }
         assert_eq!(
-            absolute_time_in(ts, |_| None, NY),
-            "Nov 22, 2026, 15:20 UTC"
-        );
-        assert_eq!(
-            absolute_time_in(ts, |_| None, None),
+            absolute_time_in(ts, &TimeZone::UTC),
             "Nov 22, 2026, 15:20 UTC"
         );
     }
 
-    /// P6-V30c: never a wrong letter name — when the zone ID's rule puts a
-    /// different offset at the instant than the clock does (DST adjustment
-    /// off in the OS; a `TZ` unlike the system zone), the label is the
-    /// clock's offset, not the ID's abbreviation.
+    /// P6-V30d: [`zone_by_id`] finds an IANA ID (ignoring case) and names
+    /// it; [`zone_ids`] — P6-V44's drop-down — is sorted, each ID once, and
+    /// every ID in it looks up again.
+    #[test]
+    fn zone_ids_are_sorted_and_each_one_looks_up() {
+        let name = |id: &str| zone_by_id(id).and_then(|z| z.iana_name().map(str::to_owned));
+        assert_eq!(
+            name("America/New_York").as_deref(),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            name("america/new_york").as_deref(),
+            Some("America/New_York")
+        );
+        let ids = zone_ids();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+        for id in [
+            "America/New_York",
+            "Asia/Dubai",
+            "Australia/Adelaide",
+            "Europe/London",
+            "UTC",
+        ] {
+            assert!(ids.iter().any(|i| i == id), "{id} listed");
+        }
+        for id in ["Factory", "localtime", "posixrules"] {
+            assert!(!ids.iter().any(|i| i == id), "{id} is not a place");
+        }
+        for id in &ids {
+            assert!(zone_by_id(id).is_some(), "{id} looks up");
+        }
+    }
+
+    /// P6-V30c: never a wrong letter name — when the offset a time is shown
+    /// at differs from the one the zone's rule puts at that instant, the
+    /// label is the shown offset, not the zone's abbreviation. P6-V30d: the
+    /// app reads both from one zone, so this guards [`zone_label`]'s own
+    /// callers.
     #[test]
     fn a_zone_rule_that_disagrees_with_the_clock_shows_the_offset() {
         let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC (New York: EDT)
-        assert_eq!(
-            absolute_time_in(july, |_| Some(-18_000), NY),
-            "Jul 4, 2026, 11:00 UTC-5"
-        );
-        assert_eq!(
-            absolute_time_in(july, |_| Some(3_600), NY),
-            "Jul 4, 2026, 17:00 UTC+1"
-        );
-        // Out of chrono's range: no lookup, no panic, the offset.
-        assert_eq!(zone_label(i64::MAX, -18_000, NY), "UTC-5");
-        assert_eq!(zone_label(i64::MIN, 0, NY), "UTC");
+        let new_york = ny();
+        let shown = |offset| {
+            format!(
+                "{} {}",
+                absolute_time_at(july, offset),
+                zone_label(july, offset, &new_york)
+            )
+        };
+        assert_eq!(shown(-14_400), "Jul 4, 2026, 12:00 EDT");
+        assert_eq!(shown(-18_000), "Jul 4, 2026, 11:00 UTC-5");
+        assert_eq!(shown(3_600), "Jul 4, 2026, 17:00 UTC+1");
+        // Out of the tzdb's range: no lookup, no panic, the offset.
+        assert_eq!(zone_label(i64::MAX, -18_000, &new_york), "UTC-5");
+        assert_eq!(zone_label(i64::MIN, 0, &new_york), "UTC");
     }
 
-    /// P6-V30b: the panic-free lookup (local→offset, checked back) agrees
-    /// with chrono's own UTC→local conversion every half hour through 2026
-    /// — both DST changes on a machine whose zone has them (this box:
-    /// America/New_York). Reads the machine zone; sets nothing.
+    /// P6-V30b: the offset at each instant is the zone's rule for THAT
+    /// instant, every half hour through 2026 — both DST changes. P6-V30d:
+    /// against the hand-written rule (fixed values), the zone looked up by
+    /// ID; the machine's zone is never read.
     #[test]
-    fn local_offset_matches_chronos_utc_conversion() {
-        use chrono::{Local, TimeZone as _};
+    fn the_offset_follows_new_yorks_rule_every_half_hour() {
+        let new_york = ny();
         let start = 1_767_225_600; // Jan 1, 2026, 00:00 UTC
         for t in (start..start + 366 * 86_400).step_by(1800) {
-            let want = Local
-                .timestamp_opt(t, 0)
-                .single()
-                .map(|d| d.offset().local_minus_utc());
-            assert_eq!(local_offset_at(t), want, "t = {t}");
+            assert_eq!(offset_at(t, &new_york), new_york_2026(t), "t = {t}");
         }
-        assert_eq!(local_offset_at(i64::MAX), None, "out of range: no zone");
+        assert_eq!(
+            offset_at(i64::MAX, &new_york),
+            None,
+            "out of range: no zone"
+        );
     }
 
     /// P6-V30b: the activity/home `"Mon D"` fallback names the local day,
     /// and the year test compares local years.
     #[test]
     fn relative_time_names_the_local_day() {
+        let (utc, new_york) = (TimeZone::UTC, ny());
         let ts = 1_794_798_000; // Nov 16, 2026, 03:00 UTC
         let now = ts + 30 * 86_400;
-        assert_eq!(relative_time_in(ts, now, |_| Some(0)), "Nov 16");
-        assert_eq!(relative_time_in(ts, now, |_| Some(-18_000)), "Nov 15");
-        assert_eq!(relative_time_in(ts, now, |_| None), "Nov 16");
+        assert_eq!(relative_time_in(ts, now, &utc), "Nov 16");
+        assert_eq!(relative_time_in(ts, now, &new_york), "Nov 15");
         let new_year = 1_798_772_400; // Jan 1, 2027, 03:00 UTC
         let later = new_year + 30 * 86_400;
-        assert_eq!(relative_time_in(new_year, later, |_| Some(0)), "Jan 1");
-        assert_eq!(
-            relative_time_in(new_year, later, |_| Some(-18_000)),
-            "Dec 31, 2026"
-        );
+        assert_eq!(relative_time_in(new_year, later, &utc), "Jan 1");
+        assert_eq!(relative_time_in(new_year, later, &new_york), "Dec 31, 2026");
     }
 
     /// P6-BADGE-2 item 1: the ONE status → user-word mapping, across every
@@ -2029,5 +1846,93 @@ mod tests {
                 String::new()
             ),
         );
+    }
+
+    /// P6-V44: the 12-hour text (the default) and the 24-hour one — no
+    /// leading zero on the 12-hour hour, midnight 12 AM, noon 12 PM.
+    #[test]
+    fn wall_time_has_a_12_and_a_24_hour_form() {
+        let day = 1_795_478_400; // Nov 24, 2026, 00:00 UTC
+        let cases = [
+            (0, "Nov 24, 2026, 12:00 AM", "Nov 24, 2026, 00:00"),
+            (5 * 60, "Nov 24, 2026, 12:05 AM", "Nov 24, 2026, 00:05"),
+            (9 * 3600, "Nov 24, 2026, 9:00 AM", "Nov 24, 2026, 09:00"),
+            (12 * 3600, "Nov 24, 2026, 12:00 PM", "Nov 24, 2026, 12:00"),
+            (
+                14 * 3600 + 1800,
+                "Nov 24, 2026, 2:30 PM",
+                "Nov 24, 2026, 14:30",
+            ),
+            (
+                23 * 3600 + 59 * 60,
+                "Nov 24, 2026, 11:59 PM",
+                "Nov 24, 2026, 23:59",
+            ),
+        ];
+        for (secs, h12, h24) in cases {
+            assert_eq!(wall_time(day + secs, 0, false), h12, "+{secs} s");
+            assert_eq!(wall_time(day + secs, 0, true), h24, "+{secs} s");
+        }
+        assert_eq!(wall_time(0, 0, false), "—");
+        // The brief's sample: 19:30 UTC is 2:30 PM EST.
+        let ny = zone_by_id("America/New_York").expect("tzdb");
+        let t = day + 19 * 3600 + 1800;
+        assert_eq!(
+            absolute_time_with(t, &ny, false),
+            "Nov 24, 2026, 2:30 PM EST"
+        );
+        assert_eq!(absolute_time_with(t, &ny, true), "Nov 24, 2026, 14:30 EST");
+    }
+
+    /// P6-V44: a named zone's own offsets and label — Tokyo across the UTC
+    /// midnight, New York's DST from the tzdb (EDT in July, EST in
+    /// November) — and the settings' 12/24-hour switch.
+    #[test]
+    fn time_settings_format_in_their_zone() {
+        let tokyo = TimeSettings {
+            hour24: false,
+            zone: zone_by_id("Asia/Tokyo").expect("tzdb"),
+        };
+        let t = 1_794_346_200; // Nov 10, 2026, 21:30 UTC
+        assert_eq!(tokyo.absolute_time(t), "Nov 11, 2026, 6:30 AM JST");
+        assert_eq!(tokyo.relative_time(t, t + 30 * 86_400), "Nov 11");
+        assert_eq!(tokyo.zone_label_at(t), "JST");
+        assert_eq!(tokyo.zone_id().as_deref(), Some("Asia/Tokyo"));
+        let ny = TimeSettings {
+            hour24: true,
+            zone: zone_by_id("America/New_York").expect("tzdb"),
+        };
+        assert_eq!(ny.absolute_time(t), "Nov 10, 2026, 16:30 EST");
+        assert_eq!(ny.relative_time(t, t + 30 * 86_400), "Nov 10");
+        let july = 1_783_180_800; // Jul 4, 2026, 16:00 UTC
+        assert_eq!(ny.absolute_time(july), "Jul 4, 2026, 12:00 EDT");
+        assert_eq!(ny.offset_at(july), Some(-14_400));
+        assert_eq!(ny.absolute_time(0), "—");
+    }
+
+    /// P6-V44: one drop-down line per zone — the ID, the abbreviation now
+    /// and the offset; a numeric abbreviation shows the offset once. A
+    /// zone ID in any case is saved in the tzdb's spelling.
+    #[test]
+    fn a_zone_describes_itself_for_the_drop_down() {
+        let nov = 1_795_478_400; // Nov 24, 2026
+        let line = |id: &str| describe_zone(&zone_by_id(id).expect("tzdb"), nov);
+        assert_eq!(line("Asia/Tokyo"), "Asia/Tokyo (JST, UTC+9)");
+        assert_eq!(line("America/New_York"), "America/New_York (EST, UTC-5)");
+        assert_eq!(
+            describe_zone(
+                &zone_by_id("America/New_York").expect("tzdb"),
+                1_783_180_800
+            ),
+            "America/New_York (EDT, UTC-4)"
+        );
+        assert_eq!(line("Asia/Dubai"), "Asia/Dubai (UTC+4)");
+        assert_eq!(line("Asia/Kolkata"), "Asia/Kolkata (IST, UTC+5:30)");
+        assert_eq!(line("UTC"), "UTC (UTC)");
+        assert_eq!(
+            canonical_zone_id("asia/tokyo").as_deref(),
+            Some("Asia/Tokyo")
+        );
+        assert_eq!(canonical_zone_id("Mars/Olympus_Mons"), None);
     }
 }
