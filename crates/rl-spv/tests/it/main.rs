@@ -28,6 +28,7 @@ mod gen_checkpoints;
 mod header_backfill;
 mod header_prune;
 mod isdlock;
+mod isdlock_pool;
 mod mempool_bad_lock;
 mod mempool_forged;
 mod mempool_rescan;

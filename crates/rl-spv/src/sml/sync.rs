@@ -355,11 +355,20 @@ impl<F: MnListFetcher> SmlSync<F> {
     /// wire order (stored hash bytes ascending within the type) and carries
     /// no recency.
     ///
-    /// `mined_height` is the height of the diff that first listed the
-    /// quorum, so it is an upper bound on the quorum's true mined height —
-    /// never a sort key for the list. A quorum recorded before P3-A1-3
-    /// (NULL row) reports 0 — the oldest possible height, so it is included
-    /// in every `mined_height <= h` pool window.
+    /// `mined_height` is an upper bound on the quorum's true mined height —
+    /// never a sort key for the list: the height of the diff that first
+    /// listed the quorum, capped at `height` (P6-X16). The cap is what makes
+    /// the pool Core's: every quorum in the verified state at `height` was
+    /// mined at or before `height` (Core builds that set with
+    /// `GetMinedCommitmentsUntilBlock`, the same call `ScanQuorums` makes
+    /// inside `SelectQuorumForSigning`), while the recorded height can be
+    /// LATER than `height` — a wallet that first synced the list at block
+    /// 885 records every quorum at 885, and a later look back at block 855
+    /// (isdlock pass 2, a ChainLock's `nHeight - 8`) would otherwise drop
+    /// them from the `mined_height <= h` pool window, leaving a smaller pool
+    /// than Core scores. A quorum recorded before P3-A1-3 (NULL row)
+    /// reports 0 — the oldest possible height, so it is included in every
+    /// window.
     pub async fn quorums_at<H: SmlHeaderSource>(
         &self,
         db: &Connection,
@@ -369,11 +378,14 @@ impl<F: MnListFetcher> SmlSync<F> {
         peers: &[Endpoint],
     ) -> Result<Vec<Quorum>, SmlError> {
         let (state, _) = self.state_at(db, headers, height, peers).await?;
+        // `state_at` returns the state AT `height` (or fails), so membership
+        // proves "mined at or before `height`".
+        let cap = u32::try_from(height).unwrap_or(u32::MAX);
         let mut out = Vec::with_capacity(state.quorums(llmq_type).len());
         for q in state.quorums(llmq_type) {
             let mined = SmlStore::quorum_mined_height(db, &q.quorum_hash, llmq_type)?;
             out.push(Quorum {
-                mined_height: mined.unwrap_or(0),
+                mined_height: mined.unwrap_or(0).min(cap),
                 ..q
             });
         }
