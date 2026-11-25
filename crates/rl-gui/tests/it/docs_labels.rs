@@ -33,11 +33,6 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "P6-V06: vm/send.rs priority_again_text formats \"Send again at {} ({} sat/vB)\" from \
          Core's Priority preset (no copy of the rate); ui_send_review asserts the exact text",
     ),
-    (
-        "Back up",
-        "P6-V48 renamed the Tools button to \"Save wallet file…\" (system Save dialog); docs are \
-         P6-X12's (closing-review docs touch), which rewrites the guide's backup steps and drops this entry",
-    ),
 ];
 
 /// P6-V22 (findings 011, 064, 066; lock-2fa spec §6): the lock, sending-window, two-step
@@ -80,9 +75,16 @@ const SECURITY_LABELS: &[&str] = &[
     // A lost phone: the reset form.
     "Recovery words",
     "Passphrase (optional)",
-    // The encrypted backup file (P6-V26b).
+    // The encrypted backup file (P6-V26b; P6-V48's Save and Open dialog buttons, P6-X12a).
     "Two-step code",
     "Restore from a backup file",
+    "Save wallet file…",
+    "Choose wallet file…",
+    // Show words (finding 332 item 5, P6-X12a): the button that hides them at once.
+    "Hide words",
+    // The privacy switch on Settings → Network (finding 331, P6-X12a): off by default, and
+    // the prefilled address beside it is not used until it is on.
+    "Use a SOCKS5 proxy",
 ];
 
 fn crate_dir() -> &'static Path {
@@ -406,6 +408,32 @@ fn the_guide_names_the_lock_and_two_step_labels_in_bold() {
     assert!(
         not_in_app.is_empty(),
         "SECURITY_LABELS holds words the app does not show: {not_in_app:?}"
+    );
+}
+
+/// Finding 332 item 7 (P6-X12a): README's Status line and SECURITY.md's supported-versions
+/// row name the version the build carries (the workspace version, which rl-gui inherits),
+/// spelled exactly as Cargo.toml spells it ("1.0.0-rc.1", not "1.0.0-rc1").
+#[test]
+fn readme_and_security_name_the_build_version() {
+    let version = env!("CARGO_PKG_VERSION");
+    let read = |name: &str| {
+        std::fs::read_to_string(crate_dir().join("../..").join(name))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"))
+    };
+    let readme = read("README.md");
+    let status = readme
+        .lines()
+        .find(|l| l.starts_with("Status:"))
+        .expect("README.md has a Status: line");
+    assert!(
+        status.starts_with(&format!("Status: **{version}**")),
+        "README.md's Status line names another version than the build's {version}: {status}"
+    );
+    let security = read("SECURITY.md");
+    assert!(
+        security.contains(&format!("`{version}` as of this writing")),
+        "SECURITY.md's supported-versions row does not name the build's version {version}"
     );
 }
 
