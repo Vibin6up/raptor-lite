@@ -499,6 +499,8 @@ impl ToolsVm {
     }
 
     /// The destination list's page landed: keep the used or labelled rows.
+    /// A failure keeps the earlier rows (the app VM toasts a changed wallet
+    /// file, P6-X17).
     pub fn apply_addresses(&mut self, res: Result<Vec<ReceiveAddress>, CoreError>) {
         match res {
             Ok(rows) => {
@@ -512,7 +514,9 @@ impl ToolsVm {
         }
     }
 
-    /// "Unused address" landed: the box shows it and the plan pays it.
+    /// "Unused address" landed: the box shows it and the plan pays it. A
+    /// changed wallet file leaves the line alone (the app VM toasts it,
+    /// P6-X17 round 2: "Try again" would not help).
     pub fn apply_unused(&mut self, res: Result<Address, CoreError>) {
         match res {
             Ok(a) => {
@@ -522,6 +526,9 @@ impl ToolsVm {
                     self.destination = d;
                     self.input_changed();
                 }
+            }
+            Err(CoreError::WalletFileChanged) => {
+                tracing::warn!("tools: current_receive_address failed: the wallet file changed");
             }
             Err(e) => {
                 tracing::warn!("tools: current_receive_address failed: {e}");
@@ -1539,8 +1546,21 @@ impl AppVm {
             }
             ToolsResult::Status(st) => self.tools.apply_status(st),
             ToolsResult::Stop(res) => self.tools.apply_stop(res),
-            ToolsResult::Addresses(res) => self.tools.apply_addresses(res),
-            ToolsResult::Unused(res) => self.tools.apply_unused(res),
+            ToolsResult::Addresses(res) => {
+                // P6-X17: a changed wallet file says so, and stays (the
+                // Receive list's toast); the earlier rows stay as they are.
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                self.tools.apply_addresses(res);
+            }
+            ToolsResult::Unused(res) => {
+                // P6-X17 round 2: the same toast for "Unused address".
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                self.tools.apply_unused(res);
+            }
         }
         self.sync_tools();
     }
