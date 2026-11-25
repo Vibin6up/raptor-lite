@@ -43,6 +43,7 @@ use crate::App;
 use crate::SendForm; // app.slint re-exports it (one line, scope grant 11-10)
 use crate::SendReview; // app.slint re-exports it (one line, P5-A3-2 scope grant)
 use crate::core_handle::CoreHandle;
+use crate::vm::format::TimeZone;
 use crate::vm::messages::{self, AmountProblem};
 use crate::vm::spend_window::SheetAuth;
 use rl_core::api::{
@@ -1774,16 +1775,16 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// The "about `<date>`" estimate (decision 2): `now_secs + duration_secs`
-/// formatted as `Dec 15, 2026` — the local day at that instant (P6-V30b:
-/// `zone` is `format::local_offset_at` in production). Pre-epoch totals
-/// clamp to 1970-01-01.
+/// formatted as `Dec 15, 2026` — the day in `zone` at that instant (P6-V30b;
+/// P6-V30d: the machine's zone, `format::system_zone`, in production).
+/// Pre-epoch totals clamp to 1970-01-01.
 #[must_use]
-pub fn about_date(now_secs: i64, duration_secs: i64, zone: impl Fn(i64) -> Option<i32>) -> String {
+pub fn about_date(now_secs: i64, duration_secs: i64, zone: &TimeZone) -> String {
     let total = now_secs.saturating_add(duration_secs);
     let days = if total < 0 {
         0
     } else {
-        crate::vm::format::local_days(total, &zone).max(0)
+        crate::vm::format::local_days(total, zone).max(0)
     };
     let (y, m, d) = civil_from_days(days);
     format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
@@ -1839,7 +1840,7 @@ pub fn lock_line(
     hours: Option<i32>,
     minutes: Option<i32>,
     now_secs: i64,
-    zone: impl Fn(i64) -> Option<i32>,
+    zone: &TimeZone,
 ) -> String {
     let block_text = blocks.map(|b| {
         if b == 1 {
@@ -1876,7 +1877,7 @@ pub fn lock_line(
         .map(|s| {
             format!(
                 " (about {} if confirmed now)",
-                about_date(now_secs, s, &zone)
+                about_date(now_secs, s, zone)
             )
         })
         .unwrap_or_default();
@@ -2627,11 +2628,12 @@ impl ReviewVm {
     pub fn lock_line_text(&self) -> String {
         // The pinned test clock wins and reads in UTC (the same text on
         // every machine); production reads the clock now, in the local
-        // zone (P6-V30b).
-        let (now_secs, zone): (i64, fn(i64) -> Option<i32>) = match self.now_secs {
-            Some(t) => (t, |_| Some(0)),
-            None => (Self::clock_now(), crate::vm::format::local_offset_at),
+        // zone (P6-V30b; P6-V30d: the machine's zone).
+        let (now_secs, zone) = match self.now_secs {
+            Some(t) => (t, TimeZone::UTC),
+            None => (Self::clock_now(), crate::vm::format::system_zone()),
         };
+        let zone = &zone;
         if let Some(p) = &self.future {
             let (d, h, m) = match p.lock_time.filter(|&s| s > 0) {
                 Some(s) => {
@@ -4263,16 +4265,17 @@ mod tests {
 
     /// P6-V30b: the futures "about `<date>`" names the local day of the
     /// estimated instant (100 blocks after 2023-11-14 22:13:20 UTC is
-    /// 01:33 UTC on the 15th, still the 14th at UTC−5).
+    /// 01:33 UTC on the 15th, still the 14th in New York, UTC−5). P6-V30d:
+    /// the zones are jiff's, New York looked up by ID.
     #[test]
     fn about_date_names_the_local_day() {
         let now = 1_700_000_000;
         let blocks = 100 * SECONDS_PER_BLOCK;
-        assert_eq!(about_date(now, blocks, |_| Some(0)), "Nov 15, 2023");
-        assert_eq!(about_date(now, blocks, |_| Some(-18_000)), "Nov 14, 2023");
-        assert_eq!(about_date(now, blocks, |_| None), "Nov 15, 2023");
+        let new_york = crate::vm::format::zone_by_id("America/New_York").expect("tzdb");
+        assert_eq!(about_date(now, blocks, &TimeZone::UTC), "Nov 15, 2023");
+        assert_eq!(about_date(now, blocks, &new_york), "Nov 14, 2023");
         assert_eq!(
-            lock_line(Some(100), None, None, None, now, |_| Some(-18_000)),
+            lock_line(Some(100), None, None, None, now, &new_york),
             "Locked until 100 blocks after the transaction confirms (about Nov 14, 2023 if confirmed now). Can't be spent before."
         );
     }

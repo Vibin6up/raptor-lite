@@ -60,15 +60,11 @@ qrcode = { version = "0.14" }
 png = { version = "0.18" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
-# P6-V30b: local time for absolute times; Michael 11-24. `clock` (chrono::Local) only; in the
-# lock through Slint already (i-slint-core enables chrono/clock), so no new crate.
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-# P6-V30c: zone abbreviation on times; Michael 11-24. chrono-tz: the tzdb names per instant
-# ("EST"/"EDT"), no default features; adds chrono-tz, phf 0.12, phf_shared 0.12 to the lock.
-chrono-tz = { version = "0.10.4", default-features = false }
-# P6-V30c: zone abbreviation on times; Michael 11-24. iana-time-zone: the system zone ID
-# ("America/New_York"); already in the lock through chrono's `clock`, so no new crate.
-iana-time-zone = { version = "0.1.65" }
+# P6-V30d: local time and zone names on times; Michael 11-24 ("Let's just do jiff now";
+# 1.0.3 "since it's actually a v1"). Replaces chrono, chrono-tz and iana-time-zone (no
+# advisory ignores). The system zone, /usr/share/zoneinfo on Linux, the bundled tzdb on
+# Windows only. Unlicense OR MIT.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 toml = { version = "1.1" }
 directories = { version = "6" }
 cc = { version = "1.10" }

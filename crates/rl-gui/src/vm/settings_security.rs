@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::vm::format::TimeZone;
 use crate::vm::password_checklist::{self, PasswordChecklist};
 use crate::vm::router::Screen;
 use rl_core::api::{CoreError, LockStatus, PasswordProblem, ResetKind};
@@ -183,17 +184,25 @@ pub fn turn_off_error_message(e: &CoreError) -> String {
 }
 
 /// P6-V21: the section's line while Core keeps a reset record — "Two-step
-/// unlock was turned off with the recovery words on Dec 15, 2026" (UTC
-/// date, the send screen's format).
+/// unlock was turned off with the recovery words on Dec 15, 2026" (the send
+/// screen's date format; P6-V30d: the day in the machine's zone, as every
+/// past date the GUI shows — [`reset_note_in`] with `format::system_zone`).
 #[must_use]
 pub fn reset_note(at: i64, kind: ResetKind) -> String {
+    reset_note_in(at, kind, &crate::vm::format::system_zone())
+}
+
+/// [`reset_note`] in the zone `zone` (the test seam; a zone the user picks):
+/// the date is `at`'s day on `zone`'s wall clock at that instant.
+#[must_use]
+pub fn reset_note_in(at: i64, kind: ResetKind, zone: &TimeZone) -> String {
     let how = match kind {
         ResetKind::Words => "the recovery words",
         ResetKind::Code => "the reset code",
     };
     format!(
         "Two-step unlock was turned off with {how} on {}",
-        crate::vm::send::about_date(at, 0)
+        crate::vm::send::about_date(at, 0, zone)
     )
 }
 
@@ -1664,9 +1673,20 @@ mod tests {
         // 2026-11-24 00:00:00 UTC.
         st.second_factor_reset = Some((1_795_478_400, ResetKind::Code));
         v.apply_status(&st);
+        // P6-V30d: the date is the local day — pinned through the seam (UTC
+        // here; still the 23rd in New York), never the machine's zone.
+        assert_eq!(
+            reset_note_in(1_795_478_400, ResetKind::Code, &TimeZone::UTC),
+            "Two-step unlock was turned off with the reset code on Nov 24, 2026"
+        );
+        let new_york = crate::vm::format::zone_by_id("America/New_York").expect("tzdb");
+        assert_eq!(
+            reset_note_in(1_795_478_400, ResetKind::Code, &new_york),
+            "Two-step unlock was turned off with the reset code on Nov 23, 2026"
+        );
         assert_eq!(
             v.two_step_reset_note(),
-            "Two-step unlock was turned off with the reset code on Nov 24, 2026"
+            reset_note(1_795_478_400, ResetKind::Code)
         );
         st.second_factor_reset = Some((1_795_478_400, ResetKind::Words));
         v.apply_status(&st);
