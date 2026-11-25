@@ -26,6 +26,7 @@ pub mod about;
 pub mod activity;
 pub mod address_book;
 pub mod assets;
+pub mod backup;
 pub mod format;
 pub mod futures;
 pub mod home;
@@ -38,6 +39,7 @@ pub mod onboarding_services;
 pub mod password_checklist;
 pub mod receive;
 pub mod router;
+pub mod second_factor;
 pub mod send;
 pub mod send_review_future;
 pub mod settings;
@@ -282,6 +284,9 @@ pub enum VmResult {
     WordsExport(Result<Zeroizing<Vec<String>>, CoreError>),
     /// A `Core::change_password` result from the security screen (P5-B3-2).
     PasswordChange(Result<(), CoreError>),
+    /// A `Core::set_ask_again` result from the security screen's switch
+    /// prompt (P6-V19c): Core's new lock status, or the refusal.
+    AskAgain(Result<rl_core::api::LockStatus, CoreError>),
     /// An `update_info` result from the About screen (P5-B3-2 decision 4):
     /// `None` = no info (the check is off or failed — the tag line stays
     /// hidden; metadata only, nothing is downloaded).
@@ -479,6 +484,12 @@ pub enum VmResult {
     /// A Tools card door result (P6-V26): a plan, the confirm, a status
     /// poll, Stop, the destination list or the unused address.
     Tools(tools::ToolsResult),
+    /// A two-step unlock answer (P6-V21): the setup page, Turn off, or
+    /// the lock-reset form.
+    SecondFactor(second_factor::SfResult),
+    /// The Tools backup section or the restore-from-backup screen
+    /// (P6-V26b): the two-step hint, a backup, a restore (redacted Debug).
+    Backup(backup::BackupResult),
     /// The Send review's draft was refused as too large (P6-V26, finding
     /// 026 part b): the form offers "Open Input Consolidation".
     SendTooManyCoins,
@@ -526,6 +537,7 @@ impl fmt::Debug for VmResult {
                 Err(e) => write!(f, "WordsExport(Err({e}))"),
             },
             Self::PasswordChange(res) => write!(f, "PasswordChange({res:?})"),
+            Self::AskAgain(res) => write!(f, "AskAgain({res:?})"),
             Self::UpdateCheck(info) => write!(f, "UpdateCheck({info:?})"),
             Self::Currency(res) => write!(f, "Currency({res:?})"),
             Self::NetworkRestart(res) => write!(f, "NetworkRestart({res:?})"),
@@ -604,6 +616,8 @@ impl fmt::Debug for VmResult {
                 write!(f, "FiatPrice({price:?})")
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
+            Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
+            Self::Backup(r) => write!(f, "Backup({r:?})"),
             Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
         }
     }
@@ -793,6 +807,12 @@ pub struct AppVm {
     /// The card's Core door (`None` without a node; tests hand in a fake
     /// through [`AppVm::set_tools_door`]).
     tools_door: Option<Arc<dyn tools::ToolsDoor>>,
+    /// Two-step unlock: the setup page, the reset form, the nudge (P6-V21).
+    second_factor: second_factor::SecondFactorVm,
+    /// The Tools page's "Back up the wallet file (encrypted)" (P6-V26b).
+    backup: backup::BackupVm,
+    /// The welcome screen's "Restore from a backup file" form (P6-V26b).
+    restore_backup: backup::RestoreBackupVm,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1032,6 +1052,9 @@ impl AppVm {
             settings_loads: 0,
             tools: tools::ToolsVm::new(),
             tools_door,
+            second_factor: second_factor::SecondFactorVm::default(),
+            backup: backup::BackupVm::default(),
+            restore_backup: backup::RestoreBackupVm::default(),
         }
     }
 
@@ -1041,6 +1064,11 @@ impl AppVm {
         // P6-V19a: an app that opens on the lock screen asks Core whether
         // the code box shows (and whether a code wait is still running).
         if self.router.current() == Screen::Lock {
+            self.request_lock_status();
+        }
+        // P6-V19c: an app that opens on the Security page asks Core for the
+        // switch and the two-step hint, as entering the page does.
+        if self.router.current() == Screen::SettingsSecurity {
             self.request_lock_status();
         }
     }
@@ -1053,6 +1081,8 @@ impl AppVm {
     pub(crate) fn enter_home(&mut self) {
         self.issue_home_history();
         self.issue_price();
+        // P6-V21: the nudge card or line may need Core's two-step state.
+        self.two_step_on_home();
     }
 
     /// Fire the Home seed `Core::history` call (P5-FX-012 item 1): the five
@@ -1230,6 +1260,17 @@ impl AppVm {
         if s == Screen::Tools {
             // P6-V26: the card plans at once and loads its destination list.
             self.enter_tools();
+            // P6-V26b: the backup section suggests a file and reads whether
+            // two-step unlock is on (its code box).
+            self.enter_backup();
+        }
+        if s == Screen::SecondFactorSetup {
+            // P6-V21: the setup page asks Core for a fresh setup.
+            self.enter_second_factor_setup();
+        }
+        if s == Screen::LockReset {
+            // P6-V21: the reset form reads Core's reset kind again.
+            self.enter_lock_reset();
         }
         self.sync_all();
     }
@@ -1500,6 +1541,9 @@ impl AppVm {
             self.security.clear_words();
             self.sync_security();
         }
+        // P6-V21: the two-step setup page and the reset form come off the
+        // stack (the unlock returns to the page under them).
+        self.leave_second_factor_routes();
         // P5-FX-014 (Fable 014): every secret-bearing global wipes through
         // one listed function — the words models, the restore fields, the
         // WIF, the review-sheet password — before the lock covers the app.
@@ -1507,6 +1551,9 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-V26b: the backup section's lines clear (its success line names
+        // the path); its boxes cleared just above.
+        self.backup_on_leave();
         // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
         // offer (Core forgets its drafts and the refused send on lock).
         if let Some(send_vm) = &self.send_vm {
@@ -1540,11 +1587,12 @@ impl AppVm {
         );
     }
 
-    /// P6-V19a: "Lost your authenticator?" on the lock screen. TODO(V21):
-    /// open the reset form `lock_status().reset_kind` picks; until V21
-    /// builds it the press is only activity.
+    /// P6-V19a: "Lost your authenticator?" on the lock screen. P6-V21: it
+    /// opens the reset form `lock_status().reset_kind` picks
+    /// (`ui/screens/lock-reset.slint`).
     pub fn lost_authenticator(&mut self) {
         self.note_activity();
+        self.open_lock_reset();
     }
 
     /// P5-FX-014 (Fable 014): every secret-bearing Slint global, wiped in
@@ -1558,7 +1606,21 @@ impl AppVm {
     /// 4. the `SendReview` password;
     /// 5. the lock screen's own password box (P6-V01, Fable 009: the old
     ///    password must not wait in the box the lock screen shows) — and
-    ///    its code box (P6-V19a, 008/009).
+    ///    its code box (P6-V19a, 008/009);
+    /// 6. the Tools review sheet's password (P6-V26);
+    /// 7. the Security page's boxes (P6-V19c, 008/009): the switch prompt's
+    ///    password and code (the prompt closes), Show words' password and
+    ///    code, Change password's three passwords and its code. The unlock
+    ///    pops back to the page, so nothing typed before the lock waits
+    ///    there — and the two-step Turn off prompt's password and code
+    ///    (P6-V21);
+    /// 8. the two-step setup page (P6-V21): Core drops the pending setup,
+    ///    and the QR image, the setup key, the reset code, its switch, the
+    ///    code and the password empty; the capture exclusion ends;
+    /// 9. the lock-reset form (P6-V21): the recovery words, the passphrase,
+    ///    the reset code and the password;
+    /// 10. the Tools backup section's password and code boxes (P6-V26b);
+    /// 11. the restore-from-backup screen's password box (P6-V26b).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1600,6 +1662,44 @@ impl AppVm {
         self.app
             .global::<ToolsGlobal>()
             .set_password(SharedString::new());
+        // 7 — the Security page's boxes; the switch prompt closes
+        // (P6-V19c, 008/009).
+        self.security.on_lock();
+        self.clear_security_boxes();
+        // The Security global is not in `sync_all`: write the closed prompt
+        // now, so the page the unlock pops back to shows it closed.
+        self.sync_security();
+        // 8 — the two-step setup page (P6-V21).
+        self.close_second_factor_setup();
+        // 9 — the lock-reset form (P6-V21).
+        self.clear_lock_reset();
+        // 10 — the Tools backup section's password and code (P6-V26b).
+        let tb = self.app.global::<crate::ToolsBackup>();
+        tb.set_password(SharedString::new());
+        tb.set_code(SharedString::new());
+        // 11 — the restore-from-backup screen's password (P6-V26b).
+        self.app
+            .global::<crate::OnboardingRestoreBackup>()
+            .set_password(SharedString::new());
+    }
+
+    /// P6-V19c (008/009): every password and code box of the Security page,
+    /// emptied (the two-way kit binding empties the boxes themselves).
+    fn clear_security_boxes(&mut self) {
+        self.security.new_password_edited("");
+        let clear = SharedString::new;
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_old_password(clear());
+        g.set_new_password(clear());
+        g.set_confirm_password(clear());
+        g.set_change_code(clear());
+        g.set_words_password(clear());
+        g.set_words_code(clear());
+        g.set_ask_password(clear());
+        g.set_ask_code(clear());
+        // P6-V21: the two-step Turn off prompt.
+        g.set_off_password(clear());
+        g.set_off_code(clear());
     }
 
     /// P6-V01 (Fable 009): a password box never outlives its screen. Every
@@ -1628,14 +1728,22 @@ impl AppVm {
             // P6-V26: the Tools review sheet's password box.
             Screen::Tools => {
                 self.app.global::<ToolsGlobal>().set_password(clear());
+                // P6-V26b: the backup section's password and code boxes.
+                self.backup_on_leave();
             }
+            // P6-V21: the setup page (Core drops the pending setup; the QR,
+            // the key, the reset code and both boxes empty; the capture
+            // exclusion ends) and the reset form's boxes.
+            Screen::SecondFactorSetup => self.close_second_factor_setup(),
+            Screen::LockReset => self.clear_lock_reset(),
+            // P6-V26b: the restore-from-backup screen's password box.
+            Screen::OnboardingRestoreBackup => self.restore_backup_on_leave(),
             Screen::SettingsSecurity => {
-                self.security.new_password_edited("");
-                let g = self.app.global::<SecurityGlobal>();
-                g.set_old_password(clear());
-                g.set_new_password(clear());
-                g.set_confirm_password(clear());
-                g.set_words_password(clear());
+                // P6-V19c: the code boxes and the switch prompt's boxes too;
+                // the prompt closes.
+                self.security.on_lock();
+                self.clear_security_boxes();
+                self.sync_security();
             }
             Screen::OnboardingCreate => {
                 self.onboarding_create.password_edited("", "");
@@ -2084,6 +2192,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-V21: Home offers two-step unlock next (the nudge card).
+        self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -2183,6 +2293,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-V21: Home offers two-step unlock next (the nudge card).
+        self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -2232,6 +2344,8 @@ impl AppVm {
         self.sections.lock.dirty = true;
         // P6-V41b: the wallet now exists — the services load goes out at once.
         self.services_retry.reset();
+        // P6-V21: Home offers two-step unlock next (the nudge card).
+        self.arm_two_step_nudge();
         self.router.navigate(Screen::OnboardingServices);
     }
 
@@ -2261,6 +2375,9 @@ impl AppVm {
                     let weak = self.unlock_weak;
                     if ok {
                         self.note_unlock_password_strength(weak);
+                        // P6-V21: the lock line after a reset has done its
+                        // job.
+                        self.second_factor_on_unlock();
                         // Back where you were (decision 3): pop the lock
                         // screen. A ROOT Lock (the app opened on it —
                         // P5-FX-001) has nothing under it: Home becomes the
@@ -2286,6 +2403,13 @@ impl AppVm {
                 VmResult::LockStatus(st) => {
                     self.sections.lock.dirty = true;
                     self.lock.apply_status(&st, Instant::now());
+                    // P6-V19c: the Security page's switch and code boxes
+                    // follow an unlocked status (a locked one is ignored).
+                    self.security.apply_status(&st);
+                    self.sync_security();
+                    // P6-V21: the reset form's kind and the nudge's two-step
+                    // state.
+                    self.second_factor_note_status(&st);
                 }
                 VmResult::Lock => {
                     self.sections.lock.dirty = true;
@@ -2492,6 +2616,13 @@ impl AppVm {
                             sticky: false,
                         });
                     }
+                    self.sync_security();
+                }
+                VmResult::AskAgain(res) => {
+                    // P6-V19c: success moves the switch to Core's value and
+                    // closes the prompt; a refusal keeps it and says so.
+                    // Either way the prompt's boxes empty (the latch).
+                    self.security.apply_set_ask_again(res);
                     self.sync_security();
                 }
                 VmResult::UpdateCheck(info) => {
@@ -2720,6 +2851,8 @@ impl AppVm {
                     });
                 }
                 VmResult::Tools(r) => self.apply_tools_result(r),
+                VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
+                VmResult::Backup(r) => self.apply_backup_result(r),
                 VmResult::SendTooManyCoins => {
                     // P6-V26 (finding 026 part b): Send all was refused as
                     // too large — the form offers the Tools card.
@@ -3009,12 +3142,18 @@ impl AppVm {
         // P6-V19a: the lock screen's wait counts down (before the guards:
         // the wallet is locked while it runs).
         self.on_lock_tick(now);
+        // P6-V19c: the Security page's code wait counts down too.
+        self.on_security_tick(now);
+        // P6-V21: the setup page's 5-minute close and the two waits.
+        self.on_second_factor_tick(now);
         // P6-V26: the Tools card's debounced plan, its run's status poll
         // (also while locked — a lock never stops a run) and countdown.
         self.tools_tick();
         // P6-V19b: the lock tooltip and the sheet row count down once a
         // second (only while one of them shows).
         self.spend_tick(now, now_wall);
+        // P6-V26b: the backup section's code wait counts down.
+        self.backup_tick(now);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -3087,6 +3226,8 @@ impl AppVm {
                 | Screen::OnboardingImport
                 | Screen::OnboardingServices
                 | Screen::OnboardingWelcome
+                | Screen::LockReset
+                | Screen::OnboardingRestoreBackup
         )
     }
 
@@ -3570,6 +3711,8 @@ impl AppVm {
             .set_explorer_notice_seen(cfg.explorer_notice_seen);
         // P6-V31: the Electrum pin file lives in the same data dir.
         self.cert_pins.set_data_dir(cfg.data_dir.clone());
+        // P6-V21: the nudge's saved answer.
+        self.second_factor_apply_gui_config(&cfg);
         self.settings.apply_gui_config(cfg);
         // P6-V15 (finding 024): Home's peers pill follows the loaded switch.
         self.home.set_show_peers(self.settings.show_peers_on_home());
@@ -3691,6 +3834,9 @@ impl AppVm {
         self.security = settings_security::SettingsSecurityVm::new();
         self.security.set_weak_password(weak);
         self.sync_security();
+        // P6-V19c: the switch and the code boxes follow Core's answer (the
+        // switch stays disabled until it lands).
+        self.request_lock_status();
     }
 
     /// "Hide words" fired (P6-V14, finding 020): the same wipe as leaving
@@ -3765,12 +3911,17 @@ impl AppVm {
             self.sync_security();
             return;
         }
+        // P6-V19c: the code box (shown with two-step on, or once Core asked)
+        // rides as a `SecretString` too; a blank box rides as `None` (Core
+        // then answers `SecondFactorRequired` with two-step on, or ignores
+        // it without).
+        let code = self.read_code(|g| g.get_words_code());
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.export_words(password)),
+                    move |core, rt| rt.block_on(core.export_words_with_code(password, code)),
                     move |res| {
                         let _ = tx.send(VmResult::WordsExport(flatten_result(res)));
                     },
@@ -3783,10 +3934,22 @@ impl AppVm {
         // The password field clears once the call has been taken (the
         // result's sync writes only the outcome back — never the
         // password); a refusal clears it again through the VM's latch.
-        self.app
-            .global::<SecurityGlobal>()
-            .set_words_password(SharedString::new());
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_words_password(SharedString::new());
+        g.set_words_code(SharedString::new());
         self.sync_security();
+    }
+
+    /// P6-V19c: read a code box once into a `SecretString` (`None` when it
+    /// is blank). The box itself is cleared by the caller.
+    fn read_code(&self, get: impl Fn(&SecurityGlobal<'_>) -> SharedString) -> Option<SecretString> {
+        let g = self.app.global::<SecurityGlobal>();
+        let code: SecretString = Zeroizing::new(get(&g).to_string());
+        if code.trim().is_empty() {
+            None
+        } else {
+            Some(code)
+        }
     }
 
     /// The "Change password" button fired (P5-B3-2 decision 2: old, then
@@ -3809,12 +3972,13 @@ impl AppVm {
             return;
         }
         confirm.zeroize(); // the comparison is done — the copy never rides
+        let code = self.read_code(|g| g.get_change_code());
         let tx = self.results_tx.clone();
         match &self.handle {
             Some(h) => {
                 let h = h.clone();
                 h.call(
-                    move |core, rt| rt.block_on(core.change_password(old, new)),
+                    move |core, rt| rt.block_on(core.change_password_with_code(old, new, code)),
                     move |res| {
                         let _ = tx.send(VmResult::PasswordChange(flatten_result(res)));
                     },
@@ -3830,7 +3994,82 @@ impl AppVm {
         g.set_old_password(SharedString::new());
         g.set_new_password(SharedString::new());
         g.set_confirm_password(SharedString::new());
+        g.set_change_code(SharedString::new());
         self.sync_security();
+    }
+
+    /// P6-V19c: the "Ask again before sending" switch was flipped: the
+    /// prompt opens for the other position (password, plus the code when
+    /// turning it off with two-step on). The switch goes back to Core's
+    /// value until Core agrees.
+    pub fn on_ask_again_changed(&mut self) {
+        self.note_activity();
+        self.security.ask_again_toggled();
+        self.sync_security();
+    }
+
+    /// P6-V19c: the prompt's "Turn on" / "Turn off" fired: the password and
+    /// the code are read once into `SecretString`s and `Core::set_ask_again`
+    /// is fired; the result lands in [`VmResult::AskAgain`]. The two boxes
+    /// clear once the call has been taken; a refusal clears them again.
+    pub fn request_set_ask_again(&mut self) {
+        self.note_activity();
+        let password: SecretString = Zeroizing::new(
+            self.app
+                .global::<SecurityGlobal>()
+                .get_ask_password()
+                .to_string(),
+        );
+        let Some(on) = self.security.begin_set_ask_again(&password) else {
+            self.sync_security();
+            return;
+        };
+        let code = self.read_code(|g| g.get_ask_code());
+        let tx = self.results_tx.clone();
+        match &self.handle {
+            Some(h) => {
+                let h = h.clone();
+                h.call(
+                    move |core, rt| rt.block_on(core.set_ask_again(on, password, code)),
+                    move |res| {
+                        let _ = tx.send(VmResult::AskAgain(flatten_result(res)));
+                    },
+                );
+            }
+            None => {
+                let _ = tx.send(VmResult::AskAgain(Err(CoreError::NotStarted)));
+            }
+        }
+        let g = self.app.global::<SecurityGlobal>();
+        g.set_ask_password(SharedString::new());
+        g.set_ask_code(SharedString::new());
+        self.sync_security();
+    }
+
+    /// P6-V19c: the prompt's Cancel: it closes, its boxes clear and the
+    /// switch stays where it was (ignored while the call runs).
+    pub fn cancel_ask_prompt(&mut self) {
+        self.note_activity();
+        self.security.cancel_ask_prompt();
+        self.sync_security();
+    }
+
+    /// P6-V19c: "Lock now" on the Security page locks the wallet the way the
+    /// top strip's padlock does (P6-V10): Core locks, and its answer shows
+    /// the lock screen (which empties every secret box).
+    pub fn security_lock_now(&mut self) {
+        if self.route() == Screen::Lock {
+            return;
+        }
+        self.request_core_lock();
+    }
+
+    /// P6-V19c: Core's code wait on the Security page counts down at `now`
+    /// (pushed only when a number changed).
+    pub fn on_security_tick(&mut self, now: Instant) {
+        if self.security.tick(now) {
+            self.sync_security();
+        }
     }
 
     /// The auto-lock field was edited (P5-B3-2 decision 3): LIVE validation
@@ -3923,8 +4162,13 @@ impl AppVm {
         // Show words (the backup).
         if sec.take_clear_words_password() {
             s.set_words_password(SharedString::new());
+            s.set_words_code(SharedString::new());
         }
         s.set_words_error(sec.words_error().into());
+        // P6-V19c: the words' code box (two-step on, or Core asked).
+        s.set_words_code_shown(sec.words_code_shown());
+        s.set_words_code_error(sec.words_code_error().into());
+        s.set_words_waiting(sec.words_waiting());
         s.set_show_in_flight(sec.words_in_flight());
         // P5-FX-014 (Fable 014): the revealed-words model rebuilds ONLY when
         // the words changed (the dirty flag) — a keystroke in a password
@@ -3945,13 +4189,37 @@ impl AppVm {
             s.set_old_password(SharedString::new());
             s.set_new_password(SharedString::new());
             s.set_confirm_password(SharedString::new());
+            s.set_change_code(SharedString::new());
         }
         s.set_change_error(sec.change_error().into());
         s.set_checks(sec.new_checklist().to_ui());
         s.set_weak_password_line(sec.weak_password_line().into());
         s.set_change_in_flight(sec.change_in_flight());
+        s.set_change_code_shown(sec.change_code_shown());
+        s.set_change_code_error(sec.change_code_error().into());
+        s.set_change_waiting(sec.change_waiting());
+        // P6-V19c: the "Ask again before sending" switch and its prompt.
+        // The switch is two-way bound: writing Core's value here puts it
+        // back after a flip until Core agrees.
+        if sec.take_clear_ask_fields() {
+            s.set_ask_password(SharedString::new());
+            s.set_ask_code(SharedString::new());
+        }
+        s.set_ask_again(sec.ask_again());
+        s.set_ask_known(sec.ask_known());
+        s.set_ask_prompt_open(sec.ask_prompt_open());
+        s.set_ask_prompt_text(sec.ask_prompt_text().into());
+        s.set_ask_confirm_text(sec.ask_confirm_text().into());
+        s.set_ask_error(sec.ask_error().into());
+        s.set_ask_code_shown(sec.ask_code_shown());
+        s.set_ask_code_error(sec.ask_code_error().into());
+        s.set_ask_note(sec.ask_note().into());
+        s.set_ask_in_flight(sec.ask_in_flight());
+        s.set_ask_waiting(sec.ask_waiting());
         // P6-V14: the Hide row (a reveal starts it, a hide empties it).
         self.sync_words_countdown(Instant::now());
+        // P6-V21: the two-step section and its Turn off prompt.
+        self.sync_two_step_section();
     }
 
     /// Write the `About` global from the VM (P5-B3-2 decision 4): the
@@ -5413,7 +5681,7 @@ impl AppVm {
             // P6-V19a: the code box, its line, the notice and the wait.
             g.set_code_shown(self.lock.code_shown());
             g.set_code_error(self.lock.code_error().into());
-            g.set_notice(self.lock.notice().into());
+            g.set_notice(self.lock_notice_text());
             g.set_wait_secs(i32::try_from(self.lock.wait_secs()).unwrap_or(i32::MAX));
         }
         // Onboarding create (P5-A2-1): step + line state. The name /
@@ -5795,6 +6063,8 @@ const TOAST_QUEUE_CAP: usize = 5;
 pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // P6-V26: the Tools screen and Send's "Open Input Consolidation".
     tools::wire_tools(app, vm);
+    second_factor::wire_second_factor(app, vm);
+    backup::wire_backup(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
@@ -6047,6 +6317,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<HomeGlobal>().on_see_all_requested(move || {
         with_vm(&v, |vm| vm.navigate(Screen::Activity));
     });
+    // P6-V28 (finding 031): a recent-activity row opens the transaction, as an
+    // Activity row does.
+    let v = vm.clone();
+    app.global::<HomeGlobal>().on_row_clicked(move |txid| {
+        with_vm(&v, |vm| vm.open_tx_detail(txid.to_string()));
+    });
     // Home "Scan paused — Resume" banner (P5-FX-004b, Michael D5): the
     // button resumes the paused scan — queued on the command thread like
     // cancel (never takes the slot locks `restart` holds).
@@ -6294,6 +6570,28 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SecurityGlobal>().on_change_requested(move || {
         with_vm(&v, |vm| vm.request_change_password());
     });
+    // P6-V19c: the "Ask again before sending" switch, its prompt, and
+    // "Lock now".
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_ask_again_changed(move || {
+            with_vm(&v, |vm| vm.on_ask_again_changed());
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_ask_confirm_requested(move || {
+            with_vm(&v, |vm| vm.request_set_ask_again());
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_ask_cancel_requested(move || {
+            with_vm(&v, |vm| vm.cancel_ask_prompt());
+        });
+    let v = vm.clone();
+    app.global::<SecurityGlobal>()
+        .on_lock_now_requested(move || {
+            with_vm(&v, |vm| vm.security_lock_now());
+        });
     let v = vm.clone();
     app.global::<SecurityGlobal>()
         .on_auto_lock_edited(move |t: SharedString| {

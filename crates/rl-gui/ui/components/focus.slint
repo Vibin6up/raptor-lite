@@ -1,0 +1,105 @@
+// P6-V28 (findings 031 / 032): the keyboard focus indicator and the keyboard list.
+//
+// KitFocusRing is the ONE focus indicator every focusable kit control draws (KitIconButton's
+// P6-V10 ring, extracted): a `focus-ring-width` outline in `focus-ring-color`, `gap` outside
+// the control's box (gap 0 = on the box's edge, for rows that touch their neighbours), or —
+// with `underline` — a bar under the box (KitTextButton). A control shows it while it holds
+// KEYBOARD focus: Tab, Shift+Tab or a programmatic focus (a screen change gives the new
+// screen the focus); a pointer click focuses without a ring, and a pointer press drops a
+// ring the control already showed (Slint 1.18 has no focus-visible of its own: the controls
+// track `FocusReason` themselves). Text inputs show it on any focus (their caret is there).
+//
+// KitRowNav is one tab stop for a list of rows (the ARIA listbox pattern: Tab enters and
+// leaves the list, Up/Down move the current row, Return/Space open it). The rows stay the
+// screen's own; each draws its ring while `nav.ring-shown && nav.current == index`.
+// `moved(index)` lets the screen scroll the current row into view. An empty list is not a
+// tab stop and takes no focus (a programmatic focus then stays where it was).
+
+import { Theme } from "../theme.slint";
+
+export component KitFocusRing inherits Rectangle {
+    in property<bool> shown: false;
+    // The control's box; the ring sits `gap` outside it.
+    in property<length> target-width: 0px;
+    in property<length> target-height: 0px;
+    in property<length> target-radius: Theme.r-md;
+    in property<length> gap: Theme.s1;
+    // A bar under the box instead of an outline (text buttons).
+    in property<bool> underline: false;
+
+    visible: root.shown;
+    x: root.underline ? 0px : -root.gap;
+    y: root.underline ? root.target-height - Theme.focus-ring-width : -root.gap;
+    width: root.underline ? root.target-width : root.target-width + 2 * root.gap;
+    height: root.underline ? Theme.focus-ring-width : root.target-height + 2 * root.gap;
+    border-radius: root.underline ? 0px : root.target-radius + root.gap;
+    border-color: root.underline ? transparent : Theme.focus-ring-color;
+    border-width: root.underline ? 0px : Theme.focus-ring-width;
+    background: root.underline ? Theme.focus-ring-color : transparent;
+}
+
+export component KitRowNav inherits FocusScope {
+    in property<int> count: 0;
+    in-out property<int> current: 0;
+    // The current row draws its ring while this is true.
+    out property<bool> ring-shown: root.has-focus && root.keyboard-focus;
+    callback activate(index: int);
+    callback moved(index: int);
+
+    property<bool> keyboard-focus: false;
+
+    // A row's pointer click: that row becomes the current one (a later focus returns
+    // to it), and pointer use drops the ring (the KitIconButton rule). The row's own
+    // click handler calls this, then opens the row.
+    public function pick(index: int) {
+        root.current = index;
+        root.keyboard-focus = false;
+    }
+
+    enabled: root.count > 0;
+    // A shorter list (a filter, a reload) keeps the current row inside it.
+    changed count => {
+        if (root.current >= root.count) {
+            root.current = Math.max(0, root.count - 1);
+        }
+    }
+
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+        if (root.current >= root.count) {
+            root.current = Math.max(0, root.count - 1);
+        }
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+
+    key-pressed(event) => {
+        if (root.count == 0) {
+            return reject;
+        }
+        if (event.text == Key.DownArrow) {
+            root.keyboard-focus = true;
+            if (root.current < root.count - 1) {
+                root.current += 1;
+                root.moved(root.current);
+            }
+            return accept;
+        }
+        if (event.text == Key.UpArrow) {
+            root.keyboard-focus = true;
+            if (root.current > 0) {
+                root.current -= 1;
+                root.moved(root.current);
+            }
+            return accept;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.activate(Math.min(root.current, root.count - 1));
+            return accept;
+        }
+        return reject;
+    }
+
+    @children
+}

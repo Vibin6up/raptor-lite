@@ -20,6 +20,8 @@ import { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the rail/menu st
 export { Nav } from "components/nav-rail.slint"; // P5-FX-002a: the VM reaches it
 import { OnboardingWelcomeScreen } from "screens/onboarding-welcome.slint"; // P5-FX-002a
 export { OnboardingWelcome } from "screens/onboarding-welcome.slint"; // the VM reaches it (P5-FX-002a)
+import { OnboardingRestoreBackupScreen } from "screens/onboarding-restore-backup.slint"; // P6-V26b
+export { OnboardingRestoreBackup } from "screens/onboarding-restore-backup.slint"; // P6-V26b
 import { Palette } from "std-widgets.slint";
 import { LockScreen } from "screens/lock.slint";
 export { Lock } from "screens/lock.slint"; // the VM reaches it: app.global::<Lock>()
@@ -52,6 +54,11 @@ import { SettingsSecurityScreen } from "screens/settings-security.slint";
 import { AboutScreen } from "screens/about.slint";
 import { ToolsScreen, ToolsCloseWarning } from "screens/tools.slint"; // P6-V26
 export { Tools, ToolsTxRow } from "screens/tools.slint"; // P6-V26: app.global::<Tools>()
+import { SecondFactorSetupScreen } from "screens/second-factor-setup.slint"; // P6-V21
+export { SecondFactor } from "screens/second-factor-setup.slint"; // P6-V21: app.global::<SecondFactor>()
+import { LockResetScreen } from "screens/lock-reset.slint"; // P6-V21
+export { LockReset } from "screens/lock-reset.slint"; // P6-V21: app.global::<LockReset>()
+export { ToolsBackup } from "screens/tools-backup.slint"; // P6-V26b: the Tools backup section
 
 /// The router's view state (the VM writes; Escape fires `escape`).
 /// `route` IS the `Screen` discriminant (src/vm/router.rs — keep the two in sync;
@@ -139,7 +146,9 @@ export component App inherits Window {
     // there is no wallet to go Home to or to lock. Its Menu shows only on a
     // rail screen below the breakpoint (the old narrow-window top bar), Home
     // and the lock icon everywhere it shows (Home not on Home itself).
-    in property<bool> strip-shown: (Router.route >= 5 && Router.route <= 19) || Router.route == 21;
+    // P6-V21: the two-step setup page (23) keeps the strip; the lock-reset
+    // form (24) sits over the lock screen and hides it.
+    in property<bool> strip-shown: (Router.route >= 5 && Router.route <= 19) || Router.route == 21 || Router.route == 23;
     // … and the screens' top offset: the strip, 32 + 2×4 = 40 px = Theme.s7.
     in property<length> topbar-h: root.strip-shown ? Theme.s7 : 0px;
 
@@ -192,6 +201,40 @@ export component App inherits Window {
     public function toast-hide() { toast.shown = false; }
     public function focus-lock-field() { lock-screen.focus-field(); }
     public function focus-lock-unlock() { lock-screen.focus-unlock(); }
+    // P6-V28 (finding 032): a route change gives the new screen the focus (screens are
+    // only hidden, never destroyed, so a focus left on a hidden screen's box swallowed
+    // Escape and Enter). It runs on every write of Router.route — the VM's sync_all and
+    // the send flow's direct writes (the review sheet's route) alike.
+    // The root scope first: it always takes the focus, so Escape (its KeyBinding) works
+    // on every screen. Then the screen's own target — its root's forward-focus: the
+    // first field on a form, the row list on a list screen — where it has one (an empty
+    // list is skipped: focusing its disabled scope dropped the focus, and Escape with it;
+    // the root keeps it). A NEW SCREEN with a target adds a
+    // forward-focus on its root and one line below. The lock screen keeps its own focus
+    // handling (focus-lock-field). Back from the send review sheet (10 / 11), the focus
+    // returns to its opener, the form's Next.
+    public function focus-current() {
+        if (Router.route == 0) {
+            return;
+        }
+        scope.focus();
+        if (Router.route == 1) { onboarding-create-screen.focus(); }
+        else if (Router.route == 2) { onboarding-restore-screen.focus(); }
+        else if (Router.route == 3) { onboarding-import-screen.focus(); }
+        else if (Router.route == 4) { onboarding-services-screen.focus(); }
+        else if (Router.route == 6 && activity-screen.has-rows) { activity-screen.focus(); }
+        else if (Router.route == 9 && (root.route-from == 10 || root.route-from == 11)) { send-screen.focus-next(); }
+        else if (Router.route == 9) { send-screen.focus(); }
+        else if (Router.route == 12 && assets-screen.has-rows) { assets-screen.focus(); }
+    }
+    property<int> route-seen: Router.route;
+    property<int> route-from: 0;
+    changed route-seen => {
+        root.focus-current();
+        root.route-from = root.route-seen;
+    }
+    // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
+    out property<bool> root-focused: scope.has-focus;
 
     // The router: every screen lives here; exactly one is visible. Each screen
     // card later edits only its own two files (ui/screens/<name>.slint +
@@ -260,6 +303,11 @@ export component App inherits Window {
         about-screen := AboutScreen { visible: Router.route == 19; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         onboarding-welcome-screen := OnboardingWelcomeScreen { visible: Router.route == 20; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         tools-screen := ToolsScreen { visible: Router.route == 21; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        // P6-V26b: an onboarding screen (no rail, no top strip — like route 20).
+        onboarding-restore-backup-screen := OnboardingRestoreBackupScreen { visible: Router.route == 22; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        // P6-V21: two-step unlock setup (23) and the lock-reset form (24).
+        second-factor-screen := SecondFactorSetupScreen { visible: Router.route == 23; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        lock-reset-screen := LockResetScreen { visible: Router.route == 24; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
 
         // P6-V10 (findings 016 / 011): the permanent top strip — Menu (a rail
         // screen below the breakpoint: it opens the rail's list as an overlay,

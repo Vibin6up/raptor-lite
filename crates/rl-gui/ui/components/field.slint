@@ -9,6 +9,7 @@
 
 import { Theme } from "../theme.slint";
 import { AutoLock } from "auto-lock.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitField inherits FocusScope {
     in property<string> label: "";
@@ -49,6 +50,8 @@ export component KitField inherits FocusScope {
 
     // Test mirrors (PLAN §7: headless tests assert presentation through these).
     out property<color> input-border: input-box.border-color;
+    // P6-V28: the focus ring is on screen.
+    out property<bool> focus-ring-shown: focus-ring.visible;
     out property<color> input-background: input-box.background;
     out property<color> input-text-color: input.color;
     // P6-V01 (Fable 009): a password field exposes no readable copy of its
@@ -75,6 +78,10 @@ export component KitField inherits FocusScope {
     }
     horizontal-stretch: 1;
     forward-focus: input;
+    // P6-V28 (finding 031): the wrapper scope keeps its own Tab stop (the lock screen's
+    // `field-focused` mirror reads the wrapper's has-focus, and the lock screen's focus
+    // handling is out of this card's reach), but it no longer shows nothing: the ring
+    // below draws for it too. The amount and address inputs drop their wrapper stop.
     enabled: !root.disabled;
 
     label-t := Text {
@@ -107,6 +114,13 @@ export component KitField inherits FocusScope {
         border-color: root.error != "" ? Theme.danger
             : (input.has-focus ? Theme.accent-text : Theme.control-border);
         border-width: Theme.s1 / 2;
+        // P6-V28 (finding 031): the kit's focus ring around the box while the input
+        // has focus — every focusable kit control draws the same indicator.
+        focus-ring := KitFocusRing {
+            shown: input.has-focus || root.has-focus;
+            target-width: parent.width;
+            target-height: parent.height;
+        }
     }
 
     input := TextInput {

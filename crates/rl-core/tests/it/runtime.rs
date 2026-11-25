@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rl_core::api::{Event, SyncPhase};
+use rl_core::api::{Core, CoreConfig, CreateWallet, Event, SecretString, SyncPhase};
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, OWN_DROP_SECS, ScanPhase, SpvError, SpvEvent, SpvRuntime,
     SpvSide, WalletWatch, WatchElement,
@@ -39,6 +39,8 @@ use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
 use rl_spv::bloom::policy::WatchSet;
 use rl_wallet::ledger::{Ledger, TxStatus};
 use tokio::sync::broadcast;
+
+use crate::core_guard::CoreOnly;
 
 // ---------------------------------------------------------------------------
 // fakes
@@ -504,4 +506,88 @@ fn own_txs_drop_after_48h() {
     assert_eq!(dropped, vec![t2]);
     status_is(&path, &t2, TxStatus::Dropped);
     assert!(rt.own().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// (d) mark_address_used takes the runtime lock once (P6-G09, finding 058)
+
+/// `spv_mark_address_used` must hold the slot mutex exactly ONCE. On the
+/// unfixed code it called `SpvRuntime::mark_address_used(&RuntimeWatch, ..)`
+/// inside `with_runtime`, and `RuntimeWatch::mark_used`/`watch` re-entered
+/// `with_runtime` on the same thread: a deadlock on the non-reentrant slot
+/// that would freeze the GUI (there was no caller yet; the address list and
+/// consolidation cards are the first).
+///
+/// The mark runs on a spawned thread; a 5 s `recv_timeout` bounds the wait.
+/// Unfixed, the thread parks on the lock and this fails on the timeout
+/// (run alone on main for the red — with `--nocapture` and a `timeout`
+/// wrapper: the parked thread keeps the slot, so Core's teardown also
+/// hangs on it and the process never exits). Fixed, the Ok carries the
+/// grown elements. A real
+/// regtest Core in a temp dir with a fresh wallet (no imported keys, no
+/// ledger utxos): the mark at external index `gap + 1` (51) grows the
+/// external window 0..50 → 0..101, internal stays 0..50 — 101 + 50 = 151
+/// hash160s, all "added" against the lazy-built runtime's empty watch.
+#[tokio::test]
+async fn spv_mark_address_used_takes_the_runtime_lock_once() {
+    let dir = temp_dir("markused");
+    let cfg = CoreConfig {
+        data_dir: dir,
+        network: Chain::Regtest,
+        peer_limit: 8,
+        socks5: None,
+        electrum_enabled: false,
+        electrum_servers: vec![],
+        paranoid: false,
+    };
+    let core = CoreOnly::new(Core::start(cfg).unwrap_or_else(|e| panic!("Core::start: {e}")));
+    core.create_wallet(CreateWallet {
+        name: "w".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        passphrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("create_wallet: {e}"));
+
+    // RecorderSide's `extend_watch` records the call and returns Ok — the
+    // no-op side the mark grows through.
+    let side = Arc::new(RecorderSide::new());
+    rl_core::set_spv_side(side.clone()).unwrap_or_else(|e| panic!("set_spv_side: {e}"));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        // What `LiveDriver::mark_address_used` wraps.
+        let res = rl_core::spv_mark_address_used(false, 51);
+        let _ = tx.send(res);
+    });
+    let added = rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|e| {
+            panic!(
+                "spv_mark_address_used did not return within 5 s \
+                 (slot re-entry deadlock?): {e:?}"
+            )
+        })
+        .unwrap_or_else(|e| panic!("spv_mark_address_used failed: {e}"));
+    assert_eq!(
+        added.len(),
+        151,
+        "the caller gets every element the growth added"
+    );
+    assert!(
+        added
+            .iter()
+            .all(|el| matches!(el, WatchElement::Hash160(_))),
+        "a fresh wallet's growth is hashes only"
+    );
+    let s = side.inner.lock().unwrap();
+    assert_eq!(s.extend_calls, 1, "the grown set reaches the SPV side once");
+    assert_eq!(
+        s.last_extend.as_ref().unwrap().hash160s.len(),
+        151,
+        "the side receives the grown set"
+    );
+    drop(s);
+    handle.join().unwrap();
+    core.stop();
 }

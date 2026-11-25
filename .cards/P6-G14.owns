@@ -1,0 +1,5 @@
+# P6-G14 (Windows installer: exact uninstall, listed in Apps, safe upgrade)
+packaging/windows/installer.nsi
+xtask/src/dist.rs
+.cards/P6-G14.*
+.cards/P6-G14.owns

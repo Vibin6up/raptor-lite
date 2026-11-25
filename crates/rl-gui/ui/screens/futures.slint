@@ -21,6 +21,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 // (Nav.item-selected; Screen::Send = 9 — src/vm/router.rs).
 import { Nav } from "../components/nav-rail.slint";
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
+import { KitTextButton } from "../components/kit.slint"; // P6-V28
 
 /// One lock row (the VM formats: the amount, the recipient (outgoing rows
 /// only — short form, full on hover), the unlock rule in words, the
@@ -285,28 +286,13 @@ export component FuturesScreen inherits Rectangle {
                     accessible-label: "No incoming locks";
                 }
 
-                incoming-link := Rectangle {
-                    width: incoming-link-t.width;
-                    height: incoming-link-t.preferred-height;
-
-                    incoming-link-touch := TouchArea {
-                        width: parent.width;
-                        height: parent.height;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: "Send a future";
-                        clicked => {
-                            Nav.item-selected(9);
-                        }
-                    }
-
-                    incoming-link-t := Text {
-                        x: 0;
-                        y: 0;
-                        text: "Send a future";
-                        color: Theme.accent-text;
-                        font-size: Theme.t-body;
-                        font-weight: 600;
-                        accessible-role: none;
+                // P6-V28 (finding 031): a KitTextButton — a tab stop that
+                // Space/Return press (the bare TouchArea was not).
+                incoming-link-touch := KitTextButton {
+                    text: "Send a future";
+                    font-weight: 600;
+                    clicked => {
+                        Nav.item-selected(9);
                     }
                 }
             }
@@ -346,28 +332,13 @@ export component FuturesScreen inherits Rectangle {
                     accessible-label: "No outgoing locks";
                 }
 
-                outgoing-link := Rectangle {
-                    width: outgoing-link-t.width;
-                    height: outgoing-link-t.preferred-height;
-
-                    outgoing-link-touch := TouchArea {
-                        width: parent.width;
-                        height: parent.height;
-                        accessible-role: AccessibleRole.button;
-                        accessible-label: "Send a future";
-                        clicked => {
-                            Nav.item-selected(9);
-                        }
-                    }
-
-                    outgoing-link-t := Text {
-                        x: 0;
-                        y: 0;
-                        text: "Send a future";
-                        color: Theme.accent-text;
-                        font-size: Theme.t-body;
-                        font-weight: 600;
-                        accessible-role: none;
+                // P6-V28 (finding 031): a KitTextButton — a tab stop that
+                // Space/Return press (the bare TouchArea was not).
+                outgoing-link-touch := KitTextButton {
+                    text: "Send a future";
+                    font-weight: 600;
+                    clicked => {
+                        Nav.item-selected(9);
                     }
                 }
             }

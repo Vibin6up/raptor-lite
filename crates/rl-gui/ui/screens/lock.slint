@@ -27,7 +27,7 @@
 // the VM counts the error line down once a second. `Lock.notice` carries a
 // plain sentence above the boxes (the wallet file changed outside the app),
 // in place of "Wallet locked". "Lost your authenticator?" sits beside Unlock
-// (its form is built by V21; the press is inert until then).
+// and opens the reset form (P6-V21, lock-reset.slint).
 //
 // No page scroll (P6-MT1c): the dialog-style column fits the 480x360 minimum
 // window (brand, status, the boxes with their error lines, Unlock), so no
@@ -179,7 +179,8 @@ export component LockScreen inherits FocusScope {
                 }
             }
 
-            // TODO(V21): opens the reset form picked by `reset_kind`.
+            // P6-V21: opens the reset form `lock_status().reset_kind` picks
+            // (ui/screens/lock-reset.slint).
             if Lock.code-shown : lost := KitButton {
                 text: "Lost your authenticator?";
                 secondary: true;

@@ -14,6 +14,7 @@
 // green, the rest the content colour), the row height (Theme.s8 = 48 px).
 import { Theme } from "../theme.slint";
 import { KitBadge, BadgeStatus } from "badge.slint";
+import { KitFocusRing } from "focus.slint";
 
 export component KitHistoryRow inherits Rectangle {
     in property <BadgeStatus> badge-status: unverified;
@@ -28,6 +29,8 @@ export component KitHistoryRow inherits Rectangle {
     in property <string> trailing;
     // A tap opens the transaction (Activity); Home's rows take no tap.
     in property <bool> tappable: false;
+    // P6-V28 (finding 031): the current row of a keyboard list (KitRowNav).
+    in property <bool> focused-row: false;
     callback clicked();
 
     // Below 560 px the badge sits under the label (Fable 036's breakpoint).
@@ -44,6 +47,13 @@ export component KitHistoryRow inherits Rectangle {
         + (root.countdown != "" ? ", " + root.countdown : "");
 
     // The row tap (P5-B1-3): a full-row touch area under the content.
+    focus-ring := KitFocusRing {
+        shown: root.focused-row;
+        gap: 0px;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
     if root.tappable: touch := TouchArea {
         width: parent.width;
         height: parent.height;

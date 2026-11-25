@@ -1,0 +1,9 @@
+# P6-V19c (Security page follows the spending window and two-step unlock: switch, Lock now, code boxes)
+
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_security_window.rs
+crates/rl-gui/tests/it/main.rs
+.cards/P6-V19c.*
+.cards/P6-V19c.owns
