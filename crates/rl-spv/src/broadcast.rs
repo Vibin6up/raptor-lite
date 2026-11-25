@@ -167,8 +167,10 @@ async fn open(
 ///   different from the rejecting sender's and the listener's
 ///   (`pick_second_opinion`). It is a written sender from then on, so
 ///   its reject makes the send `Rejected` (two written senders agree). No
-///   such peer, a failed write, or no answer in the budget is Unconfirmed
-///   with the one-peer note and the reject reason.
+///   such peer or a failed write is Unconfirmed with the one-peer note and
+///   the reject reason. A second-opinion peer that took the write and did
+///   not answer in the budget is Unconfirmed with the reject reason and NO
+///   one-peer note: two peers took the tx.
 /// - `islock` / `isdlock` frames are ignored: this path cannot verify a
 ///   quorum signature; the mempool watcher confirms locks later.
 ///
@@ -446,10 +448,13 @@ async fn send_and_watch(
                     );
                 }
                 // P6-V40b: the reject reason reaches the user as a warning
-                // (not a failure), beside the one-peer note.
+                // (not a failure), beside the one-peer note. P6-X01-R: the
+                // note counts the peers that took the write, so a silent
+                // second-opinion peer (written) ends it — "sent to one peer
+                // only" would be false then.
                 note(txid, |n| {
                     n.unconfirmed = true;
-                    n.one_peer = one_peer;
+                    n.one_peer = written.len() == 1;
                     n.reject_reason = first_reject.map(|(_, reason)| reason);
                 });
                 return Ok(txid);
@@ -687,7 +692,8 @@ pub struct SendNotes {
     pub unconfirmed: bool,
     /// Only one of the two senders took the write: "sent to one peer
     /// only" (P6-V40b). A warning, never a failure. Also set when that
-    /// one sender rejected and no second opinion settled it (P6-X01).
+    /// one sender rejected and no second-opinion peer took the write
+    /// (P6-X01); not set once a second-opinion peer was written.
     pub one_peer: bool,
     /// The first written sender's reject reason (node-side text) on an
     /// Unconfirmed send — one reject and no echo (P6-G03). A warning, not
@@ -1524,7 +1530,9 @@ mod tests {
 
     /// P6-X01 (finding 110): the second-opinion peer takes the write and
     /// neither it nor the listener answers → Unconfirmed at the deadline,
-    /// with the one-peer note and the first reject reason.
+    /// with the first reject reason and WITHOUT the one-peer note: two
+    /// peers took the write, so "sent to one peer only" would be false
+    /// (P6-X01-R).
     #[tokio::test]
     async fn lone_reject_and_a_silent_second_opinion_is_unconfirmed_at_the_deadline() {
         let magic = Params::REGTEST.magic;
@@ -1546,7 +1554,7 @@ mod tests {
             take_send_notes(txid),
             SendNotes {
                 unconfirmed: true,
-                one_peer: true,
+                one_peer: false,
                 reject_reason: Some("tx: bad-txns".into()),
             }
         );
