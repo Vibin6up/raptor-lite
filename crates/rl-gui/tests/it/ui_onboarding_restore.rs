@@ -1283,19 +1283,23 @@ fn back_wipes_the_typed_words_and_passphrase() {
     )));
     vm.lock().expect("vm lock").start();
     vm::wire(&app, &vm);
-    vm.lock()
-        .expect("vm lock")
-        .navigate(Screen::OnboardingRestore);
-    flush();
-    let g = || app.global::<rl_gui::OnboardingRestore>();
-    let fresh_counter = g().get_word_counter().to_string();
-
-    // Public vector words (not a full phrase: no check fires node-less).
     let field = |label: &str| {
         ElementHandle::find_by_accessible_label(app.as_ref(), label)
             .next()
             .unwrap_or_else(|| panic!("no element labelled {label:?}"))
     };
+    // Welcome -> Restore by a real click (click-rule 2: no vm.navigate).
+    field("Restore from words").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the click opened the restore screen"
+    );
+    let g = || app.global::<rl_gui::OnboardingRestore>();
+    let fresh_counter = g().get_word_counter().to_string();
+
+    // Public vector words (not a full phrase: no check fires node-less).
     field("Your 12 or 24 words").set_accessible_value("abandon abandon ability");
     flush();
     field("Passphrase (optional)").set_accessible_value("vector-passphrase");
@@ -1328,11 +1332,15 @@ fn back_wipes_the_typed_words_and_passphrase() {
         "the VM's passphrase mirror is wiped"
     );
 
-    // Forward again: both boxes are empty, the counter is the fresh one.
-    vm.lock()
-        .expect("vm lock")
-        .navigate(Screen::OnboardingRestore);
+    // Forward again (the same click): both boxes are empty, the counter is
+    // the fresh one.
+    field("Restore from words").mock_single_click(PointerEventButton::Left);
     flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the click opened the restore screen again"
+    );
     assert_eq!(
         field("Your 12 or 24 words").accessible_value().as_deref(),
         Some("")
