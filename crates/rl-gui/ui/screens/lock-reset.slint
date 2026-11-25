@@ -1,0 +1,154 @@
+// "Lost your authenticator?" (P6-V21, finding 066 card 7, lock-2fa spec §5
+// V21 and D5): the reset form over the lock screen, picked by Core's
+// `lock_status().reset_kind`:
+// - Words: the recovery words, the passphrase (always shown, optional) and
+//   the password → `Core::reset_second_factor_with_words`;
+// - Code (a wallet made from imported keys): the reset code and the
+//   password → `Core::reset_second_factor_with_code`.
+// Any failure is one sentence ("That did not match this wallet." — Core
+// does not say which input was wrong, and each failure is a strike); Core's
+// wait counts down instead. A success does NOT unlock (D5): the VM goes back
+// to the lock screen, which then asks only the password and says two-step
+// unlock is off.
+//
+// Every box is user input in the `LockReset` global, read once at the press
+// (the password box empties after each try) and emptied on every exit
+// (Back, Escape, success, any lock — the VM's `clear_secret_globals`).
+// No rail, no top strip (the wallet is locked). A scrolling column so the
+// words form fits 480x360. Base kit components and Theme tokens only.
+
+import { Theme } from "../theme.slint";
+import { KitButton, KitField, KitPageHeader, KitScrollbar } from "../components/kit.slint";
+
+/// The reset form's view state (the VM writes; the boxes read/write their
+/// own values).
+export global LockReset {
+    // Core's hint: the reset-code form (an imported-keys wallet).
+    in property<bool> code-kind: false;
+    in-out property<string> words: "";
+    in-out property<string> passphrase: "";
+    in-out property<string> reset-code: "";
+    in-out property<string> password: "";
+    // The one failure sentence, a validation line or the countdown.
+    in property<string> error: "";
+    in property<bool> in-flight: false;
+    in property<bool> waiting: false;
+    callback reset-requested;
+}
+
+export component LockResetScreen inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: start;
+        padding: Theme.s4;
+        spacing: Theme.s2;
+
+        // Back = Escape: back to the lock screen, the boxes emptied.
+        header := KitPageHeader {
+            title: "Lost your authenticator?";
+        }
+
+        form-flick := Flickable {
+            vertical-stretch: 1;
+            width: parent.width - 2 * Theme.s4;
+
+            form-col := VerticalLayout {
+                width: parent.width;
+                height: self.preferred-height;
+                cross-axis-alignment: stretch;
+                spacing: Theme.s2;
+                padding-bottom: Theme.s2;
+
+                intro-t := Text {
+                    text: LockReset.code-kind
+                        ? "Enter the reset code you saved when you turned on two-step unlock, and your password. This turns two-step unlock off; the wallet stays locked."
+                        : "Enter your recovery words and your password. This turns two-step unlock off; the wallet stays locked.";
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                }
+
+                if !LockReset.code-kind: words-field := KitField {
+                    label: "Recovery words";
+                    value <=> LockReset.words;
+                    placeholder: "Your words, separated by spaces";
+                    show-error-line: false;
+                    max-width: Theme.content-max-form;
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                if !LockReset.code-kind: passphrase-field := KitField {
+                    label: "Passphrase (optional)";
+                    password: true;
+                    value <=> LockReset.passphrase;
+                    placeholder: "Only if the wallet has one";
+                    show-error-line: false;
+                    max-width: Theme.content-max-form;
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                if LockReset.code-kind: code-field := KitField {
+                    label: "Reset code";
+                    value <=> LockReset.reset-code;
+                    placeholder: "The code you saved";
+                    show-error-line: false;
+                    max-width: Theme.content-max-form;
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                pw-field := KitField {
+                    label: "Wallet password";
+                    password: true;
+                    value <=> LockReset.password;
+                    placeholder: "Your wallet password";
+                    show-error-line: false;
+                    max-width: Theme.content-max-form;
+                    submitted => {
+                        LockReset.reset-requested();
+                    }
+                }
+
+                if LockReset.error != "": err-t := Text {
+                    text: LockReset.error;
+                    color: Theme.danger;
+                    font-size: Theme.t-caption;
+                    wrap: TextWrap.word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: LockReset.error;
+                }
+
+                btn-row := HorizontalLayout {
+                    alignment: start;
+                    spacing: Theme.s3;
+
+                    reset-btn := KitButton {
+                        text: "Turn off two-step unlock";
+                        disabled: LockReset.in-flight || LockReset.waiting;
+                        clicked => {
+                            LockReset.reset-requested();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    form-bar := KitScrollbar {
+        x: parent.width - self.width;
+        y: form-flick.y;
+        viewport-height: form-flick.height;
+        content-height: form-flick.content-height;
+        viewport-y <=> form-flick.content-y;
+    }
+}
