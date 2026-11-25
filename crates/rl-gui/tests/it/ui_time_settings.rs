@@ -1,0 +1,649 @@
+//! P6-V44 (Michael 11-24): Settings > Time — the 12/24-hour chip, the
+//! "Manually adjust time zone" switch and the "Time zone" drop-down (the kit
+//! `KitSelect`), all driven by real input: element clicks, the search line's
+//! typing action and key presses.
+//!
+//! The detected zone is injected (`format::set_detected_zone`): America/Phoenix,
+//! which keeps no summer time, so every expected text holds in any season and
+//! on any machine. The tx time is `TS`, Nov 10, 2026, 21:30 UTC: 2:30 PM in
+//! Phoenix and 6:30 AM on Nov 11 in Tokyo, so a Tokyo pick moves the day too.
+//!
+//! The effective time settings are process-wide (`format::time_settings`, read
+//! by every time text). These tests write them, so they rely on the gate's
+//! serial run of this binary (rl-gui is a `SERIAL_CRATES` member), and each
+//! puts the defaults back when it ends (`ResetTime`).
+//!
+//! Clippy's `allow-expect-in-tests` covers only `#[test]` functions; this
+//! allow covers the helpers (the other `it` modules' pattern).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
+use rl_core::Txid;
+use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_gui::config::{ConfigError, GuiConfig, TimeFormat};
+use rl_gui::events::{TipInfo, UiFlush};
+use rl_gui::vm::format;
+use rl_gui::vm::router::Screen;
+use rl_gui::vm::{self, AppVm};
+use slint::ComponentHandle;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+/// Nov 10, 2026, 21:30 UTC.
+const TS: i64 = 1_794_346_200;
+const PHOENIX: &str = "America/Phoenix";
+const PHOENIX_LINE: &str = "America/Phoenix (MST, UTC-7)";
+const TOKYO_LINE: &str = "Asia/Tokyo (JST, UTC+9)";
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+/// Puts the process-wide time settings back to the defaults when a test ends
+/// (pass or fail).
+struct ResetTime;
+
+impl Drop for ResetTime {
+    fn drop(&mut self) {
+        format::reset_time_settings();
+    }
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rl-gui-ui-time-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// The app on `initial`, node-less, with `cfg` seeded and the VM wired. The
+/// detected zone is injected after `AppVm::new` (which resets the time
+/// settings) and before the config seeds them. The window is tall enough
+/// for the whole Settings form and the open drop-down (the test backend
+/// skips clipped elements).
+fn app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    another_app_on(initial, cfg)
+}
+
+/// [`app_on`] on a thread whose test platform is already up (a second app
+/// in one test: the restart).
+fn another_app_on(initial: Screen, cfg: GuiConfig) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1600.0,
+        }));
+    for _ in 0..8 {
+        slint::platform::update_timers_and_animations();
+    }
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        initial,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+        format::set_detected_zone(format::zone_by_id(PHOENIX));
+        v.apply_gui_config(cfg);
+    }
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), initial.discriminant());
+    (app, vm)
+}
+
+fn txid(n: u8) -> Txid {
+    let mut b = [0u8; 32];
+    b[31] = n;
+    Txid::from_stored(b)
+}
+
+fn summary() -> TxSummary {
+    TxSummary {
+        txid: txid(7),
+        status: TxStatus::Confirmed,
+        net_sats: 25_000_000,
+        height: Some(100),
+        timestamp: TS,
+        label: None,
+        instant_locked: false,
+        consolidation: false,
+    }
+}
+
+fn detail() -> TxDetail {
+    TxDetail {
+        summary: summary(),
+        inputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: None,
+            is_ours: false,
+            asset: None,
+        }],
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0x41],
+            address: None,
+            value_sats: Some(25_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: None,
+        special_fee_sats: None,
+    }
+}
+
+/// The element labelled `label` with role `role`.
+fn by_label(app: &impl ComponentHandle, label: &str, role: AccessibleRole) -> ElementHandle {
+    find(app, label, role).unwrap_or_else(|| panic!("no {role:?} labelled \"{label}\" renders"))
+}
+
+fn find(app: &impl ComponentHandle, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, label).find(|e| e.accessible_role() == Some(role))
+}
+
+fn click(app: &impl ComponentHandle, label: &str, role: AccessibleRole) {
+    by_label(app, label, role).mock_single_click(PointerEventButton::Left);
+    pump();
+}
+
+/// One event-loop pass, so queued `changed` handlers run (1.18.1).
+fn pump() {
+    mock_elapsed_time(Duration::from_millis(10));
+}
+
+fn key(app: &impl ComponentHandle, k: Key) {
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+    pump();
+}
+
+/// Activity with the one `TS` row, then a tap on it: the tx detail, filled.
+fn open_the_tx(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>) {
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[summary()]);
+    ElementHandle::find_by_accessible_label(app, "Open transaction details")
+        .next()
+        .expect("the row tap area")
+        .mock_single_click(PointerEventButton::Left);
+    assert_eq!(app.get_route_mirror(), Screen::TxDetail.discriminant());
+    let tip = UiFlush {
+        tip: Some(TipInfo {
+            height: 102,
+            hash: rl_core::BlockHash::of(&[9]),
+            chainlocked: true,
+        }),
+        ..Default::default()
+    };
+    let mut v = vm.lock().expect("vm lock");
+    v.handle_flush(&tip);
+    v.apply_tx_detail(Some(detail()));
+}
+
+/// The tx detail's time line, as the screen names it.
+fn shown_time(app: &rl_gui::App) -> String {
+    let time = app.global::<rl_gui::TxDetail>().get_time().to_string();
+    assert!(
+        find(
+            app,
+            &format!("Transaction time {time}"),
+            AccessibleRole::ContentInfo
+        )
+        .is_some(),
+        "the screen shows \"{time}\""
+    );
+    time
+}
+
+/// The Activity row's date ("Nov 10": the row is older than a week).
+fn row_date(app: &rl_gui::App) -> String {
+    use slint::Model as _;
+    app.global::<rl_gui::Activity>()
+        .get_rows()
+        .row_data(0)
+        .expect("the row")
+        .subtitle
+        .to_string()
+}
+
+/// To Settings on top of the tx detail (the rail is hidden on the detail, so
+/// the push is the VM's: the detail stays under it for `back`).
+fn to_settings(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>) {
+    vm.lock().expect("vm lock").navigate(Screen::Settings);
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+}
+
+fn back(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, to: Screen) {
+    vm.lock().expect("vm lock").escape();
+    pump();
+    assert_eq!(app.get_route_mirror(), to.discriminant());
+}
+
+fn zone_select(app: &rl_gui::App) -> ElementHandle {
+    by_label(app, "Time zone", AccessibleRole::Combobox)
+}
+
+fn zone_switch(app: &rl_gui::App) -> ElementHandle {
+    by_label(app, "Manually adjust time zone", AccessibleRole::Switch)
+}
+
+// ── the hour format ────────────────────────────────────────────────────────
+
+/// 12-hour am/pm by default; the "24-hour" chip switches the tx detail's
+/// time on screen at once (no restart) and gui.toml keeps it.
+#[test]
+fn twelve_hour_by_default_and_the_chip_switches_to_24_hour() {
+    let _reset = ResetTime;
+    let dir = temp_dir("format");
+    let (app, vm) = app_on(Screen::Activity, GuiConfig::defaults(dir.clone()));
+    open_the_tx(&app, &vm);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
+
+    to_settings(&app, &vm);
+    assert!(
+        find(&*app, "Time format", AccessibleRole::Groupbox).is_some(),
+        "the chips are named"
+    );
+    assert_eq!(app.global::<rl_gui::Settings>().get_time_format_choice(), 0);
+    click(&*app, "24-hour", AccessibleRole::Button);
+    assert_eq!(app.global::<rl_gui::Settings>().get_time_format_choice(), 1);
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").time_format,
+        TimeFormat::H24,
+        "gui.toml keeps the choice"
+    );
+
+    back(&app, &vm, Screen::TxDetail);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 14:30 MST");
+
+    // And back to 12-hour.
+    to_settings(&app, &vm);
+    click(&*app, "12-hour", AccessibleRole::Button);
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").time_format,
+        TimeFormat::H12
+    );
+    back(&app, &vm, Screen::TxDetail);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── the zone ───────────────────────────────────────────────────────────────
+
+/// Switch off (the default): the drop-down is greyed out on the detected
+/// zone and a click does not open it.
+#[test]
+fn switch_off_greys_the_drop_down_on_the_detected_zone() {
+    let _reset = ResetTime;
+    let dir = temp_dir("off");
+    let (app, _vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
+    assert_eq!(zone_switch(&app).accessible_checked(), Some(false));
+    let select = zone_select(&app);
+    assert_eq!(select.accessible_enabled(), Some(false), "greyed out");
+    assert_eq!(select.accessible_value().as_deref(), Some(PHOENIX_LINE));
+
+    select.mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(
+        find(&*app, "Search Time zone", AccessibleRole::TextInput).is_none(),
+        "a disabled drop-down does not open"
+    );
+    let cfg = GuiConfig::load(&dir).unwrap_or_else(|_| GuiConfig::defaults(dir.clone()));
+    assert!(!cfg.time_zone_manual);
+    assert_eq!(cfg.time_zone, None, "nothing saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Switch on preselects the detected zone; a Tokyo pick (typed search, then
+/// a row click) moves the tx detail's time AND the Activity row's date
+/// across midnight at once, and persists across a restart.
+#[test]
+fn picking_tokyo_moves_the_tx_time_and_the_day_and_persists() {
+    let _reset = ResetTime;
+    let dir = temp_dir("tokyo");
+    let (app, vm) = app_on(Screen::Activity, GuiConfig::defaults(dir.clone()));
+    open_the_tx(&app, &vm);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
+
+    to_settings(&app, &vm);
+    zone_switch(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(zone_switch(&app).accessible_checked(), Some(true));
+    let cfg = GuiConfig::load(&dir).expect("reload");
+    assert!(cfg.time_zone_manual);
+    assert_eq!(
+        cfg.time_zone.as_deref(),
+        Some(PHOENIX),
+        "on with no zone saved preselects the detected one"
+    );
+    assert_eq!(zone_select(&app).accessible_enabled(), Some(true));
+    assert_eq!(
+        zone_select(&app).accessible_value().as_deref(),
+        Some(PHOENIX_LINE)
+    );
+
+    // Open, type, pick.
+    zone_select(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    let search = by_label(&*app, "Search Time zone", AccessibleRole::TextInput);
+    assert!(
+        find(&*app, PHOENIX_LINE, AccessibleRole::RadioButton)
+            .and_then(|r| r.accessible_checked())
+            .unwrap_or(false),
+        "the open list marks the current zone"
+    );
+    search.set_accessible_value("tokyo");
+    pump();
+    click(&*app, TOKYO_LINE, AccessibleRole::RadioButton);
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").time_zone.as_deref(),
+        Some("Asia/Tokyo")
+    );
+    assert_eq!(
+        zone_select(&app).accessible_value().as_deref(),
+        Some(TOKYO_LINE)
+    );
+    assert!(
+        find(&*app, "Search Time zone", AccessibleRole::TextInput).is_none(),
+        "a pick closes the list"
+    );
+
+    back(&app, &vm, Screen::TxDetail);
+    assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
+    back(&app, &vm, Screen::Activity);
+    assert!(
+        row_date(&app).starts_with("Nov 11"),
+        "the row's day moved too: {}",
+        row_date(&app)
+    );
+
+    // A restart from the saved file keeps Tokyo.
+    let saved = GuiConfig::load(&dir).expect("reload");
+    let (app2, _vm2) = another_app_on(Screen::Settings, saved);
+    assert_eq!(zone_switch(&app2).accessible_checked(), Some(true));
+    assert_eq!(
+        zone_select(&app2).accessible_value().as_deref(),
+        Some(TOKYO_LINE)
+    );
+    assert_eq!(
+        format::time_settings().absolute_time(TS),
+        "Nov 11, 2026, 6:30 AM JST"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Switch off returns every time to the detected zone at once; gui.toml
+/// keeps the saved zone, and switching on again brings it back.
+#[test]
+fn switch_off_returns_to_the_detected_zone() {
+    let _reset = ResetTime;
+    let dir = temp_dir("back-off");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.time_zone_manual = true;
+    cfg.time_zone = Some("Asia/Tokyo".to_owned());
+    cfg.save().expect("seed gui.toml");
+    let (app, vm) = app_on(Screen::Activity, GuiConfig::load(&dir).expect("load"));
+    open_the_tx(&app, &vm);
+    assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
+
+    to_settings(&app, &vm);
+    zone_switch(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(zone_switch(&app).accessible_checked(), Some(false));
+    let cfg = GuiConfig::load(&dir).expect("reload");
+    assert!(!cfg.time_zone_manual);
+    assert_eq!(
+        cfg.time_zone.as_deref(),
+        Some("Asia/Tokyo"),
+        "the saved zone stays"
+    );
+    assert_eq!(zone_select(&app).accessible_enabled(), Some(false));
+    assert_eq!(
+        zone_select(&app).accessible_value().as_deref(),
+        Some(PHOENIX_LINE)
+    );
+
+    back(&app, &vm, Screen::TxDetail);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
+    back(&app, &vm, Screen::Activity);
+    assert!(
+        row_date(&app).starts_with("Nov 10"),
+        "the row's day is back: {}",
+        row_date(&app)
+    );
+
+    // On again: the kept zone, not the detected one.
+    to_settings(&app, &vm);
+    zone_switch(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert_eq!(
+        zone_select(&app).accessible_value().as_deref(),
+        Some(TOKYO_LINE)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The open drop-down in the app answers the keyboard: Down/Up move, Return
+/// picks, Escape closes without a pick (and without leaving Settings).
+#[test]
+fn the_zone_list_answers_the_keyboard() {
+    let _reset = ResetTime;
+    let dir = temp_dir("keys");
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    cfg.time_zone_manual = true;
+    cfg.time_zone = Some("Asia/Tokyo".to_owned());
+    cfg.save().expect("seed gui.toml");
+    let (app, _vm) = app_on(Screen::Settings, GuiConfig::load(&dir).expect("load"));
+
+    zone_select(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    by_label(&*app, "Search Time zone", AccessibleRole::TextInput).set_accessible_value("asia/t");
+    pump();
+    // "Asia/Tashkent", "Asia/Tbilisi", "Asia/Tehran", "Asia/Tel_Aviv", "Asia/Thimbu",
+    // "Asia/Thimphu", "Asia/Tokyo", "Asia/Tomsk": the highlight starts on row 0.
+    let options = app.global::<rl_gui::Settings>().get_time_zone_options();
+    let names: Vec<String> = {
+        use slint::Model as _;
+        options.iter().map(|s| s.to_string()).collect()
+    };
+    let tokyo = names
+        .iter()
+        .position(|n| n == TOKYO_LINE)
+        .expect("Tokyo is listed");
+    for _ in 0..tokyo {
+        key(&*app, Key::DownArrow);
+    }
+    key(&*app, Key::UpArrow);
+    key(&*app, Key::DownArrow);
+    key(&*app, Key::DownArrow);
+    key(&*app, Key::Return);
+    let picked = &names[tokyo + 1];
+    let id = picked.split(' ').next().expect("the zone name");
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").time_zone.as_deref(),
+        Some(id),
+        "Return picked the highlighted row"
+    );
+
+    // Escape closes without a pick, and stays on Settings.
+    zone_select(&app).mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(find(&*app, "Search Time zone", AccessibleRole::TextInput).is_some());
+    key(&*app, Key::DownArrow);
+    key(&*app, Key::Escape);
+    assert!(find(&*app, "Search Time zone", AccessibleRole::TextInput).is_none());
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    assert_eq!(
+        GuiConfig::load(&dir).expect("reload").time_zone.as_deref(),
+        Some(id)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── gui.toml ───────────────────────────────────────────────────────────────
+
+/// A bad time key in gui.toml is a ConfigError, the start-failure window's
+/// path (`settings_failure_text`); the good keys load and save() keeps an
+/// unknown key.
+#[test]
+fn a_bad_time_setting_in_gui_toml_is_a_config_error() {
+    let dir = temp_dir("bad");
+    let path = dir.join("gui.toml");
+    for (toml, says) in [
+        (
+            "time_zone = \"Mars/Olympus_Mons\"\n",
+            "time_zone must be an IANA time zone name",
+        ),
+        (
+            "time_format = \"13h\"\n",
+            "time_format must be \"12h\" or \"24h\"",
+        ),
+        (
+            "time_zone_manual = \"yes\"\n",
+            "time_zone_manual must be a boolean",
+        ),
+    ] {
+        std::fs::write(&path, toml).expect("write gui.toml");
+        let err = GuiConfig::load(&dir).expect_err(toml);
+        assert!(
+            matches!(err, ConfigError::InvalidValue(_)),
+            "{toml}: {err:?}"
+        );
+        let text = rl_gui::bootstrap::settings_failure_text(&err, false);
+        assert!(
+            text.starts_with("Raptor Lite could not read its settings file (gui.toml):")
+                && text.contains(says),
+            "{toml}: {text}"
+        );
+    }
+
+    std::fs::write(
+        &path,
+        "time_format = \"24h\"\ntime_zone_manual = true\ntime_zone = \"Asia/Tokyo\"\nfuture_key = 1\n",
+    )
+    .expect("write gui.toml");
+    let mut cfg = GuiConfig::load(&dir).expect("good keys load");
+    assert_eq!(cfg.time_format, TimeFormat::H24);
+    assert!(cfg.time_zone_manual);
+    assert_eq!(cfg.time_zone.as_deref(), Some("Asia/Tokyo"));
+    cfg.time_format = TimeFormat::H12;
+    cfg.save().expect("save");
+    let text = std::fs::read_to_string(&path).expect("read back");
+    assert!(text.contains("time_format = \"12h\""), "{text}");
+    assert!(
+        text.contains("future_key = 1"),
+        "save() keeps unknown keys: {text}"
+    );
+
+    let defaults = GuiConfig::defaults(dir.clone());
+    assert_eq!(defaults.time_format, TimeFormat::H12);
+    assert!(!defaults.time_zone_manual);
+    assert_eq!(defaults.time_zone, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── the kit part ───────────────────────────────────────────────────────────
+
+/// `KitSelect` in its host: named combobox; a click opens the list under it
+/// (pushing what follows down) with the caret in the search line; Down/Up
+/// move and clamp, Return picks, Escape closes; typing reports each edit; a
+/// row click picks; "No matches" on an empty list; keyboard focus shows the
+/// ring; a disabled select does not open, and disabling closes it.
+#[test]
+fn kit_select_opens_filters_and_picks_by_pointer_and_keyboard() {
+    init_no_event_loop();
+    let host = rl_gui::SelectHost::new().expect("host builds");
+    host.show().expect("host shows");
+    pump();
+    let button = || by_label(&host, "Fruit", AccessibleRole::Combobox);
+    assert_eq!(button().accessible_value().as_deref(), Some("Beta"));
+    assert_eq!(button().accessible_enabled(), Some(true));
+    assert!(!host.get_open());
+    let closed_y = host.get_after_y();
+
+    // Keyboard focus (Tab) shows the ring; a click does not.
+    key(&host, Key::Tab);
+    assert!(host.get_ring(), "Tab focus shows the ring");
+
+    // Click: open, highlight on the current row, search line focused.
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(host.get_open());
+    assert!(
+        host.get_after_y() > closed_y,
+        "the list opens in the page, pushing on"
+    );
+    assert_eq!(host.get_highlighted(), 1, "starts on the current row");
+    assert!(
+        find(&host, "Beta", AccessibleRole::RadioButton)
+            .and_then(|r| r.accessible_checked())
+            .unwrap_or(false),
+        "the current row is checked"
+    );
+    key(&host, Key::DownArrow);
+    key(&host, Key::DownArrow);
+    assert_eq!(host.get_highlighted(), 2, "Down clamps at the end");
+    for _ in 0..3 {
+        key(&host, Key::UpArrow);
+    }
+    assert_eq!(host.get_highlighted(), 0, "Up clamps at the top");
+    key(&host, Key::Return);
+    assert_eq!(
+        host.get_last_picked(),
+        0,
+        "Return picks the highlighted row"
+    );
+    assert!(!host.get_open());
+    assert_eq!(host.get_after_y(), closed_y, "closed: no space kept");
+
+    // Return on the (focused) button opens; Escape closes, no pick.
+    host.set_last_picked(-1);
+    key(&host, Key::Return);
+    assert!(host.get_open());
+    key(&host, Key::Escape);
+    assert!(!host.get_open());
+    assert_eq!(host.get_last_picked(), -1);
+
+    // Typing: each edit is reported; the owner filters.
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    by_label(&host, "Search Fruit", AccessibleRole::TextInput).set_accessible_value("gam");
+    pump();
+    assert_eq!(host.get_last_search().as_str(), "gam");
+    assert_eq!(host.get_search_count(), 1);
+    assert_eq!(host.get_search().as_str(), "gam");
+    host.set_options(slint::ModelRc::from(
+        [slint::SharedString::from("Gamma")].as_slice(),
+    ));
+    pump();
+    click(&host, "Gamma", AccessibleRole::RadioButton);
+    assert_eq!(host.get_last_picked(), 0, "a row click picks");
+    assert!(!host.get_open());
+
+    // An empty list says so.
+    host.set_options(slint::ModelRc::default());
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(find(&host, "No matches", AccessibleRole::Text).is_some());
+
+    // Disabling closes it; a disabled select neither opens nor takes keys.
+    host.set_disabled(true);
+    pump();
+    assert!(!host.get_open(), "disabling closes the list");
+    assert_eq!(button().accessible_enabled(), Some(false));
+    button().mock_single_click(PointerEventButton::Left);
+    pump();
+    assert!(!host.get_open(), "a disabled select does not open");
+}

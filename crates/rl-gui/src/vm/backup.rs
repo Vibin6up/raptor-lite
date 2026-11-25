@@ -27,7 +27,7 @@ use rl_core::api::{BackupInfo, CoreError, SecretString, WalletInfo};
 use slint::{ComponentHandle, SharedString};
 use zeroize::Zeroizing;
 
-use super::format::{civil_from_days, local_days, local_offset_at};
+use super::format::{civil_from_days, display_offset_at, local_days};
 use super::lock::unlock_error_message;
 use super::router::Screen;
 use super::{AppVm, VmResult, flatten_result, with_vm};
@@ -121,8 +121,8 @@ fn home_dir() -> Option<PathBuf> {
 
 /// The suggested backup file: `<home>/<stem>-<YYYY-MM-DD>.rlbackup` (the
 /// local date of `unix_secs` — P6-V30b: `zone` is
-/// `format::local_offset_at` in production); a bare file name without a
-/// home folder.
+/// `format::display_offset_at` in production, the effective zone — P6-V44);
+/// a bare file name without a home folder.
 #[must_use]
 pub fn suggested_path(
     home: Option<PathBuf>,
@@ -338,7 +338,7 @@ impl AppVm {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
             let stem = self.backup.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
-            let path = suggested_path(home_dir(), stem, now, local_offset_at);
+            let path = suggested_path(home_dir(), stem, now, display_offset_at);
             self.app
                 .global::<ToolsBackupGlobal>()
                 .set_path(path.to_string_lossy().as_ref().into());
