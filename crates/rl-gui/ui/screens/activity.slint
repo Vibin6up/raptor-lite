@@ -307,7 +307,9 @@ export component ActivityScreen inherits Rectangle {
             accessible-role: AccessibleRole.button;
             accessible-label: "Close the status legend";
             clicked => {
-                root.pointer-close = true;
+                // P6-W35-R: a pointer close, unless Close held the keyboard
+                // focus (Tab moved it there): then the focus goes back to info.
+                root.pointer-close = !close-btn.has-focus;
                 Activity.legend-open = false;
             }
         }
@@ -349,9 +351,10 @@ export component ActivityScreen inherits Rectangle {
                     text: "Close";
                     secondary: true;
                     clicked => {
-                        // A pointer press drops the ring before its click
-                        // (button.slint): a click without a ring is a pointer close.
-                        root.pointer-close = !self.focus-ring-shown;
+                        // P6-W35-R: a pointer close only when Close did not hold
+                        // the focus; a click on a Close that Tab reached gives the
+                        // focus back to info (else it dies with the overlay).
+                        root.pointer-close = !self.has-focus;
                         Activity.legend-open = false;
                     }
                 }

@@ -1758,3 +1758,64 @@ fn chips_dim_and_ignore_taps_while_searching() {
     assert_eq!(chip().accessible_enabled(), Some(true), "live again");
     assert!((chip().computed_opacity() - 1.0).abs() < 0.01);
 }
+
+/// P6-W35-R: Tab to the legend's Close, then a POINTER close (Close or the
+/// backdrop). The focus must not die with the overlay: it goes back to the
+/// info button, and Escape still reaches the root scope afterwards.
+fn tab_to_close_then_pointer_close(backdrop: bool) {
+    let (app, vm) = app_on_activity();
+    settle();
+    let info = by_label_role(&app, "What the statuses mean", AccessibleRole::Button);
+    let legend_open = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Close the status legend")
+            .next()
+            .is_some()
+    };
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app), "a click opens the legend");
+    let close = legend_close(&app);
+    let mut reached = false;
+    for _ in 0..40 {
+        press_key(app.as_ref(), Key::Tab);
+        settle();
+        if ring_on(&app, &close) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Close");
+    if backdrop {
+        click_el(
+            app.as_ref(),
+            &by_label_role(&app, "Close the status legend", AccessibleRole::Button),
+        );
+    } else {
+        click_el(app.as_ref(), &legend_close(&app));
+    }
+    settle();
+    assert!(!legend_open(&app), "the pointer closes it");
+    let (r, root) = focus_state(&app);
+    assert_eq!(
+        r.len() + usize::from(root),
+        1,
+        "the focus was dropped (rings {r:?}, root {root})"
+    );
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app));
+    escape(&app);
+    settle();
+    assert!(!legend_open(&app), "Escape still closes the legend");
+    drop(vm);
+}
+
+#[test]
+fn a_click_on_close_after_tab_keeps_the_focus() {
+    tab_to_close_then_pointer_close(false);
+}
+
+#[test]
+fn a_click_on_the_backdrop_after_tab_keeps_the_focus() {
+    tab_to_close_then_pointer_close(true);
+}
