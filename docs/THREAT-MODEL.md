@@ -24,7 +24,8 @@ names the PLAN section or the code it rests on.
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
 | The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
-| Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked |
+| Someone at the keyboard while the wallet is unlocked (a colleague, a visitor, a remote-desktop session) | See balances, history, addresses and labels. Send while the 5-minute sending window is open: an unlock opens it, and so does a send confirmed with the code (two-step unlock on) or the password (off); sends inside it need nothing more, and nothing extends it. With "Ask again before sending" off there is no window: they can send everything until the wallet locks (auto-lock after 1–60 idle minutes, §5.5). With two-step unlock on, a closed window opens with the code alone, so someone who also holds the owner's phone can send. Not without the password (and the code when two-step unlock is on): show the words, change the password, make a backup file, turn the switch off, turn two-step unlock off. The window, the switch and two-step unlock are mitigations, not guarantees: physical access to an unlocked machine stays out of scope ([SECURITY.md](../SECURITY.md)). The padlock and "Lock now" end the session, close the window and drop every draft at once (findings 011 and 066, PLAN §4.7, §5.7 below) |
+| Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`; the lock screen says the file "was changed outside Raptor Lite"); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked (`rl-cli receive` on a locked wallet prints a note saying so). They cannot turn off "Ask again before sending" or two-step unlock: both live inside the vault. They can reset the plain wrong-code counter and last-used code step (PLAN §6.2), but the password is checked before any code, and with the password they could open a copy anyway |
 | Supply-chain compromise | Tampered dependencies or vendored C code (PLAN §8.3) |
 | Our own build process | Code written by LLMs under gate control (PLAN §8.1, §13) |
 
@@ -188,15 +189,22 @@ The remaining limit, in plain words: **while the wallet is unlocked, the key
 material exists in process RAM.** A memory dump, OS swap, or host malware
 reading another process during the unlocked window can recover it; this is
 not mitigated — PLAN §8.1 puts host malware out of scope beyond encryption
-at rest and auto-lock. What bounds the exposure: auto-lock after 10 minutes
-idle (configurable; PLAN §6.2), zeroization at the vault boundary and on
-lock (P6-W1), and v1 never copies a seed or WIF — there is no copy button
-for them (PLAN §6.2).
-The GUI toolkit's strings are not zeroized: a typed password lives in the
-GUI process "until the field is cleared" (freed, not wiped). Every password
-box is cleared right after its call and when its screen is left or the lock
-screen shows, and a password box exposes no readable copy of its text
-(P6-V01; Fable 001/009).
+at rest and auto-lock. What bounds the exposure: auto-lock after the idle
+minutes set in Settings → Security (10 by default, 1–60; a hand-edited
+`gui.toml` value outside that range is clamped at load), and at once when
+the computer resumes after a gap of more than 60 s (sleep or suspend). Idle
+means no key press, click or edit; moving the mouse or hovering does not
+count (`crates/rl-gui/src/vm/mod.rs`, `crates/rl-gui/src/config.rs`;
+finding 011). The padlock in the top strip and "Lock now" lock at once.
+Each lock wipes the keys, closes the sending window and drops every draft
+(§5.7). Also: zeroization at the vault boundary and on lock (P6-W1), and v1
+never copies a seed or WIF — there is no copy button for them (PLAN §6.2).
+The GUI toolkit's strings are not zeroized: a typed password or code lives
+in the GUI process "until the field is cleared" (freed, not wiped). Every
+password and code box is cleared right after its call and when its screen
+is left or the lock screen shows, and a password box exposes no readable
+copy of its text (P6-V01; Fable 001/009). The same holds for the two-step
+setup page's QR image, setup key and reset code (§5.7).
 
 ### 5.6 A backup file is private, even though it is encrypted
 
@@ -208,15 +216,74 @@ address book, the transaction history and the account xpub. The xpub alone
 lists every past and future address of the account (finding 047). So whoever
 gets a copy learns the whole wallet's balance and history, and can try
 passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep the
-file as private as the words. On Unix it is created `0600`; on Windows it
-takes the permissions of the folder the user picks. Making it asks for the
-password, and the code when two-step unlock is on, every time. The file holds
-the two-step secret inside the vault, and the code is still asked at the
-restored wallet's unlock. But that rule protects this app on this computer
-(PLAN §4.7): someone with the file and the password can still open the
-wallet. A restore checks the envelope and the password before it places
-anything, and the restored wallet still meets the xpub check at its first
-unlock (§2, finding 047).
+file as private as the words. On Linux (any Unix) it is created owner-only
+(`0600`) from its first byte; on Windows it takes the permissions of the
+folder the user picks. The app only ever writes a new file — it never
+overwrites one — and never logs the file's path (no path goes into an error,
+a log line or an event). Making it asks for the password, and the code when
+two-step unlock is on, every time. **Two-step unlock does not protect the
+backup file**: anyone who has it needs only the wallet password. The file
+holds the two-step secret inside the vault, so the restored wallet keeps
+two-step unlock and asks the code at its unlock, but that is a rule of this
+app on this computer (§5.7), not of the file. A restore checks the envelope
+and the password before it places anything, and the restored wallet still
+meets the xpub check at its first unlock (§2, finding 047).
+
+### 5.7 Two-step unlock and the sending window protect this app, not the file
+
+**Two-step unlock (2FA; finding 066, PLAN §4.7).** With it on, the app asks
+for a 6-digit code from an authenticator app (TOTP, RFC 6238) at every
+unlock, to open each sending window, and always — even inside an open
+window — to show the words, change the password, make a backup file, turn
+"Ask again before sending" off and turn two-step unlock off. A code works
+once. The wallet has no server: the code's secret sits inside the vault, so
+the app can check the code only after the password has opened the vault. It
+is a rule the app enforces, not part of the encryption. The Security page
+says so under the title, always: "Someone with a copy of your wallet file
+and your password can still open it, so keep a strong password."
+
+| Who | Stopped by two-step unlock? |
+|---|---|
+| Someone at this computer who learned or watched the password, using Raptor Lite while it is locked | **Yes**: the unlock also needs a current code |
+| Someone who guesses the password at the lock screen | **Yes**: they also need the code. Five wrong passwords in a row add a delay (1 s, doubling to 30 s, in memory); wrong codes are counted on disk (4 free, then 30 s doubling to 15 minutes; a restart does not reset it) |
+| Someone with a copy of the wallet file, or a backup file, and the password, using their own tool | **No** |
+| Someone with the file and no password | No change: the password is the protection (Argon2id, §5.5; the PLAN §6.2 rule, which two-step unlock does not relax) |
+| Someone at the keyboard while the wallet is unlocked | Partly: the sending window and the switch decide what they can send (§2) |
+| Malware running as you | **No** |
+| Anyone holding the recovery words | **No**: the words restore the wallet anywhere, with no password and no code |
+
+*A lost phone.* No list of recovery codes. A wallet made from recovery
+words turns two-step unlock off with the password plus the words (and the
+BIP39 passphrase, if it has one); the words must give the vault's own seed.
+A wallet made only from imported keys uses the password plus the one reset
+code shown at setup (24 characters; only its hash is stored, in the vault).
+A reset does not unlock, counts failures like wrong codes, never says which
+input was wrong, and leaves a line on the Security page ("Two-step unlock
+was turned off with the recovery words on …") until two-step unlock is on
+again, so an owner who did not do it notices. It adds no weakness: the
+words already control the wallet, and the reset code has 120 bits. The CLI
+asks for codes but cannot set up or reset two-step unlock.
+
+*The setup page.* While it shows, the app asks the system to keep the
+window out of screenshots and screen recordings. That works on Windows and
+macOS only; on Linux nothing stops a screenshot. The page closes after 5
+minutes, when it is left and on any lock, and it clears the QR image, the
+setup key and the reset code. Core drops the pending secret, zeroised; the
+GUI's copies (the QR pixels and the toolkit strings) are freed, not wiped
+(§5.5).
+
+**The sending window (finding 011).** Unlocked is not enough to send:
+sending needs an open window of 5 minutes. With two-step unlock on, a
+current code opens it (no password); off, the password does. A successful
+unlock opens it too. It closes after 5 minutes on its own clock (sleep ends
+it; sends, activity and navigation never extend it) and on every lock. The
+switch "Ask again before sending" is on by default and lives inside the
+vault, so editing the wallet file cannot turn it off. Turning it off needs
+the password, plus the code with two-step unlock on; then an unlocked
+wallet sends with no further check until it locks. Core enforces the rule
+for the GUI, the CLI and input consolidation alike (`confirm_unlocked`;
+`crates/rl-core/src/lock_state.rs`). Each `rl-cli` command unlocks, which
+opens the window, and confirms inside it.
 
 ## 6. Independent review
 
