@@ -7,8 +7,8 @@
 use rl_core::Txid;
 use rl_core::api::{FiatPrice, FutureDirection, FutureLock, SyncPhase};
 use rl_gui::vm::format::{
-    SATS_PER_RTM, amount_string, countdown, fiat_line, group_digits, net_amount, relative_time,
-    rtm_amount, sync_percent, sync_text,
+    SATS_PER_RTM, TimeZone, amount_string, countdown, fiat_line, group_digits, net_amount,
+    relative_time_in, rtm_amount, sync_percent, sync_text,
 };
 
 /// A future-lock fixture for the countdown tests (P5-B1-R finding 2).
@@ -135,6 +135,9 @@ fn sync_text_uncovered_range_is_incomplete() {
 #[test]
 fn relative_time_buckets() {
     let now = 1_700_000_000; // 2023-11-14 22:13:20 UTC (checked against `date -u`)
+    // P6-V30b: `relative_time` reads the local zone; pinned to UTC here so
+    // the day names hold on every machine.
+    let relative_time = |ts, now| relative_time_in(ts, now, &TimeZone::UTC);
     assert_eq!(relative_time(0, now), "—");
     assert_eq!(relative_time(-5, now), "—");
     assert_eq!(relative_time(now + 100, now), "just now"); // clock skew

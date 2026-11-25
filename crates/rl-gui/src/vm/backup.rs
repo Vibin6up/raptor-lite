@@ -40,7 +40,7 @@ use slint::{ComponentHandle, SharedString};
 use zeroize::Zeroizing;
 
 use super::file_dialog::FileFilter;
-use super::format::civil_from_days;
+use super::format::{TimeZone, civil_from_days, local_days, system_zone};
 use super::lock::unlock_error_message;
 use super::router::Screen;
 use super::{AppVm, VmResult, flatten_result, with_vm};
@@ -209,11 +209,18 @@ fn seconds_words(n: u64) -> String {
 }
 
 /// The suggested backup file: `<home>/<stem>-<YYYY-MM-DD>.rlbackup` (the
-/// UTC date of `unix_secs`); a bare file name without a home folder. The
-/// Save dialog gets the bare name (P6-V48: the dialog picks the folder).
+/// local date of `unix_secs` in `zone` — P6-V30b; P6-V30d: the machine's
+/// zone, `format::system_zone`, in production); a bare file name without a
+/// home folder. The Save dialog gets the bare name (P6-V48: the dialog
+/// picks the folder).
 #[must_use]
-pub fn suggested_path(home: Option<PathBuf>, stem: &str, unix_secs: i64) -> PathBuf {
-    let (y, m, d) = civil_from_days(unix_secs.div_euclid(86_400));
+pub fn suggested_path(
+    home: Option<PathBuf>,
+    stem: &str,
+    unix_secs: i64,
+    zone: &TimeZone,
+) -> PathBuf {
+    let (y, m, d) = civil_from_days(local_days(unix_secs, zone));
     let file = format!("{stem}-{y:04}-{m:02}-{d:02}.{BACKUP_EXTENSION}");
     match home {
         Some(h) => h.join(file),
@@ -300,7 +307,7 @@ impl BackupVm {
     /// until a finished backup told the wallet's name).
     fn suggested_name(&self, unix_secs: i64) -> String {
         let stem = self.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
-        suggested_path(None, stem, unix_secs)
+        suggested_path(None, stem, unix_secs, &system_zone())
             .to_string_lossy()
             .into_owned()
     }
@@ -777,9 +784,19 @@ mod tests {
     #[test]
     fn the_suggested_file_is_in_home_with_the_date() {
         // 2026-11-24 00:00:00 UTC.
-        let p = suggested_path(Some(PathBuf::from("/home/u")), "alpha", 1_795_478_400);
+        let utc = &TimeZone::UTC;
+        let p = suggested_path(Some(PathBuf::from("/home/u")), "alpha", 1_795_478_400, utc);
         assert_eq!(p, PathBuf::from("/home/u/alpha-2026-11-24.rlbackup"));
-        let bare = suggested_path(None, DEFAULT_STEM, 0);
+        // P6-V30b: the LOCAL date — still the 23rd in New York (UTC−5).
+        let new_york = super::super::format::zone_by_id("America/New_York").expect("tzdb");
+        let p = suggested_path(
+            Some(PathBuf::from("/home/u")),
+            "alpha",
+            1_795_478_400,
+            &new_york,
+        );
+        assert_eq!(p, PathBuf::from("/home/u/alpha-2026-11-23.rlbackup"));
+        let bare = suggested_path(None, DEFAULT_STEM, 0, utc);
         assert_eq!(
             bare,
             PathBuf::from("raptor-lite-wallet-1970-01-01.rlbackup")

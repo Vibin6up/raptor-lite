@@ -1,0 +1,30 @@
+# P6-V30d (jiff 1.0.3 replaces chrono + chrono-tz + iana-time-zone in rl-gui; Michael 11-24) — stacked on P6-V30c (on P6-V30b).
+#
+# This card's files:
+.cards/P6-V30d.*
+.cards/P6-V30d.owns
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+THIRD_PARTY_LICENSES.html
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/it/format.rs
+#
+# Merged from P6-W30 (url 2.5.9, until it is in main):
+.cards/P6-W30.*
+.cards/P6-W30.owns
+#
+# Carried from P6-V30c (the base branch, until it is in main):
+.cards/P6-V30c.*
+.cards/P6-V30c.owns
+crates/rl-gui/src/vm/tx_detail.rs
+#
+# Carried from P6-V30b (P6-V30c's base, until it is in main):
+.cards/P6-V30b.*
+.cards/P6-V30b.owns

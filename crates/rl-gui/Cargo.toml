@@ -36,6 +36,10 @@ qrcode = { workspace = true }
 # P5-A2-1 (decision 2): the create VM holds the words in Zeroizing<Vec<Zeroizing<String>>>
 # (allowlisted; already in the lock through rl-wallet).
 zeroize = { workspace = true }
+# P6-V30d (Michael 11-24): local time and zone names on times ("Nov 24, 2026, 14:30 EST",
+# vm::format): the machine's zone, the offset and abbreviation at each instant, the zone
+# list. Allowlisted; replaces chrono + chrono-tz + iana-time-zone.
+jiff = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }
