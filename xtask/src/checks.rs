@@ -1715,7 +1715,11 @@ fn invoke_names(line: &str) -> Vec<String> {
         let name: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
         if !preceded && !name.is_empty() && after[name.len()..].starts_with('(') {
             start = abs + "invoke_".len() + name.len();
-            out.push(name);
+            // P6-V45: an element's own accessible action is rule 1's element
+            // path ("a click, key or accessible action"), not a callback call.
+            if !name.starts_with("accessible_") {
+                out.push(name);
+            }
         } else {
             start = abs + "invoke_".len();
         }
@@ -2759,6 +2763,26 @@ fn save_via_the_vm() {
         let (v, stale) = click_rule_scan(&files, &ClickRuleAllow::default());
         assert!(v.is_empty(), "{v:?}");
         assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    /// P6-V45: an element's own accessible action (`invoke_accessible_*`)
+    /// is rule 1's element path, not a direct callback call; a real direct
+    /// call beside it still fails.
+    #[test]
+    fn click_rule_allows_an_elements_accessible_actions() {
+        let files = vec![(
+            "crates/rl-gui/tests/it/ui_x.rs".to_string(),
+            "fn t() {
+    month.invoke_accessible_increment_action();
+    month.invoke_accessible_decrement_action();
+    book().invoke_save_clicked();
+}
+"
+            .to_string(),
+        )];
+        let (v, _) = click_rule_scan(&files, &ClickRuleAllow::default());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("invoke_save_clicked"), "{v:?}");
     }
 
     /// A direct callback call with no element path anywhere is a violation.

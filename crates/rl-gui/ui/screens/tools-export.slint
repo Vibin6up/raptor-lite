@@ -1,0 +1,400 @@
+// P6-V46 (Michael 11-24): Tools → "Export transactions". The section card (second in
+// the Tools column, after the wallet backup) and its sheet:
+//   - "From": "First transaction" by default, or a day picked with the kit's rolling
+//     date picker (KitDatePicker, P6-V45); "To": "Today" by default, or a day. Each
+//     side has a clear (✕) back to its default;
+//   - the count line ("214 transactions"), the line that says why Export is off (the
+//     start after the end), the privacy line;
+//   - Export (the system's Save dialog, src/vm/file_dialog.rs) and Cancel.
+// Picking a day swaps the sheet to the picker view: the three wheels, Done and Cancel.
+// The wheels never sit inside a Flickable (V45's note: a page Flickable takes the
+// vertical drags the wheels need), so only the range view scrolls.
+//
+// Layout + bindings only (PLAN §7): src/vm/export.rs owns every string, the dates and
+// the enabled states, and writes the `ToolsExport` global; the screen reports input
+// through its callbacks. The days are whole days in the effective time zone.
+import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
+import { KitButton, KitDatePicker, KitFocusRing, KitIconButton } from "../components/kit.slint";
+
+/// The export's view state (the VM writes; the card and the sheet read).
+export global ToolsExport {
+    // The wallet is unlocked: the card's button and the sheet's Export need it.
+    in property<bool> unlocked: false;
+    // The sheet is open.
+    in property<bool> open: false;
+    // The two sides' texts ("First transaction" / "Today", or "Feb 26, 2021"),
+    // and whether each is a picked day (its clear button shows).
+    in property<string> from-text: "First transaction";
+    in property<string> to-text: "Today";
+    in property<bool> from-set: false;
+    in property<bool> to-set: false;
+    // "214 transactions", "Counting…", "No transactions in this range".
+    in property<string> count-text;
+    // Why Export is off ("" = it is not, or the count line says it).
+    in property<string> reason;
+    in property<bool> export-enabled: false;
+    // The Save dialog is open or the file is being written.
+    in property<bool> busy: false;
+    // The picker view: 0 = none, 1 = the start, 2 = the end.
+    in property<int> picking: 0;
+    // The picker's day (two-way with the wheels; the VM sets it before the
+    // picker view opens and reads it on Done).
+    in-out property<int> pick-year: 2021;
+    in-out property<int> pick-month: 2;
+    in-out property<int> pick-day: 26;
+    callback open-pressed;
+    callback cancel-pressed;
+    // 1 = the start, 2 = the end.
+    callback pick-pressed(int);
+    callback clear-pressed(int);
+    callback pick-done;
+    callback pick-cancelled;
+    callback export-pressed;
+}
+
+/// A side's day button: the day (or the default) left-aligned in an outlined box;
+/// its accessible name says which side ("From: First transaction").
+component ExportDayButton inherits FocusScope {
+    in property<string> text;
+    in property<string> accessible-text;
+    in property<bool> disabled: false;
+    callback clicked;
+
+    height: Theme.control-h;
+    enabled: !root.disabled;
+
+    property<bool> keyboard-focus: false;
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+    key-pressed(event) => {
+        if (root.disabled) {
+            return reject;
+        }
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.r-md;
+        background: Theme.bg;
+        border-width: Theme.s1 / 4;
+        border-color: Theme.control-border;
+    }
+
+    Text {
+        accessible-role: none;
+        x: Theme.s3;
+        y: (root.height - self.height) / 2;
+        width: root.width - 2 * Theme.s3;
+        text: root.text;
+        overflow: elide;
+        color: root.disabled ? Theme.muted : Theme.text;
+        font-size: Theme.t-body;
+    }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled;
+        accessible-role: button;
+        accessible-label: root.accessible-text;
+        accessible-enabled: !root.disabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.keyboard-focus = false;
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// One side of the range: its name, its day button, its clear button.
+component ExportSideRow inherits HorizontalLayout {
+    in property<string> name;
+    in property<string> text;
+    in property<string> clear-text;
+    in property<bool> set;
+    in property<int> side;
+    spacing: Theme.s2;
+    height: Theme.control-h;
+
+    Text {
+        accessible-role: none;
+        width: Theme.s8;
+        text: root.name;
+        vertical-alignment: center;
+        color: Theme.muted;
+        font-size: Theme.t-body;
+    }
+    ExportDayButton {
+        horizontal-stretch: 1;
+        text: root.text;
+        accessible-text: root.name + ": " + root.text;
+        disabled: ToolsExport.busy;
+        clicked => {
+            ToolsExport.pick-pressed(root.side);
+        }
+    }
+    if root.set: KitIconButton {
+        icon: "✕";
+        accessible-text: root.clear-text;
+        tooltip: root.clear-text;
+        tooltip-end: true;
+        disabled: ToolsExport.busy;
+        clicked => {
+            ToolsExport.clear-pressed(root.side);
+        }
+    }
+}
+
+/// The section card (second in the Tools column; its own bottom gap).
+export component ToolsExportCard inherits VerticalLayout {
+    padding-bottom: Theme.s3;
+
+    export-card := Rectangle {
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: export-lay.preferred-height;
+
+        export-lay := VerticalLayout {
+            width: parent.width;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            alignment: start;
+
+            Text {
+                text: "Export transactions";
+                color: Theme.text;
+                font-size: Theme.t-subtitle;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+            Text {
+                text: "Saves your transactions for a date range as a CSV file, for a spreadsheet or your records.";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+            HorizontalLayout {
+                alignment: start;
+                KitButton {
+                    text: "Export transactions…";
+                    disabled: !ToolsExport.unlocked || ToolsExport.open;
+                    clicked => {
+                        ToolsExport.open-pressed();
+                    }
+                }
+            }
+            if !ToolsExport.unlocked: Text {
+                text: "Unlock the wallet to export.";
+                color: Theme.muted;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+        }
+    }
+}
+
+/// The sheet (the Tools review sheet's style: an opaque page with the panel at the
+/// bottom). tools.slint lays it over the page while `ToolsExport.open`.
+export component ToolsExportSheet inherits Rectangle {
+    background: Theme.bg;
+
+    // The sheet covers the page: presses and wheel notches on the backdrop go
+    // nowhere (the Tools page under it never scrolls).
+    TouchArea {
+        accessible-role: none;
+        scroll-event(e) => {
+            return accept;
+        }
+    }
+
+    panel := Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: parent.height < 500px ? parent.height : Math.min(parent.height * 0.85, 640px);
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+
+        // ---- the range view ----
+        if ToolsExport.picking == 0: Rectangle {
+            width: parent.width;
+            height: parent.height;
+
+            range-flick := Flickable {
+                flicked => { AutoLock.activity(); }
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height - footer.height;
+                content-width: self.width;
+
+                VerticalLayout {
+                    width: Math.min(parent.width, Theme.content-max-sheet);
+                    x: (parent.width - self.width) / 2;
+                    y: 0;
+                    padding: Theme.s4;
+                    spacing: Theme.s3;
+                    cross-axis-alignment: stretch;
+
+                    Text {
+                        text: "Export transactions";
+                        color: Theme.text;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+                    ExportSideRow {
+                        name: "From";
+                        text: ToolsExport.from-text;
+                        clear-text: "Clear start date";
+                        set: ToolsExport.from-set;
+                        side: 1;
+                    }
+                    ExportSideRow {
+                        name: "To";
+                        text: ToolsExport.to-text;
+                        clear-text: "Clear end date";
+                        set: ToolsExport.to-set;
+                        side: 2;
+                    }
+                    if ToolsExport.count-text != "": Text {
+                        text: ToolsExport.count-text;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+                    if ToolsExport.reason != "": Text {
+                        text: ToolsExport.reason;
+                        color: Theme.danger;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+                    Text {
+                        text: "The file holds your transaction history in plain text.";
+                        color: Theme.muted;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 0;
+                y: footer.y;
+                width: parent.width;
+                height: Theme.s1 / 4;
+                background: Theme.border;
+            }
+
+            footer := HorizontalLayout {
+                width: Math.min(parent.width, Theme.content-max-sheet);
+                height: Theme.control-h + Theme.s2 + Theme.s4;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height;
+                padding-left: Theme.s4;
+                padding-right: Theme.s4;
+                padding-top: Theme.s2;
+                padding-bottom: Theme.s4;
+                spacing: Theme.s3;
+                alignment: start;
+
+                KitButton {
+                    text: "Cancel";
+                    secondary: true;
+                    disabled: ToolsExport.busy;
+                    clicked => {
+                        ToolsExport.cancel-pressed();
+                    }
+                }
+                KitButton {
+                    text: "Export";
+                    disabled: !ToolsExport.export-enabled;
+                    clicked => {
+                        ToolsExport.export-pressed();
+                    }
+                }
+            }
+        }
+
+        // ---- the picker view (no Flickable: the wheels take every vertical drag) ----
+        if ToolsExport.picking != 0: VerticalLayout {
+            width: Math.min(parent.width, Theme.content-max-sheet);
+            x: (parent.width - self.width) / 2;
+            height: parent.height;
+            padding: Theme.s4;
+            spacing: Theme.s3;
+            alignment: start;
+
+            Text {
+                text: ToolsExport.picking == 1 ? "Start date" : "End date";
+                color: Theme.text;
+                font-size: Theme.t-title;
+                font-weight: 600;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
+            }
+            HorizontalLayout {
+                alignment: center;
+                KitDatePicker {
+                    year <=> ToolsExport.pick-year;
+                    month <=> ToolsExport.pick-month;
+                    day <=> ToolsExport.pick-day;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.s3;
+                alignment: start;
+                KitButton {
+                    text: "Cancel";
+                    secondary: true;
+                    clicked => {
+                        ToolsExport.pick-cancelled();
+                    }
+                }
+                KitButton {
+                    text: "Done";
+                    clicked => {
+                        ToolsExport.pick-done();
+                    }
+                }
+            }
+        }
+    }
+}

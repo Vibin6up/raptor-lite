@@ -27,6 +27,8 @@ pub mod activity;
 pub mod address_book;
 pub mod assets;
 pub mod backup;
+pub mod date_pick; // P6-V45: the kit date picker's date math
+pub mod export; // P6-V46: Tools → Export transactions (CSV)
 pub mod file_dialog;
 pub mod format;
 pub mod futures;
@@ -491,6 +493,9 @@ pub enum VmResult {
     /// The Tools backup section or the restore-from-backup screen
     /// (P6-V26b): the two-step hint, a backup, a restore (redacted Debug).
     Backup(backup::BackupResult),
+    /// The Tools export sheet (P6-V46): the count line, the Save dialog's
+    /// answer, the written file (redacted Debug).
+    Export(export::ExportResult),
     /// The Send review's draft was refused as too large (P6-V26, finding
     /// 026 part b): the form offers "Open Input Consolidation".
     SendTooManyCoins,
@@ -619,6 +624,7 @@ impl fmt::Debug for VmResult {
             Self::Tools(r) => write!(f, "Tools({r:?})"),
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
             Self::Backup(r) => write!(f, "Backup({r:?})"),
+            Self::Export(r) => write!(f, "Export({r:?})"),
             Self::SendTooManyCoins => f.write_str("SendTooManyCoins"),
         }
     }
@@ -818,6 +824,14 @@ pub struct AppVm {
     /// until `bootstrap` installs [`file_dialog::RfdDialog`]; the tests
     /// install a [`file_dialog::ScriptedDialog`] ([`AppVm::set_file_dialog`]).
     file_dialog: Box<dyn file_dialog::FileDialog>,
+    /// The Tools page's "Export transactions" sheet (P6-V46).
+    export: export::ExportVm,
+    /// Where the export reads the wallet's transactions:
+    /// [`export::CoreSource`]; the tests install an [`export::FixedSource`].
+    export_source: Box<dyn export::ExportSource>,
+    /// The export's time zone (P6-V46 seam): [`export::effective_zone`];
+    /// the tests install a fixed zone ([`AppVm::set_export_zone`]).
+    export_zone: std::sync::Arc<dyn export::ExportZone>,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1061,6 +1075,9 @@ impl AppVm {
             backup: backup::BackupVm::default(),
             restore_backup: backup::RestoreBackupVm::default(),
             file_dialog: Box::new(file_dialog::NoDialog),
+            export: export::ExportVm::default(),
+            export_source: Box::new(export::CoreSource),
+            export_zone: export::effective_zone(),
         }
     }
 
@@ -1331,6 +1348,10 @@ impl AppVm {
         }
         // P6-V26: the close warning, the Tools review sheet and the
         // destination list close first (each like its own Cancel).
+        // P6-V46: the export sheet's picker view, then the sheet.
+        if self.export_escape() {
+            return;
+        }
         if self.tools_escape() {
             return;
         }
@@ -1564,6 +1585,9 @@ impl AppVm {
         // the file); its boxes cleared just above. P6-V48: an open Save
         // dialog's answer is dropped when it comes.
         self.backup_on_leave();
+        // P6-V46: the export sheet closes; an open Save dialog's answer is
+        // dropped when it comes.
+        self.export_on_leave();
         // P6-V06-F1: the lock drops the Send form's "Send again at Priority"
         // offer (Core forgets its drafts and the refused send on lock).
         if let Some(send_vm) = &self.send_vm {
@@ -1749,6 +1773,8 @@ impl AppVm {
                 tg.set_code(clear());
                 // P6-V26b: the backup section's password and code boxes.
                 self.backup_on_leave();
+                // P6-V46: the export sheet closes (its dialog answer drops).
+                self.export_on_leave();
             }
             // P6-V21: the setup page (Core drops the pending setup; the QR,
             // the key, the reset code and both boxes empty; the capture
@@ -2872,6 +2898,7 @@ impl AppVm {
                 VmResult::Tools(r) => self.apply_tools_result(r),
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
+                VmResult::Export(r) => self.apply_export_result(r),
                 VmResult::SendTooManyCoins => {
                     // P6-V26 (finding 026 part b): Send all was refused as
                     // too large — the form offers the Tools card.
@@ -3055,6 +3082,8 @@ impl AppVm {
     pub fn set_gui_settings(&mut self, network: Chain, explorer_links: bool) {
         self.tx_detail.set_network(network);
         self.tx_detail.set_explorer_links(explorer_links);
+        // P6-V46: the export's address column uses the same display form.
+        self.set_export_network(network);
         // Receive (P5-B2-1): the address display form follows the wallet chain.
         self.receive.set_network(network);
         // Tools (P6-V26): the destination rows use the same display form.
@@ -3173,6 +3202,9 @@ impl AppVm {
         self.spend_tick(now, now_wall);
         // P6-V26b: the backup section's code wait counts down.
         self.backup_tick(now);
+        // P6-V46: `KitToday` (the date pickers' upper bound) rolls at local
+        // midnight.
+        self.export_tick(now_wall);
         if self.auto_lock.is_zero() || !self.lock.is_unlocked() {
             return;
         }
@@ -5674,6 +5706,8 @@ impl AppVm {
         self.app
             .global::<TopStripGlobal>()
             .set_wallet_locked(!self.lock.is_unlocked());
+        // P6-V46: the export card's button follows the lock state too.
+        self.sync_export();
         // P6-V41b (finding 069 item 1): a Send form left stale while no Send
         // route was shown is pushed in the pass that shows it.
         if self.send_dirty && Self::send_route(cur) {
@@ -6090,6 +6124,7 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     tools::wire_tools(app, vm);
     second_factor::wire_second_factor(app, vm);
     backup::wire_backup(app, vm);
+    export::wire_export(app, vm);
     let v = vm.clone();
     app.global::<RouterGlobal>().on_escape(move || {
         with_vm(&v, |vm| vm.escape());
