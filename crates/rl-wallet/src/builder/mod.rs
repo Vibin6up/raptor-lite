@@ -336,6 +336,28 @@ pub enum BuildError {
         /// The asset id (txid hex, display order).
         asset_id: String,
     },
+    /// A transfer that is not marked unique of an asset whose metadata says
+    /// it is unique (P6-X01, closing-review finding 113: the converse of
+    /// [`BuildError::NotUniqueAsset`]).
+    #[error("asset {asset_id}: a plain transfer of an asset that is unique")]
+    UniqueAssetNotMarked {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
+    /// A unique transfer carries no unique id (P6-X01, finding 113: never
+    /// read as id 0).
+    #[error("asset {asset_id}: a unique transfer without a unique id")]
+    UniqueIdMissing {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
+    /// A unique transfer's id range runs past `u64::MAX` (P6-X01, finding
+    /// 113: never clamped).
+    #[error("asset {asset_id}: the unique id range overflows")]
+    UniqueRangeOverflow {
+        /// The asset id (txid hex, display order).
+        asset_id: String,
+    },
     /// No decimals were supplied for an asset id — `validateAmount` needs
     /// the asset's metadata (spec 06 §3.6/§6.8), not just the transfer data.
     #[error("asset {asset_id}: no metadata supplied (decimals required by validateAmount)")]
@@ -759,8 +781,8 @@ pub fn build_asset_with(
 
     // Rule 3: the unique-id ranges spent by the inputs reappear exactly in
     // the outputs (both sides combined first), and no output range is new.
-    let vin_ranges = unique_ranges(&vin);
-    let vout_ranges = unique_ranges(&vout);
+    let vin_ranges = unique_ranges(&vin)?;
+    let vout_ranges = unique_ranges(&vout)?;
     for (asset_id, pairs) in &vin_ranges {
         // BOTH sides combined (Core's checkAssetsOutputs combines nVinIds
         // and nVoutIds before comparing, tx_verify.cpp:312-331): two input
@@ -890,6 +912,13 @@ fn check_amount(t: &AssetTransfer, meta: &BTreeMap<String, AssetMeta>) -> Result
             asset_id: t.asset_id.clone(),
         });
     }
+    // P6-X01 (finding 113): and the converse — a unique asset never moves
+    // as a plain (fungible) transfer.
+    if !t.is_unique && m.unique {
+        return Err(BuildError::UniqueAssetNotMarked {
+            asset_id: t.asset_id.clone(),
+        });
+    }
     let decimals = m.decimals;
     if decimals > 8 || t.amount % 10i64.pow(8 - decimals as u32) != 0 {
         return Err(BuildError::BadDecimals {
@@ -906,23 +935,41 @@ fn check_amount(t: &AssetTransfer, meta: &BTreeMap<String, AssetMeta>) -> Result
 /// `checkAssetsOutputs` range construction (src/consensus/tx_verify.cpp
 /// @458a069). Non-unique transfers contribute no range. A parsed unique
 /// transfer always carries `unique_id` (the wire format writes it when
-/// `isUnique` is set), so `unwrap_or(0)` is unreachable for decoded data —
-/// it exists only because library code may not `unwrap` (AGENTS.md rule 5).
-fn unique_ranges(transfers: &[Option<AssetTransfer>]) -> BTreeMap<String, Vec<(u64, u64)>> {
+/// `isUnique` is set).
+///
+/// P6-X01 (closing-review finding 113): this is a last guard before a
+/// signature, so nothing is defaulted or clamped — a unique transfer
+/// without an id, a negative count or a range past `u64::MAX` is a typed
+/// refusal (the old code read a missing id as id 0 and saturated the end).
+fn unique_ranges(
+    transfers: &[Option<AssetTransfer>],
+) -> Result<BTreeMap<String, Vec<(u64, u64)>>, BuildError> {
     let mut map: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
     for t in transfers.iter().flatten() {
         if !t.is_unique {
             continue;
         }
-        let start = t.unique_id.unwrap_or(0);
+        let start = t.unique_id.ok_or_else(|| BuildError::UniqueIdMissing {
+            asset_id: t.asset_id.clone(),
+        })?;
         // `check_amount` has refused a non-positive amount (P6-V32), so the
-        // count is never negative; the conversion and the end stay checked.
-        let count = u64::try_from(t.amount / crate::coinselect::ASSET_COIN).unwrap_or(0);
+        // count is never negative; a negative one is refused all the same.
+        let count = u64::try_from(t.amount / crate::coinselect::ASSET_COIN).map_err(|_| {
+            BuildError::AssetAmountNotPositive {
+                asset_id: t.asset_id.clone(),
+                amount: t.amount,
+            }
+        })?;
+        let end = start
+            .checked_add(count)
+            .ok_or_else(|| BuildError::UniqueRangeOverflow {
+                asset_id: t.asset_id.clone(),
+            })?;
         map.entry(t.asset_id.clone())
             .or_default()
-            .push((start, start.saturating_add(count)));
+            .push((start, end));
     }
-    map
+    Ok(map)
 }
 
 /// Sign one input of `tx` with a direct key pair — the key-level core of
@@ -1116,6 +1163,28 @@ mod tests {
     use super::*;
     use crate::keys::Keychain;
     use rl_primitives::network::Params;
+
+    /// P6-X01 (closing-review finding 113): a unique transfer without an id
+    /// is refused — the old code read it as id 0. (The wire format always
+    /// writes the id, so only a hand-built value reaches this guard.)
+    #[test]
+    fn p6_x01_unique_transfer_without_an_id_is_refused() {
+        let t = |unique_id| {
+            Some(AssetTransfer {
+                asset_id: "aa".repeat(32),
+                is_unique: true,
+                unique_id,
+                amount: crate::coinselect::ASSET_COIN,
+            })
+        };
+        let r = unique_ranges(&[t(None)]);
+        assert!(
+            matches!(r, Err(BuildError::UniqueIdMissing { .. })),
+            "{r:?}"
+        );
+        let ok = unique_ranges(&[t(Some(7))]).expect("an id builds a range");
+        assert_eq!(ok.get(&"aa".repeat(32)), Some(&vec![(7, 8)]));
+    }
 
     fn regtest() -> Keychain {
         Keychain::from_seed(&[0x2A; 32], &Params::REGTEST).expect("fixed seed")

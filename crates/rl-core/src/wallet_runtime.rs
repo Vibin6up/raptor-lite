@@ -638,9 +638,22 @@ impl CoreRuntime {
     pub(crate) fn lock(&mut self) {
         self.clear_keys();
         self.spend_window = None;
-        self.drafts.clear();
+        // P6-X01 (closing-review finding 104): the entries of sends being
+        // broadcast right now (`confirming`) stay. They hold no secret and
+        // can never be confirmed again; they are what holds the send's
+        // change index (and, with the ledger record, its coins) until the
+        // broadcast returns — `release_confirmed` or the expiry purge
+        // removes them. Before, a lock in that wait (up to 30 s) dropped
+        // the hold, and a send made right after the unlock could reuse it.
+        // Every draft still awaiting confirmation goes, as before.
+        self.drafts.retain(|_, d| d.confirming);
         // P6-V06-R: the remembered fee refusal goes with the drafts — a
-        // "Send again at Priority" is never built from before a lock.
+        // "Send again at Priority" is never built from before a lock. That
+        // covers a send in flight too: its kept entry forgets the request,
+        // so a refusal that arrives after the lock offers nothing.
+        for d in self.drafts.values_mut() {
+            d.resend = None;
+        }
         self.refused_for_fee = None;
         // P6-V24a: the pending consolidation plan goes with the drafts (it
         // is reviewed again after the unlock); a confirmed run holds signed
@@ -769,16 +782,21 @@ impl CoreRuntime {
                 return Err(e);
             }
         };
-        // The row is verified: receive calls work again, and a cache dropped
-        // by an earlier refusal is rebuilt from it.
-        self.file_changed = false;
-        if self.watch_only.is_none()
-            && let Some(db) = self.db.as_ref()
-            && let Some(xpub) = Self::read_xpub_row(db)?
-        {
-            self.watch_only =
-                Some(WatchOnly::from_xpub(&xpub, DEFAULT_ACCOUNT, &self.params).map_err(map_key)?);
+        // The row is verified: receive calls work again, and the cache is
+        // rebuilt from it. P6-X05 (finding 120): always, not only when an
+        // earlier refusal dropped the cache. A cache built at start from a
+        // row that was swapped then, and put back before this unlock, would
+        // otherwise outlive the check and serve the locked wallet. The new
+        // cache is built before anything is replaced, so a failure here
+        // leaves the runtime as it was.
+        if let Some(db) = self.db.as_ref() {
+            let cache = Self::read_xpub_row(db)?
+                .map(|x| WatchOnly::from_xpub(&x, DEFAULT_ACCOUNT, &self.params))
+                .transpose()
+                .map_err(map_key)?;
+            self.watch_only = cache;
         }
+        self.file_changed = false;
         // P4-B5-F1: every unlock re-registers the imported addresses' rows
         // (idempotent `INSERT OR IGNORE`) — this heals wallets restored
         // before the card: their first unlock after the upgrade gains the
@@ -1089,11 +1107,23 @@ impl CoreRuntime {
     /// test [`count_unused_external`] uses; the payment count and the
     /// received total skip asset coins and conflicted / dropped txs. A
     /// stored address that no longer parses is corrupt data: a typed error.
+    ///
+    /// P6-X05 (finding 120): the `addresses` table is as plain as the xpub
+    /// row, so the stored text is not trusted here either. Every listed
+    /// row's address is derived again at the row's index
+    /// ([`Self::derive_external`]: the keychain while unlocked, else the
+    /// account key) and must match, and the index must be a real one; else
+    /// the whole call is `WalletFileChanged`, as in
+    /// [`Self::first_unpaid_external`]. Nothing is repaired or skipped: a
+    /// list with a row left out would hide the change.
     pub(crate) fn receive_addresses(
         &self,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ReceiveAddress>, CoreError> {
+        if self.file_changed {
+            return Err(CoreError::WalletFileChanged);
+        }
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
         let mut stmt = db
             .conn()
@@ -1145,9 +1175,13 @@ impl CoreRuntime {
                 row.map_err(|e| map_store(StoreError::Db(e)))?;
             let address =
                 Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+            let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
+            if self.derive_external(index)? != address {
+                return Err(CoreError::WalletFileChanged);
+            }
             out.push(ReceiveAddress {
                 address,
-                index: u32::try_from(index).unwrap_or(0),
+                index,
                 label,
                 used,
                 payments: u32::try_from(payments).unwrap_or(u32::MAX),

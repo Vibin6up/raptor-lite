@@ -1581,10 +1581,11 @@ fn global_invokes(body: &str) -> Vec<(String, String)> {
             let after = &stmt[dot + ".invoke_".len()..];
             let name: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
             start = dot + ".invoke_".len() + name.len();
-            if name.is_empty()
-                || !after[name.len()..].starts_with('(')
-                || name.starts_with("accessible_")
-                || name == "from_event_loop"
+            // No `accessible_*` name exemption (P6-X14b): an element's own
+            // accessible actions never count here, since the receiver check
+            // below skips elements, and on a screen global (no ElementHandle)
+            // the name is a callback: `accessible-save` -> `invoke_accessible_save`.
+            if name.is_empty() || !after[name.len()..].starts_with('(') || name == "from_event_loop"
             {
                 continue;
             }
@@ -3103,14 +3104,19 @@ fn accessor() {
     g.invoke_set_label_text(\"Alice\".into());
     tx_detail(&app).invoke_save_label_clicked();
 }
+fn accessible_named() {
+    app.global::<rl_gui::SendForm>().invoke_accessible_save();
+    let g = app.global::<rl_gui::SendForm>();
+    g.invoke_accessible_default_action();
+}
 ";
         let files = vec![(
             "crates/rl-gui/tests/it/ui_x.rs".to_string(),
             text.to_string(),
         )];
         let (v, stale, calls) = invoke_rule_scan(&files, &HashSet::new());
-        assert_eq!(calls, 6, "{v:?}");
-        assert_eq!(v.len(), 6, "{v:?}");
+        assert_eq!(calls, 8, "{v:?}");
+        assert_eq!(v.len(), 8, "{v:?}");
         for (f, cb) in [
             ("inline", "build_future_pressed"),
             ("chained", "blocks_edited"),
@@ -3118,6 +3124,11 @@ fn accessor() {
             ("closure", "change_requested"),
             ("accessor", "set_label_text"),
             ("accessor", "save_label_clicked"),
+            // P6-X14b (Gemini a6 F1): a screen global is no ElementHandle, so
+            // an `accessible_*` name on one is a callback (`accessible-save`),
+            // even one spelled like Slint's element actions.
+            ("accessible_named", "accessible_save"),
+            ("accessible_named", "accessible_default_action"),
         ] {
             assert!(
                 v.iter()
@@ -3146,6 +3157,12 @@ fn binds() {
 }
 fn other_fn_same_name() {
     g.invoke_next_pressed();
+}
+fn element_beside_a_global() {
+    let form = app.global::<rl_gui::SendForm>();
+    let month = ElementHandle::find_by_accessible_label(app.as_ref(), \"Month\").next().unwrap();
+    month.invoke_accessible_increment_action();
+    month.invoke_accessible_default_action();
 }
 fn detail(app: &rl_gui::App) -> (bool, String) {
     let g = app.global::<rl_gui::AssetDetail>();

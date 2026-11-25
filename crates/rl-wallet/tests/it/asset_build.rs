@@ -950,12 +950,15 @@ fn sum_rule_enforced_per_asset_id() {
             script: p2pkh(&hash160(&kc.pubkey_at(0, true, 1).expect("c").serialize())),
         },
     ];
+    // P6-X01 (finding 113): the foreign id here is the fixture's unique
+    // asset, moved as a plain transfer — refused by that guard before the
+    // sums are compared (inputs of zero, outputs of 1 asset).
     assert!(
         matches!(
             builder::build_asset(&inputs, &foreign, &meta(2), &kc),
-            Err(BuildError::AssetSumMismatch { asset_id, .. }) if asset_id == UNIQ_ID,
+            Err(BuildError::UniqueAssetNotMarked { asset_id }) if asset_id == UNIQ_ID,
         ),
-        "the foreign id has inputs of zero and outputs of 1 asset"
+        "the foreign id is refused"
     );
 }
 
@@ -1462,8 +1465,10 @@ fn output_range_not_spent_is_refused() {
     let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, 42, 1), fungible(UNIQ_ID, COIN)]);
     let outputs = v32_outputs(&kc, &[uniq(UNIQ_ID, 42, 1), uniq(UNIQ_ID, 99, 1)]);
     let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    // P6-X01 (finding 113): the fungible unit of a unique asset is now
+    // refused first, so this vector never reaches the range comparison.
     assert!(
-        matches!(r, Err(BuildError::UniqueRangeNotSpent { ref asset_id, start: 99, end: 100 }) if asset_id == UNIQ_ID),
+        matches!(r, Err(BuildError::UniqueAssetNotMarked { ref asset_id }) if asset_id == UNIQ_ID),
         "{r:?}"
     );
 }
@@ -1495,4 +1500,38 @@ fn valid_asset_shapes_still_build() {
         &[fungible(ASSET_ID, 5 * COIN), fungible(ASSET_ID, 20 * COIN)],
     );
     builder::build_asset(&inputs, &outputs, &meta(2), &kc).expect("fungible split");
+}
+
+// ── P6-X01 (closing-review finding 113): the last guards before signing ──
+
+/// A unique asset moved as a plain (fungible) transfer: the sums balance
+/// and no range is involved, so the old builder signed it.
+#[test]
+fn p6_x01_unique_asset_moved_as_fungible_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[fungible(UNIQ_ID, COIN)]);
+    let outputs = v32_outputs(&kc, &[fungible(UNIQ_ID, COIN)]);
+    let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    assert!(
+        matches!(r, Err(BuildError::UniqueAssetNotMarked { ref asset_id }) if asset_id == UNIQ_ID),
+        "{r:?}"
+    );
+}
+
+/// A unique range that runs past `u64::MAX` is a typed refusal. The old
+/// code clamped the end, so `[MAX, MAX)` matched itself and was signed.
+#[test]
+fn p6_x01_unique_range_past_u64_max_is_refused() {
+    let kc = regtest();
+    let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, u64::MAX, 1)]);
+    let outputs = v32_outputs(&kc, &[uniq(UNIQ_ID, u64::MAX, 1)]);
+    let r = builder::build_asset(&inputs, &outputs, &meta(0), &kc);
+    assert!(
+        matches!(r, Err(BuildError::UniqueRangeOverflow { ref asset_id }) if asset_id == UNIQ_ID),
+        "{r:?}"
+    );
+    // The last id that fits still builds.
+    let inputs = v32_inputs(&kc, &[uniq(UNIQ_ID, u64::MAX - 1, 1)]);
+    let outputs = v32_outputs(&kc, &[uniq(UNIQ_ID, u64::MAX - 1, 1)]);
+    builder::build_asset(&inputs, &outputs, &meta(0), &kc).expect("the last id that fits");
 }

@@ -19,5 +19,11 @@ bitcoin = { workspace = true }
 # (envelope v3). Already in Cargo.lock through bip39; allowlisted by this card.
 unicode-normalization = { workspace = true }
 
+[features]
+# P6-W34: test-only KDF run counter (`vault::kdf_runs_with`), so a test counts
+# Argon2id runs instead of timing them. Only rl-core's dev-dependency turns it
+# on; release builds never compile it in.
+test-support = []
+
 [lints]
 workspace = true

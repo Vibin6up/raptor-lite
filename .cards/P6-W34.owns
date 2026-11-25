@@ -1,0 +1,7 @@
+# P6-W34 (one_kdf_run_per_send counts KDF runs instead of timing them)
+.cards/P6-W34.owns
+crates/rl-store/Cargo.toml
+crates/rl-store/src/vault/kdf.rs
+crates/rl-store/src/vault/mod.rs
+crates/rl-core/Cargo.toml
+crates/rl-core/tests/it/send_change.rs
