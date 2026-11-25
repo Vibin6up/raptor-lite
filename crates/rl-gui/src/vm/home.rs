@@ -277,8 +277,9 @@ impl HomeVm {
     /// reference).
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
-        // P6-V30d: the machine's zone once per refresh, not per row.
-        let zone = format::system_zone();
+        // P6-V30d: the zone once per refresh, not per row — the effective
+        // display zone (P6-V44).
+        let zone = format::display_zone();
         self.txs
             .iter()
             .map(|t| {

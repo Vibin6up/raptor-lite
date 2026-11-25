@@ -1776,7 +1776,8 @@ const MONTHS: [&str; 12] = [
 
 /// The "about `<date>`" estimate (decision 2): `now_secs + duration_secs`
 /// formatted as `Dec 15, 2026` — the day in `zone` at that instant (P6-V30b;
-/// P6-V30d: the machine's zone, `format::system_zone`, in production).
+/// P6-V30d/V44: the effective display zone, `format::display_zone`, in
+/// production).
 /// Pre-epoch totals clamp to 1970-01-01.
 #[must_use]
 pub fn about_date(now_secs: i64, duration_secs: i64, zone: &TimeZone) -> String {
@@ -2628,10 +2629,10 @@ impl ReviewVm {
     pub fn lock_line_text(&self) -> String {
         // The pinned test clock wins and reads in UTC (the same text on
         // every machine); production reads the clock now, in the local
-        // zone (P6-V30b; P6-V30d: the machine's zone).
+        // zone (P6-V30b; P6-V44: the effective display zone).
         let (now_secs, zone) = match self.now_secs {
             Some(t) => (t, TimeZone::UTC),
-            None => (Self::clock_now(), crate::vm::format::system_zone()),
+            None => (Self::clock_now(), crate::vm::format::display_zone()),
         };
         let zone = &zone;
         if let Some(p) = &self.future {
