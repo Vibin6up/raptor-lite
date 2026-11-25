@@ -25,12 +25,14 @@ use std::time::Duration;
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
-use rl_core::Txid;
-use rl_core::api::{ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_core::api::{ResetKind, ScriptView, TxDetail, TxStatus, TxSummary};
+use rl_core::{Chain, Txid};
 use rl_gui::config::{ConfigError, GuiConfig, TimeFormat};
 use rl_gui::events::{TipInfo, UiFlush};
 use rl_gui::vm::format;
 use rl_gui::vm::router::Screen;
+use rl_gui::vm::send::{ReviewVm, SendVm};
+use rl_gui::vm::settings_security::reset_note;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -40,6 +42,7 @@ const TS: i64 = 1_794_346_200;
 const PHOENIX: &str = "America/Phoenix";
 const PHOENIX_LINE: &str = "America/Phoenix (MST, UTC-7)";
 const TOKYO_LINE: &str = "Asia/Tokyo (JST, UTC+9)";
+const REGTEST_ADDR: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -555,6 +558,49 @@ fn a_bad_time_setting_in_gui_toml_is_a_config_error() {
 }
 
 // ── the kit part ───────────────────────────────────────────────────────────
+
+/// The callers that take a zone read the one effective zone too: the
+/// futures "about <date>" (no pinned clock: the wall clock in the effective
+/// zone) and the two-step reset note. Kiritimati (UTC+14) and Pago Pago
+/// (UTC-11) are 25 hours apart, so their days differ at any wall-clock
+/// time. The manual zone is set the way the settings VM sets it (the UI
+/// tests above drive that VM).
+#[test]
+fn the_manual_zone_moves_the_lock_line_and_the_reset_note() {
+    let _reset = ResetTime;
+    format::reset_time_settings();
+    let east = format::zone_by_id("Pacific/Kiritimati").expect("tzdb");
+    let west = format::zone_by_id("Pacific/Pago_Pago").expect("tzdb");
+    format::set_detected_zone(Some(west));
+
+    let mut form = SendVm::new(Chain::Regtest);
+    form.set_address(REGTEST_ADDR);
+    form.set_amount("2");
+    let mut sheet = ReviewVm::new(form.build_request().expect("request"), Chain::Regtest);
+    sheet.set_future_open(true);
+    sheet.set_blocks("1440");
+    let detected_line = sheet.lock_line_text();
+    assert!(detected_line.contains("about "), "{detected_line}");
+    // TS is Nov 10, 10:30 in Pago Pago and Nov 11, 11:30 in Kiritimati.
+    let note = reset_note(TS, ResetKind::Code);
+    assert!(note.ends_with("on Nov 10, 2026"), "{note}");
+
+    format::set_time_settings(false, Some(east));
+    let manual_line = sheet.lock_line_text();
+    assert_ne!(
+        manual_line, detected_line,
+        "the about date follows the manual zone"
+    );
+    let note = reset_note(TS, ResetKind::Code);
+    assert!(note.ends_with("on Nov 11, 2026"), "{note}");
+
+    format::set_time_settings(false, None);
+    assert_eq!(
+        sheet.lock_line_text(),
+        detected_line,
+        "off: the detected zone again"
+    );
+}
 
 /// `KitSelect` in its host: named combobox; a click opens the list under it
 /// (pushing what follows down) with the caret in the search line; Down/Up
