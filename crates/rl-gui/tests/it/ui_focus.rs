@@ -932,7 +932,10 @@ fn the_selected_rail_rows_ring_differs_from_its_fill_in_every_scheme() {
         ("ink dark", theme.get_ink_dark()),
     ] {
         let r = contrast(p.on_accent, p.accent);
-        assert!(r >= 3.0, "{name}: the lit row's ring on its fill is {r:.2}:1");
+        assert!(
+            r >= 3.0,
+            "{name}: the lit row's ring on its fill is {r:.2}:1"
+        );
     }
 }
 
