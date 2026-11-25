@@ -9,8 +9,8 @@
 //!   and move straight into `words` (a `Zeroizing<Vec<Zeroizing<String>>>`);
 //!   nothing else in rl-gui ever sees them — the Slint model copy is the one
 //!   display surface, and `clear_words` wipes them when you leave the screen
-//!   (decision 1). There is no file export (Michael's sign-off 10: the backup
-//!   is the words only).
+//!   (decision 1). The words are never written to a file (the encrypted
+//!   wallet-file backup is Tools': `vm/backup.rs`, P6-V26b, P6-V48).
 //! - the passwords are USER INPUT: they live in the `Security` global's
 //!   in-out fields (the kit's masked inputs, P5-A2-1's rules) and are read
 //!   once at the click, moved into the `Core` call — never stored in this

@@ -509,6 +509,99 @@ fn own_txs_drop_after_48h() {
 }
 
 // ---------------------------------------------------------------------------
+// (d2) P6-X01 (closing-review finding 103): record before the broadcast,
+// announce after it, undo when the network did not take it.
+
+fn status_on_disk(path: &Path, txid: &Txid) -> Option<TxStatus> {
+    Ledger::open(path, Params::REGTEST)
+        .expect("ledger open")
+        .status_of(txid)
+        .expect("status_of")
+}
+
+#[test]
+fn p6_x01_record_announce_and_undo_on_the_runtime() {
+    let h = Hash160::of(&[8u8; 20]);
+    let (dir, ledger) = make_ledger("x01-record", &h);
+    let path = dir.join("wallet.sqlite");
+    let side = Arc::new(RecorderSide::new());
+    let (tx, mut rx) = broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side,
+        None,
+        tx,
+        clock_fixed(1_000_000),
+        Some(ledger),
+    );
+    let events = |rx: &mut broadcast::Receiver<Event>| {
+        let mut out = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            out.push(e);
+        }
+        out
+    };
+
+    // The record: on disk and in the registry at once, with no event (the
+    // send is not announced before its broadcast returned).
+    let tx1 = fund_tx(&h, 1_000, 1);
+    let t1 = tx1.txid();
+    assert!(rt.record_own(&tx1).unwrap(), "a new record");
+    assert_eq!(status_on_disk(&path, &t1), Some(TxStatus::Pending));
+    assert!(rt.own().is_tracked(t1));
+    assert!(
+        events(&mut rx).is_empty(),
+        "the record alone emits no event"
+    );
+    assert!(!rt.record_own(&tx1).unwrap(), "known the second time");
+
+    // The broadcast returned: the balance and the row are announced.
+    rt.announce_own(&tx1).unwrap();
+    let evs = events(&mut rx);
+    assert!(
+        matches!(evs.first(), Some(Event::BalanceChanged(_))),
+        "{evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, Event::TxChanged(s) if s.txid == t1)),
+        "{evs:?}"
+    );
+
+    // The network did not take it: no row, not in the rebroadcast set, and
+    // no TxChanged was ever emitted for it. A later announce (a queued
+    // replay) does not bring it back.
+    let tx2 = fund_tx(&h, 2_000, 2);
+    let t2 = tx2.txid();
+    assert!(rt.record_own(&tx2).unwrap());
+    rt.undo_own(t2).unwrap();
+    assert_eq!(status_on_disk(&path, &t2), None, "the record is undone");
+    assert!(!rt.own().is_tracked(t2));
+    rt.announce_own(&tx2).unwrap();
+    assert_eq!(status_on_disk(&path, &t2), None);
+    assert!(!rt.own().is_tracked(t2));
+    assert!(
+        !events(&mut rx)
+            .iter()
+            .any(|e| matches!(e, Event::TxChanged(s) if s.txid == t2)),
+        "an undone send never reaches Activity"
+    );
+
+    // A peer relayed it: the network knows the tx, so the undo keeps it.
+    let tx3 = fund_tx(&h, 3_000, 3);
+    let t3 = tx3.txid();
+    assert!(rt.record_own(&tx3).unwrap());
+    rt.on_event(SpvEvent::Seen {
+        tx: tx3.clone(),
+        peers: 1,
+    })
+    .unwrap();
+    rt.undo_own(t3).unwrap();
+    assert_eq!(status_on_disk(&path, &t3), Some(TxStatus::Pending));
+    assert!(rt.own().is_tracked(t3), "it stays in the rebroadcast set");
+}
+
+// ---------------------------------------------------------------------------
 // (d) mark_address_used takes the runtime lock once (P6-G09, finding 058)
 
 /// `spv_mark_address_used` must hold the slot mutex exactly ONCE. On the

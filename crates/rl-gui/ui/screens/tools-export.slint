@@ -43,6 +43,14 @@ export global ToolsExport {
     in-out property<int> pick-year: 2021;
     in-out property<int> pick-month: 2;
     in-out property<int> pick-day: 26;
+    // P6-V46b (Michael 11-24): the zone line ("Time zone: America/New_York (EST,
+    // UTC-5)", Settings → Time's drop-down label), its info note (how to change
+    // the zone) and whether the note is open (the info button toggles it; Escape
+    // closes it first).
+    in property<string> zone-text;
+    in property<string> zone-note;
+    in property<bool> zone-note-open: false;
+    callback zone-info-pressed;
     callback open-pressed;
     callback cancel-pressed;
     // 1 = the start, 2 = the end.
@@ -162,6 +170,57 @@ component ExportSideRow inherits HorizontalLayout {
         clicked => {
             ToolsExport.clear-pressed(root.side);
         }
+    }
+}
+
+/// P6-V46b (Michael 11-24): the zone the file's dates use, with an info button
+/// (the Activity status-legend pattern: a plain "i", a tooltip that is also its
+/// accessible description) whose press opens or closes a short note on how to
+/// change the zone. The note closing gives the focus back to the button (P6-V28);
+/// a button that holds it already keeps it as it is (no ring after a pointer press).
+component ExportZoneRow inherits VerticalLayout {
+    spacing: Theme.s2;
+
+    property<bool> note-seen: ToolsExport.zone-note-open;
+    changed note-seen => {
+        if (!self.note-seen && !zone-info.has-focus) {
+            zone-info.focus();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.s2;
+
+        Text {
+            horizontal-stretch: 1;
+            text: ToolsExport.zone-text;
+            vertical-alignment: center;
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+        }
+        VerticalLayout {
+            alignment: center;
+            zone-info := KitIconButton {
+                icon: "i";
+                accessible-text: "About the time zone";
+                tooltip: "How to change the time zone";
+                tooltip-end: true;
+                clicked => {
+                    ToolsExport.zone-info-pressed();
+                }
+            }
+        }
+    }
+    if ToolsExport.zone-note-open: Text {
+        text: ToolsExport.zone-note;
+        color: Theme.text;
+        font-size: Theme.t-caption;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+        accessible-label: self.text;
     }
 }
 
@@ -287,6 +346,7 @@ export component ToolsExportSheet inherits Rectangle {
                         set: ToolsExport.to-set;
                         side: 2;
                     }
+                    ExportZoneRow { }
                     if ToolsExport.count-text != "": Text {
                         text: ToolsExport.count-text;
                         color: Theme.text;
