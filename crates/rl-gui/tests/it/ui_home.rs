@@ -886,12 +886,12 @@ fn sync_pill_stays_synced_through_a_routine_round_at_the_tip() {
     );
 }
 
-/// P6-V15 (finding 024): the peers pill. Setting off (the default) ⇒ no pill;
-/// on ⇒ it sits UNDER the sync pill and right-aligned with it, at 1024x700
+/// P6-V15 (finding 024): the peers pill. On by default (P6-W27) ⇒ the pill;
+/// off ⇒ no pill; on ⇒ it sits UNDER the sync pill and right-aligned with it, at 1024x700
 /// and at the 480x360 minimum, and follows the peer flushes ("Connecting…"
 /// before the first report, then the count with its accessible sentence).
 #[test]
-fn home_peers_pill_off_by_default_then_under_the_sync_pill() {
+fn home_peers_pill_on_by_default_then_under_the_sync_pill() {
     let (app, vm) = app_on_home();
     let settle = || {
         for _ in 0..6 {
@@ -902,12 +902,21 @@ fn home_peers_pill_off_by_default_then_under_the_sync_pill() {
         |app: &rl_gui::App, label: &str| ElementHandle::find_by_accessible_label(app, label).next();
     settle();
     assert!(
-        pill_by(app.as_ref(), "Connecting to peers").is_none(),
-        "setting off ⇒ no peers pill"
+        pill_by(app.as_ref(), "Connecting to peers").is_some(),
+        "on by default (P6-W27) ⇒ the peers pill, Connecting…"
     );
 
     let dir = std::env::temp_dir().join(format!("rl-gui-home-peers-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let mut off = rl_gui::config::GuiConfig::defaults(dir.clone());
+    assert!(off.show_peers_on_home, "gui.toml's default is on (P6-W27)");
+    off.show_peers_on_home = false;
+    vm.lock().expect("vm lock").apply_gui_config(off);
+    settle();
+    assert!(
+        pill_by(app.as_ref(), "Connecting to peers").is_none(),
+        "setting off ⇒ no peers pill"
+    );
     let mut cfg = rl_gui::config::GuiConfig::defaults(dir.clone());
     cfg.show_peers_on_home = true;
     vm.lock().expect("vm lock").apply_gui_config(cfg);

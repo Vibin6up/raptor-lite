@@ -64,7 +64,13 @@ on coordinated disclosure before publication.
   secrets in memory while unlocked) — unless your report shows a deeper
   flaw than the one documented;
 - denial of service, social engineering, phishing, and physical access to a
-  machine while it is unlocked;
+  machine while the wallet is unlocked. The app limits what such a person
+  can do, but these are mitigations, not guarantees: sending needs an open
+  5-minute sending window, the "Ask again before sending" switch (on by
+  default) keeps that window, and two-step unlock (2FA) asks for an
+  authenticator code to unlock and to open the window. Two-step unlock
+  protects the app on this computer, not a copy of the wallet file (see
+  [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) §2 and §5.7);
 - behaviour that is unreachable on mainnet.
 
 ## Notes

@@ -559,16 +559,23 @@ fn electrum_box_prefilled_and_empty_means_the_curated_list() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// P6-V15 (finding 024): "Show peers on Home" is off by default; flipping
-/// the Network switch ELEMENT shows the pill on Home at once (no restart)
+/// P6-V15 (finding 024): "Show peers on Home" (on by default since P6-W27).
+/// From off (a user who turned it off), flipping the Network switch ELEMENT shows the pill on Home at once (no restart)
 /// and gui.toml keeps the choice.
 #[test]
 fn show_peers_switch_changes_home_without_a_restart() {
     let dir = temp_dir("show-peers");
-    let (app, vm) = app_on(Screen::SettingsNetwork, GuiConfig::defaults(dir.clone()));
+    let mut cfg = GuiConfig::defaults(dir.clone());
+    assert!(cfg.show_peers_on_home, "on by default (P6-W27)");
+    cfg.show_peers_on_home = false;
+    let (app, vm) = app_on(Screen::SettingsNetwork, cfg);
     let home = || app.global::<rl_gui::Home>();
     let switch = || by_label(app.as_ref(), "Show peers on Home", AccessibleRole::Switch);
-    assert_eq!(switch().accessible_checked(), Some(false), "off by default");
+    assert_eq!(
+        switch().accessible_checked(),
+        Some(false),
+        "off, as this gui.toml says"
+    );
     assert!(!home().get_peers_visible());
 
     switch().mock_single_click(PointerEventButton::Left);
