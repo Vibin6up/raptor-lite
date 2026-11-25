@@ -178,9 +178,14 @@ export component SendReviewSheet inherits Rectangle {
     // shown box (password, or code with two-step on) — the boxes sit in `if`s,
     // so the ask is a counter each box watches. With the window open there is
     // no box and the screen root keeps the focus (Enter never lands on Confirm).
+    // Before the draft is in, the panel is hidden (`sheet-open`): a box focused
+    // there is invisible, and Slint drops an invisible element's focus at the
+    // next key, Escape and all, so the root keeps the focus then too.
     property<int> focus-ask: 0;
     public function focus-box() {
-        root.focus-ask += 1;
+        if (SendReview.sheet-open) {
+            root.focus-ask += 1;
+        }
     }
 
     // P6-V07 (Fable 034): when "Make this a Future" opens, scroll the body to
