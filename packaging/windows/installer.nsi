@@ -90,7 +90,9 @@ RequestExecutionLevel user
 
 ; A running rl-gui.exe cannot be opened for writing: opening its file is a
 ; cheap running probe (finding 050). Retry rechecks until the app is closed;
-; Cancel aborts the whole install/uninstall. NSIS requires the `un.` prefix
+; Cancel aborts the whole install/uninstall. A silent run (/S) answers
+; Cancel (/SD IDCANCEL; without /SD NSIS still shows the box and waits),
+; so it aborts with error level 2. NSIS requires the `un.` prefix
 ; for functions the uninstaller section calls, so the pair below shares one
 ; body.
 Function RL_CHECK_RUNNING
@@ -101,7 +103,7 @@ RL_LOOP:
   FileClose $0
   Return
 RL_PROMPT:
-  MessageBox MB_RETRYCANCEL "Raptor Lite is running. Close it, then press Retry." IDRETRY RL_LOOP IDCANCEL RL_ABORT
+  MessageBox MB_RETRYCANCEL "Raptor Lite is running. Close it, then press Retry." /SD IDCANCEL IDRETRY RL_LOOP IDCANCEL RL_ABORT
 RL_ABORT:
   Abort
 FunctionEnd
@@ -114,7 +116,7 @@ RL_LOOP:
   FileClose $0
   Return
 RL_PROMPT:
-  MessageBox MB_RETRYCANCEL "Raptor Lite is running. Close it, then press Retry." IDRETRY RL_LOOP IDCANCEL RL_ABORT
+  MessageBox MB_RETRYCANCEL "Raptor Lite is running. Close it, then press Retry." /SD IDCANCEL IDRETRY RL_LOOP IDCANCEL RL_ABORT
 RL_ABORT:
   Abort
 FunctionEnd
