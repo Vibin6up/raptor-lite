@@ -1,0 +1,16 @@
+# P6-X14 — delta review v1, a6-packaging wave 1 (Fable F1-F4, GPT F1-F11, partly-fixed 320/321/323/324/330).
+# dist refuses a dirty or untagged tree whatever the signing setup (--allow-dirty = a test build: no signing
+# commands, never signed, "NOT a release build" last line); git status asks for untracked files; the tree is
+# re-checked after the build; one dist run per build dir (lock); deb Depends adds libdbus-1-3 + tzdata,
+# Recommends xdg-desktop-portal | zenity; deb verdict on exact paths; deb licences under usr/share/doc;
+# GUI smoke fails on an unreadable log part and wants the re-launch's start line; verify-release.sh refuses a
+# key that is not the release key (--allow-other-key); the scroll rule's cookbook exemption is UI-dir only;
+# chrono/iana-time-zone comments say they still ship through Slint.
+xtask/src/dist.rs
+xtask/src/checks.rs
+xtask/tests/verify_release.rs
+tools/verify-release.sh
+packaging/linux/deb/control
+Cargo.toml
+deps-allowlist.toml
+.cards/P6-X14.*
