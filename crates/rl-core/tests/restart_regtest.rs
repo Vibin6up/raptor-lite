@@ -243,6 +243,47 @@ fn fund_and_mine(addr: &Address) -> String {
     txid
 }
 
+/// The wallet db under `data_dir` (the first `w.sqlite` found).
+fn wallet_db_path(data_dir: &Path) -> PathBuf {
+    let mut stack = vec![data_dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "w.sqlite") {
+                return p;
+            }
+        }
+    }
+    panic!("no wallet db under the data dir");
+}
+
+/// P6-X03 (finding 213): poll the persisted `scanned_height` until it
+/// reaches `tip`. The live side no longer writes the marker — the runtime
+/// does, in the transaction that books the steady round's scan batch — so
+/// this is the live proof that the marker still moves (a marker that stood
+/// still would re-scan the same blocks every round).
+fn wait_scanned_height(data_dir: &Path, tip: u32, what: &str, bound: Duration) {
+    let path = wallet_db_path(data_dir);
+    let deadline = Instant::now() + bound;
+    loop {
+        let got = rl_store::WalletDb::open(&path)
+            .ok()
+            .and_then(|db| db.settings_get("scanned_height").ok().flatten())
+            .and_then(|s| s.parse::<u64>().ok());
+        if got.is_some_and(|h| h >= u64::from(tip)) {
+            eprintln!("{what}: scanned_height {got:?} reached the tip {tip}");
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: scanned_height {got:?} did not reach the tip {tip} within {bound:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// One Core: create the wallet (mid-run — the Core is already up and
 /// steady), unlock, take a receive address, fund it from the faucet and
 /// mine one block. Returns the funded address.
@@ -345,6 +386,14 @@ fn restart_cores_sync_and_scan() {
         180_000_000,
         "core 3 (C) second fund",
         Duration::from_secs(180),
+    );
+    // P6-X03: the steady round that booked the second coin also stored
+    // its resume marker (one transaction) — it reaches the new tip.
+    wait_scanned_height(
+        &dir_c,
+        chain_tip(),
+        "core 3 (C) steady marker",
+        Duration::from_secs(60),
     );
 
     // ---- Core #4: the four-Core variant — restart onto dir D and

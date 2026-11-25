@@ -37,7 +37,7 @@ use rl_wallet::ledger::Ledger;
 use crate::api::CoreError;
 use crate::spv::{
     ClPhase, HeaderPhase, HiddenBatchFetch, HiddenBlockFetcher, HiddenFetchError, MempoolPhase,
-    ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
+    PumpRound, PumpScanBatch, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvSide,
 };
 
 /// How long after the startup's mempool settle a first steady round may
@@ -190,7 +190,8 @@ impl LiveSide {
     }
 
     /// The persisted scan resume point (`scanned_height`, written by the
-    /// startup scan per batch — P4-A6-2). The pump scans from
+    /// runtime with each booked batch — P4-A6-2, P6-X03; this side only
+    /// READS it). The pump scans from
     /// `scanned_height + 1` (P4-A4-1 decision 2); `None` when there is
     /// no wallet db or the startup scan has not persisted a resume
     /// point yet (the startup scan then owns the range).
@@ -201,24 +202,6 @@ impl LiveSide {
             .ok()
             .flatten()
             .and_then(|s| s.parse::<u64>().ok())
-    }
-
-    /// Persist the pump's scan resume point (P4-A4-1): per batch, capped
-    /// below the lowest withheld height — the same persistence as the
-    /// startup scan (P3-H7 F20 / P4-A6-2). Best-effort: a write failure
-    /// only means the next scan re-asks from an older resume point — it
-    /// never skips.
-    fn persist_scanned_height(&self, height: u64) {
-        let Some(path) = LiveNet::wallet_db_path(self.net.store_dir()) else {
-            return;
-        };
-        if let Err(e) = WalletDb::open(&path)
-            .and_then(|db| db.settings_set("scanned_height", &height.to_string()))
-        {
-            eprintln!(
-                "live pump: persisting scanned_height failed: {e} (older resume = safe rescan)"
-            );
-        }
     }
 
     /// The PoW frontier the ledger already holds (P3-H4 F16 parity for
@@ -503,13 +486,31 @@ impl SpvSide for LiveSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
+        // P6-X03: the runtime drives `pump_round`; this flat form drops
+        // the batches' resume points (a caller that books these events
+        // moves no marker — the range is re-asked, never skipped).
+        let round = self.pump_round();
+        let mut events = round.head;
+        events.extend(round.scan.into_iter().flat_map(|b| b.events));
+        events.extend(round.tail);
+        events
+    }
+
+    fn pump_round(&self) -> PumpRound {
         // P4-A4-1 decision 2 — one steady-state pump, three steps. The
         // runtime applies the returned events exactly as the startup
         // phases do (no new paths into the ledger); every internal
         // failure is logged and skipped — the next pump retries, and a
         // missed round never loses a fact (headers resync from the
         // store, the scan resumes at the persisted point).
+        // P6-X03 (finding 213): this side no longer writes the scan
+        // marker. Each scan batch goes back with its resume point and the
+        // runtime stores the batch's transactions and that marker in one
+        // database transaction — a crash, an app close or a booking error
+        // before the store leaves the old marker, and the next round
+        // re-asks the range.
         let mut events = Vec::new();
+        let mut scan = Vec::new();
 
         // Step 1: sync headers when a peer ANNOUNCED a new tip — or on
         // the very first pump round (a fresh mesh verifies its tip once
@@ -638,12 +639,16 @@ impl SpvSide for LiveSide {
                         if let Some(h) = batch.withheld.iter().map(|(_, h)| *h).min() {
                             lowest_withheld = Some(lowest_withheld.map_or(h, |m| m.min(h)));
                         }
-                        events.extend(Self::scan_batch_events(&batch));
                         let resume = match lowest_withheld {
                             Some(h) => batch.scanned.min(h.saturating_sub(1)),
                             None => batch.scanned,
                         };
-                        self.persist_scanned_height(resume);
+                        // P6-X03: the runtime writes `resume` in the same
+                        // transaction as these events (never before them).
+                        scan.push(PumpScanBatch {
+                            events: Self::scan_batch_events(&batch),
+                            resume,
+                        });
                         if batch.done {
                             break;
                         }
@@ -661,13 +666,18 @@ impl SpvSide for LiveSide {
         // one-shot phase the startup runs (PLAN §5.9). P6-A2q: the first round
         // skips it when it reuses the startup's settle over an unchanged watch
         // (the plan above decided that); every other round runs it as before.
+        let mut tail = Vec::new();
         if plan.mempool_step {
             match self.mempool() {
-                Ok(mp) => events.extend(mp.events),
+                Ok(mp) => tail = mp.events,
                 Err(e) => eprintln!("live pump: mempool step failed: {e}"),
             }
         }
-        events
+        PumpRound {
+            head: events,
+            scan,
+            tail,
+        }
     }
 
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
