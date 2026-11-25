@@ -1704,6 +1704,15 @@ fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// Slint 1.18.1's own accessible actions on an `ElementHandle`
+/// (i-slint-backend-testing `search_api.rs`), without the `invoke_` prefix.
+const SLINT_ACCESSIBLE_ACTIONS: [&str; 4] = [
+    "accessible_default_action",
+    "accessible_increment_action",
+    "accessible_decrement_action",
+    "accessible_expand_action",
+];
+
 /// Every `invoke_<name>(` on the line, in order.
 fn invoke_names(line: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1717,7 +1726,10 @@ fn invoke_names(line: &str) -> Vec<String> {
             start = abs + "invoke_".len() + name.len();
             // P6-V45: an element's own accessible action is rule 1's element
             // path ("a click, key or accessible action"), not a callback call.
-            if !name.starts_with("accessible_") {
+            // Exactly Slint's four (P6-V45-R): Slint doesn't reserve the
+            // prefix, so a component callback `accessible-save` would also
+            // generate `invoke_accessible_save`, and that is a callback call.
+            if !SLINT_ACCESSIBLE_ACTIONS.contains(&name.as_str()) {
                 out.push(name);
             }
         } else {
@@ -2776,13 +2788,20 @@ fn save_via_the_vm() {
     month.invoke_accessible_increment_action();
     month.invoke_accessible_decrement_action();
     book().invoke_save_clicked();
+    book().invoke_accessible_save();
 }
 "
             .to_string(),
         )];
         let (v, _) = click_rule_scan(&files, &ClickRuleAllow::default());
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("invoke_save_clicked"), "{v:?}");
+        // P6-V45-R: a component callback named `accessible-save` is still a
+        // direct callback call; only Slint's own four accessible actions pass.
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().any(|m| m.contains("invoke_save_clicked")), "{v:?}");
+        assert!(
+            v.iter().any(|m| m.contains("invoke_accessible_save")),
+            "{v:?}"
+        );
     }
 
     /// A direct callback call with no element path anywhere is a violation.
