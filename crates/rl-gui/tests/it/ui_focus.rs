@@ -49,9 +49,10 @@ fn pump() {
     mock_elapsed_time(Duration::from_millis(10));
 }
 
-/// An element's box in window coordinates.
+/// An element's box in window coordinates (P6-W31: the second-factor tests
+/// read the focus with these helpers too).
 #[derive(Clone, Copy, Debug)]
-struct Bx {
+pub(crate) struct Bx {
     x: f32,
     y: f32,
     w: f32,
@@ -59,7 +60,7 @@ struct Bx {
 }
 
 impl Bx {
-    fn of(e: &ElementHandle) -> Self {
+    pub(crate) fn of(e: &ElementHandle) -> Self {
         let p = e.absolute_position();
         let s = e.size();
         Self {
@@ -81,13 +82,13 @@ impl Bx {
     }
     /// The ring marks `control`: an outline around it, or an underline
     /// inside its box (KitTextButton).
-    fn marks(&self, control: &Bx) -> bool {
+    pub(crate) fn marks(&self, control: &Bx) -> bool {
         self.holds(control) || control.holds(self)
     }
 }
 
 /// The visible focus rings.
-fn rings(c: &impl ElementRoot) -> Vec<Bx> {
+pub(crate) fn rings(c: &impl ElementRoot) -> Vec<Bx> {
     ElementHandle::find_by_element_type_name(c, "KitFocusRing")
         .map(|e| Bx::of(&e))
         .filter(|b| b.w > 0.0 && b.h > 0.0)
@@ -130,7 +131,7 @@ fn assert_one_focus(app: &App, at: &str) {
 }
 
 /// The one ring (and the root scope does not hold the focus).
-fn one_ring(app: &App, at: &str) -> Bx {
+pub(crate) fn one_ring(app: &App, at: &str) -> Bx {
     let r = rings(app);
     assert_eq!(
         r.len(),
@@ -775,7 +776,14 @@ fn send_amount_then_review_sheet_escape_returns_to_next() {
         Screen::SendReview.discriminant(),
         "the review sheet"
     );
-    assert_one_focus(&app, "the review sheet");
+    // P6-W31 (the focus join): the sheet's password box holds the focus on
+    // arrival (it was the root scope before — the sheet never joined
+    // focus-current()).
+    let arrived = one_ring(&app, "the review sheet on arrival");
+    assert!(
+        arrived.marks(&Bx::of(&control(app.as_ref(), "Password"))),
+        "the review sheet's password box holds the focus (ring {arrived:?})"
+    );
 
     press_key(app.as_ref(), Key::Escape);
     pump();
@@ -823,4 +831,443 @@ fn home_row_opens_the_tx_by_click_and_by_enter() {
         Screen::TxDetail.discriminant(),
         "Enter opens the transaction"
     );
+}
+
+// ── P6-W31: finding 309 (what was left of 031) ─────────────────────────────
+
+/// Whether an element with this accessible label renders.
+fn shown(c: &impl ElementRoot, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(c, label)
+        .next()
+        .is_some()
+}
+
+/// Item 1: the password box's Show/Hide is a tab stop. Tab from the create
+/// form's password box lands on it (its focus underline shows), Space shows
+/// the password and Return hides it again.
+#[test]
+fn password_show_hide_is_a_tab_stop_that_space_and_return_press() {
+    let (app, _vm) = app_at(Screen::OnboardingCreate, 1024.0, 900.0);
+    click(app.as_ref(), &control(app.as_ref(), "Vault password"));
+    pump();
+    let eye = Bx::of(&control(app.as_ref(), "Show password"));
+    press_key(app.as_ref(), Key::Tab);
+    pump();
+    let ring = one_ring(&app, "Tab from the password box");
+    assert!(
+        ring.marks(&eye),
+        "Tab from the password box lands on Show/Hide (ring {ring:?}, eye {eye:?})"
+    );
+    press_key(app.as_ref(), Key::Space);
+    pump();
+    assert!(
+        shown(app.as_ref(), "Hide password"),
+        "Space shows the password"
+    );
+    press_key(app.as_ref(), Key::Return);
+    pump();
+    assert!(
+        shown(app.as_ref(), "Show password"),
+        "Return hides it again"
+    );
+}
+
+/// Item 1: a disabled password box's Show/Hide stays shut — its accessible
+/// action (the assistive-tech press) no longer flips it past `disabled`, and
+/// Tab does not stop on it.
+#[test]
+fn a_disabled_password_box_keeps_show_hide_shut() {
+    init_no_event_loop();
+    let host = FieldHost::new().expect("new");
+    host.set_password(true);
+    host.set_reveal_toggle(true);
+    host.set_disabled(true);
+    host.show().expect("show");
+    pump();
+    let eye = ElementHandle::find_by_accessible_label(&host, "Show password")
+        .next()
+        .expect("the toggle renders");
+    eye.invoke_accessible_default_action();
+    pump();
+    assert!(
+        !host.get_revealed(),
+        "the accessible press flips a disabled box's toggle"
+    );
+    for _ in 0..4 {
+        press_key(&host, Key::Tab);
+        pump();
+        assert!(rings(&host).is_empty(), "Tab stops in a disabled field");
+    }
+}
+
+/// Item 2: the selected rail row's focus ring shows against the row's
+/// accent fill. On Home its row is the lit one; Tab reaches it, and the
+/// ring's colour is ≥ 3:1 against the fill (it was the fill's own colour in
+/// Classic Light, Blue Light and Blue Dark: 1:1). The selected ring is drawn
+/// in `on-accent`, inside the fill; every palette's `on-accent` is ≥ 3:1
+/// against its `accent` (the click-rule keeps a test from switching schemes,
+/// so the six palettes are read, as the token test above does).
+#[test]
+fn the_selected_rail_rows_ring_differs_from_its_fill_in_every_scheme() {
+    let (app, _vm) = app_at(Screen::Home, 1024.0, 900.0);
+    let home = rail_row(&app, "Home");
+    assert_eq!(home.accessible_checked(), Some(true), "Home is the lit row");
+    tab_until(app.as_ref(), &home, "the lit Home row", 40);
+    let (ring, fill) = (
+        app.get_rail_home_ring_color(),
+        app.get_rail_home_fill_color(),
+    );
+    let ratio = contrast(ring, fill);
+    assert!(
+        ratio >= 3.0,
+        "the lit row's ring on its fill is {ratio:.2}:1 (ring {ring:?}, fill {fill:?})"
+    );
+    let theme = app.global::<Theme>();
+    for (name, p) in [
+        ("classic light", theme.get_classic_light()),
+        ("classic dark", theme.get_classic_dark()),
+        ("blue light", theme.get_blue_light()),
+        ("blue dark", theme.get_blue_dark()),
+        ("ink light", theme.get_ink_light()),
+        ("ink dark", theme.get_ink_dark()),
+    ] {
+        let r = contrast(p.on_accent, p.accent);
+        assert!(
+            r >= 3.0,
+            "{name}: the lit row's ring on its fill is {r:.2}:1"
+        );
+    }
+}
+
+/// Item 3: at 480x360 Home scrolls as one page, so the recent rows' inner
+/// list never moves. Tab into the rows (the runtime scrolls the focused list
+/// into view), then wheel the page back until only the first row is left
+/// inside it, the others below the fold (the list keeps the focus while a
+/// part of it shows; Slint drops the focus of an element scrolled wholly out
+/// of view). Then Down through all five and Up back: the ringed row is inside
+/// the page's viewport every time. The old `moved(i)` scrolled only the inner
+/// list, so Down left the ring on a row below the fold, clipped away.
+#[test]
+fn home_rows_stay_in_view_at_480x360_while_the_keyboard_moves() {
+    let (app, vm) = app_at(Screen::Home, 480.0, 360.0);
+    feed_home(&vm, &[1, 2, 3, 4, 5]);
+    let page_el = ElementHandle::find_by_element_id(app.as_ref(), "HomeScreen::page-flick")
+        .next()
+        .expect("Home's page");
+    let page = Bx::of(&page_el);
+    // The rows the page shows whole (a row scrolled away is not found).
+    let rows_in_page = || -> usize {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+            .map(|e| Bx::of(&e))
+            .filter(|b| page.holds(b))
+            .count()
+    };
+    let row_ring = |at: &str| -> Bx {
+        let r = rings(app.as_ref());
+        assert_eq!(
+            r.len(),
+            1,
+            "{at}: one ring shows (a ringed row below the fold is clipped away: rings {r:?})"
+        );
+        assert!(
+            page.holds(&r[0]),
+            "{at}: the ringed row is inside the page viewport (ring {:?}, page {page:?})",
+            r[0]
+        );
+        r[0]
+    };
+    let mut entered = false;
+    for _ in 0..40 {
+        press_key(app.as_ref(), Key::Tab);
+        pump();
+        let rows: Vec<Bx> =
+            ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+                .map(|e| Bx::of(&e))
+                .collect();
+        if rings(app.as_ref())
+            .first()
+            .is_some_and(|r| rows.iter().any(|b| r.marks(b)))
+        {
+            entered = true;
+            break;
+        }
+    }
+    assert!(entered, "Tab reaches the recent rows");
+    row_ring("the first row");
+    assert_eq!(rows_in_page(), 5, "after the Tab all five rows show");
+    // The wheel, a notch at a time (a positive delta scrolls up; each notch
+    // animates 180 ms), until only the first row is left inside the page.
+    for _ in 0..60 {
+        if rows_in_page() == 1 {
+            break;
+        }
+        page_el.scroll(0.0, 12.0);
+        mock_elapsed_time(Duration::from_millis(250));
+        pump();
+    }
+    assert_eq!(
+        rows_in_page(),
+        1,
+        "the wheel leaves the first row inside the page, the rest below the fold"
+    );
+    row_ring("the first row after the wheel");
+    for i in 1..5 {
+        press_key(app.as_ref(), Key::DownArrow);
+        pump();
+        row_ring(&format!("Down to row {}", i + 1));
+    }
+    for i in (0..4).rev() {
+        press_key(app.as_ref(), Key::UpArrow);
+        pump();
+        row_ring(&format!("Up to row {}", i + 1));
+    }
+}
+
+// ── P6-W31: the screens that never joined focus-current() ──────────────────
+
+/// A one-output regtest draft (2 RTM to `REGTEST_ADDR`); a future draft
+/// carries its special fee.
+fn regtest_draft(id: u64, special_fee_sats: Option<u64>) -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(id),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(address),
+            value_sats: Some(200_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// The door posts the sheet-open result and the draft apart (vm/send.rs:
+/// SendSheetOpen on the result channel, the draft through the event loop), so
+/// the review's route can come before its draft. The panel is hidden then and
+/// the root keeps the focus (Escape works); when the draft lands the panel
+/// shows and its password box takes the focus (it stayed on the root before:
+/// the route change had already asked, and found no panel).
+#[test]
+fn review_draft_landing_after_its_route_focuses_the_password_box() {
+    let (app, app_vm) = app_at(Screen::Home, 1024.0, 900.0);
+    let door = Arc::new(CountDoor::default());
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door_dyn, Some(&app_vm));
+    app_vm.lock().expect("vm").set_asset_review(review.clone());
+    send_vm.lock().unwrap().set_spendable(500_000_000); // 5 RTM
+    click(app.as_ref(), &control(app.as_ref(), "Send")); // Home's Send button
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Address"),
+        REGTEST_ADDR,
+    );
+    type_into(app.as_ref(), &control(app.as_ref(), "Amount (RTM)"), "2");
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Next"));
+    // The sheet-open result first, the draft after it.
+    let tx = app_vm.lock().expect("vm").results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    assert!(
+        app_vm.lock().expect("vm").pump_results(),
+        "the sheet-open result pumped"
+    );
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReview.discriminant(),
+        "the review sheet's route"
+    );
+    assert!(
+        app.get_root_focused(),
+        "before the draft is in, the root holds the focus"
+    );
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(regtest_draft(7, None)), true);
+    }
+    pump();
+    let ring = one_ring(&app, "the review sheet once its draft is in");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Password"))),
+        "the password box takes the focus when the draft lands (ring {ring:?})"
+    );
+}
+
+/// Route 11 (the future review) never joined focus-current(). On the review
+/// sheet, "Make this a Future", a block count and "Build future send" (real
+/// clicks and typing) open the future review, and its password box holds
+/// the focus on arrival, as route 10's does (it was the root scope before).
+#[test]
+fn future_review_arrival_focuses_the_password_box() {
+    let (app, app_vm) = app_at(Screen::Home, 1024.0, 900.0);
+    let door = Arc::new(CountDoor::default());
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door_dyn, Some(&app_vm));
+    app_vm.lock().expect("vm").set_asset_review(review.clone());
+    send_vm.lock().unwrap().set_spendable(500_000_000); // 5 RTM
+    click(app.as_ref(), &control(app.as_ref(), "Send")); // Home's Send button
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Address"),
+        REGTEST_ADDR,
+    );
+    type_into(app.as_ref(), &control(app.as_ref(), "Amount (RTM)"), "2");
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Next"));
+    // The Core's answers, the way production delivers them (P5-FX-010).
+    let tx = app_vm.lock().expect("vm").results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(regtest_draft(7, None)), true);
+    }
+    assert!(app_vm.lock().expect("vm").pump_results());
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReview.discriminant(),
+        "the review sheet"
+    );
+
+    click(app.as_ref(), &control(app.as_ref(), "Make this a Future"));
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Unlock after (blocks)"),
+        "100",
+    );
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Build future send"));
+    assert_eq!(
+        *door.drafts.lock().unwrap(),
+        2,
+        "Build asked the door for the future draft"
+    );
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: true });
+    {
+        let mut rg = review.lock().unwrap();
+        send::apply_draft_result(&app, &mut rg, Ok(regtest_draft(8, Some(30_000))), true);
+    }
+    assert!(
+        app_vm.lock().expect("vm").pump_results(),
+        "the future sheet-open result pumped"
+    );
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReviewFuture.discriminant(),
+        "the future review"
+    );
+    let ring = one_ring(&app, "the future review on arrival");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Password"))),
+        "the future review's password box holds the focus (ring {ring:?})"
+    );
+}
+
+/// Route 22 (P6-V26b): Welcome's "Restore from a backup file" (a real click)
+/// opens the restore-from-backup screen with the focus on its first
+/// control, "Choose wallet file…".
+#[test]
+fn restore_from_backup_arrival_focuses_choose_file() {
+    let (app, _vm) = app_at(Screen::OnboardingWelcome, 1024.0, 900.0);
+    click(
+        app.as_ref(),
+        &control(app.as_ref(), "Restore from a backup file"),
+    );
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::OnboardingRestoreBackup.discriminant(),
+        "the restore-from-backup screen"
+    );
+    let ring = one_ring(&app, "restore-from-backup on arrival");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Choose wallet file…"))),
+        "\"Choose wallet file…\" holds the focus (ring {ring:?})"
+    );
+}
+
+/// Left from V28: an onboarding screen's root is not a Tab stop of its own.
+/// Every Tab on the screen, round the whole cycle, puts the ring on a
+/// control — never on the ringless root scope.
+fn onboarding_tab_cycle_has_no_ringless_stop(screen: Screen) {
+    let (app, _vm) = app_at(screen, 1024.0, 900.0);
+    for i in 1..=40 {
+        press_key(app.as_ref(), Key::Tab);
+        pump();
+        let r = rings(app.as_ref());
+        assert_eq!(
+            r.len(),
+            1,
+            "{screen:?}: Tab {i} leaves one ring (rings {r:?}, root scope {})",
+            app.get_root_focused()
+        );
+    }
+}
+
+#[test]
+fn tab_cycle_create_has_no_ringless_stop() {
+    onboarding_tab_cycle_has_no_ringless_stop(Screen::OnboardingCreate);
+}
+
+#[test]
+fn tab_cycle_restore_has_no_ringless_stop() {
+    onboarding_tab_cycle_has_no_ringless_stop(Screen::OnboardingRestore);
+}
+
+#[test]
+fn tab_cycle_import_has_no_ringless_stop() {
+    onboarding_tab_cycle_has_no_ringless_stop(Screen::OnboardingImport);
+}
+
+#[test]
+fn tab_cycle_services_has_no_ringless_stop() {
+    onboarding_tab_cycle_has_no_ringless_stop(Screen::OnboardingServices);
+}
+
+#[test]
+fn tab_cycle_restore_backup_has_no_ringless_stop() {
+    onboarding_tab_cycle_has_no_ringless_stop(Screen::OnboardingRestoreBackup);
+}
+
+/// Left from V28: the restore form's Private / Fast cards are reachable by
+/// keyboard. Tab reaches Fast (the ring marks the card), Space picks it, and
+/// Left / Right move the pick and the ring between the two.
+#[test]
+fn restore_mode_cards_take_tab_space_and_arrows() {
+    let (app, _vm) = app_at(Screen::OnboardingRestore, 1024.0, 900.0);
+    let checked = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::RadioButton))
+            .and_then(|e| e.accessible_checked())
+    };
+    let fast = control(app.as_ref(), "Fast");
+    tab_until(app.as_ref(), &fast, "the Fast card", 60);
+    press_key(app.as_ref(), Key::Space);
+    pump();
+    assert_eq!(checked("Fast"), Some(true), "Space picks Fast");
+    assert_eq!(checked("Private"), Some(false));
+    press_key(app.as_ref(), Key::LeftArrow);
+    pump();
+    assert_eq!(checked("Private"), Some(true), "Left picks Private");
+    let ring = one_ring(&app, "after Left");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Private"))),
+        "the ring moved to Private (ring {ring:?})"
+    );
+    press_key(app.as_ref(), Key::RightArrow);
+    pump();
+    assert_eq!(checked("Fast"), Some(true), "Right picks Fast again");
 }

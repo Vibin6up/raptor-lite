@@ -52,6 +52,10 @@ component NavRow inherits FocusScope {
     height: Theme.s6 + Theme.s2; // 40 px row
     enabled: true;
 
+    // P6-W31 (finding 309 item 2): test mirrors — the ring's colour and the fill it sits on.
+    out property<color> ring-color: focus-ring.ring-color;
+    out property<color> fill-color: background.background;
+
     // P6-V28 (finding 031): the focus ring follows KEYBOARD focus (KitFocusRing).
     property<bool> keyboard-focus: false;
     focus-gained(reason) => {
@@ -77,11 +81,16 @@ component NavRow inherits FocusScope {
         background: root.selected ? Theme.accent : transparent;
     }
 
+    // P6-W31 (finding 309 item 2): on the lit row the ring token can be the fill's own
+    // colour (Classic Light, Blue Light, Blue Dark: accent == accent-text), so there
+    // the ring is drawn in `on-accent` (≥ 4.5:1 against the accent) one ring-width
+    // INSIDE the fill — accent on both sides of it in every theme.
     focus-ring := KitFocusRing {
         shown: root.has-focus && root.keyboard-focus;
         target-width: root.width;
         target-height: root.height;
-        gap: 0px;
+        gap: root.selected ? -Theme.focus-ring-width : 0px;
+        ring-color: root.selected ? Theme.on-accent : Theme.focus-ring-color;
     }
 
     label-t := Text {
@@ -122,6 +131,9 @@ export component NavRail inherits Rectangle {
     /// The current `Screen` discriminant (app.slint binds it to
     /// `Router.route`); -1 = nothing lit (e.g. before first sync).
     in property<int> selected-route: -1;
+    // P6-W31 (finding 309 item 2): test mirrors — the Home row's ring colour and fill.
+    out property<color> home-ring-color: nav-home.ring-color;
+    out property<color> home-fill-color: nav-home.fill-color;
     // The rail width: "Address book" at t-body + s4 margins fits in
     // Theme.s8 * 3 (144 px); app.slint offsets the screens by it.
     width: Theme.s8 * 3;

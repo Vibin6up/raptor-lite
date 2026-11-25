@@ -16,6 +16,7 @@ import { Theme } from "../theme.slint";
 import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
+import { KitFocusRing } from "../components/kit.slint"; // P6-W31: the mode cards' ring
 import { ListView } from "std-widgets.slint";
 
 /// The restore screen's view state (the VM writes; the form reads).
@@ -63,11 +64,52 @@ export global OnboardingRestore {
     callback password-edited(t: string, name: string); // P6-V20
 }
 
+// P6-W31 (left from V28): a Private / Fast card's keyboard stop (one per card, over
+// the card). Space / Return pick the card; Left / Up pick Private and Right / Down
+// pick Fast (the radio-group arrows — the screen moves the focus with the pick). The
+// kit ring shows while the card holds KEYBOARD focus; a pointer press drops it.
+component ModeCardKeys inherits FocusScope {
+    in property<int> mode: 0;
+    in-out property<bool> keyboard-focus: false;
+    callback pick(mode: int);
+
+    focus-gained(reason) => {
+        root.keyboard-focus = reason != FocusReason.pointer-click;
+    }
+    focus-lost(reason) => {
+        root.keyboard-focus = false;
+    }
+    key-pressed(event) => {
+        if (event.text == Key.Space || event.text == Key.Return) {
+            root.pick(root.mode);
+            return accept;
+        }
+        if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+            root.pick(0);
+            return accept;
+        }
+        if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+            root.pick(1);
+            return accept;
+        }
+        return reject;
+    }
+
+    KitFocusRing {
+        shown: root.has-focus && root.keyboard-focus;
+        target-width: root.width;
+        target-height: root.height;
+    }
+}
+
 export component OnboardingRestoreScreen inherits FocusScope {
     // Window focus lands here while this screen is shown; it forwards to the
     // name field. Both step groups are always DECLARED (visibility is bound),
     // so the forward-focus target always exists (P5-A2-1 pattern).
     forward-focus: name-field;
+    // P6-W31 (left from V28): the root is no Tab stop of its own (it drew no ring);
+    // focus() still forwards to the first control.
+    focus-on-tab-navigation: false;
 
     // Test mirror (PLAN §7): did focus land in the name field.
     out property<bool> name-focused: name-field.has-focus;
@@ -400,6 +442,18 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     }
                                 }
 
+                                private-key := ModeCardKeys {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mode: 0;
+                                    pick(m) => {
+                                        OnboardingRestore.mode-selected(m);
+                                        if (m == 1) {
+                                            fast-key.focus();
+                                        }
+                                    }
+                                }
+
                                 private-click := TouchArea {
                                     width: parent.width;
                                     height: parent.height;
@@ -407,6 +461,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     accessible-checkable: true;
                                     accessible-checked: OnboardingRestore.mode-sel == 0;
                                     accessible-label: "Private";
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) {
+                                            private-key.keyboard-focus = false;
+                                        }
+                                    }
                                     clicked => {
                                         OnboardingRestore.mode-selected(0);
                                     }
@@ -484,6 +543,18 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     }
                                 }
 
+                                fast-key := ModeCardKeys {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mode: 1;
+                                    pick(m) => {
+                                        OnboardingRestore.mode-selected(m);
+                                        if (m == 0) {
+                                            private-key.focus();
+                                        }
+                                    }
+                                }
+
                                 fast-click := TouchArea {
                                     width: parent.width;
                                     height: parent.height;
@@ -491,6 +562,11 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     accessible-checkable: true;
                                     accessible-checked: OnboardingRestore.mode-sel == 1;
                                     accessible-label: "Fast";
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) {
+                                            fast-key.keyboard-focus = false;
+                                        }
+                                    }
                                     clicked => {
                                         OnboardingRestore.mode-selected(1);
                                     }
