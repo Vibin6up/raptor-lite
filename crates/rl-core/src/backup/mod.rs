@@ -1,18 +1,24 @@
 //! The encrypted wallet-file backup and its restore (P6-V23; finding 065
-//! part A; Michael 11-22 and 11-24).
+//! part A; Michael 11-22 and 11-24. Format version 2, authenticated with
+//! the wallet password: P6-X02, closing-review finding 201, Michael 11-24).
 //!
 //! - [`CoreRuntime::backup_wallet`] asks the password, and the code when
 //!   two-step unlock is on, every time through [`CoreRuntime::authorize`]
 //!   (also while unlocked), then writes the store's backup envelope
-//!   ([`rl_store::backup::backup`]: WAL checkpoint, then magic, version,
-//!   length, database image, SHA-256) to a **new** file: a temporary file
-//!   in the same folder, owner-only on Unix from creation, flushed, then
-//!   moved into place without replacing anything. On any error nothing is
-//!   left behind.
-//! - [`CoreRuntime::restore_backup`] verifies the envelope before any
-//!   byte is written, checks the schema, proves the password opens the
-//!   backup's vault, refuses a wallet that is already here, and only then
-//!   places the wallet as `wallets/<name>.sqlite`, locked.
+//!   ([`rl_store::backup::backup`]: a snapshot of the database inside the
+//!   version 2 envelope, whose HMAC-SHA-256 is keyed from that password
+//!   and covers the whole file) to a **new** file: a temporary file in the
+//!   same folder, owner-only on Unix from creation, flushed, then moved
+//!   into place without replacing anything. On any error nothing is left
+//!   behind.
+//! - [`CoreRuntime::restore_backup`] reads the file bounded (a regular
+//!   file under the store's size cap), then authenticates the whole
+//!   envelope with the password before any byte is written and before
+//!   SQLite sees the image. Only then it checks the schema, proves the
+//!   password opens the backup's vault, refuses a wallet that is already
+//!   here, and places the wallet as `wallets/<name>.sqlite`, locked. A
+//!   version 1 file (never written by a release; its check was an unkeyed
+//!   SHA-256) is refused with `BackupOldFormat`.
 //!
 //! No path appears in an error, a log line or an event (finding 065).
 
@@ -74,7 +80,8 @@ impl CoreRuntime {
         // password, then the code, every time. The secrets go at once.
         drop(self.authorize(password, code)?);
         let db = self.db.as_ref().ok_or(CoreError::NoWallet)?;
-        let bytes = write_new_backup(db, dest)?;
+        // The password that just opened the vault keys the file's MAC.
+        let bytes = write_new_backup(db, dest, password)?;
         Ok(BackupInfo {
             bytes,
             wallet_name: self.wallet_name().unwrap_or_default().to_owned(),
@@ -88,10 +95,12 @@ impl CoreRuntime {
         name: &str,
         password: &[u8],
     ) -> Result<WalletInfo, CoreError> {
-        // 1. The envelope (magic, version, length, checksum), before any
-        //    byte is written.
-        let file = std::fs::read(src).map_err(|e| read_error(&e))?;
-        let payload = rl_store::backup::decode(&file).map_err(envelope_error)?;
+        // 1. The envelope, before any byte is written and before anything
+        //    in the file is used: a bounded read (a regular file under the
+        //    size cap), then magic, version, length, and the password's
+        //    HMAC over the whole file. A wrong password ends here.
+        let file = rl_store::backup::read_file(src).map_err(read_file_error)?;
+        let payload = rl_store::backup::decode(&file, password).map_err(envelope_error)?;
         // 2. The new wallet's name.
         validate_wallet_name(name)?;
         // 3. A scratch copy beside the wallets (the same file system, so
@@ -106,8 +115,10 @@ impl CoreRuntime {
         // 5. The normal open, with its migrations (an older backup moves
         //    forward here).
         let db = WalletDb::open(scratch.path()).map_err(open_error)?;
-        // 6. The password opens the backup's vault. No code here: the
-        //    wallet's own unlock asks it.
+        // 6. The password opens the backup's vault too (it authenticated
+        //    the file in step 1; a file with no vault, or one under another
+        //    password, is still refused). No code here: the wallet's own
+        //    unlock asks it.
         prove_password(&db, password)?;
         // 7. This computer: the same wallet, the name, one wallet per data
         //    folder.
@@ -158,7 +169,7 @@ impl CoreRuntime {
 
 /// Write the store's backup of `db` to a new file at `dest` (see the
 /// module doc). Returns the bytes in the file.
-fn write_new_backup(db: &WalletDb, dest: &Path) -> Result<u64, CoreError> {
+fn write_new_backup(db: &WalletDb, dest: &Path, password: &[u8]) -> Result<u64, CoreError> {
     let dir = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -167,7 +178,7 @@ fn write_new_backup(db: &WalletDb, dest: &Path) -> Result<u64, CoreError> {
     // The handle closes first: the store's backup writes by path into
     // this file, which keeps the owner-only mode it was created with.
     drop(handle);
-    let payload = store_backup(db, temp.path())?;
+    let payload = store_backup(db, temp.path(), password)?;
     #[cfg(test)]
     test_seam::fail_point()?;
     OpenOptions::new()
@@ -177,15 +188,15 @@ fn write_new_backup(db: &WalletDb, dest: &Path) -> Result<u64, CoreError> {
         .map_err(|e| write_error(&e))?;
     place_new(temp, dest)?;
     sync_dir(dir);
-    Ok((payload + rl_store::backup::HEADER_LEN + rl_store::backup::CHECKSUM_LEN) as u64)
+    Ok((payload + rl_store::backup::HEADER_LEN + rl_store::backup::MAC_LEN) as u64)
 }
 
 /// The store's backup into `out`, with a short retry while the WAL
 /// checkpoint is busy.
-fn store_backup(db: &WalletDb, out: &Path) -> Result<usize, CoreError> {
+fn store_backup(db: &WalletDb, out: &Path, password: &[u8]) -> Result<usize, CoreError> {
     let mut tries = 1;
     loop {
-        match rl_store::backup::backup(db, out) {
+        match rl_store::backup::backup(db, out, password) {
             Ok(n) => return Ok(n),
             Err(StoreError::WalBusy) if tries < BUSY_TRIES => {
                 tries += 1;
@@ -197,6 +208,11 @@ fn store_backup(db: &WalletDb, out: &Path) -> Result<usize, CoreError> {
                 ));
             }
             Err(StoreError::Io(e)) => return Err(write_error(&e)),
+            Err(StoreError::Backup(BackupError::TooLarge)) => {
+                return Err(CoreError::Other(
+                    "The wallet file is too large to back up.".into(),
+                ));
+            }
             Err(e) => return Err(map_store(e)),
         }
     }
@@ -354,9 +370,14 @@ fn sweep_scratch(dir: &Path) {
 }
 
 /// Refuse a schema newer than this build (and a file with no wallet
-/// schema at all) before the store's open migrates anything.
+/// schema at all) before the store's open migrates anything. The image
+/// was authenticated in step 1; it is still opened as data from disk
+/// (card C-J2-4): the store's hardening (`trusted_schema = OFF`,
+/// defensive mode) is set before the first statement, as every
+/// `WalletDb` open sets it.
 fn check_schema(path: &Path) -> Result<(), CoreError> {
     let conn = rusqlite::Connection::open(path).map_err(|_| CoreError::BackupDamaged)?;
+    rl_store::db::harden(&conn).map_err(|_| CoreError::BackupDamaged)?;
     let have =
         rl_store::migrations::current_version(&conn).map_err(|_| CoreError::BackupDamaged)?;
     let known = rl_store::migrations::MIGRATIONS
@@ -386,12 +407,32 @@ fn prove_password(db: &WalletDb, password: &[u8]) -> Result<(), CoreError> {
     }
 }
 
+/// The store's envelope refusals in Core's words. A wrong password and a
+/// changed file are told apart (the store's password check tag): the
+/// first is `WrongPassword`, as at unlock; the second is `BackupDamaged`.
 fn envelope_error(e: BackupError) -> CoreError {
     match e {
-        BackupError::UnsupportedVersion(_) => CoreError::BackupTooNew,
-        BackupError::BadMagic | BackupError::Truncated | BackupError::ChecksumMismatch => {
-            CoreError::BackupDamaged
+        BackupError::Authentication => CoreError::WrongPassword,
+        BackupError::LegacyVersion => CoreError::BackupOldFormat,
+        BackupError::UnsupportedVersion(v) if v > rl_store::backup::FORMAT_VERSION => {
+            CoreError::BackupTooNew
         }
+        BackupError::UnsupportedVersion(_)
+        | BackupError::BadMagic
+        | BackupError::Truncated
+        | BackupError::TooLarge
+        | BackupError::KdfParams
+        | BackupError::Tampered => CoreError::BackupDamaged,
+    }
+}
+
+/// A refused bounded read: too large is a file that is no backup; the
+/// rest is the OS reason (never the path).
+fn read_file_error(e: StoreError) -> CoreError {
+    match e {
+        StoreError::Backup(e) => envelope_error(e),
+        StoreError::Io(e) => read_error(&e),
+        other => map_store(other),
     }
 }
 

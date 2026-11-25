@@ -77,6 +77,9 @@ pub const DAMAGED: &str = "This file isn't a Raptor Lite backup, or it is damage
 /// `BackupTooNew` (the brief's words).
 pub const TOO_NEW: &str =
     "This backup is from a newer version of Raptor Lite. Update the app first.";
+/// `BackupOldFormat` (P6-X02: a version 1 file from a test build; Core's
+/// own words).
+pub const OLD_FORMAT: &str = "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup.";
 /// `WalletAlreadyHere` (the brief's words).
 pub const ALREADY_HERE: &str = "This wallet is already on this computer.";
 /// A wallet with the typed name exists.
@@ -405,6 +408,7 @@ impl RestoreBackupVm {
         match e {
             CoreError::BackupDamaged => self.file_error = DAMAGED.to_owned(),
             CoreError::BackupTooNew => self.file_error = TOO_NEW.to_owned(),
+            CoreError::BackupOldFormat => self.file_error = OLD_FORMAT.to_owned(),
             CoreError::Io(_) => self.file_error = READ_FAILED.to_owned(),
             CoreError::WrongPassword => self.password_error = WRONG_PASSWORD.to_owned(),
             CoreError::WalletAlreadyHere => self.form_error = ALREADY_HERE.to_owned(),
@@ -820,6 +824,9 @@ mod tests {
         let mut r = RestoreBackupVm::default();
         r.apply_error(&CoreError::BackupDamaged);
         assert_eq!(r.file_error, DAMAGED);
+        r.apply_error(&CoreError::BackupOldFormat);
+        assert_eq!(r.file_error, OLD_FORMAT);
+        assert_eq!(OLD_FORMAT, CoreError::BackupOldFormat.to_string());
         r.apply_error(&CoreError::WalletAlreadyHere);
         assert_eq!(r.form_error, ALREADY_HERE);
     }

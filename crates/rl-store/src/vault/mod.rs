@@ -31,3 +31,18 @@ pub use kdf::{
     measure_unlock,
 };
 pub use secrets::{PAYLOAD_VERSION, RESET_HASH_LEN, TOTP_SECRET_LEN, VaultSecrets};
+
+pub(crate) use blob::random_salt;
+
+/// One KDF run over the NFC form of `password` (the encoding every new
+/// vault write uses) with explicit, validated parameters. For the backup
+/// envelope's keys (`crate::backup`, P6-X02): its salt is its own, so the
+/// result is never a vault key.
+pub(crate) fn derive_nfc_key(
+    params: &KdfParams,
+    password: &[u8],
+    salt: &[u8],
+) -> Result<zeroize::Zeroizing<[u8; KEY_LEN]>, crate::error::VaultError> {
+    let input = store::kdf_input(password, blob::PasswordEncoding::Nfc);
+    kdf::derive_key_with(params, &input, salt)
+}
