@@ -1,0 +1,11 @@
+# P6-X07 — closing review v1: send sheet (findings 102, 105, 106, 302).
+# 102/302: an asset sheet posts ReviewSheetClosed only when it really closes (sent, or a failure the
+# sheet does not keep), so a wrong password / code / shut window keeps the sheet, the draft and the error.
+# 105: Confirm is off while a future rebuild is pending (can_confirm checks `building`).
+# 106: a payment link with an amount turns Fee included off (Michael 11-24: approved for v1).
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_send_form.rs
+.cards/P6-X07.*
