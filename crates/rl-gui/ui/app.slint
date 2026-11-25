@@ -42,7 +42,7 @@ import { ActivityScreen } from "screens/activity.slint";
 import { TxDetailScreen } from "screens/tx-detail.slint";
 import { FuturesScreen } from "screens/futures.slint";
 import { SendScreen } from "screens/send.slint";
-import { SendReviewScreen } from "screens/send-review.slint";
+import { SendReviewScreen, SendReview } from "screens/send-review.slint";
 import { SendReviewFutureScreen } from "screens/send-review-future.slint";
 import { AssetsScreen } from "screens/assets.slint";
 import { AssetDetailScreen } from "screens/asset-detail.slint";
@@ -248,6 +248,18 @@ export component App inherits Window {
     changed route-seen => {
         root.focus-current();
         root.route-from = root.route-seen;
+    }
+    // P6-W31: the send review's route and its draft come apart (the door posts
+    // SendSheetOpen on the result channel and the draft through the event loop,
+    // either can run first), so the panel can show after the route did. When it
+    // shows (or hides) on 10 / 11, the focus is asked again: its box, or the root
+    // while the panel is hidden (a box hidden with the panel loses the focus, and
+    // Escape with it).
+    property<bool> send-sheet-seen: SendReview.sheet-open;
+    changed send-sheet-seen => {
+        if (Router.route == 10 || Router.route == 11) {
+            root.focus-current();
+        }
     }
     // P6-V28: test mirror — the root scope holds the focus (no ring: no control has it).
     out property<bool> root-focused: scope.has-focus;

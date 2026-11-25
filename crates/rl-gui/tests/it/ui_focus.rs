@@ -1048,6 +1048,60 @@ fn regtest_draft(id: u64, special_fee_sats: Option<u64>) -> Draft {
     }
 }
 
+/// The door posts the sheet-open result and the draft apart (vm/send.rs:
+/// SendSheetOpen on the result channel, the draft through the event loop), so
+/// the review's route can come before its draft. The panel is hidden then and
+/// the root keeps the focus (Escape works); when the draft lands the panel
+/// shows and its password box takes the focus (it stayed on the root before:
+/// the route change had already asked, and found no panel).
+#[test]
+fn review_draft_landing_after_its_route_focuses_the_password_box() {
+    let (app, app_vm) = app_at(Screen::Home, 1024.0, 900.0);
+    let door = Arc::new(CountDoor::default());
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door_dyn, Some(&app_vm));
+    app_vm.lock().expect("vm").set_asset_review(review.clone());
+    send_vm.lock().unwrap().set_spendable(500_000_000); // 5 RTM
+    click(app.as_ref(), &control(app.as_ref(), "Send")); // Home's Send button
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Address"),
+        REGTEST_ADDR,
+    );
+    type_into(app.as_ref(), &control(app.as_ref(), "Amount (RTM)"), "2");
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Next"));
+    // The sheet-open result first, the draft after it.
+    let tx = app_vm.lock().expect("vm").results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    assert!(
+        app_vm.lock().expect("vm").pump_results(),
+        "the sheet-open result pumped"
+    );
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReview.discriminant(),
+        "the review sheet's route"
+    );
+    assert!(
+        app.get_root_focused(),
+        "before the draft is in, the root holds the focus"
+    );
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(regtest_draft(7, None)), true);
+    }
+    pump();
+    let ring = one_ring(&app, "the review sheet once its draft is in");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Password"))),
+        "the password box takes the focus when the draft lands (ring {ring:?})"
+    );
+}
+
 /// Route 11 (the future review) never joined focus-current(). On the review
 /// sheet, "Make this a Future", a block count and "Build future send" (real
 /// clicks and typing) open the future review, and its password box holds
