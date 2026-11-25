@@ -638,9 +638,22 @@ impl CoreRuntime {
     pub(crate) fn lock(&mut self) {
         self.clear_keys();
         self.spend_window = None;
-        self.drafts.clear();
+        // P6-X01 (closing-review finding 104): the entries of sends being
+        // broadcast right now (`confirming`) stay. They hold no secret and
+        // can never be confirmed again; they are what holds the send's
+        // change index (and, with the ledger record, its coins) until the
+        // broadcast returns — `release_confirmed` or the expiry purge
+        // removes them. Before, a lock in that wait (up to 30 s) dropped
+        // the hold, and a send made right after the unlock could reuse it.
+        // Every draft still awaiting confirmation goes, as before.
+        self.drafts.retain(|_, d| d.confirming);
         // P6-V06-R: the remembered fee refusal goes with the drafts — a
-        // "Send again at Priority" is never built from before a lock.
+        // "Send again at Priority" is never built from before a lock. That
+        // covers a send in flight too: its kept entry forgets the request,
+        // so a refusal that arrives after the lock offers nothing.
+        for d in self.drafts.values_mut() {
+            d.resend = None;
+        }
         self.refused_for_fee = None;
         // P6-V24a: the pending consolidation plan goes with the drafts (it
         // is reviewed again after the unlock); a confirmed run holds signed

@@ -1,0 +1,15 @@
+# P6-X01 (closing review 103/104/110/113: record the own send before the broadcast; the send hold survives a lock; signing guards complete)
+.cards/P6-X01.owns
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/src/wallet_runtime.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-core/tests/it/runtime.rs
+crates/rl-core/tests/it/send_change_reuse.rs
+crates/rl-spv/src/broadcast.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-wallet/src/ledger/mod.rs
+crates/rl-wallet/tests/it/asset_build.rs
+crates/rl-wallet/tests/it/ledger_own_broadcast.rs
+docs/PLAN.md

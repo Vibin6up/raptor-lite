@@ -659,3 +659,434 @@ fn export_refuses_the_data_folder_and_says_when_no_dialog_opens() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+// ---- P6-V46b: the zone in force ---------------------------------------------
+//
+// These tests pin no zone: the export follows the time settings
+// (`format::time_settings`, P6-V44). The detected zone is injected with
+// `format::set_detected_zone` (never the machine's), in zones without summer
+// time (Phoenix, Tokyo, Kolkata) or a whole day apart (Pago Pago, Kiritimati),
+// so every expected text holds in any season. The settings are process-wide:
+// the gate runs this binary serially and `ResetTime` puts the defaults back.
+
+/// Puts the process-wide time settings back to the defaults when a test
+/// ends (pass or fail).
+struct ResetTime;
+
+impl Drop for ResetTime {
+    fn drop(&mut self) {
+        rl_gui::vm::format::reset_time_settings();
+    }
+}
+
+/// The zone line in Phoenix (UTC−7, no summer time).
+const PHOENIX_LINE: &str = "Time zone: America/Phoenix (MST, UTC-7)";
+/// The zone line in Tokyo (UTC+9).
+const TOKYO_LINE: &str = "Time zone: Asia/Tokyo (JST, UTC+9)";
+/// The zone line in Kolkata (UTC+5:30).
+const KOLKATA_LINE: &str = "Time zone: Asia/Kolkata (IST, UTC+5:30)";
+/// The info button's name and its tooltip (= accessible description).
+const ZONE_INFO: &str = "About the time zone";
+const ZONE_TIP: &str = "How to change the time zone";
+use rl_gui::vm::export::ZONE_NOTE;
+
+fn zone(id: &str) -> rl_gui::vm::format::TimeZone {
+    rl_gui::vm::format::zone_by_id(id).unwrap_or_else(|| panic!("tzdb has {id}"))
+}
+
+/// Today's calendar day in the zone `id` (an independent reading: V44's
+/// offset at this instant).
+fn today_in(id: &str) -> Ymd {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    let now = i64::try_from(now).expect("fits");
+    let off = rl_gui::vm::format::offset_at(now, &zone(id)).expect("in range");
+    Ymd::from_unix_secs(now + i64::from(off))
+}
+
+fn iso(d: Ymd) -> String {
+    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+}
+
+/// `KitToday`'s day (a read of the global the date picker's bound uses).
+fn kit_today(app: &App) -> Ymd {
+    let k = app.global::<rl_gui::KitToday>();
+    Ymd::new(k.get_year(), k.get_month(), k.get_day())
+}
+
+/// The day the picker view opened on (a read of its wheels' global).
+fn picker_day(app: &App) -> Ymd {
+    let g = app.global::<rl_gui::ToolsExport>();
+    Ymd::new(g.get_pick_year(), g.get_pick_month(), g.get_pick_day())
+}
+
+/// One key press and release through the window.
+fn key(app: &App, k: slint::platform::Key) {
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+    tick(2);
+}
+
+/// A received transaction at `unix`.
+fn tx_at(n: u8, unix: i64) -> ExportTx {
+    let mut b = [0u8; 32];
+    b[0] = n;
+    ExportTx::of(TxSummary {
+        txid: Txid::from_stored(b),
+        height: Some(1000 + u32::from(n)),
+        timestamp: unix,
+        status: TxStatus::Confirmed,
+        net_sats: 100_000_000,
+        label: None,
+        instant_locked: false,
+        consolidation: false,
+    })
+}
+
+/// Four transactions around Jan 6, 2026 whose UTC day and Phoenix day
+/// (UTC−7) differ (given newest first):
+/// 1 at Jan 6 02:00 UTC = Jan 5 19:00 MST; 2 at Jan 6 12:00 UTC = Jan 6
+/// 05:00 MST; 3 at Jan 7 03:00 UTC = Jan 6 20:00 MST; 4 at Jan 7 06:30 UTC
+/// = Jan 6 23:30 MST. Phoenix's Jan 6 holds 2, 3 and 4; UTC's holds 1 and
+/// 2; from Tokyo's Jan 6 on (UTC+9: Jan 5 15:00 UTC) the range holds all
+/// four.
+fn around_midnight() -> FixedSource {
+    let jan6 = Ymd::new(2026, 1, 6).unix_start();
+    let jan7 = Ymd::new(2026, 1, 7).unix_start();
+    FixedSource {
+        txs: vec![
+            tx_at(4, jan7 + 6 * 3600 + 1800),
+            tx_at(3, jan7 + 3 * 3600),
+            tx_at(2, jan6 + 12 * 3600),
+            tx_at(1, jan6 + 2 * 3600),
+        ],
+        tip: Some(1010),
+    }
+}
+
+/// [`unlocked_at_tools`] with the zone NOT pinned: the detected zone is
+/// `detected` (injected after `AppVm::new`, which resets the settings, and
+/// before `gui.toml` seeds them — the `ui_time_settings` order), `gui_dir`
+/// holds gui.toml (so Settings → Time can save), and `source` gives the rows.
+fn unlocked_following(
+    h: &CoreHandle,
+    gui_dir: &Path,
+    detected: &str,
+    source: FixedSource,
+) -> (Rc<App>, Rc<Mutex<AppVm>>, ScriptedDialog) {
+    locked_wallet(h);
+    let (app, vm) = app_at(Some(h), Screen::Lock);
+    let dialog = ScriptedDialog::new();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.set_file_dialog(Box::new(dialog.clone()));
+        v.set_export_source(Box::new(source));
+        rl_gui::vm::format::set_detected_zone(Some(zone(detected)));
+        v.apply_gui_config(rl_gui::config::GuiConfig::defaults(gui_dir.to_path_buf()));
+    }
+    type_into(
+        app.as_ref(),
+        &get(&app, "Password", AccessibleRole::TextInput),
+        PW,
+    );
+    press(&app, "Unlock");
+    pump_until(&vm, "the unlock", AppVm::is_unlocked);
+    click(app.as_ref(), &get(&app, "Tools", AccessibleRole::ListItem));
+    tick(2);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Tools);
+    (app, vm, dialog)
+}
+
+/// The 200 ms tick, run a few times (the auto-lock timer's beat).
+fn beat(n: usize) {
+    for _ in 0..n {
+        mock_elapsed_time(Duration::from_millis(250));
+    }
+}
+
+/// The file's rows' first two cells (`date_local`, `date_utc`).
+fn dates_in(path: &Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(path).expect("the file");
+    text.trim_end_matches("\r\n")
+        .split("\r\n")
+        .skip(1)
+        .map(|l| {
+            let mut c = l.split(',');
+            (
+                c.next().expect("date_local").to_owned(),
+                c.next().expect("date_utc").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// (a) P6-V46b: the export follows the effective zone (here the detected
+/// Phoenix, UTC−7) where its day and the UTC day differ: the default From
+/// is the first row's LOCAL day in the file name (Jan 5; Jan 6 in UTC), the
+/// rows' `date_local` is Phoenix time — 24-hour although the app shows
+/// 12-hour times — and a picked Jan 6 bounds the range by Phoenix's
+/// midnights (rows 2–4, not row 1), named by the local days. Red: the
+/// P6-V46 UTC placeholder (`effective_zone` = UTC) — "2026-01-06-to-", UTC
+/// cells, four rows on Jan 6.
+#[test]
+fn the_range_rows_and_file_name_follow_the_zone_where_utc_and_local_days_differ() {
+    let _reset = ResetTime;
+    let dir = scratch("zone-days");
+    let gui = scratch("zone-days-gui");
+    let out = scratch("zone-days-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
+    assert!(
+        !rl_gui::vm::format::time_settings().hour24,
+        "the app shows 12-hour times"
+    );
+
+    open_sheet(&app, &vm);
+    assert!(says(&app, PHOENIX_LINE), "the zone line");
+    assert!(says(&app, "4 transactions"));
+
+    // All time: the file name starts on the first row's local day.
+    let today = today_in("America/Phoenix");
+    let all = out.join("all.csv");
+    dialog.answer(Some(all.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the first write", |v| !v.export().busy());
+    assert!(all.exists(), "the file is written");
+    assert_eq!(
+        dates_in(&all),
+        [
+            ("2026-01-05 19:00:00 MST", "2026-01-06T02:00:00Z"),
+            ("2026-01-06 05:00:00 MST", "2026-01-06T12:00:00Z"),
+            ("2026-01-06 20:00:00 MST", "2026-01-07T03:00:00Z"),
+            ("2026-01-06 23:30:00 MST", "2026-01-07T06:30:00Z"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned())),
+        "date_local in Phoenix, 24-hour; date_utc in UTC"
+    );
+
+    // From Jan 6 (Phoenix): the picker opens on the first row's local day,
+    // one notch on the day wheel.
+    open_sheet(&app, &vm);
+    press(&app, "From: First transaction");
+    assert_eq!(
+        picker_day(&app),
+        Ymd::new(2026, 1, 5),
+        "the local first day"
+    );
+    scroll(&app, "Day", -60.0);
+    press(&app, "Done");
+    pump_until(&vm, "the Jan 6 count", |v| {
+        matches!(v.export().count(), rl_gui::vm::export::Count::Done(3))
+    });
+    assert_eq!(
+        vm.lock().expect("vm lock").export().range_days().0,
+        Some(Ymd::new(2026, 1, 6))
+    );
+    let from6 = out.join("from6.csv");
+    dialog.answer(Some(from6.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the second write", |v| !v.export().busy());
+    assert_eq!(
+        dates_in(&from6)
+            .into_iter()
+            .map(|(local, _)| local)
+            .collect::<Vec<_>>(),
+        [
+            "2026-01-06 05:00:00 MST",
+            "2026-01-06 20:00:00 MST",
+            "2026-01-06 23:30:00 MST"
+        ],
+        "Phoenix's Jan 6: rows 2-4 (row 1 is Jan 6 in UTC, Jan 5 here)"
+    );
+
+    let names: Vec<String> = dialog
+        .asked()
+        .iter()
+        .filter_map(|a| match a {
+            DialogAsk::Save { suggested_name, .. } => Some(suggested_name.clone()),
+            DialogAsk::Open { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            format!("raptor-lite-transactions-2026-01-05-to-{}.csv", iso(today)),
+            format!("raptor-lite-transactions-2026-01-06-to-{}.csv", iso(today)),
+        ],
+        "the file names use the local days"
+    );
+    h.stop();
+    for d in [&dir, &gui, &out] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// (b) P6-V46b: the zone line follows the zone in force. While the sheet is
+/// open: the machine's zone moves (Phoenix → Tokyo) and the next tick shows
+/// Tokyo, and the picked day is counted again in it (from Tokyo's Jan 6
+/// on: all four rows). Then by real input: Settings → Time, "Manually adjust
+/// time zone" on, Kolkata picked in the drop-down; back on Tools the sheet
+/// says Kolkata. Red: the P6-V46 UTC placeholder (no Phoenix line, no
+/// recount).
+#[test]
+fn the_zone_line_follows_the_zone_and_the_time_settings() {
+    let _reset = ResetTime;
+    let dir = scratch("zone-line");
+    let gui = scratch("zone-line-gui");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_following(&h, &gui, "America/Phoenix", around_midnight());
+
+    open_sheet(&app, &vm);
+    assert!(says(&app, PHOENIX_LINE), "the zone line");
+    press(&app, "From: First transaction");
+    scroll(&app, "Day", -60.0);
+    press(&app, "Done");
+    pump_until(&vm, "the Phoenix Jan 6 count", |v| {
+        matches!(v.export().count(), rl_gui::vm::export::Count::Done(3))
+    });
+
+    // The machine's zone moves while the sheet is open.
+    rl_gui::vm::format::set_detected_zone(Some(zone("Asia/Tokyo")));
+    beat(2);
+    assert!(says(&app, TOKYO_LINE), "the line follows at the next tick");
+    assert!(!says(&app, PHOENIX_LINE));
+    pump_until(&vm, "the Tokyo Jan 6 count", |v| {
+        matches!(v.export().count(), rl_gui::vm::export::Count::Done(4))
+    });
+    assert!(says(&app, "4 transactions"), "counted again in Tokyo");
+
+    // Settings → Time by real input: the switch on, Kolkata picked.
+    press(&app, "Cancel");
+    click(
+        app.as_ref(),
+        &get(&app, "Settings", AccessibleRole::ListItem),
+    );
+    tick(2);
+    click(
+        app.as_ref(),
+        &get(&app, "Manually adjust time zone", AccessibleRole::Switch),
+    );
+    tick(2);
+    click(
+        app.as_ref(),
+        &get(&app, "Time zone", AccessibleRole::Combobox),
+    );
+    tick(2);
+    get(&app, "Search Time zone", AccessibleRole::TextInput).set_accessible_value("kolkata");
+    tick(2);
+    click(
+        app.as_ref(),
+        &get(
+            &app,
+            "Asia/Kolkata (IST, UTC+5:30)",
+            AccessibleRole::RadioButton,
+        ),
+    );
+    tick(2);
+    click(app.as_ref(), &get(&app, "Tools", AccessibleRole::ListItem));
+    tick(2);
+    open_sheet(&app, &vm);
+    assert!(says(&app, KOLKATA_LINE), "the manual zone");
+    assert!(!says(&app, TOKYO_LINE));
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&gui);
+}
+
+/// (c) P6-V46b: the zone line's info button — a tooltip that is also its
+/// accessible description — opens and closes the note by real input (its
+/// press; Escape closes the note before the sheet), and the note closing
+/// gives the focus back to the button: after Tab moved it away, Escape
+/// closes the note and Space presses the button again. Red: no info
+/// button (P6-V46); a screen without the focus return (Space after Tab +
+/// Escape lands elsewhere).
+#[test]
+fn the_zone_note_opens_and_closes_by_real_input_and_the_focus_returns() {
+    let dir = scratch("zone-note");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_at_tools(&h);
+    open_sheet(&app, &vm);
+    assert!(
+        says(&app, "Time zone: EST (UTC-5)"),
+        "the pinned zone's line"
+    );
+
+    let info = button(&app, ZONE_INFO);
+    assert_eq!(info.accessible_description().as_deref(), Some(ZONE_TIP));
+    assert!(!says(&app, ZONE_NOTE), "the note is closed at first");
+    press(&app, ZONE_INFO);
+    assert!(says(&app, ZONE_NOTE), "a press opens the note");
+    press(&app, ZONE_INFO);
+    assert!(!says(&app, ZONE_NOTE), "a second press closes it");
+
+    // Escape closes the note first; the sheet stays, the button keeps the
+    // focus (Space opens the note again).
+    press(&app, ZONE_INFO);
+    key(&app, slint::platform::Key::Escape);
+    assert!(!says(&app, ZONE_NOTE), "Escape closes the note");
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "not the sheet"
+    );
+    key(&app, slint::platform::Key::Space);
+    assert!(says(&app, ZONE_NOTE), "Space on the button opens it again");
+
+    // Tab moves the focus away; Escape closes the note and gives the focus
+    // back to the button.
+    key(&app, slint::platform::Key::Tab);
+    key(&app, slint::platform::Key::Escape);
+    assert!(!says(&app, ZONE_NOTE));
+    key(&app, slint::platform::Key::Space);
+    assert!(
+        says(&app, ZONE_NOTE),
+        "the focus came back to the info button"
+    );
+    assert!(vm.lock().expect("vm lock").export().note_open());
+
+    // Escape twice: the note, then the sheet.
+    key(&app, slint::platform::Key::Escape);
+    key(&app, slint::platform::Key::Escape);
+    assert!(!vm.lock().expect("vm lock").export().is_open());
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (d) P6-V46b: the date picker's "today" (`KitToday`, the wheels' upper
+/// bound and the To side's start) is today in the zone in force: Pago Pago
+/// (UTC−11), then — while the sheet is open — Kiritimati (UTC+14), always
+/// a different day. Red: the P6-V46 UTC placeholder (UTC's day is never
+/// both).
+#[test]
+fn the_pickers_today_follows_the_zone() {
+    let _reset = ResetTime;
+    let dir = scratch("zone-today");
+    let gui = scratch("zone-today-gui");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_following(&h, &gui, "Pacific/Pago_Pago", five());
+
+    open_sheet(&app, &vm);
+    let west = today_in("Pacific/Pago_Pago");
+    assert_eq!(kit_today(&app), west, "KitToday in Pago Pago");
+    press(&app, "To: Today");
+    assert_eq!(picker_day(&app), west, "the To picker opens on today");
+    press(&app, "Cancel");
+
+    rl_gui::vm::format::set_detected_zone(Some(zone("Pacific/Kiritimati")));
+    beat(2);
+    let east = today_in("Pacific/Kiritimati");
+    assert_ne!(east, west, "a day apart");
+    assert_eq!(kit_today(&app), east, "KitToday in Kiritimati");
+    press(&app, "To: Today");
+    assert_eq!(picker_day(&app), east, "the To picker opens on today");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&gui);
+}
