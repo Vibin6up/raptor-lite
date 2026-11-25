@@ -21,5 +21,6 @@ crates/rl-gui/tests/it/ui_scrollbars_main.rs
 crates/rl-gui/tests/it/ui_second_factor.rs
 crates/rl-gui/tests/it/ui_second_factor_reset.rs
 crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/it/ui_send_window.rs
 .cards/P6-W31.*
 .cards/P6-W31.owns

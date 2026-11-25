@@ -746,13 +746,20 @@ export component SendReviewSheet inherits Rectangle {
                 // error line is off (its border still turns red), which also
                 // keeps the footer 20 px shorter.
                 show-error-line: false;
-                // P6-W31: focus-current() on arrival (route 10).
+                // P6-W31: focus-current() on arrival (route 10 / 11). An ask can
+                // reach this box when it is already going away (Core's spend
+                // status landed in the same pass: the window is open), so it
+                // takes the focus only while it is still the sheet's box. A box
+                // made while its screen shows with the panel open (the status
+                // landed after the arrival ask) takes the focus too.
                 property<int> asked: root.focus-ask;
                 changed asked => {
-                    self.focus();
+                    if (!SendReview.unlocked && !SendReview.code-shown) {
+                        self.focus();
+                    }
                 }
                 init => {
-                    if self.error != "" && root.shown {
+                    if root.shown && (self.error != "" || SendReview.sheet-open) {
                         self.focus();
                     }
                 }
@@ -771,13 +778,15 @@ export component SendReviewSheet inherits Rectangle {
                 error: SendReview.confirm-error;
                 placeholder: "6-digit code";
                 show-error-line: false;
-                // P6-W31: focus-current() on arrival (route 10).
+                // P6-W31: as the password box (the ask, and a box made late).
                 property<int> asked: root.focus-ask;
                 changed asked => {
-                    self.focus();
+                    if (!SendReview.unlocked && SendReview.code-shown) {
+                        self.focus();
+                    }
                 }
                 init => {
-                    if self.error != "" && root.shown {
+                    if root.shown && (self.error != "" || SendReview.sheet-open) {
                         self.focus();
                     }
                 }

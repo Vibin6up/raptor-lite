@@ -249,14 +249,17 @@ export component App inherits Window {
         root.focus-current();
         root.route-from = root.route-seen;
     }
-    // P6-W31: the send review's route and its draft come apart (the door posts
-    // SendSheetOpen on the result channel and the draft through the event loop,
-    // either can run first), so the panel can show after the route did. When it
-    // shows (or hides) on 10 / 11, the focus is asked again: its box, or the root
-    // while the panel is hidden (a box hidden with the panel loses the focus, and
-    // Escape with it).
-    property<bool> send-sheet-seen: SendReview.sheet-open;
-    changed send-sheet-seen => {
+    // P6-W31: the send review's box can come after its route. The door posts
+    // SendSheetOpen on the result channel and the draft through the event loop
+    // (either can run first), and Core's spend status lands on its own (the row,
+    // the password box or the code box). When the sheet's box changes on 10 / 11
+    // (none: the panel hidden or the window open; password; code), the focus is
+    // asked again: the box, or the root when there is none (a box that goes away
+    // takes the focus with it, and Escape stops working).
+    property<int> send-box-seen: !SendReview.sheet-open ? 0
+        : SendReview.unlocked ? 1
+        : SendReview.code-shown ? 3 : 2;
+    changed send-box-seen => {
         if (Router.route == 10 || Router.route == 11) {
             root.focus-current();
         }
