@@ -1258,3 +1258,96 @@ fn restoring_progress_block_at_minimum_size() {
     seed_restoring_mid_sync(&vm);
     assert_restoring_block(&app, 480.0, 360.0);
 }
+
+// ── P6-X04 (closing review 123 item 4): Back wipes the typed words ──────
+
+/// Michael 11-24: "Wipe typed words on onboarding Back". Leaving the
+/// restore screen with Back (Escape, the same handler) empties the words
+/// box and the passphrase box, as it already did for the password boxes;
+/// the VM's zeroized mirrors and the word counter reset with them.
+#[test]
+fn back_wipes_the_typed_words_and_passphrase() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::from_secs(3600),
+        Screen::OnboardingWelcome,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    let field = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    // Welcome -> Restore by a real click (click-rule 2: no vm.navigate).
+    field("Restore from words").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the click opened the restore screen"
+    );
+    let g = || app.global::<rl_gui::OnboardingRestore>();
+    let fresh_counter = g().get_word_counter().to_string();
+
+    // Public vector words (not a full phrase: no check fires node-less).
+    field("Your 12 or 24 words").set_accessible_value("abandon abandon ability");
+    flush();
+    field("Passphrase (optional)").set_accessible_value("vector-passphrase");
+    flush();
+    assert_eq!(g().get_words().as_str(), "abandon abandon ability");
+    assert_eq!(g().get_passphrase().as_str(), "vector-passphrase");
+    assert_ne!(
+        g().get_word_counter().to_string(),
+        fresh_counter,
+        "the counter follows the typed words"
+    );
+
+    // Back.
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Back left the restore screen"
+    );
+    assert_eq!(g().get_words().as_str(), "", "the words box is wiped");
+    assert_eq!(g().get_passphrase().as_str(), "", "the passphrase is wiped");
+    assert!(
+        !vm.lock()
+            .expect("vm lock")
+            .onboarding_restore()
+            .passphrase_set(),
+        "the VM's passphrase mirror is wiped"
+    );
+
+    // Forward again (the same click): both boxes are empty, the counter is
+    // the fresh one.
+    field("Restore from words").mock_single_click(PointerEventButton::Left);
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingRestore.discriminant(),
+        "the click opened the restore screen again"
+    );
+    assert_eq!(
+        field("Your 12 or 24 words").accessible_value().as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        field("Passphrase (optional)").accessible_value().as_deref(),
+        Some("")
+    );
+    assert_eq!(g().get_word_counter().to_string(), fresh_counter);
+}
