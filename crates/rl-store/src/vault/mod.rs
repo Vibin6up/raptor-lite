@@ -26,6 +26,8 @@ mod secrets;
 mod store;
 
 pub use blob::{HEADER_LEN, NONCE_LEN};
+#[cfg(feature = "test-support")]
+pub use kdf::kdf_runs_with;
 pub use kdf::{
     ARGON2_MEMORY_KIB, ARGON2_PARALLELISM, ARGON2_TIME, KEY_LEN, KdfParams, SALT_LEN,
     measure_unlock,
