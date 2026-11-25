@@ -13,6 +13,7 @@
 // Layout + bindings stay here (PLAN §7); state and the read-modify-write
 // save live in src/vm/onboarding_services.rs.
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitListRow, KitToggle, KitScrollbar } from "../components/kit.slint";
 
 /// The services screen's view state (the VM writes; the form reads).
@@ -108,6 +109,7 @@ export component OnboardingServicesScreen inherits FocusScope {
             vertical-stretch: 1;
 
             steps-scroll := Flickable {
+                flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
                     width: parent.width;
                     height: parent.height;
 

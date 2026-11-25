@@ -11,6 +11,7 @@
 // tokens only (Claude 11-10).
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitAddressInput, KitAddressRow, KitIconButton, KitScrollbar } from "../components/kit.slint";
 
 /// One book row (the VM builds the model — src/vm/address_book.rs): the
@@ -87,6 +88,7 @@ export component AddressBookScreen inherits Rectangle {
     // `width: parent.width` on the column — measured to be honoured in
     // 1.18.1).
     flick := Flickable {
+        flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
         width: parent.width;
         height: parent.height;
 

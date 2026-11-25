@@ -1160,11 +1160,17 @@ const AUTOLOCK_INPUT_HANDLERS: &[&str] = &[
 /// writes: Send all's amount after a balance flush kept the wallet unlocked)
 /// and never in any other callback (a Timer's `triggered`, a VM-driven
 /// callback).
+///
+/// P6-V34b: and every scroll area of the app (a Flickable, ScrollView or
+/// ListView outside the `cookbook` examples) reports the user's scrolling:
+/// its own `flicked` / `scrolled` handler calls `AutoLock.activity()`, so a
+/// new scroll area without the hook fails here.
 pub fn rl_gui_autolock_rule(root: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     collect_slint(&root.join(RL_GUI_UI_DIR), &mut files)?;
     files.sort();
     let mut calls = 0;
+    let mut areas = 0;
     let mut bad = Vec::new();
     for f in &files {
         let text = read(f)?;
@@ -1172,15 +1178,135 @@ pub fn rl_gui_autolock_rule(root: &Path) -> Result<(), String> {
         let (n, v) = autolock_violations(&text);
         calls += n;
         bad.extend(v.into_iter().map(|m| format!("{rel}: {m}")));
+        // The cookbook holds standalone examples, not the app (the
+        // docs_labels test skips it too); they never import AutoLock.
+        if !f.components().any(|c| c.as_os_str() == "cookbook") {
+            let (n, v) = scroll_hook_violations(&text);
+            areas += n;
+            bad.extend(v.into_iter().map(|m| format!("{rel}: {m}")));
+        }
     }
     if bad.is_empty() {
         println!(
-            "auto-lock rule: {calls} AutoLock.activity() calls in {} .slint files, all in input handlers",
+            "auto-lock rule: {calls} AutoLock.activity() calls in {} .slint files, all in input handlers; \
+             {areas} scroll areas, each hooked",
             files.len()
         );
         return Ok(());
     }
     Err(bad.join("\n"))
+}
+
+/// P6-V34b: the scroll elements whose user scrolling must count, each with
+/// the handler that reports it (`flicked` for a Flickable, `scrolled` for the
+/// std-widgets ScrollView and ListView; neither fires for a programmatic
+/// viewport write).
+const AUTOLOCK_SCROLL_AREAS: &[(&str, &str)] = &[
+    ("Flickable", "flicked"),
+    ("ScrollView", "scrolled"),
+    ("ListView", "scrolled"),
+];
+
+/// A Slint identifier byte (identifiers may hold `-`).
+fn slint_ident_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+/// The byte of the `}` that closes the `{` at `open`.
+fn closing_brace(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in code.bytes().enumerate().skip(open) {
+        match c {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Does this element body (the text between its braces) hold, at its own
+/// level, a `<handler> => { … }` (or `<handler>() => { … }`) whose block
+/// calls `AutoLock.activity()`?
+fn body_has_hook(body: &str, handler: &str) -> bool {
+    let b = body.as_bytes();
+    let mut from = 0;
+    while let Some(off) = body[from..].find(handler) {
+        let at = from + off;
+        from = at + handler.len();
+        let whole = (at == 0 || !slint_ident_byte(b[at - 1]))
+            && (from >= b.len() || !slint_ident_byte(b[from]));
+        let own_level = body[..at].matches('{').count() == body[..at].matches('}').count();
+        if !whole || !own_level {
+            continue;
+        }
+        let mut rest = body[from..].trim_start();
+        if let Some(r) = rest.strip_prefix('(') {
+            match r.find(')') {
+                Some(p) => rest = r[p + 1..].trim_start(),
+                None => continue,
+            }
+        }
+        let Some(r) = rest.strip_prefix("=>") else {
+            continue;
+        };
+        let r = r.trim_start();
+        if !r.starts_with('{') {
+            continue;
+        }
+        let open = body.len() - r.len();
+        if closing_brace(body, open).is_some_and(|close| body[open..close].contains(AUTOLOCK_CALL))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// P6-V34b: (scroll areas, violations) for one .slint file's text — every
+/// `Flickable {` / `ScrollView {` / `ListView {` element (with or without an
+/// `id :=`, or as an `inherits` base) whose body lacks its hooked handler.
+fn scroll_hook_violations(text: &str) -> (usize, Vec<String>) {
+    let code = blank_slint_comments(text);
+    let b = code.as_bytes();
+    let mut areas = 0;
+    let mut out = Vec::new();
+    for &(elem, handler) in AUTOLOCK_SCROLL_AREAS {
+        let mut from = 0;
+        while let Some(off) = code[from..].find(elem) {
+            let at = from + off;
+            from = at + elem.len();
+            if (at > 0 && slint_ident_byte(b[at - 1]))
+                || (from < b.len() && slint_ident_byte(b[from]))
+            {
+                continue;
+            }
+            // An element opens a block; `import { ListView } from …` does not.
+            let rest = code[from..].trim_start();
+            if !rest.starts_with('{') {
+                continue;
+            }
+            let open = code.len() - rest.len();
+            let line = code[..at].matches('\n').count() + 1;
+            areas += 1;
+            let Some(close) = closing_brace(&code, open) else {
+                out.push(format!("line {line}: a {elem} block that never closes"));
+                continue;
+            };
+            if !body_has_hook(&code[open + 1..close], handler) {
+                out.push(format!(
+                    "line {line}: a {elem} without `{handler} => {{ AutoLock.activity(); }}` — \
+                     the user's wheel or drag scroll there would not count as input (P6-V34b)"
+                ));
+            }
+        }
+    }
+    (areas, out)
 }
 
 fn collect_slint(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
@@ -3113,8 +3239,66 @@ fn not_an_accessor() {
         assert!(v[0].contains("`triggered`"), "{v:?}");
     }
 
+    /// P6-V34b: a scroll area without its hook fails the rule — a bare
+    /// Flickable, a Flickable whose `flicked` does something else, a hook
+    /// only in a child element, a ListView without `scrolled`; the hooked
+    /// shapes pass, and an import or a comment is not an element.
+    #[test]
+    fn scroll_rule_fails_a_scroll_area_without_the_hook() {
+        let bad = "import { ListView } from \"std-widgets.slint\";\n\
+                   export component S inherits Rectangle {\n\
+                   \x20   a := Flickable {\n\
+                   \x20       width: 10px;\n\
+                   \x20   }\n\
+                   \x20   b := Flickable { flicked => { root.moved(); } }\n\
+                   \x20   Flickable {\n\
+                   \x20       TouchArea { flicked => { AutoLock.activity(); } }\n\
+                   \x20   }\n\
+                   \x20   d := ListView { for r in rows: Text { text: r; } }\n\
+                   \x20   e := ScrollView { }\n\
+                   }\n";
+        let (areas, v) = super::scroll_hook_violations(bad);
+        assert_eq!(areas, 5, "{v:?}");
+        assert_eq!(v.len(), 5, "{v:?}");
+        for (msg, line) in v.iter().zip(["line 3:", "line 6:", "line 7:"]) {
+            assert!(
+                msg.starts_with(line) && msg.contains("a Flickable without"),
+                "{v:?}"
+            );
+        }
+        assert!(
+            v[3].starts_with("line 11:") && v[3].contains("ScrollView"),
+            "{v:?}"
+        );
+        assert!(
+            v[4].starts_with("line 10:") && v[4].contains("`scrolled"),
+            "{v:?}"
+        );
+
+        let ok = "import { ListView } from \"std-widgets.slint\";\n\
+                  // a := Flickable { }\n\
+                  Text { text: \"Flickable { }\"; }\n\
+                  a := Flickable {\n\
+                  \x20   // P6-V34b: a user scroll is input\n\
+                  \x20   flicked => { AutoLock.activity(); }\n\
+                  \x20   Rectangle { }\n\
+                  }\n\
+                  Flickable { flicked => { AutoLock.activity(); } }\n\
+                  l := ListView {\n\
+                  \x20   scrolled() => {\n\
+                  \x20       AutoLock.activity();\n\
+                  \x20       if self.near-end { Activity.load-more-requested(); }\n\
+                  \x20   }\n\
+                  }\n\
+                  component C inherits Flickable { flicked => { AutoLock.activity(); } }\n";
+        let (areas, v) = super::scroll_hook_violations(ok);
+        assert_eq!(areas, 4, "{v:?}");
+        assert!(v.is_empty(), "{v:?}");
+    }
+
     /// The rule holds on the real UI tree (red before P6-V34: the two
-    /// Send-form mirrors in app.slint).
+    /// Send-form mirrors in app.slint; red before P6-V34b: the scroll areas
+    /// P6-V34 left without the hook).
     #[test]
     fn autolock_rule_passes_on_the_ui_tree() {
         let root = super::repo_root_alias().expect("repo root");
