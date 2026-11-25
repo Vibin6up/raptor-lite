@@ -818,3 +818,67 @@ fn clean_import_shows_no_warning_block() {
         "no warnings heading on a clean import"
     );
 }
+
+// ── P6-X04 (closing review 123 item 4): Back wipes the pasted key ───────
+
+/// Michael 11-24: "Wipe typed words on onboarding Back". Leaving the
+/// import screen with Back (Escape, the same handler) empties the WIF box
+/// and masks it again, as it already did for the password boxes.
+#[test]
+fn back_wipes_the_pasted_private_key() {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 700.0,
+        }));
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::OnboardingWelcome,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::OnboardingImport);
+    for _ in 0..10 {
+        flush();
+    }
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(app.as_ref(), label)
+            .next()
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"))
+    };
+    find("WIF").mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    // Not a key: a public junk string stands in for the pasted WIF.
+    find("WIF private key").set_accessible_value(BAD_WIF);
+    flush();
+    find("Toggle WIF visibility").mock_single_click(PointerEventButton::Left);
+    for _ in 0..10 {
+        flush();
+    }
+    let g = || app.global::<rl_gui::OnboardingImport>();
+    assert_eq!(g().get_wif().as_str(), BAD_WIF);
+    assert!(g().get_wif_revealed());
+
+    // Back.
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::OnboardingWelcome.discriminant(),
+        "Back left the import screen"
+    );
+    assert_eq!(g().get_wif().as_str(), "", "the WIF box is wiped");
+    assert!(!g().get_wif_revealed(), "the WIF box is masked again");
+}

@@ -498,6 +498,14 @@ impl SettingsSecurityVm {
         self.words_deadline = None;
     }
 
+    /// P6-X04 (finding 121): drop a Show-words request and any shown words
+    /// (the wallet locked, or the result landed away from this page). The
+    /// button comes back; the caller throws the late result away.
+    pub fn cancel_show_words(&mut self) {
+        self.words_in_flight = false;
+        self.clear_words();
+    }
+
     /// When the shown words hide themselves (P6-V14); `None` while none
     /// are shown.
     #[must_use]
