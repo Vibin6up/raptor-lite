@@ -103,9 +103,16 @@ fn shown_reason(r: &str) -> String {
 /// and [`crate::api::Core::confirm`] awaits the boxed future only after dropping the
 /// runtime's std-Mutex guard (never across `.await`).
 pub trait Broadcaster: Send + Sync {
-    /// Broadcast `tx`; resolves to the tx's txid once propagation is
-    /// confirmed (echo / lock), or a typed error (reject / timeout /
-    /// transport).
+    /// Broadcast `tx`; resolves to the tx's txid once it is out: accepted
+    /// (echo / lock) or unconfirmed (written to a peer, nothing echoed
+    /// within the budget — the notes say so).
+    ///
+    /// The contract P6-X01 relies on: `Err` means the network did NOT take
+    /// the tx — it was never written to a peer (too few peers, connect,
+    /// handshake, write failure), or every peer it was written to rejected
+    /// it ([`CoreError::BroadcastRejected`]). The recorder then undoes the
+    /// send's ledger record and frees its coins. An outcome the broadcaster
+    /// cannot know (a timeout after a write) must be `Ok`, never `Err`.
     fn broadcast<'a>(
         &'a self,
         tx: &'a RawTx,

@@ -2318,6 +2318,33 @@ pub(crate) fn check_against_draft(
                     ft.lock_output_index
                 )));
             }
+            // P6-X01 (closing-review finding 113): the WHOLE payload is
+            // the one the builder writes for this draft. No draft can ask
+            // for a destination-updatable or external-payee future (the
+            // draft step refuses the flag, the builder hardcodes the rest),
+            // so every field but the fee and the triggers has one allowed
+            // value — compared as a struct, so a field added later cannot
+            // be skipped. The fee and the triggers are compared with the
+            // draft above and below (their own messages).
+            let expected = FutureTx {
+                version: 1,
+                maturity: ft.maturity,
+                lock_time: ft.lock_time,
+                lock_output_index: 0,
+                fee: ft.fee,
+                updatable_by_destination: false,
+                ex_chain_type: 0,
+                external_payout_script: Vec::new(),
+                external_txid: rl_primitives::tx::Txid::ZERO,
+                external_confirmations: 0,
+                inputs_hash: rl_primitives::tx::inputs_hash(&tx.inputs),
+            };
+            if ft != expected {
+                return Err(mismatch(
+                    "the future payload is not the plain same-chain future the draft shows \
+                     (destination-updatable flag, external payee fields, version or inputs hash)",
+                ));
+            }
             match reviewed.future_triggers {
                 Some((maturity, lock_time))
                     if ft.maturity == maturity && ft.lock_time == lock_time => {}
@@ -5041,6 +5068,17 @@ mod tests {
                 value: change,
                 script: p2pkh_script(&Address::p2pkh(Hash160::of(&[0xCD_u8; 20]))).unwrap(),
             });
+            // P6-X01 (finding 113): the guard compares the whole payload,
+            // the inputs hash included, so the fixture carries the real one.
+            let with_hash = |p: Vec<u8>, edit: &dyn Fn(&mut FutureTx)| {
+                let mut ft = FutureTx::decode(&mut Decoder::new(&p)).unwrap();
+                ft.inputs_hash = rl_primitives::tx::inputs_hash(&tx.inputs);
+                edit(&mut ft);
+                let mut e = Encoder::new();
+                ft.encode(&mut e).unwrap();
+                e.finish()
+            };
+            let payload = |i: u16, m: i32, l: i32| with_hash(payload(i, m, l), &|_| {});
             tx.extra_payload = payload(0, 10, 3_600);
             let coin = tx.inputs[0].prev_out;
             let spent = [(coin, value + change + fee + sf)];
@@ -5075,6 +5113,37 @@ mod tests {
                 check_against_draft(&with(payload(0, 10, 3_601)), &spent, &reviewed),
                 "the future's triggers",
             );
+            // P6-X01 (closing-review finding 113): every other payload field
+            // has one allowed value. Each of these passed before.
+            let flipped = |edit: &dyn Fn(&mut FutureTx)| with_hash(tx.extra_payload.clone(), edit);
+            for (what, p) in [
+                (
+                    "the destination-updatable flag",
+                    flipped(&|ft| ft.updatable_by_destination = true),
+                ),
+                ("the chain type", flipped(&|ft| ft.ex_chain_type = 1)),
+                (
+                    "an external payee script",
+                    flipped(&|ft| ft.external_payout_script = vec![0x51]),
+                ),
+                (
+                    "an external txid",
+                    flipped(&|ft| ft.external_txid = Hash256::of(b"x01-ext")),
+                ),
+                (
+                    "external confirmations",
+                    flipped(&|ft| ft.external_confirmations = 1),
+                ),
+                ("the version", flipped(&|ft| ft.version = 2)),
+                (
+                    "the inputs hash",
+                    flipped(&|ft| ft.inputs_hash = Hash256::ZERO),
+                ),
+            ] {
+                let r = check_against_draft(&with(p), &spent, &reviewed);
+                assert!(r.is_err(), "{what} changed: the guard must refuse");
+                assert_mismatch(r, "the future payload is not the plain same-chain future");
+            }
             let untriggered = Reviewed {
                 future_triggers: None,
                 ..reviewed.clone()
