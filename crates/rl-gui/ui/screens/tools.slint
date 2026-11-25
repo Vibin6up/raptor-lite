@@ -22,6 +22,7 @@ import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitChipRow, KitField, KitListRow } from "../components/kit.slint";
 import { KitPageHeader, KitScrollbar } from "../components/kit.slint";
 import { ToolsBackupCard } from "tools-backup.slint"; // P6-V26b: the first section
+import { ToolsExport, ToolsExportCard, ToolsExportSheet } from "tools-export.slint"; // P6-V46
 
 /// One transaction of a running consolidation (the progress list).
 export struct ToolsTxRow {
@@ -167,6 +168,8 @@ export component ToolsScreen inherits Rectangle {
                 // P6-V26b (065 A): "Back up the wallet file (encrypted)" is
                 // listed first among the Tools sections.
                 backup-section := ToolsBackupCard { }
+                // P6-V46: "Export transactions" (a CSV of a date range).
+                export-section := ToolsExportCard { }
 
                 card := Rectangle {
                     background: Theme.surface;
@@ -668,6 +671,12 @@ export component ToolsScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // P6-V46: the export sheet covers the page while it is open.
+    if ToolsExport.open: ToolsExportSheet {
+        width: parent.width;
+        height: parent.height;
     }
 }
 
