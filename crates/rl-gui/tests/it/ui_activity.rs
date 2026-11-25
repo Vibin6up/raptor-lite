@@ -26,6 +26,8 @@ use rl_gui::vm::{self, AppVm};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 
+use crate::support::input::{click as click_el, press_key};
+
 // ── fixtures ────────────────────────────────────────────────────────────────
 
 fn tx(id: u32, timestamp: i64, status: TxStatus, net: i64) -> TxSummary {
@@ -479,6 +481,144 @@ fn activity_legend_hidden_until_info_press() {
         route,
         "the legend-closing Escape does not pop the screen"
     );
+    drop(vm);
+}
+
+/// The visible focus rings' boxes (x, y, w, h). The testing backend has no
+/// focus query, so the focus is read as a user sees it (the ui_focus way):
+/// element queries skip hidden items, and `KitFocusRing` is visible only
+/// while its control holds keyboard focus.
+fn rings(app: &rl_gui::App) -> Vec<(f32, f32, f32, f32)> {
+    ElementHandle::find_by_element_type_name(app, "KitFocusRing")
+        .map(|e| {
+            let (p, s) = (e.absolute_position(), e.size());
+            (p.x, p.y, s.width, s.height)
+        })
+        .filter(|b| b.2 > 0.0 && b.3 > 0.0)
+        .collect()
+}
+
+/// A ring is drawn around `el` (its box holds the element's).
+fn ring_on(app: &rl_gui::App, el: &ElementHandle) -> bool {
+    const T: f32 = 0.75;
+    let (p, s) = (el.absolute_position(), el.size());
+    rings(app).iter().any(|&(x, y, w, h)| {
+        p.x >= x - T && p.y >= y - T && p.x + s.width <= x + w + T && p.y + s.height <= y + h + T
+    })
+}
+
+/// Who holds the focus: the visible rings, and whether the app's root scope
+/// (the Escape KeyBinding) holds it.
+fn focus_state(app: &rl_gui::App) -> (Vec<(f32, f32, f32, f32)>, bool) {
+    (rings(app), app.get_root_focused())
+}
+
+/// The legend card's Close button (the title bar's window control shares
+/// the label; the card's button sits below the card's title).
+fn legend_close(app: &rl_gui::App) -> ElementHandle {
+    let title_y = by_label_role(app, "What the statuses mean", AccessibleRole::Text)
+        .absolute_position()
+        .y;
+    ElementHandle::find_by_accessible_label(app, "Close")
+        .find(|e| {
+            e.accessible_role() == Some(AccessibleRole::Button) && e.absolute_position().y > title_y
+        })
+        .unwrap_or_else(|| panic!("the legend's Close button renders"))
+}
+
+/// P6-W35: the legend's focus return follows the kit's ring rule (P6-V28:
+/// the ring is KEYBOARD focus only). A pointer close — a click on Close or
+/// on the backdrop — leaves the focus where the clicks left it (a click
+/// never focuses the info button) and draws no ring on the info button; a
+/// keyboard close — Escape, or Space on Close — gives the focus to the info
+/// button with its ring. Red: the V28 focus return (every close moved the
+/// focus to the info button and its ring showed).
+#[test]
+fn a_pointer_close_of_the_legend_draws_no_ring_and_a_key_close_does() {
+    let (app, vm) = app_on_activity();
+    settle();
+    let info = by_label_role(&app, "What the statuses mean", AccessibleRole::Button);
+    let legend_open = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Close the status legend")
+            .next()
+            .is_some()
+    };
+    let before = focus_state(&app);
+    assert!(!ring_on(&app, &info), "no ring on the info button at first");
+
+    // By pointer: the info button opens the legend, Close closes it.
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app), "a click opens the legend");
+    click_el(app.as_ref(), &legend_close(&app));
+    settle();
+    assert!(!legend_open(&app), "Close closes it");
+    assert!(
+        !ring_on(&app, &info),
+        "no ring on the info button after a click on Close"
+    );
+    assert_eq!(
+        focus_state(&app),
+        before,
+        "the focus stays where the clicks left it (Close)"
+    );
+
+    // By pointer: a click on the backdrop closes it.
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app));
+    click_el(
+        app.as_ref(),
+        &by_label_role(&app, "Close the status legend", AccessibleRole::Button),
+    );
+    settle();
+    assert!(!legend_open(&app), "the backdrop closes it");
+    assert!(
+        !ring_on(&app, &info),
+        "no ring on the info button after a click on the backdrop"
+    );
+    assert_eq!(
+        focus_state(&app),
+        before,
+        "the focus stays where the clicks left it (backdrop)"
+    );
+
+    // By keyboard: Escape closes a legend the pointer opened; the focus goes
+    // to the info button, with its ring.
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app));
+    escape(&app);
+    settle();
+    assert!(!legend_open(&app), "Escape closes it");
+    assert_eq!(rings(&app).len(), 1, "one ring after the Escape close");
+    assert!(ring_on(&app, &info), "the ring is on the info button");
+    assert!(!app.get_root_focused(), "the info button holds the focus");
+
+    // By keyboard: Space on the info button opens it; Tab to Close and Space
+    // closes it; the focus comes back to the info button, with its ring.
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    assert!(legend_open(&app), "Space on the info button opens it");
+    let close = legend_close(&app);
+    let mut reached = false;
+    for _ in 0..40 {
+        press_key(app.as_ref(), Key::Tab);
+        settle();
+        let r = rings(&app);
+        assert!(r.len() <= 1, "two rings at once: {r:?}");
+        if ring_on(&app, &close) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the legend's Close button");
+    press_key(app.as_ref(), Key::Space);
+    settle();
+    assert!(!legend_open(&app), "Space on Close closes it");
+    assert_eq!(rings(&app).len(), 1, "one ring after the Close by Space");
+    assert!(ring_on(&app, &info), "the ring is back on the info button");
+    assert!(!app.get_root_focused(), "the info button holds the focus");
     drop(vm);
 }
 
@@ -1617,4 +1757,65 @@ fn chips_dim_and_ignore_taps_while_searching() {
     commit_search(&vm);
     assert_eq!(chip().accessible_enabled(), Some(true), "live again");
     assert!((chip().computed_opacity() - 1.0).abs() < 0.01);
+}
+
+/// P6-W35-R: Tab to the legend's Close, then a POINTER close (Close or the
+/// backdrop). The focus must not die with the overlay: it goes back to the
+/// info button, and Escape still reaches the root scope afterwards.
+fn tab_to_close_then_pointer_close(backdrop: bool) {
+    let (app, vm) = app_on_activity();
+    settle();
+    let info = by_label_role(&app, "What the statuses mean", AccessibleRole::Button);
+    let legend_open = |app: &rl_gui::App| {
+        ElementHandle::find_by_accessible_label(app, "Close the status legend")
+            .next()
+            .is_some()
+    };
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app), "a click opens the legend");
+    let close = legend_close(&app);
+    let mut reached = false;
+    for _ in 0..40 {
+        press_key(app.as_ref(), Key::Tab);
+        settle();
+        if ring_on(&app, &close) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Close");
+    if backdrop {
+        click_el(
+            app.as_ref(),
+            &by_label_role(&app, "Close the status legend", AccessibleRole::Button),
+        );
+    } else {
+        click_el(app.as_ref(), &legend_close(&app));
+    }
+    settle();
+    assert!(!legend_open(&app), "the pointer closes it");
+    let (r, root) = focus_state(&app);
+    assert_eq!(
+        r.len() + usize::from(root),
+        1,
+        "the focus was dropped (rings {r:?}, root {root})"
+    );
+    click_el(app.as_ref(), &info);
+    settle();
+    assert!(legend_open(&app));
+    escape(&app);
+    settle();
+    assert!(!legend_open(&app), "Escape still closes the legend");
+    drop(vm);
+}
+
+#[test]
+fn a_click_on_close_after_tab_keeps_the_focus() {
+    tab_to_close_then_pointer_close(false);
+}
+
+#[test]
+fn a_click_on_the_backdrop_after_tab_keeps_the_focus() {
+    tab_to_close_then_pointer_close(true);
 }
