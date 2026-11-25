@@ -193,7 +193,9 @@ pub fn reset_note(at: i64, kind: ResetKind) -> String {
     };
     format!(
         "Two-step unlock was turned off with {how} on {}",
-        crate::vm::send::about_date(at, 0)
+        // P6-V44 merge: UTC as V21 wrote it (about_date takes the zone
+        // since P6-V30b).
+        crate::vm::send::about_date(at, 0, |_| Some(0))
     )
 }
 
