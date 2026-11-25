@@ -1,0 +1,12 @@
+# P6-V46b (the CSV export follows Settings → Time's zone; the export sheet's zone line + info note; KitSelect click counts as activity) — on main ada08717 (P6-V44 + P6-V46 merged).
+#
+# This card's files:
+.cards/P6-V46b.*
+.cards/P6-V46b.owns
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/tools-export.slint
+crates/rl-gui/ui/components/select.slint
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/ui_activity_scroll.rs
+#

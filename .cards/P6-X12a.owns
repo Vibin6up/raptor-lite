@@ -1,0 +1,13 @@
+# P6-X12a (closing-review docs touch, first half: merged cards' guide lines + findings 331, 332)
+.cards/P6-X12a.owns
+docs/USER-GUIDE.md
+docs/THREAT-MODEL.md
+docs/PLAN.md
+docs/RELEASE.md
+docs/adr/ADR-0005.md
+README.md
+SECURITY.md
+CHANGELOG.md
+crates/rl-gui/tests/it/docs_labels.rs
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/src/vm/settings_security.rs

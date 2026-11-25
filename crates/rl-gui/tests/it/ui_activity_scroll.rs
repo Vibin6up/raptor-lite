@@ -473,3 +473,82 @@ fn hovering_the_send_form_does_not_postpone_auto_lock() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The element labelled `label` with role `role`.
+fn find_role(app: &Rc<rl_gui::App>, label: &str, role: AccessibleRole) -> ElementHandle {
+    ElementHandle::find_by_accessible_label(app.as_ref(), label)
+        .find(|e| e.accessible_role() == Some(role))
+        .unwrap_or_else(|| panic!("no {role:?} labelled {label:?}"))
+}
+
+/// P6-V46b (the P6-V44 builder's find): a click on a kit drop-down (Settings
+/// → Time's "Time zone" `KitSelect`, opened) postpones the auto-lock, like
+/// the kit switch since P6-V34b. The click lands 1 s after the switch click
+/// that turned the drop-down on; the tick at the limit plus 0.3 s must not
+/// lock, and the lock still comes within the limit of the click. Red before
+/// P6-V46b: the select button's TouchArea took the press and nothing counted
+/// it, so that tick locked.
+#[test]
+fn a_kit_select_click_postpones_auto_lock() {
+    init_no_event_loop();
+    let (app, vm, handle, _stop_guard, dir) = unlocked_send("v46b-select");
+    // A gui.toml, so the switch can save and turn the drop-down on; the
+    // window tall enough for the whole Settings form.
+    vm.lock()
+        .expect("vm lock")
+        .apply_gui_config(rl_gui::config::GuiConfig::defaults(dir.join("gui")));
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 1600.0,
+        }));
+    settle();
+    // Escape leaves the Send screen (no rail there) for Home; the rail's
+    // Settings row.
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    settle();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    input::click(
+        app.as_ref(),
+        &find_role(&app, "Settings", AccessibleRole::ListItem),
+    );
+    settle();
+    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+    let switch = find_role(&app, "Manually adjust time zone", AccessibleRole::Switch);
+    input::click(app.as_ref(), &switch);
+    settle();
+    let t0 = Instant::now();
+    let select = find_role(&app, "Time zone", AccessibleRole::Combobox);
+    assert_eq!(select.accessible_enabled(), Some(true), "the switch is on");
+
+    assert!(
+        !tick_through(&vm, t0 + Duration::from_millis(1000), || {}),
+        "locked before the limit"
+    );
+    input::click(app.as_ref(), &select);
+    let clicked = Instant::now();
+    settle();
+    assert!(
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Search Time zone")
+            .next()
+            .is_some(),
+        "the click opened the list"
+    );
+
+    assert!(
+        !tick_through(&vm, t0 + LIMIT + SLACK, || {}),
+        "the drop-down click did not postpone the auto-lock"
+    );
+    assert!(
+        tick_through(&vm, clicked + LIMIT + SLACK, || {}),
+        "the postponed interval still ends in a lock"
+    );
+    handle.stop();
+    rl_gui::vm::format::reset_time_settings();
+    let _ = std::fs::remove_dir_all(&dir);
+}

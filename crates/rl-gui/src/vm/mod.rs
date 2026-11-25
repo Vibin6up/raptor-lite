@@ -859,9 +859,10 @@ pub struct AppVm {
     /// Where the export reads the wallet's transactions:
     /// [`export::CoreSource`]; the tests install an [`export::FixedSource`].
     export_source: Box<dyn export::ExportSource>,
-    /// The export's time zone (P6-V46 seam): [`export::effective_zone`];
-    /// the tests install a fixed zone ([`AppVm::set_export_zone`]).
-    export_zone: std::sync::Arc<dyn export::ExportZone>,
+    /// The export's pinned time zone (P6-V46 seam; the tests pin a fixed
+    /// zone with [`AppVm::set_export_zone`]). `None` — the app — reads
+    /// [`export::effective_zone`] at each use (P6-V46b: Settings → Time).
+    export_zone: Option<std::sync::Arc<dyn export::ExportZone>>,
 }
 
 /// P6-V41b (finding 069 item 2): the retry back-off of a settings autoload
@@ -1115,7 +1116,7 @@ impl AppVm {
             file_dialog: Box::new(file_dialog::NoDialog),
             export: export::ExportVm::default(),
             export_source: Box::new(export::CoreSource),
-            export_zone: export::effective_zone(),
+            export_zone: None,
         }
     }
 
@@ -4578,6 +4579,8 @@ impl AppVm {
         }
         // The futures "about <date>" line lives on the Send form.
         self.sync_send_form();
+        // P6-V46b: the export's `KitToday` (and an open sheet's zone line).
+        self.export_zone_changed();
         self.sync_settings();
     }
 

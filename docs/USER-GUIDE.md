@@ -30,12 +30,19 @@ published for each release.
   chmod +x raptor-lite-<version>-x86_64.AppImage
   ./raptor-lite-<version>-x86_64.AppImage
   ```
-  It bundles the GUI and `rl-cli`; no packages are required.
+  It bundles the GUI and `rl-cli`. Two things come from your system: the Save and Open dialogs
+  need libdbus plus the desktop portal (`xdg-desktop-portal`) or `zenity`, and local times need
+  the zone files in `/usr/share/zoneinfo` (package `tzdata`). With neither a portal nor zenity
+  the app says "No file dialog is available. Install xdg-desktop-portal or zenity, then try
+  again."
 - **`.deb`** — `raptor-lite_<version>_amd64.deb`. Install with your package manager:
   ```
   sudo dpkg -i raptor-lite_<version>_amd64.deb
   ```
-  The `.deb` declares the shared libraries the GUI needs.
+  The `.deb` declares the shared libraries the GUI needs, plus `libdbus-1-3` (the Save and Open
+  dialogs reach the desktop portal through it) and `tzdata` (local times and zone names). It
+  recommends `xdg-desktop-portal` or `zenity`, since one of them draws the dialog. Its
+  third-party licence list is at `/usr/share/doc/raptor-lite/LICENSES/THIRD_PARTY_LICENSES.html`.
 
 ### Windows
 
@@ -72,15 +79,19 @@ RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON/tsYRhVIpkXZ51koGPj8Tdf6
 *With bash* (Linux, or WSL / Git Bash on Windows):
 
 ```
-tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned]
+tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned] [--allow-other-key]
 ```
 
 It verifies each checksum file's `.minisig` first, then checks every listed artifact against its
 checksum and its `.minisig`, with the public key you pass (or `packaging/minisign.pub` — the
-committed release key), and prints the key id, which must be `ED7C043C2A7A9F70`. A key planted
-inside the folder is ignored. Exit codes: `0` ok — or an unsigned release accepted with
-`--allow-unsigned`; `1` a checksum or signature failed, a file in the folder is not listed, or
-signatures exist but no usable key verifies them; `2` no `SHA256SUMS-*` file or an invalid key;
+committed release key), and prints the key id. It accepts only the Raptor Lite release key, id
+`ED7C043C2A7A9F70`: a key with any other id is refused with exit `1`, even if a download page
+offers it. `--allow-other-key` is for test builds signed with a test key only, and it prints a
+WARNING. A key planted inside the folder is ignored. A passing run ends with
+`verify-release: all signatures ok — key id ED7C043C2A7A9F70, the Raptor Lite release key`.
+Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
+signature failed, a file in the folder is not listed, signatures exist but no usable key
+verifies them, or the key is not the Raptor Lite release key; `2` no `SHA256SUMS-*` file or an invalid key;
 `3` checksums ok but *not signed* — an unsigned release is refused unless you pass
 `--allow-unsigned`.
 
@@ -208,7 +219,9 @@ in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 
   privacy: *the Electrum server learns this wallet's addresses.*
 
 Press **Restore wallet** to start. The restore shows its progress; you can close the window,
-and it picks up where it left off when you open the wallet again.
+and it picks up where it left off when you open the wallet again. If the app closes or fails
+while it is storing a block's payments, it scans that block again next time, so no payment is
+skipped.
 
 **The old-futures note.** Under the **Private** choice the app warns:
 
@@ -217,7 +230,10 @@ and it picks up where it left off when you open the wallet again.
 
 That is because the network does not include futures and asset transaction types in filtered
 (P2P) blocks, so a private restore sees them only through full-block catch-up (roughly the last
-day). If the wallet ever sent futures or assets, restore in **Fast** mode so nothing is missed.
+day). If the wallet ever used futures or assets, restore in **Fast** mode: the Electrum server
+lists those transactions too, and the wallet proves each one against its own headers before it
+uses it. A server cannot fake a transaction, but it can leave one out, so Fast is the better
+choice here, not a guarantee.
 
 **Birthday.** When restoring you are asked when the wallet was first used: pick a month, or
 **I don't know**. A birthday bounds the scan — a recent birthday means a short restore;
@@ -345,17 +361,25 @@ A code works only once. If you just used one, the sheet says "Wait 20 seconds, t
 code." and you type the next code your app shows.
 
 When you confirm, the transaction is written to two peers and a third — left unwritten —
-must relay it back as an echo; a sender's rejection fails the send. Until the network confirms
-it, the payment appears in **Activity** (below). A send that no peer echoes within 30 s is still
-recorded as unconfirmed, and the app warns: "Sent — waiting for the network to confirm it" —
-check Activity before sending again.
+must relay it back as an echo. Until the network confirms it, the payment appears in
+**Activity** (below). A send that no peer echoes within 30 s is still recorded as unconfirmed,
+and the app warns: "Sent — waiting for the network to confirm it". If one of the two peers
+rejected it, the warning gives that peer's reason and adds "This payment may still go through;
+check Activity before sending again". The send fails only when *every* peer it was written to
+rejects it: the app says "The network rejected the send" with the reason, and the same "may
+still go through" line, because another peer may already have passed it on. Either way, check
+Activity before you send again. If only one of the two peers took the transaction, the app
+also says "Sent to one peer only — the second peer did not take it".
 
 If the network refuses the send because its fee was too low, the app says so ("The network
 refused the send: its fee was too low") and the Send form offers one button,
 **Send again at Priority (2 sat/vB)**. It opens a new review for the same payment over the
-same coins at the Priority rate — only the fee and your change differ — so only one of the two
-can ever go through. Nothing is sent until you confirm it. If those coins are no longer all
-available, no button appears: check Activity before sending again.
+same coins at the Priority rate — the same recipient and amount; only the fee and your change
+differ — so only one of the two can ever go through. Nothing is sent until you confirm it. The
+button is offered only for a plain send of a typed amount that paid less than the Priority
+rate: after a
+**Send all**, a **Fee included** send or a future no button appears, and neither does it when
+those coins are no longer all available. Then check Activity before sending again.
 
 A sub-dust amount is refused before anything is drafted — you get an error, and nothing is
 broadcast. A wrong vault password or code keeps the sheet and your draft: the box empties, the
@@ -496,7 +520,18 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 **Tools** sits in the navigation above Settings. It holds the tools you need now and then: first
 **Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)), then
-**Input consolidation**.
+**Export transactions** and **Input consolidation**.
+
+### Export transactions
+
+**Export transactions…** saves your transactions for a date range as a CSV file, for a
+spreadsheet or your records. **From** is **First transaction** and **To** is **Today** until
+you pick a day; the ✕ beside a day goes back. From and To are whole days in UTC for now, and the
+file's dates are in UTC too. The sheet shows how many transactions the range holds, and a start
+after the end turns **Export** off with a line that says why. **Export** opens the system's
+Save dialog on a suggested name (`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in
+the dialog writes nothing. The file holds your transaction history in plain text, so keep it
+private. The button is off while the wallet is locked, and a lock closes the sheet.
 
 ### Input consolidation
 
@@ -508,8 +543,8 @@ transaction." and offers **Open Input Consolidation**. Input consolidation combi
 coins into a few large ones, paid to one of this wallet's own addresses. Only the fees leave
 the wallet.
 
-- **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every confirmed coin
-  under it that a normal send could spend is combined. Coins that are locked in a future, not
+- **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
+  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future, not
   yet mature, still unconfirmed, or worth less than the fee to move them are left as they are,
   and the summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
@@ -521,16 +556,14 @@ the wallet.
 
 Press **Input Consolidation** to review the plan. The review sheet,
 **Review input consolidation**, shows the coins, the transactions of each round, the total fee,
-the destination with its label, and the total leaving your wallet, which is the fees only. Type
-your **Password** once and press **Confirm and send**: every transaction of every round is
-signed now. **Cancel** goes back, and nothing is signed or sent.
-
-This sheet always asks for the password, and the sending window rule still applies. With
-two-step unlock off, the password also opens the window. With two-step unlock on, the
-password alone does not open it, and this sheet has no code box: if the window is closed, the
-sheet says "Sending needs your code (or password)". Lock the wallet, unlock it with your
-password and code (that opens the window), then press **Input Consolidation** again (a lock
-drops the plan) and confirm within 5 minutes.
+the destination with its label, and the total leaving your wallet, which is the fees only. It
+asks once for the whole run, exactly what the Send review sheet asks (see *The sending window*
+under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
+and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
+(two-step unlock on) or a **Password** box (off), and the code or password opens a new 5-minute
+window. Press **Confirm and send**: every transaction of every round is signed now. **Cancel**
+goes back, and nothing is signed or sent. A wrong password or code keeps the sheet and the plan;
+**Lock now** locks the wallet and closes the sheet.
 
 *Rounds.* One transaction combines at most 600 coins, so many coins need several
 transactions; round 1 sends them all right away. When round 1 leaves more than one combined
@@ -570,7 +603,8 @@ From the command line, `rl-cli consolidate --below <SATS>` does the same (see th
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
 **About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**) and **Colour scheme**, and then the **Services** section.
+(**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
+section.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette — the default),
 **Blue**, and **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`.
@@ -578,21 +612,56 @@ The **Settings** screen leads to three pages, **Network and peers**, **Security*
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.
 
+**Time** sets how the app shows times; both settings apply at once. **Time format** is
+**12-hour** (the default) or **24-hour**. **Manually adjust time zone** is off by default, so
+times follow your computer's time zone, and the greyed-out **Time zone** drop-down shows that
+zone. Turn the switch on to pick a zone: open the drop-down, type to search, use Up and Down to
+move, Return to pick and Escape to close. Each zone shows its short name and its offset now,
+for example "America/New_York (EST, UTC-5)". Turning the switch off keeps your pick for next
+time but stops using it. Dates and times on Home, in Activity and in a transaction's detail
+follow this zone, and the detail's time carries the zone's short name for that moment, for
+example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offset, such as
+"UTC+4"). The date in a backup file's suggested name follows it too.
+
 ### Network and peers
 
 ![Network](../reports/p5-shots/settings-network-light-1024x700.png)
 
 The page (titled **Network**) starts with the live peer line: how many peers are connected out
-of the limit, and in how many network groups. Under the **Connections** heading:
+of the limit, and in how many network groups. **Show peers on Home** (on by default) shows the
+peer count on Home under the sync line; the switch applies at once. Under the **Connections**
+heading:
 
-- **SOCKS5 proxy** — a `socks5://host:port` URL. With it set, *every* connection (P2P, Electrum,
-  the online services) goes through the proxy and none connect direct; a bad or unreachable
-  proxy is a command error (fail-closed).
+- **Use a SOCKS5 proxy** — off by default. Turn it on (and press **Save**) to send *every*
+  connection (peers, Electrum, prices, updates, IPFS) through the address in **SOCKS5 proxy**.
+  None connect direct, and if the proxy is down the wallet does not connect (fail-closed). The
+  switch will not turn on while the address is not valid. A proxy you had set before this
+  switch existed stays on.
+- **SOCKS5 proxy** — a `socks5://host:port` address, prefilled with Tor's default
+  (`socks5://127.0.0.1:9050`; Tor Browser uses port 9150). While the switch is off the box is
+  greyed out: the address is kept but *not used*, and every connection goes direct.
 - **Enable Electrum** — turn the verified-Electrum accelerator on or off, with the privacy note
   that the server learns your addresses.
 - **Electrum servers** — override the curated servers (comma-separated `host:port`; port 50002
   is TLS, 50001 plain).
 - **Save** reconnects the network with your changes.
+
+*Server certificates.* The wallet remembers each Electrum server's TLS key the first time it
+connects (the curated servers come with theirs) and stops using a server whose key changes
+later. The page then lists every refused server, one per line ("The certificate of <server>
+changed, so the wallet doesn't use this server: …"), and the wallet goes on with its other
+servers or with peers. **Trust the new certificate** asks first (**Trust the new
+certificate?**, with the old and the new key's short fingerprints): press **Trust** only if you
+know the server changed its key. If you're not sure, press **Cancel**: the wallet keeps using
+its other servers, and the next **Trust the new certificate** moves to the next refused server.
+A key the app ships for a server stays accepted after you trust a new one.
+
+If the saved certificates file (`electrum-pins.txt` in the data folder) can't be written, the
+wallet does not use a server it has not met before and says so once: "The certificate of
+<server> can't be recorded because the saved certificates file (electrum-pins.txt in the data
+folder) can't be written, so the wallet doesn't use this server: check that the data folder is
+writable and not full". If that file is damaged, the page says so and the wallet uses only the
+servers whose certificates it ships with; move the file aside to start over.
 
 ### Security
 
@@ -615,7 +684,11 @@ of the limit, and in how many network groups. Under the **Connections** heading:
 - **Show words (the backup)** — with your password (**Your password**, plus **Your code** when
   two-step unlock is on), re-display the 24 words. *Shown here only, for 5 minutes. Keep them
   private: they ARE the backup. Tools also saves an encrypted wallet file.* That is **Tools →
-  Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)).
+  Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)). The
+  words hide on their own after 5 minutes (a countdown beside them shows the time left, and
+  activity does not extend it), when you leave the page, when another window comes in front of
+  the app or it is minimized, and when the wallet locks; **Hide words** (or Escape) hides them
+  at once.
 - **Two-step unlock (2FA)** — see below.
 
 #### Two-step unlock (2FA)
@@ -705,32 +778,47 @@ passphrase) can restore your wallet. You can re-show the words at any time under
 
 ### The encrypted backup file
 
-**Tools → Back up the wallet file (encrypted)** saves a copy of the whole wallet file. The path
-field suggests a file in your home folder named after the wallet and today's date
-(`.rlbackup`); change it if you like. Enter the **Wallet password** (and the **Two-step code**,
-if two-step unlock is on) and press **Back up**. The password is asked every time, also while
-the wallet is unlocked and inside an open sending window. The app never overwrites a file: if
-one with that name is already there, pick another name. The app never writes the file's path
-to its log.
+**Tools → Back up the wallet file (encrypted)** saves a copy of the whole wallet file. Enter
+the **Wallet password** (and the **Two-step code**, if two-step unlock is on) and press **Save
+wallet file…**. The password is asked every time, also while the wallet is unlocked and inside
+an open sending window. The system's Save dialog opens on a suggested name with today's date
+(the day in the time zone the app shows, see *Time* under [Settings](#settings)) and the
+`.rlbackup` ending; pick a folder and change the name if you like. **Cancel** in the dialog
+saves nothing. If you pick a file that is already there, the dialog asks before replacing it,
+and the old file stays whole until the new one is complete. The app never writes the file's
+path to its log, and the line that says the backup was saved names the file, not its folder.
+
+*Where it can't go.* A backup can't be saved inside Raptor Lite's data folder: the app says
+"Choose a folder outside Raptor Lite's data folder." and saves nothing. If the wallet locks while
+the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
+while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
+portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
+is available. Install xdg-desktop-portal or zenity, then try again." The same rules hold for
+**Export transactions** (see [Tools](#tools)).
 
 What the file holds: the wallet's vault, locked with your password — the keys from the words
 *and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,
 history and the account's public key (xpub). Keep it private, like the words. On Linux the file
 is created readable by you only (`0600`); on Windows it takes the permissions of the folder you
 save it in. A watch-only wallet backs up too; its file holds no keys. The app makes a backup
-only when you press **Back up**: nothing is saved, sent or uploaded on its own.
+only when you press **Save wallet file…** and pick a file: nothing is saved, sent or uploaded on
+its own. The file is sealed with your wallet password (format version 2, ADR-0005), so a backup
+that was changed after it was made is refused.
 
 *Two-step unlock does not protect the backup file.* Anyone who has the file needs only your
 wallet password to open its vault with their own tool. The code is asked when you make the
 backup and when the restored wallet unlocks in Raptor Lite, but that protects the app, not the
 file.
 
-To restore it, choose **Restore from a backup file** on the welcome screen, enter the **Backup
-file** path, a **Wallet name** and the **Backup password**, then press **Restore**. The wallet opens
-locked: unlock it with the backup's password (and code, if two-step unlock was on). It then
-catches up from where the backup was made. A file that is not a Raptor Lite backup, a backup
-from a newer version, or a wallet that is already on this computer is refused, and nothing is
-created.
+To restore it, choose **Restore from a backup file** on the welcome screen. Under **Backup
+file**, press **Choose wallet file…**: the system's Open dialog lists backup files. Then enter a
+**Wallet name** and the **Backup password** (the wallet password the backup was made with) and
+press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
+two-step unlock was on). It then catches up from where the backup was made. A file that is not
+a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
+a newer version, or a wallet that is already on this computer is refused, and nothing is
+created. Backups from early test builds of Raptor Lite can't be restored: open that wallet in
+Raptor Lite and make a new backup.
 
 **Keys you imported are not covered by the words.** Keys brought in with `rl-cli import` (a WIF)
 or as the non-HD keys of a `dumpwallet` restore are not derived from the words: they live only
@@ -831,8 +919,10 @@ second start shows only this message.
   outbound peers.
 - Check **Settings → Network** for the live connection count, and run `rl-cli status` to see the
   tip and sync progress and `rl-cli peers` to see connected peers and /16 diversity.
-- Behind a firewall? Set a **SOCKS5 proxy** (Tor works) — with a proxy set, no connection goes
-  direct, which often resolves reachability problems.
+- Behind a firewall? Turn on **Use a SOCKS5 proxy** in **Settings → Network** with your
+  proxy's address in **SOCKS5 proxy** (Tor works) and press **Save**. While the switch is on, no
+  connection goes direct, which often resolves reachability problems; while it is off, the
+  address in the box is not used.
 - If `status` shows the network reconnecting, wait; the app re-establishes peers automatically.
 
 ### Slow sync
@@ -864,6 +954,14 @@ server learns your wallet's addresses.
 If a coin was spent by an old future and you restored in **Private** mode, the wallet may still
 show it as spendable (see the old-futures note under *Restore*). Re-restore in **Fast** mode to
 pick up the hidden future and asset transactions.
+
+### Times differ from the Windows clock
+
+If Windows has "Adjust for daylight saving time automatically" turned off, Raptor Lite still
+shows your zone's daylight-saving time (for example "12:00 PM EDT"): the right moment, labelled,
+but it can differ from the taskbar clock by an hour. To match the clock, open **Settings**, turn
+on **Manually adjust time zone** under **Time** and pick a fixed-offset zone: `Etc/GMT+5`, for
+example, shows times as "UTC-5" all year.
 
 ### Update check
 
@@ -912,7 +1010,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every confirmed coin worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
