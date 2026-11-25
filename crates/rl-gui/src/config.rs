@@ -7,6 +7,8 @@
 //! (default false), `show_peers_on_home` (default off), `connect` (default
 //! unset — the normal seeds + address book, as on mainnet; P5-A2-E) and
 //! `two_step_nudge` (P6-V21, default unasked; written only by its own save).
+//! (default false), `show_peers_on_home` (default on, P6-W27) and `connect` (default
+//! unset — the normal seeds + address book, as on mainnet; P5-A2-E).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
@@ -173,7 +175,8 @@ pub struct GuiConfig {
     /// click on an explorer link shows it).
     pub explorer_notice_seen: bool,
     /// Whether Home shows the peers pill under the sync pill (P6-V15,
-    /// finding 024; default off).
+    /// finding 024; default on since P6-W27: the peer count shows a first
+    /// sync is working while the percentage jumps 0 -> 100).
     pub show_peers_on_home: bool,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
@@ -272,7 +275,7 @@ impl GuiConfig {
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
-            show_peers_on_home: false,
+            show_peers_on_home: true,
             connect: Vec::new(),
             two_step_nudge: TwoStepNudge::Unasked,
         }
@@ -431,7 +434,8 @@ impl GuiConfig {
             Some(v) => v.as_bool().ok_or_else(|| {
                 ConfigError::InvalidValue("show_peers_on_home must be a boolean".into())
             })?,
-            None => false,
+            // P6-W27: on by default, so an absent key is on too.
+            None => true,
         };
         cfg.connect = parse_connect(&value)?;
         cfg.two_step_nudge = match value.get("two_step_nudge") {
