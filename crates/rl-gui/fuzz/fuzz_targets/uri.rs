@@ -2,8 +2,9 @@
 //! finding 017 item 3) on ARBITRARY bytes: a URI is clipboard text or a
 //! link the user opens — bytes, not a validated string.
 //!
-//! (`rl-primitives` already fuzzes `PaymentUri::parse`; this one is the
-//! parser users actually reach in the send flow.)
+//! P6-V30: the link's structure is read by `PaymentUri::parse_link`, which
+//! `rl-primitives`' `uri` target fuzzes; this one adds the form's rules on
+//! top (address for the network, amount above zero, trimming).
 //!
 //! Invariant: parse is total — a `String` error or parsed parts, never a
 //! panic.

@@ -1929,6 +1929,393 @@ pub fn unsafe_check() -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// amount-literals (P6-V30, finding 068 "Test")
+
+/// The one module that may write the coin unit and the P2PKH dust value as
+/// number literals; everything else names its constants.
+const AMOUNT_CONSTANTS_MODULE: &str = "crates/rl-primitives/src/amount.rs";
+
+/// The guarded values, as digits: `100_000_000` (`COIN`) and `546` (dust).
+const AMOUNT_LITERALS: [&str; 2] = ["100000000", "546"];
+
+/// P6-V30 (finding 068): outside tests, `100_000_000` and `546` appear as
+/// number literals only in [`AMOUNT_CONSTANTS_MODULE`]. Product code is every
+/// `crates/*/src` file; `tests/`, comments, strings, `#[cfg(test)]` items and
+/// the module files a `#[cfg(test)] mod x;` names don't count. Any spelling
+/// counts (`1_0000_0000`, `100_000_000u64`, `546.0`).
+pub fn amount_literals_check() -> Result<(), String> {
+    let root = paths::repo_root()?;
+    let hits = amount_literal_hits_in(&root)?;
+    if hits.is_empty() {
+        println!("amount literals only in {AMOUNT_CONSTANTS_MODULE}");
+        return Ok(());
+    }
+    Err(format!(
+        "{} amount literal(s) outside {AMOUNT_CONSTANTS_MODULE} (name rl_core::amount::COIN or the dust constant instead):\n  {}",
+        hits.len(),
+        hits.join("\n  ")
+    ))
+}
+
+/// Every guarded literal in the product code under `root`, as
+/// `path:line: literal`.
+fn amount_literal_hits_in(root: &Path) -> Result<Vec<String>, String> {
+    let crates_dir = root.join("crates");
+    let mut files = BTreeSet::new();
+    for e in std::fs::read_dir(&crates_dir).map_err(|e| format!("crates/: {e}"))? {
+        let src = e.map_err(|e| e.to_string())?.path().join("src");
+        if src.is_dir() {
+            collect_rs(&src, &mut files)?;
+        }
+    }
+    let mut texts = Vec::with_capacity(files.len());
+    let mut test_mods: Vec<std::path::PathBuf> = Vec::new();
+    for f in &files {
+        let code = rust_code_only(&read(f)?);
+        for name in cfg_test_mod_decls(&code) {
+            test_mods.extend(module_paths(f, &name));
+        }
+        texts.push((f, code));
+    }
+    let mut hits = Vec::new();
+    for (f, code) in texts {
+        let in_test_mod = test_mods
+            .iter()
+            .any(|m| f == m || (m.extension().is_none() && f.starts_with(m)));
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if in_test_mod || rel == AMOUNT_CONSTANTS_MODULE {
+            continue;
+        }
+        for (line, lit) in amount_literal_hits(&code) {
+            hits.push(format!("{rel}:{line}: {lit}"));
+        }
+    }
+    Ok(hits)
+}
+
+/// The guarded literals in `code` (already through [`rust_code_only`]) that
+/// sit outside `#[cfg(test)]` items, as (1-based line, literal).
+fn amount_literal_hits(code: &str) -> Vec<(usize, String)> {
+    let code = blank_cfg_test_items(code);
+    let b = code.as_bytes();
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let starts_number = b[i].is_ascii_digit()
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'));
+        if !starts_number {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
+            i += 1;
+        }
+        let digits: String = code[start..i].chars().filter(|c| *c != '_').collect();
+        // A float's fraction (`546.0`) and a type suffix (`546u64`) belong
+        // to the same literal.
+        if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
+                i += 1;
+            }
+        }
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+        }
+        if AMOUNT_LITERALS.contains(&digits.as_str()) {
+            let line = code[..start].matches('\n').count() + 1;
+            hits.push((line, code[start..i].to_owned()));
+        }
+    }
+    hits
+}
+
+/// `text` with comments and the contents of string and char literals
+/// replaced by spaces (newlines kept, so line numbers hold).
+fn rust_code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    out.push_str("  ");
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    out.push_str("  ");
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    out.push(blank(chars[i]));
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string: r"…", r#"…"# (also br"…").
+        if c == 'r'
+            && (i == 0
+                || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_')
+                || chars[i - 1] == 'b')
+            && matches!(next, Some('"' | '#'))
+        {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) == Some(&'"') {
+                out.extend(std::iter::repeat_n(' ', j + 1 - i));
+                i = j + 1;
+                while i < chars.len() {
+                    if chars[i] == '"' && (1..=hashes).all(|k| chars.get(i + k) == Some(&'#')) {
+                        out.extend(std::iter::repeat_n(' ', hashes + 1));
+                        i += hashes + 1;
+                        break;
+                    }
+                    out.push(blank(chars[i]));
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if c == '"' {
+            out.push(' ');
+            i += 1;
+            while i < chars.len() {
+                let d = chars[i];
+                if d == '\\' {
+                    out.push(' ');
+                    if let Some(&e) = chars.get(i + 1) {
+                        out.push(blank(e));
+                    }
+                    i += 2;
+                    continue;
+                }
+                out.push(blank(d));
+                i += 1;
+                if d == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Char literal ('x', '\n', '\u{..}'); a lifetime ('a) has no
+        // closing quote right after one char.
+        if c == '\'' {
+            let close = if next == Some('\\') {
+                // The escaped char sits at i + 2 (it may be a quote: '\'').
+                (i + 3..chars.len().min(i + 12)).find(|&k| chars[k] == '\'')
+            } else if chars.get(i + 2) == Some(&'\'') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(end) = close {
+                out.extend(std::iter::repeat_n(' ', end + 1 - i));
+                i = end + 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// True when the attribute text (between `#[` and `]`) gates an item on
+/// tests: `cfg(test)`, `cfg(all(test, …))`, `cfg(any(test, …))`.
+fn is_cfg_test_attr(attr: &str) -> bool {
+    let a: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
+    a == "cfg(test)" || a.starts_with("cfg(all(test,") || a.starts_with("cfg(any(test,")
+}
+
+/// `code` with every `#[cfg(test)]`-gated item blanked: the attribute, any
+/// further attributes, and the item up to its `;` or its closing `}`.
+fn blank_cfg_test_items(code: &str) -> String {
+    let mut out: Vec<u8> = code.as_bytes().to_vec();
+    let b = code.as_bytes();
+    let mut i = 0;
+    while let Some(off) = code[i..].find("#[") {
+        let at = i + off;
+        let Some(close) = code[at..].find(']').map(|c| at + c) else {
+            break;
+        };
+        if !is_cfg_test_attr(&code[at + 2..close]) {
+            i = at + 2;
+            continue;
+        }
+        // Skip whitespace and any further attributes.
+        let mut j = close + 1;
+        loop {
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if code[j..].starts_with("#[") {
+                match code[j..].find(']') {
+                    Some(c) => j += c + 1,
+                    None => break,
+                }
+            } else {
+                break;
+            }
+        }
+        // The item ends at the first `;` outside ()/[] or at the `}` that
+        // closes its first `{`.
+        let mut depth = 0i32;
+        let mut end = b.len();
+        while j < b.len() {
+            match b[j] {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                b';' if depth == 0 => {
+                    end = j + 1;
+                    break;
+                }
+                b'{' => {
+                    let mut braces = 0i32;
+                    while j < b.len() {
+                        match b[j] {
+                            b'{' => braces += 1,
+                            b'}' => {
+                                braces -= 1;
+                                if braces == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    end = (j + 1).min(b.len());
+                    break;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        for byte in &mut out[at..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        i = end.max(at + 2);
+        if i >= code.len() {
+            break;
+        }
+    }
+    // Only ASCII bytes were replaced (by spaces), so this stays UTF-8.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// The names of the `#[cfg(test)] mod name;` declarations in `code`.
+fn cfg_test_mod_decls(code: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = code;
+    while let Some(off) = rest.find("#[") {
+        let after = &rest[off + 2..];
+        let Some(close) = after.find(']') else {
+            break;
+        };
+        let tail = after[close + 1..].trim_start();
+        if is_cfg_test_attr(&after[..close])
+            && let Some(decl) = tail
+                .strip_prefix("mod ")
+                .or_else(|| tail.strip_prefix("pub mod "))
+            && let Some((name, _)) = decl.split_once(';')
+            && name.trim().chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            names.push(name.trim().to_owned());
+        }
+        rest = &after[close + 1..];
+    }
+    names
+}
+
+/// Where module `name`, declared in `file`, lives: `dir/name.rs` and the
+/// directory `dir/name` (for `lib.rs`, `main.rs` and `mod.rs`), else under
+/// `dir/<file stem>/`.
+fn module_paths(file: &Path, name: &str) -> Vec<std::path::PathBuf> {
+    let dir = file.parent().unwrap_or(Path::new(""));
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let base = if matches!(stem, "lib" | "main" | "mod") {
+        dir.to_path_buf()
+    } else {
+        dir.join(stem)
+    };
+    vec![base.join(format!("{name}.rs")), base.join(name)]
+}
+
+#[cfg(test)]
+mod amount_literal_tests {
+    use super::{amount_literal_hits, amount_literal_hits_in, cfg_test_mod_decls, rust_code_only};
+
+    fn hits(text: &str) -> Vec<(usize, String)> {
+        amount_literal_hits(&rust_code_only(text))
+    }
+
+    #[test]
+    fn every_spelling_of_the_two_values_is_found() {
+        let text = "const A: u64 = 546;\nlet b = 100_000_000;\nlet c = 1_0000_0000u64;\n\
+                    let d = x * 100_000_000.0;\nlet e = 546_i64;\nfor i in 0..546 {}\n";
+        let lines: Vec<usize> = hits(text).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(lines, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(hits("let c = 1_0000_0000u64;")[0].1, "1_0000_0000u64");
+    }
+
+    #[test]
+    fn other_numbers_comments_strings_and_names_are_not() {
+        let text = "// 546 sat\n/* 100_000_000 /* nested 546 */ 546 */\nlet s = \"546 sat\";\n\
+                    let r = r#\"546\"#;\nlet q = '\"'; let n = 5460 + 0x546 + 1546 + 54_6_0;\n\
+                    let id = x546; fn f<'a>(v: &'a u8) {}\nlet t = 10_000_000 + 1_000_000_000;\n\
+                    let e = '\\''; let u = '\\u{546}'; let k = 7;\n";
+        assert_eq!(hits(text), Vec::<(usize, String)>::new());
+    }
+
+    #[test]
+    fn cfg_test_items_and_modules_are_skipped() {
+        let text = "fn live() {}\n#[cfg(test)]\nmod tests {\n    const COIN: u64 = 100_000_000;\n    \
+                    fn f() { let x = [0u8; 546]; }\n}\n#[cfg(test)]\n#[allow(dead_code)]\n\
+                    const T: u64 = 546;\nconst LIVE: u64 = 546;\n";
+        assert_eq!(hits(text), vec![(10, "546".to_owned())]);
+        let decls = cfg_test_mod_decls(&rust_code_only(
+            "#[cfg(test)]\nmod lock_tests;\n#[cfg(test)] mod inline {}\nmod live;\n",
+        ));
+        assert_eq!(decls, vec!["lock_tests".to_owned()]);
+    }
+
+    /// The tree itself holds the rule (the gate runs the same check).
+    #[test]
+    fn this_tree_writes_the_values_only_in_the_amount_module() {
+        let root = crate::paths::repo_root().unwrap_or_else(|e| panic!("{e}"));
+        let found = amount_literal_hits_in(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // vectors lock / check
 
 /// All files under test-vectors/ except the lock file itself.

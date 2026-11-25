@@ -1,0 +1,4 @@
+# P6-W28 (Claude 11-24): installer running probe skips a fresh install
+.cards/P6-W28.*
+packaging/windows/installer.nsi
+xtask/src/dist.rs

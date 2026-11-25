@@ -917,7 +917,7 @@ fn unique_ranges(transfers: &[Option<AssetTransfer>]) -> BTreeMap<String, Vec<(u
         let start = t.unique_id.unwrap_or(0);
         // `check_amount` has refused a non-positive amount (P6-V32), so the
         // count is never negative; the conversion and the end stay checked.
-        let count = u64::try_from(t.amount / 100_000_000).unwrap_or(0); // COIN
+        let count = u64::try_from(t.amount / crate::coinselect::ASSET_COIN).unwrap_or(0);
         map.entry(t.asset_id.clone())
             .or_default()
             .push((start, start.saturating_add(count)));

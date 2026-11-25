@@ -3052,6 +3052,25 @@ mod tests {
                 "the folder check lacks {line:?}:\n{text}"
             );
         }
+        // P6-W28: an NSIS jump of +1 is the next line, so `0 +1` guarded
+        // nothing and a fresh install met "Raptor Lite is running". The
+        // three guards jump past their line.
+        assert!(
+            !text.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with("IfFileExists") && t.ends_with(" 0 +1")
+            }),
+            "an IfFileExists guard jumps +1 (guards nothing):\n{text}"
+        );
+        for line in [
+            r#"IfFileExists "$INSTDIR\rl-gui.exe" 0 +2"#,
+            r#"IfFileExists "$INSTDIR\Uninstall Raptor Lite.exe" 0 +2"#,
+        ] {
+            assert!(
+                text.lines().any(|l| l.trim() == line),
+                "the installer lacks {line:?}:\n{text}"
+            );
+        }
         // The wallet-data notice on the uninstaller's finish page.
         assert!(
             text.contains("Your wallet data in %APPDATA%\\RaptorLite was not removed."),

@@ -2033,7 +2033,7 @@ impl World {
                 .to_string()
                 .into());
         }
-        let need = (rtm * 100_000_000.0) as u64;
+        let need = (rtm * rl_core::amount::COIN as f64) as u64;
         // Idempotent: a re-render of the same scene (theme/size) must not fund again.
         {
             let handle = self.vm()?;

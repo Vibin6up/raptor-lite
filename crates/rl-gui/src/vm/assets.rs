@@ -60,7 +60,7 @@ use tokio::runtime::Runtime;
 /// API `AssetSendRequest::amount` counts in those base units): a unique spend
 /// of N ids costs `N * ASSET_UNIT`, and the review sheet divides back to the
 /// id-range display.
-pub const ASSET_UNIT: i64 = 100_000_000;
+pub const ASSET_UNIT: i64 = rl_core::amount::COIN_I64;
 
 /// The first-sight explanation (PLAN §7.1: every RTM concept gets one line on
 /// first sight — the assets screen is where assets are explained).
@@ -906,83 +906,26 @@ fn status_of(meta: Option<&AssetMeta>, source: Option<MetaSource>) -> (String, b
 /// `"0.0000001"`).
 #[must_use]
 pub fn decimal_amount(base: i64, decimals: u8) -> String {
-    const COIN: u64 = 100_000_000;
-    let d = u32::from(decimals.min(8));
-    let neg = base < 0;
-    let mag = if neg {
-        u64::try_from(i64::abs(base)).unwrap_or(u64::MAX)
-    } else {
-        u64::try_from(base).unwrap_or(u64::MAX)
-    };
-    let int_part = mag / COIN;
-    let frac_kept = if d == 0 {
-        0
-    } else {
-        (mag % COIN) / 10u64.pow(8 - d)
-    };
-    let mut out = format::group_digits(int_part);
-    if frac_kept > 0 {
-        let padded = format!("{:0width$}", frac_kept, width = d as usize);
-        let trimmed = padded.trim_end_matches('0');
-        out.push('.');
-        out.push_str(trimmed);
-    }
-    if neg {
-        out.insert(0, '-');
-    }
-    out
+    let sign = if base < 0 { "-" } else { "" };
+    // `unsigned_abs`: `i64::MIN` has no positive i64 (P6-V30).
+    let mag = rl_core::amount::format_units(base.unsigned_abs(), decimals, true);
+    format!("{sign}{mag}")
 }
 
 /// A signed base-unit count, digit-grouped (raw units for an unverified row).
 #[must_use]
 pub fn grouped_i64(n: i64) -> String {
-    if n < 0 {
-        format!(
-            "-{}",
-            format::group_digits(u64::try_from(i64::abs(n)).unwrap_or(u64::MAX))
-        )
-    } else {
-        format::group_digits(u64::try_from(n).unwrap_or(0))
-    }
+    let sign = if n < 0 { "-" } else { "" };
+    format!("{sign}{}", format::group_digits(n.unsigned_abs()))
 }
 
 /// Parse a fungible amount typed in the asset's decimals (0–8) into base
-/// units (`"12.5"` at 2 → `1_250_000_000`): plain digits, at most one dot,
-/// no more than `decimals` fractional places (the step rule falls out of it),
-/// a value that fits an `i64`. Everything else is a typed error (rule 5:
-/// never a panic on user text).
+/// units (`"12.5"` at 2 → `1_250_000_000`): `rl_core::amount`'s one rule
+/// (P6-V30: `".5"` too), no more than `decimals` fractional places (the step
+/// rule falls out of it), a value that fits an `i64`. Everything else is a
+/// typed error (rule 5: never a panic on user text).
 pub fn parse_asset_amount_to_base(s: &str, decimals: u8) -> Result<i64, String> {
-    let s = s.trim();
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (s, ""),
-    };
-    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
-    // "", ".", "abc", "-5" or "1.2.3" (the second dot lands in `frac_part`)
-    // — anything that is not `digits? . digits?`.
-    if !digits(int_part) || !frac_part.is_empty() && !digits(frac_part) {
-        return Err(if s.is_empty() {
-            AmountProblem::Empty.message()
-        } else {
-            AmountProblem::NotANumber.message()
-        });
-    }
-    if frac_part.len() > decimals as usize {
-        return Err(AmountProblem::TooManyDecimals(decimals).message());
-    }
-    let int: u128 = int_part
-        .parse()
-        .map_err(|_| AmountProblem::TooLarge.message())?;
-    let frac: u128 = if frac_part.is_empty() {
-        0
-    } else {
-        format!("{:0<8}", frac_part).parse().unwrap_or(0)
-    };
-    let base = int
-        .checked_mul(10u128.pow(8))
-        .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| AmountProblem::TooLarge.message())?;
-    i64::try_from(base).map_err(|_| AmountProblem::TooLarge.message())
+    rl_core::amount::parse_i64(s, decimals).map_err(AmountProblem::of)
 }
 
 /// One token of the unique-ID selection: `"5"` (one id) or `"7-9"` (the run
@@ -1771,6 +1714,14 @@ mod tests {
         // dp=0: whole units only (a unique asset's count), no fraction digits.
         assert_eq!(decimal_amount(1_234_567_890, 0), "12");
         assert_eq!(decimal_amount(-1_250_000_000, 2), "-12.5");
+    }
+
+    /// P6-V30 (finding 068 item 1): the smallest i64 has no positive twin;
+    /// `i64::abs` panicked on it in a debug build. Every digit shows.
+    #[test]
+    fn the_smallest_i64_formats_without_a_panic() {
+        assert_eq!(decimal_amount(i64::MIN, 8), "-92,233,720,368.54775808");
+        assert_eq!(grouped_i64(i64::MIN), "-9,223,372,036,854,775,808");
     }
 
     // ── ranges_text / unique_count (decision 1: `#0–#99, #150`) ──────────────
