@@ -938,9 +938,12 @@ fn the_selected_rail_rows_ring_differs_from_its_fill_in_every_scheme() {
 
 /// Item 3: at 480x360 Home scrolls as one page, so the recent rows' inner
 /// list never moves. Tab into the rows (the runtime scrolls the focused list
-/// into view), wheel the page back to its top (the rows go below the fold,
-/// the list keeps the focus), then Down through all five and Up back: the
-/// ringed row is inside the page's viewport every time.
+/// into view), then wheel the page back until only the first row is left
+/// inside it, the others below the fold (the list keeps the focus while a
+/// part of it shows; Slint drops the focus of an element scrolled wholly out
+/// of view). Then Down through all five and Up back: the ringed row is inside
+/// the page's viewport every time. The old `moved(i)` scrolled only the inner
+/// list, so Down left the ring on a row below the fold, clipped away.
 #[test]
 fn home_rows_stay_in_view_at_480x360_while_the_keyboard_moves() {
     let (app, vm) = app_at(Screen::Home, 480.0, 360.0);
@@ -949,13 +952,26 @@ fn home_rows_stay_in_view_at_480x360_while_the_keyboard_moves() {
         .next()
         .expect("Home's page");
     let page = Bx::of(&page_el);
+    // The rows the page shows whole (a row scrolled away is not found).
+    let rows_in_page = || -> usize {
+        ElementHandle::find_by_accessible_label(app.as_ref(), "Open transaction details")
+            .map(|e| Bx::of(&e))
+            .filter(|b| page.holds(b))
+            .count()
+    };
     let row_ring = |at: &str| -> Bx {
-        let r = one_ring(&app, at);
-        assert!(
-            page.holds(&r),
-            "{at}: the ringed row is inside the page viewport (ring {r:?}, page {page:?})"
+        let r = rings(app.as_ref());
+        assert_eq!(
+            r.len(),
+            1,
+            "{at}: one ring shows (a ringed row below the fold is clipped away: rings {r:?})"
         );
-        r
+        assert!(
+            page.holds(&r[0]),
+            "{at}: the ringed row is inside the page viewport (ring {:?}, page {page:?})",
+            r[0]
+        );
+        r[0]
     };
     let mut entered = false;
     for _ in 0..40 {
@@ -975,12 +991,23 @@ fn home_rows_stay_in_view_at_480x360_while_the_keyboard_moves() {
     }
     assert!(entered, "Tab reaches the recent rows");
     row_ring("the first row");
-    // The wheel (a positive delta scrolls up; each notch animates 180 ms).
-    for _ in 0..8 {
-        page_el.scroll(0.0, 240.0);
+    assert_eq!(rows_in_page(), 5, "after the Tab all five rows show");
+    // The wheel, a notch at a time (a positive delta scrolls up; each notch
+    // animates 180 ms), until only the first row is left inside the page.
+    for _ in 0..60 {
+        if rows_in_page() == 1 {
+            break;
+        }
+        page_el.scroll(0.0, 12.0);
         mock_elapsed_time(Duration::from_millis(250));
+        pump();
     }
-    pump();
+    assert_eq!(
+        rows_in_page(),
+        1,
+        "the wheel leaves the first row inside the page, the rest below the fold"
+    );
+    row_ring("the first row after the wheel");
     for i in 1..5 {
         press_key(app.as_ref(), Key::DownArrow);
         pump();
@@ -994,6 +1021,103 @@ fn home_rows_stay_in_view_at_480x360_while_the_keyboard_moves() {
 }
 
 // ── P6-W31: the screens that never joined focus-current() ──────────────────
+
+/// A one-output regtest draft (2 RTM to `REGTEST_ADDR`); a future draft
+/// carries its special fee.
+fn regtest_draft(id: u64, special_fee_sats: Option<u64>) -> Draft {
+    let address = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(id),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(address),
+            value_sats: Some(200_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// Route 11 (the future review) never joined focus-current(). On the review
+/// sheet, "Make this a Future", a block count and "Build future send" (real
+/// clicks and typing) open the future review, and its password box holds
+/// the focus on arrival, as route 10's does (it was the root scope before).
+#[test]
+fn future_review_arrival_focuses_the_password_box() {
+    let (app, app_vm) = app_at(Screen::Home, 1024.0, 900.0);
+    let door = Arc::new(CountDoor::default());
+    let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door_dyn, Some(&app_vm));
+    app_vm.lock().expect("vm").set_asset_review(review.clone());
+    send_vm.lock().unwrap().set_spendable(500_000_000); // 5 RTM
+    click(app.as_ref(), &control(app.as_ref(), "Send")); // Home's Send button
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Address"),
+        REGTEST_ADDR,
+    );
+    type_into(app.as_ref(), &control(app.as_ref(), "Amount (RTM)"), "2");
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Next"));
+    // The Core's answers, the way production delivers them (P5-FX-010).
+    let tx = app_vm.lock().expect("vm").results_sender();
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: false });
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(regtest_draft(7, None)), true);
+    }
+    assert!(app_vm.lock().expect("vm").pump_results());
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReview.discriminant(),
+        "the review sheet"
+    );
+
+    click(app.as_ref(), &control(app.as_ref(), "Make this a Future"));
+    pump();
+    type_into(
+        app.as_ref(),
+        &control(app.as_ref(), "Unlock after (blocks)"),
+        "100",
+    );
+    pump();
+    click(app.as_ref(), &control(app.as_ref(), "Build future send"));
+    assert_eq!(
+        *door.drafts.lock().unwrap(),
+        2,
+        "Build asked the door for the future draft"
+    );
+    let _ = tx.send(vm::VmResult::SendSheetOpen { future: true });
+    {
+        let mut rg = review.lock().unwrap();
+        send::apply_draft_result(&app, &mut rg, Ok(regtest_draft(8, Some(30_000))), true);
+    }
+    assert!(
+        app_vm.lock().expect("vm").pump_results(),
+        "the future sheet-open result pumped"
+    );
+    pump();
+    assert_eq!(
+        route(&app),
+        Screen::SendReviewFuture.discriminant(),
+        "the future review"
+    );
+    let ring = one_ring(&app, "the future review on arrival");
+    assert!(
+        ring.marks(&Bx::of(&control(app.as_ref(), "Password"))),
+        "the future review's password box holds the focus (ring {ring:?})"
+    );
+}
 
 /// Route 22 (P6-V26b): Welcome's "Restore from a backup file" (a real click)
 /// opens the restore-from-backup screen with the focus on its first

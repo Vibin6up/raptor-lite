@@ -18,6 +18,11 @@ import { SendReviewSheet } from "send-review.slint";
 export component SendReviewFutureScreen inherits Rectangle {
     background: Theme.bg;
 
+    // P6-W31: app.slint's focus-current() (route 11), as route 10's.
+    public function focus-box() {
+        sheet.focus-box();
+    }
+
     sheet := SendReviewSheet {
         screen-title: "Review future send";
         shown: root.visible; // P6-V01: the focus rule (send-review.slint)

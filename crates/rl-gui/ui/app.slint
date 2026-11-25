@@ -231,6 +231,17 @@ export component App inherits Window {
         else if (Router.route == 9 && (root.route-from == 10 || root.route-from == 11)) { send-screen.focus-next(); }
         else if (Router.route == 9) { send-screen.focus(); }
         else if (Router.route == 12 && assets-screen.has-rows) { assets-screen.focus(); }
+        // P6-W31 (the screens added after P6-V28): the send reviews' password / code
+        // box (10 plain, 11 future: the same sheet; with the window open there is no
+        // box and the root keeps the focus), the backup-file restore's Choose file, the
+        // two-step setup's code box and the authenticator reset's first box. Those
+        // boxes sit in `if`s, so the screens ask them through a function (focus-box /
+        // focus-first), not their root's forward-focus.
+        else if (Router.route == 10) { send-review-screen.focus-box(); }
+        else if (Router.route == 11) { send-review-future-screen.focus-box(); }
+        else if (Router.route == 22) { onboarding-restore-backup-screen.focus(); }
+        else if (Router.route == 23) { second-factor-screen.focus-first(); }
+        else if (Router.route == 24) { lock-reset-screen.focus-first(); }
     }
     property<int> route-seen: Router.route;
     property<int> route-from: 0;

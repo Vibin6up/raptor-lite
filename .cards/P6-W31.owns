@@ -14,9 +14,12 @@ crates/rl-gui/ui/screens/onboarding-restore.slint
 crates/rl-gui/ui/screens/onboarding-services.slint
 crates/rl-gui/ui/screens/second-factor-setup.slint
 crates/rl-gui/ui/screens/send-review.slint
+crates/rl-gui/ui/screens/send-review-future.slint
+crates/rl-gui/ui/screens/tools.slint
 crates/rl-gui/tests/it/ui_focus.rs
 crates/rl-gui/tests/it/ui_scrollbars_main.rs
 crates/rl-gui/tests/it/ui_second_factor.rs
 crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_tools.rs
 .cards/P6-W31.*
 .cards/P6-W31.owns
