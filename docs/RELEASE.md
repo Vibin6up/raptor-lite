@@ -49,15 +49,17 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
 Michael 11-25: the P6-G gate tags the release candidate `v1.0.0-rc.1`; after the final gate,
 card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `v1.0.0`.
 
-- [ ] `CHANGELOG.md`'s `[Unreleased]` is not empty, and it lists the user-visible changes on the
-  tagged commit. Until P6-G it holds everything in v1: no release heading exists yet.
+- [ ] `CHANGELOG.md` lists the user-visible changes on the commit to tag. Before the P6-G step
+  below they sit under `[Unreleased]`, which must not be empty: until then it holds everything in
+  v1, and no release heading exists yet.
 - [ ] **The release candidate (P6-G).** The workspace version is `1.0.0-rc.1`. `[Unreleased]`
   becomes `## [1.0.0-rc.1] - <date>`, with a new empty `## [Unreleased]` above it. Tag
   `v1.0.0-rc.1` (dist wants `v<workspace version>`, so `v1.0.0-rc1` does not build).
-- [ ] **Release day (P6-R1, after the final gate).** The version becomes `1.0.0` in the workspace
-  `Cargo.toml`, README's Status line and SECURITY.md's supported-versions row
+- [ ] **Release day (P6-R1, after the final gate).** The version becomes `1.0.0`, text only: the
+  Cargo files and `Cargo.lock`, `THIRD_PARTY_LICENSES.html` (dist fails if its regenerated copy is
+  not committed), README's Status line and SECURITY.md's supported-versions row
   (`docs_labels::readme_and_security_name_the_build_version` checks the last two against the
-  build). Anything listed under `[Unreleased]` since the RC moves into the release section, and
+  build), and `docs/PLAN.md`. Anything listed under `[Unreleased]` since the RC moves into the release section, and
   the `[1.0.0-rc.1]` heading becomes `## [1.0.0] - <date>`. Tag `v1.0.0`.
 - [ ] The tree is clean and HEAD carries the tag; then `cargo xtask dist linux` and
   `cargo xtask dist windows`, signing on the key's box, and `tools/verify-release.sh <dir>`

@@ -340,10 +340,10 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 Press **Next** and the review sheet (**Review send**) shows each output (the **Recipient** and
 your change), the **Miner fee** and the **Total leaving your wallet**. Press **Confirm and send**
 to broadcast, or **Cancel** to go back. What the sheet asks before Confirm depends on the
-sending window (below): nothing, a code, or your password. The sheet opens with the keyboard
-focus in its **Password** (or **Code**) box, also for a future send. If the box changes while
-the sheet is open (the sending window opens or closes), the focus follows: into the new box, or
-back to the sheet when no box is needed, so Escape still goes back.
+sending window (below): nothing, a code, or your password. When it asks for one, the sheet
+opens with the keyboard focus in its **Password** (or **Code**) box, also for a future send. If
+the box changes while the sheet is open (the sending window opens or closes), the focus follows:
+into the new box, or back to the sheet when no box is needed, so Escape still goes back.
 
 **The sending window.** An unlocked wallet does not send on its own say-so: sending needs an
 open *sending window* of 5 minutes.
@@ -380,20 +380,21 @@ The transaction is written to two peers and a third — left unwritten — must 
 echo. Until the network confirms it, the payment appears in **Activity** (below). A send that
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
 for the network to confirm it". If a peer rejected it, the warning gives that peer's reason and
-adds "This payment may still go through; check Activity before sending again". The send fails
-only when *every* peer it was written to rejects it, and that is always at least two peers: the
-app says "The network rejected the send" with the reason, and the same "may still go through"
-line, because another peer may already have passed it on. The payment is then taken out of the
-wallet and its coins are free again (unless the network has already shown it). Either way, check Activity before you send again. If only
-one of the two peers took the transaction, the app also says "Sent to one peer only — the second
-peer did not take it".
+adds "This payment may still go through; check Activity before sending again". Once a peer has
+taken it, the send fails only when *every* peer it was written to rejects it, and that is always
+at least two peers: the app says "The network rejected the send" with the reason, and the same
+"may still go through" line, because another peer may already have passed it on. The payment is
+then taken out of the wallet and its coins are free again (unless the network has already shown
+it). Either way, check Activity before you send again. If only one of the two peers took the
+transaction and no extra peer took it later (below), the app also says "Sent to one peer only —
+the second peer did not take it".
 
 *One peer never decides alone.* If only one peer took the payment and it rejects it, Raptor
 Lite asks one more peer, in a different part of the network. If that peer rejects it too, the
 send fails as above. If no such peer can be reached, the payment shows as Unconfirmed with the
 first peer's reason and "Sent to one peer only". If that peer takes it but gives no answer within
-the 30 s, the payment shows as Unconfirmed with the first peer's reason; it may still go through,
-so check Activity before sending again.
+the 30 s, the payment shows as Unconfirmed with the first peer's reason, without "Sent to one peer
+only" (two peers took it); it may still go through, so check Activity before sending again.
 
 If the network refuses the send because its fee was too low, the app says so ("The network
 refused the send: its fee was too low") and the Send form offers one button,
@@ -599,8 +600,9 @@ asks once for the whole run, exactly what the Send review sheet asks (see *The s
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
 (two-step unlock on) or a **Password** box (off), and the code or password opens a new 5-minute
-window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every transaction of every round is signed now. **Cancel**
-goes back, and nothing is signed or sent. A wrong password or code keeps the sheet and the plan;
+window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
+transaction of every round is signed now. **Cancel** goes back, and nothing is signed or sent. A
+wrong password or code keeps the sheet and the plan;
 **Lock now** locks the wallet and closes the sheet.
 
 *Rounds.* One transaction combines at most 600 coins, so many coins need several

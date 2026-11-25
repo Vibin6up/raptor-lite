@@ -30,10 +30,11 @@ needed — the wallet keeps working if the Electrum servers disappear.
   address book on the Send form, a review sheet, and broadcast over P2P with a relay echo.
   **Send again at Priority (2 sat/vB)** after the network refuses a send for its fee.
 - A payment is saved in the wallet before it is sent, so a crash or a closed app during the
-  send can't forget it or free its coins. One peer's reject never fails a send on its own: a
-  second peer from another part of the network is asked first.
+  send can't forget it or free its coins. One peer's reject never fails a send on its own: it
+  takes two, and when only one peer took the payment, one more from another part of the network
+  is asked.
 - The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
-  password opens; **Ask again before sending** in Settings → Security turns it off.
+  password opens; with **Ask again before sending** off (Settings → Security) there is no window.
 - Two-step unlock (2FA): a code from an authenticator app at every unlock and for the
   sensitive actions, with a reset for a lost phone (the recovery words, or a reset code for a
   wallet made from imported keys).
