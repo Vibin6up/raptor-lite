@@ -1638,6 +1638,74 @@ fn production_wiring_fee_included_reaches_the_draft_request() {
     assert_eq!(reqs[0].amount, SendAmount::FeeIncluded(200_000_000));
 }
 
+/// P6-X07 (finding 106): a payment link that carries an amount turns Fee
+/// included OFF — the link names what the payee gets, so an "on" left from
+/// the form must not take the fee out of it. A link without an amount
+/// leaves the switch alone. Main kept the switch on and Next drafted
+/// `FeeIncluded(150_000_000)`: the payee got 1.5 RTM minus the fee.
+#[test]
+fn a_payment_link_with_an_amount_turns_fee_included_off() {
+    init_no_event_loop();
+    let app = Rc::new(App::new().expect("app builds"));
+    app.show().expect("app shows");
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 1024.0,
+            height: 900.0,
+        }));
+    for _ in 0..10 {
+        flush();
+    }
+    app.global::<rl_gui::Router>().set_route(9);
+    for _ in 0..3 {
+        flush();
+    }
+    let fake = Arc::new(FakeDoor::default());
+    let door: Arc<dyn ReviewDoor> = fake.clone();
+    let (send_vm, _review) = vm::wire_send(&app, Chain::Regtest, door, None);
+    set_spendable(&app, &send_vm, 500_000_000);
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (RTM)"), "2");
+    click(app.as_ref(), &find(&app, "Fee included"));
+    assert_eq!(find(&app, "Fee included").accessible_checked(), Some(true));
+
+    // A link without an amount: the user's switch stays as it was.
+    paste_into(
+        app.as_ref(),
+        &find(&app, "Label"),
+        &find(&app, "Address"),
+        &format!("raptoreum:{REGTEST_ADDR}"),
+    );
+    assert_eq!(
+        find(&app, "Fee included").accessible_checked(),
+        Some(true),
+        "no amount in the link: the switch is untouched"
+    );
+
+    // A link with an amount: the switch goes off, and Next drafts the
+    // link's exact amount.
+    paste_into(
+        app.as_ref(),
+        &find(&app, "Label"),
+        &find(&app, "Address"),
+        &format!("raptoreum:{REGTEST_ADDR}?amount=1.5"),
+    );
+    assert_eq!(shown(&app, "Amount (RTM)"), "1.5", "the link's amount");
+    assert_eq!(
+        find(&app, "Fee included").accessible_checked(),
+        Some(false),
+        "the link's amount is what the payee gets"
+    );
+    click(app.as_ref(), &find(&app, "Next"));
+    let reqs = fake.requests();
+    assert_eq!(reqs.len(), 1, "the door got the draft request");
+    assert_eq!(
+        reqs[0].amount,
+        SendAmount::Sats(150_000_000),
+        "not FeeIncluded"
+    );
+}
+
 /// At the minimum window (480x360) the switch row and the hint line stay
 /// inside the window (window width − 2 * s4).
 #[test]

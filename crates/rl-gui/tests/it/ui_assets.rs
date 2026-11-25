@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::support::input::{click, type_into};
 use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
 use rl_core::api::{
     AssetBalance, AssetSendRequest, CoreError, Draft, DraftId, ScriptView, SecretString,
@@ -474,6 +475,9 @@ type DraftDone = Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>;
 struct AssetFakeDoor {
     reqs: Mutex<Vec<AssetSendRequest>>,
     done: Mutex<Option<DraftDone>>,
+    /// P6-X07: the drafts the sheet's Confirm click sent (the password is
+    /// never kept).
+    confirm_ids: Mutex<Vec<DraftId>>,
 }
 
 impl rl_gui::vm::send::ReviewDoor for AssetFakeDoor {
@@ -495,10 +499,11 @@ impl rl_gui::vm::send::ReviewDoor for AssetFakeDoor {
 
     fn confirm(
         &self,
-        _id: DraftId,
+        id: DraftId,
         _password: SecretString,
         _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
     ) {
+        self.confirm_ids.lock().unwrap().push(id);
     }
 }
 
@@ -579,6 +584,12 @@ type AssetSendSetup = (
 /// detail of `id`, through the production wiring (the same two calls
 /// `main` makes beside the row tap).
 fn setup_asset_send(id: &str) -> AssetSendSetup {
+    setup_asset_send_with_form(id).0
+}
+
+/// [`setup_asset_send`] plus the plain send VM the wiring made (P6-X07:
+/// `land_confirm` takes it).
+fn setup_asset_send_with_form(id: &str) -> (AssetSendSetup, Arc<Mutex<rl_gui::vm::send::SendVm>>) {
     let (app, vm) = app_on_assets();
     let gam = aid("gam");
     let pfp = aid("pfp");
@@ -611,7 +622,7 @@ fn setup_asset_send(id: &str) -> AssetSendSetup {
     // the same wiring calls the running app makes, in main's order.
     let fake = Arc::new(AssetFakeDoor::default());
     let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
-    let (_send_vm, review) = vm::wire_send(&app, Chain::Regtest, door.clone(), Some(&vm));
+    let (send_vm, review) = vm::wire_send(&app, Chain::Regtest, door.clone(), Some(&vm));
     vm.lock().expect("vm lock").set_asset_review(review.clone());
     vm::assets::wire_asset_send(&app, &vm, &review, &door);
 
@@ -622,7 +633,7 @@ fn setup_asset_send(id: &str) -> AssetSendSetup {
         "the row tap opened the detail screen"
     );
     flush();
-    (app, vm, fake, review)
+    ((app, vm, fake, review), send_vm)
 }
 
 /// An app built through the PRODUCTION wiring reaches the review sheet for
@@ -707,6 +718,117 @@ fn production_wiring_reaches_the_review_sheet_for_an_asset_send() {
     // The "Make this a Future" expander hides (the rebuild path is
     // RTM-only).
     absent(&app, "Make this a Future");
+}
+
+// ── P6-X07 (findings 102 / 302): a refusal the sheet keeps stays on it ──────
+
+/// Type a password on the open sheet and click "Confirm and send" (the fake
+/// door records the draft the click sent).
+fn confirm_asset_by_hand(app: &rl_gui::App, fake: &AssetFakeDoor) {
+    let before = fake.confirm_ids.lock().unwrap().len();
+    type_into(app, &find(app, "Password"), "s3cret-test-only");
+    flush();
+    click(app, &find(app, "Confirm and send"));
+    flush();
+    let ids = fake.confirm_ids.lock().unwrap().clone();
+    assert_eq!(ids.len(), before + 1, "the click confirmed");
+    assert_eq!(ids.last(), Some(&DraftId(7)), "the sheet's draft");
+}
+
+/// An asset send's review sheet keeps a refusal the user answers on the
+/// sheet (`send::keeps_sheet_open`: a wrong password, a wrong code, the
+/// sending window closed): the route stays on the sheet with the error line,
+/// the draft is the same one and Confirm works again. A success still lands
+/// on Home. Main posted `ReviewSheetClosed` for every result, so the pump
+/// moved a mistyped password to Home and the user had to start over.
+#[test]
+fn a_refusal_the_sheet_keeps_leaves_the_asset_sheet_open() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+
+    // The sheet opens by hand: the detail's form typed, Send clicked, the
+    // door's draft delivered through the pump.
+    type_into(app.as_ref(), &find(&app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(&app, "Amount (GAMMA)"), "2");
+    flush();
+    click(app.as_ref(), &find(&app, "Send"));
+    flush();
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    let sheet = Screen::SendReview.discriminant();
+    assert_eq!(app.get_route_mirror(), sheet, "the asset sheet is open");
+    let depth = vm.lock().expect("vm lock").route_depth();
+    let tx = vm.lock().expect("vm lock").results_sender();
+
+    for refusal in [
+        CoreError::WrongPassword,
+        CoreError::SecondFactorWrong,
+        CoreError::SpendingWindowClosed,
+    ] {
+        confirm_asset_by_hand(app.as_ref(), &fake);
+        // The confirm's result lands the way the event loop delivers it
+        // (`land_confirm` is the confirm closure's body), then the pump.
+        rl_gui::vm::send::land_confirm(
+            &app,
+            &review,
+            &send_vm,
+            &door,
+            Some(&tx),
+            DraftId(7),
+            Err(refusal.clone()),
+        );
+        // Only SpendingWindowClosed posts anything (`SpendWindowShut`).
+        let _ = vm.lock().expect("vm lock").pump_results();
+        flush();
+        assert_eq!(
+            app.get_route_mirror(),
+            sheet,
+            "{refusal:?}: the sheet stays (not Home)"
+        );
+        assert_eq!(
+            vm.lock().expect("vm lock").route_depth(),
+            depth,
+            "{refusal:?}: the stack is unchanged"
+        );
+        {
+            let r = review.lock().unwrap();
+            assert_eq!(r.draft_id(), Some(DraftId(7)), "{refusal:?}: same draft");
+            assert!(r.is_asset(), "{refusal:?}: still the asset sheet");
+            assert!(r.can_confirm(), "{refusal:?}: Confirm works again");
+        }
+        let g = app.global::<rl_gui::SendReview>();
+        assert!(g.get_sheet_open(), "{refusal:?}: the sheet is open");
+        assert_eq!(
+            g.get_confirm_error().as_str(),
+            rl_gui::vm::send::confirm_error_message(&refusal),
+            "{refusal:?}: the error line shows"
+        );
+    }
+
+    // A success still ends on Home.
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[7])),
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "a sent asset lands on Home"
+    );
 }
 
 /// A UNIQUE asset send (decision 2): the chosen ids are expanded from the
