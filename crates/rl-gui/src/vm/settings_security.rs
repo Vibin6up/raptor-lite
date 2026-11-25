@@ -185,11 +185,12 @@ pub fn turn_off_error_message(e: &CoreError) -> String {
 
 /// P6-V21: the section's line while Core keeps a reset record — "Two-step
 /// unlock was turned off with the recovery words on Dec 15, 2026" (the send
-/// screen's date format; P6-V30d: the day in the machine's zone, as every
-/// past date the GUI shows — [`reset_note_in`] with `format::system_zone`).
+/// screen's date format; P6-V30d: the local day, as every past date the
+/// GUI shows — [`reset_note_in`] with the effective display zone,
+/// `format::display_zone`, P6-V44).
 #[must_use]
 pub fn reset_note(at: i64, kind: ResetKind) -> String {
-    reset_note_in(at, kind, &crate::vm::format::system_zone())
+    reset_note_in(at, kind, &crate::vm::format::display_zone())
 }
 
 /// [`reset_note`] in the zone `zone` (the test seam; a zone the user picks):

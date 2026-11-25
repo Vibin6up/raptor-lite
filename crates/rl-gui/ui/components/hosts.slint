@@ -16,6 +16,7 @@ import { KitSyncPill } from "kit.slint";
 import { KitToggle } from "kit.slint";
 import { KitField } from "kit.slint";
 import { KitListRow } from "kit.slint";
+import { KitSelect } from "select.slint"; // P6-V44
 
 export { App } from "../app.slint";
 export { Router, Toasts, AutoLock } from "../app.slint";
@@ -366,5 +367,53 @@ export component AmountProbeHost inherits Window {
         text: root.text;
         font-size: Theme.t-body;
         font-weight: 600;
+    }
+}
+
+// ── Select (P6-V44) ───────────────────────────────────────────────────────────────
+// The owner filters (KitSelect's contract): the test sets `options` from Rust after each
+// `search-edited`. "After" sits under the select, so a test sees the open list push it down.
+export component SelectHost inherits Window {
+    title: "kit — select";
+    background: Theme.bg;
+    width: 400px;
+    height: 480px;
+    public function set-dark(d: bool) { Theme.dark = d; }
+    in property<string> text: "Beta";
+    in property<bool> disabled: false;
+    in property<[string]> options: ["Alpha", "Beta", "Gamma"];
+    in property<int> current-index: 1;
+    in-out property<string> search: "";
+    in-out property<int> last-picked: -1;
+    in-out property<string> last-search: "";
+    in-out property<int> search-count: 0;
+    out property<bool> open: select.open;
+    out property<int> highlighted: select.highlighted;
+    out property<length> after-y: after-t.y;
+    out property<bool> ring: select.focus-ring-shown;
+    VerticalLayout {
+        padding: Theme.s4;
+        spacing: Theme.s3;
+        alignment: start;
+        select := KitSelect {
+            label: "Fruit";
+            text: root.text;
+            disabled: root.disabled;
+            options: root.options;
+            current-index: root.current-index;
+            search-text <=> root.search;
+            search-edited(t) => {
+                root.last-search = t;
+                root.search-count += 1;
+            }
+            picked(i) => {
+                root.last-picked = i;
+            }
+        }
+        after-t := Text {
+            text: "After";
+            accessible-role: AccessibleRole.text;
+            accessible-label: "After";
+        }
     }
 }

@@ -4,9 +4,12 @@
 //! defaults off), `electrum { enabled, servers }` (servers prefilled with the
 //! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
-//! (default false), `show_peers_on_home` (default on, P6-W27), `connect` (default
-//! unset — the normal seeds + address book, as on mainnet; P5-A2-E) and
-//! `two_step_nudge` (P6-V21, default unasked; written only by its own save).
+//! (default false), `show_peers_on_home` (default on, P6-W27), `time_format`
+//! (`"12h"` | `"24h"`, default `"12h"`), `time_zone_manual` (default off),
+//! `time_zone` (an IANA name, unset by default — P6-V44), `connect`
+//! (default unset — the normal seeds + address book, as on mainnet;
+//! P5-A2-E) and `two_step_nudge` (P6-V21, default unasked; written only by
+//! its own save).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
@@ -135,6 +138,33 @@ impl Scheme {
     }
 }
 
+/// How times show their hour (`gui.toml` `time_format`, P6-V44, Michael
+/// 11-24): 12-hour am/pm by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeFormat {
+    /// `"2:30 PM"` (the default).
+    H12,
+    /// `"14:30"`.
+    H24,
+}
+
+impl TimeFormat {
+    /// The `gui.toml` value (`time_format = "12h" | "24h"`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TimeFormat::H12 => "12h",
+            TimeFormat::H24 => "24h",
+        }
+    }
+
+    /// Whether times show 24-hour.
+    #[must_use]
+    pub fn is_24h(&self) -> bool {
+        matches!(self, TimeFormat::H24)
+    }
+}
+
 /// Everything `gui.toml` carries, with every key already defaulted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuiConfig {
@@ -176,6 +206,15 @@ pub struct GuiConfig {
     /// finding 024; default on since P6-W27: the peer count shows a first
     /// sync is working while the percentage jumps 0 -> 100).
     pub show_peers_on_home: bool,
+    /// The hour format of every time shown (P6-V44; default 12-hour).
+    pub time_format: TimeFormat,
+    /// "Manually adjust time zone" (P6-V44; default off = the detected
+    /// zone).
+    pub time_zone_manual: bool,
+    /// The manual zone's IANA name (P6-V44): used only while
+    /// [`Self::time_zone_manual`] is on, kept while it is off. Always one
+    /// the tzdb knows (`load` refuses any other).
+    pub time_zone: Option<String>,
     /// Optional P2P endpoint list (`host:port`, PLAN §5.3). Empty means the
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
@@ -274,6 +313,9 @@ impl GuiConfig {
             explorer_links: true,
             explorer_notice_seen: false,
             show_peers_on_home: true,
+            time_format: TimeFormat::H12,
+            time_zone_manual: false,
+            time_zone: None,
             connect: Vec::new(),
             two_step_nudge: TwoStepNudge::Unasked,
         }
@@ -435,6 +477,39 @@ impl GuiConfig {
             // P6-W27: on by default, so an absent key is on too.
             None => true,
         };
+        // P6-V44: the time settings.
+        cfg.time_format = match value.get("time_format") {
+            Some(v) => match v.as_str() {
+                Some("12h") => TimeFormat::H12,
+                Some("24h") => TimeFormat::H24,
+                _ => {
+                    return Err(ConfigError::InvalidValue(format!(
+                        "time_format must be \"12h\" or \"24h\" (got {v})"
+                    )));
+                }
+            },
+            None => TimeFormat::H12,
+        };
+        cfg.time_zone_manual = match value.get("time_zone_manual") {
+            Some(v) => v.as_bool().ok_or_else(|| {
+                ConfigError::InvalidValue("time_zone_manual must be a boolean".into())
+            })?,
+            None => false,
+        };
+        cfg.time_zone = match value.get("time_zone") {
+            // The tzdb's spelling (the lookup ignores ASCII case), so the
+            // drop-down marks the saved row.
+            Some(v) => match v.as_str().and_then(crate::vm::format::canonical_zone_id) {
+                Some(id) => Some(id),
+                None => {
+                    return Err(ConfigError::InvalidValue(format!(
+                        "time_zone must be an IANA time zone name such as \
+                         \"America/New_York\" (got {v})"
+                    )));
+                }
+            },
+            None => None,
+        };
         cfg.connect = parse_connect(&value)?;
         cfg.two_step_nudge = match value.get("two_step_nudge") {
             None => TwoStepNudge::Unasked,
@@ -565,6 +640,24 @@ impl GuiConfig {
             "show_peers_on_home".into(),
             toml::Value::Boolean(self.show_peers_on_home),
         );
+        // P6-V44: the time settings; the manual zone is kept while the
+        // switch is off (no zone picked yet = no key).
+        table.insert(
+            "time_format".into(),
+            toml::Value::String(self.time_format.as_str().to_string()),
+        );
+        table.insert(
+            "time_zone_manual".into(),
+            toml::Value::Boolean(self.time_zone_manual),
+        );
+        match &self.time_zone {
+            Some(z) => {
+                table.insert("time_zone".into(), toml::Value::String(z.clone()));
+            }
+            None => {
+                table.remove("time_zone");
+            }
+        }
         // P6-V21: `two_step_nudge` is not written here (the merge keeps the
         // file's value) — see `save_two_step_nudge`.
         self.write_table(existing.as_deref(), table)

@@ -28,10 +28,11 @@
 use rl_core::api::{CoreConfig, CoreError, PeerSummary, Settings};
 use slint::{ComponentHandle, SharedString};
 
-use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Scheme, Theme};
+use crate::config::{ConfigError, DEFAULT_SOCKS5, GuiConfig, Scheme, Theme, TimeFormat};
 use crate::events::UiFlush;
 use crate::vm::onboarding_services::OnboardingServicesVm;
 use crate::vm::router::Screen;
+use crate::vm::time_settings::TimeSettingsVm;
 use crate::{App, Settings as SettingsGlobal, SettingsNetwork as SettingsNetworkGlobal};
 
 /// The fixed currency list (decision 2): each candidate must be one of
@@ -181,6 +182,9 @@ pub struct SettingsVm {
     socks5_enabled: bool,
     /// "Show peers on Home" (P6-V15, finding 024; persists at once).
     show_peers_on_home: bool,
+    /// Settings > Time (P6-V44): the hour format and the manual zone
+    /// (persist at once, like the peers switch).
+    time: TimeSettingsVm,
     /// The SOCKS5 validation error ("" = valid or empty).
     socks5_error: String,
     /// Electrum on/off (pending until saved).
@@ -231,6 +235,7 @@ impl Default for SettingsVm {
             socks5_input: String::new(),
             socks5_enabled: false,
             show_peers_on_home: true,
+            time: TimeSettingsVm::new(),
             socks5_error: String::new(),
             electrum_enabled: false,
             electrum_servers_input: String::new(),
@@ -291,7 +296,37 @@ impl SettingsVm {
         self.auto_lock_minutes = cfg.auto_lock_minutes;
         self.auto_lock_input = cfg.auto_lock_minutes.to_string();
         self.auto_lock_error.clear();
+        // P6-V44: the time settings take effect for every time text now.
+        self.time
+            .apply_gui_config(&cfg, crate::vm::home::unix_now());
         self.gui = Some(cfg);
+    }
+
+    /// Settings > Time (P6-V44).
+    #[must_use]
+    pub fn time(&self) -> &TimeSettingsVm {
+        &self.time
+    }
+
+    /// A Time format chip: persists at once (no restart); the in-memory
+    /// value moves only on a successful write.
+    pub fn set_time_format(&mut self, format: TimeFormat) -> Result<(), SettingsSaveError> {
+        self.time.set_format(self.gui.as_mut(), format)
+    }
+
+    /// The "Manually adjust time zone" switch (persists at once).
+    pub fn set_time_zone_manual(&mut self, on: bool, now: i64) -> Result<(), SettingsSaveError> {
+        self.time.set_manual(self.gui.as_mut(), on, now)
+    }
+
+    /// A zone picked in the drop-down (`index` into its filtered list).
+    pub fn pick_time_zone(&mut self, index: i32) -> Result<(), SettingsSaveError> {
+        self.time.pick(self.gui.as_mut(), index)
+    }
+
+    /// The drop-down's search line edited.
+    pub fn set_time_zone_search(&mut self, text: &str) {
+        self.time.set_search(text);
     }
 
     /// The loaded `gui.toml` (None = not seeded yet).
@@ -863,6 +898,25 @@ pub fn sync_to_global(app: &App, vm: &SettingsVm) {
     // P6-THEMES: the scheme applies at once too.
     g.set_scheme_choice(vm.scheme().index());
     app.global::<crate::Theme>().set_scheme(vm.scheme().index());
+    // P6-V44: the Time section. The zone list (~600 lines) is rewritten
+    // only when it moved.
+    let t = vm.time();
+    g.set_time_format_choice(i32::from(t.format().is_24h()));
+    g.set_time_zone_manual(t.manual());
+    g.set_time_zone_text(SharedString::from(
+        t.button_text(crate::vm::home::unix_now()),
+    ));
+    // The search line is two-way bound and reports every keystroke; the VM
+    // only ever CLEARS it (a pick, the switch), so only a clear is written
+    // (never an echo under the cursor — P6-V01).
+    if t.search().is_empty() && !g.get_time_zone_search().is_empty() {
+        g.set_time_zone_search(SharedString::new());
+    }
+    if t.take_options_dirty() {
+        let rows: Vec<SharedString> = t.options().into_iter().map(SharedString::from).collect();
+        g.set_time_zone_options(slint::ModelRc::new(slint::VecModel::from(rows)));
+    }
+    g.set_time_zone_current(t.current_index());
     // Services section (P5-B3-1b).
     let s = vm.services();
     g.set_services_load_state(s.load_state().discriminant());

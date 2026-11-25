@@ -40,7 +40,7 @@ use slint::{ComponentHandle, SharedString};
 use zeroize::Zeroizing;
 
 use super::file_dialog::FileFilter;
-use super::format::{TimeZone, civil_from_days, local_days, system_zone};
+use super::format::{TimeZone, civil_from_days, display_zone, local_days};
 use super::lock::unlock_error_message;
 use super::router::Screen;
 use super::{AppVm, VmResult, flatten_result, with_vm};
@@ -212,10 +212,10 @@ fn seconds_words(n: u64) -> String {
 }
 
 /// The suggested backup file: `<home>/<stem>-<YYYY-MM-DD>.rlbackup` (the
-/// local date of `unix_secs` in `zone` — P6-V30b; P6-V30d: the machine's
-/// zone, `format::system_zone`, in production); a bare file name without a
-/// home folder. The Save dialog gets the bare name (P6-V48: the dialog
-/// picks the folder).
+/// local date of `unix_secs` in `zone` — P6-V30b; P6-V30d/V44: the
+/// effective display zone, `format::display_zone`, in production); a bare
+/// file name without a home folder. The Save dialog gets the bare name
+/// (P6-V48: the dialog picks the folder).
 #[must_use]
 pub fn suggested_path(
     home: Option<PathBuf>,
@@ -310,7 +310,7 @@ impl BackupVm {
     /// until a finished backup told the wallet's name).
     fn suggested_name(&self, unix_secs: i64) -> String {
         let stem = self.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
-        suggested_path(None, stem, unix_secs, &system_zone())
+        suggested_path(None, stem, unix_secs, &display_zone())
             .to_string_lossy()
             .into_owned()
     }
