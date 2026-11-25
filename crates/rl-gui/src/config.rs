@@ -5,10 +5,11 @@
 //! curated list), `theme`, `auto_lock_minutes` (default 10, PLAN §6.2),
 //! `explorer_links` (default on, finding 019), `explorer_notice_seen`
 //! (default false), `show_peers_on_home` (default off), `time_format`
-//! (`"12h"` | `"24h"`, default `"12h"`), `time_zone_manual` (default off)
-//! and `time_zone` (an IANA name, unset by default — P6-V44) and `connect`
+//! (`"12h"` | `"24h"`, default `"12h"`), `time_zone_manual` (default off),
+//! `time_zone` (an IANA name, unset by default — P6-V44), `connect`
 //! (default unset — the normal seeds + address book, as on mainnet;
-//! P5-A2-E).
+//! P5-A2-E) and `two_step_nudge` (P6-V21, default unasked; written only by
+//! its own save).
 //!
 //! A missing file or a missing key means the default. A file that exists but
 //! is not valid TOML, or a value that is not one of the accepted ones, is a
@@ -217,6 +218,37 @@ pub struct GuiConfig {
     /// normal seeds + address book (mainnet default behaviour); set it to
     /// point the live side at a specific node (the regtest harness ports).
     pub connect: Vec<(String, u16)>,
+    /// P6-V21: the two-step unlock nudge's answer (`two_step_nudge`,
+    /// default unasked). [`Self::save`] never writes it — only
+    /// [`Self::save_two_step_nudge`] does — so a settings screen's older
+    /// copy of this struct can never put it back.
+    pub two_step_nudge: TwoStepNudge,
+}
+
+/// P6-V21 (finding 066 "First run"): what the user answered the two-step
+/// unlock nudge. `gui.toml` key `two_step_nudge`: `"later"` or
+/// `"dismissed"`; absent = [`TwoStepNudge::Unasked`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TwoStepNudge {
+    /// Never answered: no Home line.
+    #[default]
+    Unasked,
+    /// "Later": Home keeps the line "Two-step unlock is off. Set it up".
+    Later,
+    /// The line was dismissed: nothing more is shown.
+    Dismissed,
+}
+
+impl TwoStepNudge {
+    /// The value written to `gui.toml` (`None` = no key).
+    #[must_use]
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            TwoStepNudge::Unasked => None,
+            TwoStepNudge::Later => Some("later"),
+            TwoStepNudge::Dismissed => Some("dismissed"),
+        }
+    }
 }
 
 /// Loading `gui.toml` failed (a missing file or key is NOT an error).
@@ -284,6 +316,7 @@ impl GuiConfig {
             time_zone_manual: false,
             time_zone: None,
             connect: Vec::new(),
+            two_step_nudge: TwoStepNudge::Unasked,
         }
     }
 
@@ -476,6 +509,18 @@ impl GuiConfig {
             None => None,
         };
         cfg.connect = parse_connect(&value)?;
+        cfg.two_step_nudge = match value.get("two_step_nudge") {
+            None => TwoStepNudge::Unasked,
+            Some(v) => match v.as_str() {
+                Some("later") => TwoStepNudge::Later,
+                Some("dismissed") => TwoStepNudge::Dismissed,
+                _ => {
+                    return Err(ConfigError::InvalidValue(
+                        "two_step_nudge must be \"later\" or \"dismissed\"".into(),
+                    ));
+                }
+            },
+        };
         Ok(cfg)
     }
 
@@ -611,6 +656,44 @@ impl GuiConfig {
                 table.remove("time_zone");
             }
         }
+        // P6-V21: `two_step_nudge` is not written here (the merge keeps the
+        // file's value) — see `save_two_step_nudge`.
+        self.write_table(existing.as_deref(), table)
+    }
+
+    /// P6-V21: persist only `two_step_nudge` (merged onto the existing file
+    /// like [`Self::save`], written atomically the same way). Every other
+    /// key stays exactly as the file has it, so this struct's other fields
+    /// — possibly older than the file — are never written by this call.
+    pub fn save_two_step_nudge(&self) -> Result<(), ConfigError> {
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let path = self.data_dir.join("gui.toml");
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(raw) => Some(raw),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(ConfigError::Io(e.to_string())),
+        };
+        let mut table: toml::Table = match existing.as_deref() {
+            Some(raw) => toml::from_str(raw).map_err(|e| ConfigError::Parse(e.to_string()))?,
+            None => toml::Table::new(),
+        };
+        match self.two_step_nudge.as_str() {
+            Some(v) => {
+                table.insert("two_step_nudge".into(), toml::Value::String(v.to_owned()));
+            }
+            None => {
+                table.remove("two_step_nudge");
+            }
+        }
+        self.write_table(existing.as_deref(), table)
+    }
+
+    /// The atomic write shared by [`Self::save`] and
+    /// [`Self::save_two_step_nudge`] (P6-G05): `table` goes to
+    /// `gui.toml.tmp`, a non-empty `existing` file is backed up, the tmp
+    /// file is renamed over `gui.toml` and the backup refreshed.
+    fn write_table(&self, existing: Option<&str>, table: toml::Table) -> Result<(), ConfigError> {
+        let path = self.data_dir.join("gui.toml");
         let raw = toml::to_string(&toml::Value::Table(table))
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
         // Atomic write (P6-G05): the new contents go to gui.toml.tmp and
@@ -634,7 +717,7 @@ impl GuiConfig {
         // Back up the previous contents before the rename: a non-empty
         // gui.toml is worth preserving; a missing or empty file means a
         // fresh install and leaves no backup.
-        match existing.as_deref() {
+        match existing {
             Some(prev) if !prev.trim().is_empty() => {
                 if let Err(e) = std::fs::copy(&path, &bak) {
                     let _ = std::fs::remove_file(&tmp);
@@ -840,5 +923,43 @@ fn positive_u32(n: i64, what: &str) -> Result<u32, ConfigError> {
         _ => Err(ConfigError::InvalidValue(format!(
             "{what} must be a positive integer"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P6-V21: the nudge's answer is written by its own save only, and a
+    /// settings save (an older in-memory config) never drops it.
+    #[test]
+    fn the_nudge_answer_survives_a_settings_save() {
+        let dir = std::env::temp_dir().join(format!("rl-gui-config-nudge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let stale = GuiConfig::defaults(dir.clone());
+        let mut cfg = GuiConfig::defaults(dir.clone());
+        cfg.two_step_nudge = TwoStepNudge::Later;
+        cfg.save_two_step_nudge().expect("nudge saves");
+        assert_eq!(
+            GuiConfig::load(&dir).expect("loads").two_step_nudge,
+            TwoStepNudge::Later
+        );
+        stale.save().expect("settings save");
+        assert_eq!(
+            GuiConfig::load(&dir).expect("loads").two_step_nudge,
+            TwoStepNudge::Later
+        );
+        cfg.two_step_nudge = TwoStepNudge::Dismissed;
+        cfg.save_two_step_nudge().expect("nudge saves");
+        assert_eq!(
+            GuiConfig::load(&dir).expect("loads").two_step_nudge,
+            TwoStepNudge::Dismissed
+        );
+        cfg.two_step_nudge = TwoStepNudge::Unasked;
+        cfg.save_two_step_nudge().expect("nudge saves");
+        let text = std::fs::read_to_string(dir.join("gui.toml")).expect("file");
+        assert!(!text.contains("two_step_nudge"), "unasked leaves no key");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
