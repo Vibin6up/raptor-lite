@@ -20,9 +20,10 @@ names the PLAN section or the code it rests on.
 |---|---|
 | One lying peer | Withhold txs, serve junk or a fake chain, inflate a tip announcement (PLAN §5.12) |
 | Eclipse attacker (all peers hostile) | Feed a private chain with real-looking headers (PLAN §5.12) |
-| Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12). An attacker on the path can no longer swap a server's TLS certificate after the wallet's first connection to it (keys pinned, P6-V31); that first connection is still trusted (the curated servers ship their pins) |
+| Malicious Electrum server, or an attacker on the path to it | Withhold history, lie about the mempool (PLAN §5.11–5.12). An attacker on the path can no longer swap a server's TLS certificate after the wallet's first connection to it (keys pinned, P6-V31); that first connection is still trusted (the curated servers ship their pins). A key the app ships for a curated server stays accepted even after the user trusts a new one, so a shipped key is retired only by a new release (P6-X08) |
 | Network observer | See that you use Raptoreum, correlate your addresses via the bloom filter (PLAN §5.12) |
 | The block explorer site (only after you click an explorer link) | Learn the transaction or address you looked up, with your IP address and browser fingerprint, and link several lookups to each other. The wallet itself sends nothing: the system browser makes the request, so the SOCKS5 setting does not apply. Explorer links are on by default (mainnet only), a one-time notice at the first click says this, and the Settings switch turns them off (PLAN §7.2, finding 019) |
+| The online services, while they are on (the RTM price and the update check are on by default; IPFS previews ask first) | Learn your IP address and when the wallet runs: the price source (CoinGecko) at each price fetch, GitHub at the update check (once a day), and the IPFS gateway (`https://ipfs.io` by default) when you open an asset preview. Each request also names the app and its version (the user agent); the price request names the currency, and the gateway learns which preview you opened. None of them learns your addresses or balance. With "Use a SOCKS5 proxy" on they go through the proxy; Settings → Services (or `rl-cli services set`) turns each one off (PLAN §6.10, finding 332; `crates/rl-services/src/lib.rs`) |
 | Malware on your machine | Read the screen, capture input, dump process memory — out of scope beyond encryption at rest and auto-lock (PLAN §8.1) |
 | Someone at the keyboard while the wallet is unlocked (a colleague, a visitor, a remote-desktop session) | See balances, history, addresses and labels. Send while the 5-minute sending window is open: an unlock opens it, and so does a send confirmed with the code (two-step unlock on) or the password (off); sends inside it need nothing more, and nothing extends it. With "Ask again before sending" off there is no window: they can send everything until the wallet locks (auto-lock after 1–60 idle minutes, §5.5). With two-step unlock on, a closed window opens with the code alone, so someone who also holds the owner's phone can send. Not without the password (and the code when two-step unlock is on): show the words, change the password, make a backup file, turn the switch off, turn two-step unlock off. The window, the switch and two-step unlock are mitigations, not guarantees: physical access to an unlocked machine stays out of scope ([SECURITY.md](../SECURITY.md)). The padlock and "Lock now" end the session, close the window and drop every draft at once (findings 011 and 066, PLAN §4.7, §5.7 below) |
 | Someone who can change the wallet file but does not know the password (a backup or data folder restored from somewhere untrusted, a synced or shared folder, another account on this computer) | Swap the plain account-xpub row, or plant address rows, so that new receive addresses belong to them. Caught at the next unlock: the row is checked against the vault and a mismatch refuses the unlock (`WalletFileChanged`; the lock screen says the file "was changed outside Raptor Lite"); unlocked, addresses come from the wallet's own keys (finding 047, PLAN §6.2; `crates/rl-core/src/wallet_runtime.rs`). Limit: an address shown while the wallet has not been unlocked in this run is not yet checked (`rl-cli receive` on a locked wallet prints a note saying so). They cannot turn off "Ask again before sending" or two-step unlock: both live inside the vault. They can reset the plain wrong-code counter and last-used code step (PLAN §6.2), but the password is checked before any code, and with the password they could open a copy anyway |
@@ -173,7 +174,10 @@ the *old* ones that are hidden.
 ### 5.5 Secrets live in process memory while unlocked
 
 At rest, the mnemonic, passphrase and imported WIFs sit in the
-`wallet.sqlite` vault blob: Argon2id (m = 64 MiB, t = 3, p = 1; ADR-0005)
+`wallet.sqlite` vault blob, together with the two-step unlock secret, the
+hash of the reset code, the "Ask again before sending" flag and a copy of
+the account xpub (payload version 2, `crates/rl-store/src/vault/secrets.rs`):
+Argon2id (m = 64 MiB, t = 3, p = 1; ADR-0005)
 derives a 32-byte key that encrypts them with XChaCha20-Poly1305 under a
 fresh 24-byte nonce per write (PLAN §6.2; `crates/rl-store/src/vault/`).
 On disk the wallet is also protected from **other local users on the same
@@ -212,7 +216,10 @@ setup page's QR image, setup key and reset code (§5.7).
 ### 5.6 A backup file is private, even though it is encrypted
 
 The wallet backup (`Core::backup_wallet`, finding 065 A; PLAN §4.7) is a copy
-of `wallet.sqlite` in a checksummed envelope. The vault inside stays encrypted
+of `wallet.sqlite` in an envelope authenticated with the wallet password
+(format version 2, ADR-0005), so a file changed after it was made does not
+restore, and a version 1 file from an early test build is refused (P6-X02,
+finding 201). The envelope is authenticated, not encrypted. The vault inside stays encrypted
 under the wallet password, so no key can be read from the file without it. But
 the file also holds **plain wallet data**: every address, the labels and the
 address book, the transaction history and the account xpub. The xpub alone
@@ -221,9 +228,14 @@ gets a copy learns the whole wallet's balance and history, and can try
 passwords against it offline (Argon2id, §5.5, makes each guess slow). Keep the
 file as private as the words. On Linux (any Unix) it is created owner-only
 (`0600`) from its first byte; on Windows it takes the permissions of the
-folder the user picks. The app only ever writes a new file — it never
-overwrites one — and never logs the file's path (no path goes into an error,
-a log line or an event). Making it asks for the password, and the code when
+folder the user picks. The user picks the file in the system's Save dialog
+(P6-V48); for a file that is already there the dialog asks before replacing
+it, and the app writes the backup to a new owner-only file beside it and
+renames that into place, so the old file stays whole until the new one is
+complete. A target inside the app's data folder (the live wallet file,
+`gui.toml`, the logs) is refused before anything is written, and so is one
+whose folder can't be resolved (P6-X13). The app never logs the file's path
+(no path goes into an error, a log line or an event). Making it asks for the password, and the code when
 two-step unlock is on, every time. **Two-step unlock does not protect the
 backup file**: anyone who has it needs only the wallet password. The file
 holds the two-step secret inside the vault, so the restored wallet keeps
