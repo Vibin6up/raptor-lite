@@ -5648,10 +5648,11 @@ impl AppVm {
         }
     }
 
-    /// An ASSET sheet's confirm succeeded (P5-A4-1b): the route already
-    /// went Home (the "Sent" toast fired on the event-loop thread); bring
-    /// the router top in line so a later result pump doesn't write the
-    /// sheet route (10) back. The plain-flow sheet never pushes
+    /// An ASSET sheet's confirm closed it (P5-A4-1b): sent, or a failure the
+    /// sheet does not keep (P6-X07: never a wrong password or code, or the
+    /// window shut — `send::keeps_sheet_open`; the sheet stays for those).
+    /// Bring the router top to Home so a later result pump doesn't write
+    /// the sheet route (10) back. The plain-flow sheet never pushes
     /// SendReview: the guard no-ops there.
     pub fn review_sheet_closed(&mut self) {
         if self.router.current() == Screen::SendReview {

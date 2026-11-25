@@ -2118,6 +2118,71 @@ fn typed_blocks_enable_build_and_the_click_sends_the_future() {
     assert_eq!(p.lock_time, None);
 }
 
+/// P6-X07 (finding 105): Confirm is off while a future rebuild is in flight
+/// (the sheet would show the new terms while the old draft is still the
+/// one Confirm sends), and it comes back only with the rebuilt draft shown:
+/// the click then confirms the NEW draft. Main kept Confirm enabled through
+/// the rebuild.
+#[test]
+fn confirm_is_off_while_a_future_rebuild_is_pending() {
+    let (app, send, review, door) = setup();
+    open_with_plain(&app, &send, &review);
+    flush();
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "the plain review is armed"
+    );
+
+    open_expander(&app);
+    type_into(app.as_ref(), &find(&app, "Unlock after (blocks)"), "5");
+    flush();
+    click(app.as_ref(), &find(&app, "Build future send"));
+    flush();
+    assert_eq!(last_future(&door).maturity, Some(5), "the rebuild fired");
+    assert!(review.lock().unwrap().building(), "the rebuild is pending");
+    assert_eq!(
+        find(&app, "Confirm and send").accessible_enabled(),
+        Some(false),
+        "Confirm is off while the future rebuilds"
+    );
+    assert!(!review.lock().unwrap().can_confirm());
+
+    // The rebuilt draft lands (the `invoke_from_event_loop` body): the
+    // future review shows it, and Confirm sends THAT draft.
+    let mut rebuilt = fake_draft(
+        REGTEST_ADDR,
+        200_000_000,
+        Some(30_000),
+        vec!["This send creates a future that locks the coins until the unlock time".to_owned()],
+    );
+    rebuilt.id = DraftId(8);
+    {
+        let mut rg = review.lock().unwrap();
+        send::apply_draft_result(&app, &mut rg, Ok(rebuilt), false);
+    }
+    flush();
+    assert_eq!(app.global::<Router>().get_route(), 11, "the future review");
+    assert!(app.global::<SendReview>().get_has_future());
+    type_into(app.as_ref(), &find(&app, "Password"), "s3cret-test-only");
+    flush();
+    assert!(
+        find(&app, "Confirm and send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "Confirm is back with the rebuilt draft shown"
+    );
+    click(app.as_ref(), &find(&app, "Confirm and send"));
+    assert_eq!(
+        door.confirms().0,
+        [DraftId(8)],
+        "the click confirmed the rebuilt draft"
+    );
+}
+
 /// The days / hours / minutes fields report each keystroke too: 1 d 2 h 3 min
 /// typed, Build clicked → lock_time 93,780 s.
 #[test]

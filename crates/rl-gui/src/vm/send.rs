@@ -382,6 +382,10 @@ impl SendVm {
                     self.mode = AmountMode::Rtm;
                     self.amount = a;
                     self.max = false;
+                    // P6-X07 (finding 106): the link names what the payee
+                    // gets — a Fee included left on must not take the fee
+                    // out of it.
+                    self.fee_included = false;
                     self.revalidate_amount();
                 }
                 if let Some(l) = p.label {
@@ -2758,9 +2762,12 @@ impl ReviewVm {
     /// Confirm is enabled: a draft, nothing in flight and no result yet
     /// (decisions 3 + 4; the non-empty password gate is the screen's —
     /// the field's text lives in the `SendReview` global, not here).
+    /// P6-X07 (finding 105): nothing while a future rebuild is pending —
+    /// the held draft is the one shown before the edit; Confirm comes back
+    /// when the rebuilt draft lands (`set_draft`) or the build fails.
     #[must_use]
     pub fn can_confirm(&self) -> bool {
-        self.draft.is_some() && !self.confirming && self.txid.is_none()
+        self.draft.is_some() && !self.confirming && !self.building && self.txid.is_none()
     }
 
     /// P6-V19b: what Confirm needs (the row, the code box or the password
@@ -3447,7 +3454,15 @@ pub fn land_confirm(
     let failed = res.as_ref().err().cloned();
     finish_confirm(app, &mut guard, res, sheet_tx.is_some());
     drop(guard);
-    if asset_sheet && let Some(tx) = sheet_tx {
+    // P6-X07 (findings 102 / 302): the asset sheet's router top goes Home
+    // only when the sheet really closes (sent, or a failure it does not
+    // keep). A refusal the user answers on the sheet (a wrong password or
+    // code, the window shut) leaves it open with the error and the draft.
+    let sheet_closed = sent || failed.as_ref().is_some_and(|e| !keeps_sheet_open(e));
+    if asset_sheet
+        && sheet_closed
+        && let Some(tx) = sheet_tx
+    {
         let _ = tx.send(super::VmResult::ReviewSheetClosed);
     }
     // The draft lifecycle is over (broadcast, or the sheet is done with it):
