@@ -376,7 +376,8 @@ refused the send: its fee was too low") and the Send form offers one button,
 **Send again at Priority (2 sat/vB)**. It opens a new review for the same payment over the
 same coins at the Priority rate — the same recipient and amount; only the fee and your change
 differ — so only one of the two can ever go through. Nothing is sent until you confirm it. The
-button is offered only for a plain send of a typed amount below the Priority rate: after a
+button is offered only for a plain send of a typed amount that paid less than the Priority
+rate: after a
 **Send all**, a **Fee included** send or a future no button appears, and neither does it when
 those coins are no longer all available. Then check Activity before sending again.
 
@@ -685,8 +686,9 @@ servers whose certificates it ships with; move the file aside to start over.
   private: they ARE the backup. Tools also saves an encrypted wallet file.* That is **Tools →
   Back up the wallet file (encrypted)** (see [Back up and restore](#back-up-and-restore)). The
   words hide on their own after 5 minutes (a countdown beside them shows the time left, and
-  activity does not extend it), when you leave the page and when another window comes in front
-  of the app or it is minimized; **Hide words** (or Escape) hides them at once.
+  activity does not extend it), when you leave the page, when another window comes in front of
+  the app or it is minimized, and when the wallet locks; **Hide words** (or Escape) hides them
+  at once.
 - **Two-step unlock (2FA)** — see below.
 
 #### Two-step unlock (2FA)

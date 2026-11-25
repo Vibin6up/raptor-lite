@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wallet made from imported keys).
 - The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
   password opens; **Ask again before sending** in Settings → Security turns it off.
-- The padlock in the top bar locks at once and shows the time left; **Lock now** on the
+- The padlock in the top bar locks at once, and its tooltip shows the time left; **Lock now** on the
   Security page and on the review sheet.
 - **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
   Save dialog and restored with **Restore from a backup file** on the welcome screen;
@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A new password must meet the password rule: 12 characters, an upper-case and a lower-case
+- A new password must meet the password rule: at least 12 characters, an upper-case and a lower-case
   letter, a number and a special character, and not a common password. Existing wallets still
   unlock with their old password.
 - The SOCKS5 proxy is now a switch, **Use a SOCKS5 proxy**, off by default, above an address box
