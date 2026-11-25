@@ -1323,9 +1323,10 @@ fn unlock_button(app: &Rc<rl_gui::App>) -> ElementHandle {
 }
 
 /// A two-step wallet shows the code box under the password (Core's
-/// `lock_status().second_factor`) and "Lost your authenticator?" (inert
-/// until V21); the password plus the authenticator's code unlock it. Both
-/// boxes are empty after leaving the screen and after the unlock.
+/// `lock_status().second_factor`) and "Lost your authenticator?" (P6-V21:
+/// it opens the reset form, whose Back returns here); the password plus
+/// the authenticator's code unlock it. Both boxes are empty after leaving
+/// the screen and after the unlock.
 #[test]
 fn two_step_wallet_shows_the_code_box_and_unlocks_with_the_right_code() {
     use crate::support::input::{click, type_into};
@@ -1344,8 +1345,15 @@ fn two_step_wallet_shows_the_code_box_and_unlocks_with_the_right_code() {
     click(app.as_ref(), &lost);
     assert_eq!(
         app.get_route_mirror(),
+        Screen::LockReset.discriminant(),
+        "the link opens the reset form (P6-V21)"
+    );
+    let back = shown(&app, "Back").expect("the reset form's Back");
+    click(app.as_ref(), &back);
+    assert_eq!(
+        app.get_route_mirror(),
         Screen::Lock.discriminant(),
-        "the link is inert until V21"
+        "Back returns to the lock screen"
     );
 
     // Leaving the screen empties both boxes.
