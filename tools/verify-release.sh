@@ -4,6 +4,7 @@
 # checksum lists drive every check, unlisted files fail, the lists are signed).
 #
 # Usage: tools/verify-release.sh <dir> [pubkey-file] [--allow-unsigned]
+#                                [--allow-other-key]
 #
 #   <dir>           the release download folder: the files you downloaded
 #                   (artifacts, SHA256SUMS-linux / SHA256SUMS-windows /
@@ -19,6 +20,12 @@
 #   [--allow-unsigned]
 #                   accept an unsigned release (checksum steps only) with exit
 #                   0; without it an unsigned release exits 3.
+#   [--allow-other-key]
+#                   accept a key whose id is not the Raptor Lite release key
+#                   id (RELEASE_KEY_ID below) — for test builds signed with a
+#                   test key only. Without it such a key exits 1 (P6-X14,
+#                   delta a6 F3: a key downloaded beside a swapped release
+#                   would otherwise verify it).
 #
 # Steps:
 #   1. Checksum files: every one of SHA256SUMS, SHA256SUMS-linux and
@@ -34,10 +41,11 @@
 #        - no .minisig in <dir> → the release is unsigned: exit 3 unless
 #          --allow-unsigned (verdict: "checksums ok, NOT signed");
 #        - otherwise a usable public key is required (the argument, or
-#          packaging/minisign.pub); its key id is printed so the verifier can
-#          match the published key. Every checksum file's <sums>.minisig is
-#          required and verified first, then every listed artifact's
-#          .minisig, each with minisign -V.
+#          packaging/minisign.pub); its key id is printed and must be the
+#          release key id (else exit 1, unless --allow-other-key). Every
+#          checksum file's <sums>.minisig is required and verified first,
+#          then every listed artifact's .minisig, each with minisign -V; a
+#          passing run ends with the key id again.
 #
 # The minisign secret key stays off this box (D4): this script never reads
 # one, and the key id it prints is public information (it is part of the
@@ -46,22 +54,28 @@
 # Exit codes: 0 = ok (checksums pass; signatures verified, or unsigned with
 #             --allow-unsigned),
 #             1 = a refused listed name, a checksum failed, an unlisted file,
-#                 a signature missing or failed, or signatures exist but no
-#                 key can verify them,
+#                 a signature missing or failed, signatures exist but no
+#                 key can verify them, or the key is not the release key,
 #             2 = usage / no checksum file / missing or invalid key file,
 #             3 = checksums ok, NOT signed.
 
 set -euo pipefail
 
+# The Raptor Lite release key's id (packaging/minisign.pub, J3-C). A key with
+# any other id is refused unless --allow-other-key.
+RELEASE_KEY_ID=ED7C043C2A7A9F70
+
 die() { printf 'verify-release: %s\n' "$1" >&2; exit 1; }
 missing() { printf 'verify-release: %s\n' "$1" >&2; exit 2; }
-usage() { printf 'usage: %s <dir> [pubkey-file] [--allow-unsigned]\n  <dir> = the release download folder (artifacts, SHA256SUMS*, *.minisig)\n' "${0##*/}" >&2; exit 2; }
+usage() { printf 'usage: %s <dir> [pubkey-file] [--allow-unsigned] [--allow-other-key]\n  <dir> = the release download folder (artifacts, SHA256SUMS*, *.minisig)\n' "${0##*/}" >&2; exit 2; }
 
 allow_unsigned=0
+allow_other_key=0
 pos=()
 for a in "$@"; do
     case "$a" in
     --allow-unsigned) allow_unsigned=1 ;;
+    --allow-other-key) allow_other_key=1 ;;
     -*) usage ;;
     *) pos+=("$a") ;;
     esac
@@ -179,6 +193,15 @@ else
 fi
 if [ -n "$key" ]; then
     printf 'verify-release: minisign public key id %s (from %s)\n' "$kid" "$key"
+    # The one check a swapped key cannot pass (delta a6 F3): a key fetched
+    # from the same place as the files proves nothing on its own.
+    if [ "$kid" != "$RELEASE_KEY_ID" ]; then
+        if [ "$allow_other_key" -eq 1 ]; then
+            printf 'verify-release: WARNING: key id %s is NOT the Raptor Lite release key id %s (accepted: --allow-other-key, test builds only)\n' "$kid" "$RELEASE_KEY_ID"
+        else
+            die "key id $kid is NOT the Raptor Lite release key id $RELEASE_KEY_ID: refusing it. Use packaging/minisign.pub from the source repository, never a key from the download page (--allow-other-key only for a test build signed with a test key)"
+        fi
+    fi
 fi
 
 if [ "$signed" -eq 0 ]; then
@@ -222,4 +245,11 @@ status=0
 for a in "${listed[@]}"; do
     verify "$a" || status=1
 done
+if [ "$status" -eq 0 ]; then
+    if [ "$kid" = "$RELEASE_KEY_ID" ]; then
+        printf 'verify-release: all signatures ok — key id %s, the Raptor Lite release key\n' "$kid"
+    else
+        printf 'verify-release: all signatures ok — key id %s, NOT the release key (--allow-other-key)\n' "$kid"
+    fi
+fi
 exit "$status"

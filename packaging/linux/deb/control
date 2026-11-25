@@ -4,6 +4,7 @@ Architecture: amd64
 Maintainer: Raptor Lite developers
 Installed-Size: @INSTALLED_SIZE@
 Depends: @DEPENDS@
+Recommends: xdg-desktop-portal | zenity
 Description: Raptoreum light (SPV) wallet
  Raptor Lite is a light client for the Raptoreum network. The GUI is a Slint
  wallet (balances, activity, send/receive, futures and assets); rl-cli

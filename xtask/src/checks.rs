@@ -1166,8 +1166,9 @@ const AUTOLOCK_INPUT_HANDLERS: &[&str] = &[
 /// its own `flicked` / `scrolled` handler calls `AutoLock.activity()`, so a
 /// new scroll area without the hook fails here.
 pub fn rl_gui_autolock_rule(root: &Path) -> Result<(), String> {
+    let ui = root.join(RL_GUI_UI_DIR);
     let mut files = Vec::new();
-    collect_slint(&root.join(RL_GUI_UI_DIR), &mut files)?;
+    collect_slint(&ui, &mut files)?;
     files.sort();
     let mut calls = 0;
     let mut areas = 0;
@@ -1179,8 +1180,11 @@ pub fn rl_gui_autolock_rule(root: &Path) -> Result<(), String> {
         calls += n;
         bad.extend(v.into_iter().map(|m| format!("{rel}: {m}")));
         // The cookbook holds standalone examples, not the app (the
-        // docs_labels test skips it too); they never import AutoLock.
-        if !f.components().any(|c| c.as_os_str() == "cookbook") {
+        // docs_labels test skips it too); they never import AutoLock. Only a
+        // `cookbook` folder inside the UI dir counts, not one above the
+        // checkout (delta a6, GPT F9).
+        let in_ui = f.strip_prefix(&ui).unwrap_or(f);
+        if !in_ui.components().any(|c| c.as_os_str() == "cookbook") {
             let (n, v) = scroll_hook_violations(&text);
             areas += n;
             bad.extend(v.into_iter().map(|m| format!("{rel}: {m}")));
@@ -3322,6 +3326,27 @@ fn not_an_accessor() {
     fn autolock_rule_passes_on_the_ui_tree() {
         let root = super::repo_root_alias().expect("repo root");
         super::rl_gui_autolock_rule(&root).expect("AutoLock.activity() only in input handlers");
+    }
+
+    /// Delta a6, GPT F9: the cookbook exemption covers only the UI dir's own
+    /// `cookbook` folder. A checkout under a folder named `cookbook` still
+    /// has its scroll areas checked, and the UI's cookbook stays exempt.
+    #[test]
+    fn scroll_rule_exempts_only_the_ui_cookbook() {
+        let base = std::env::temp_dir().join(format!("rl-checks-cookbook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("cookbook").join("raptor-lite");
+        let ui = root.join(super::RL_GUI_UI_DIR);
+        std::fs::create_dir_all(ui.join("cookbook")).expect("mkdir ui/cookbook");
+        let bare = "export component S inherits Rectangle {\n    a := Flickable { }\n}\n";
+        std::fs::write(ui.join("cookbook").join("example.slint"), bare).expect("write example");
+        super::rl_gui_autolock_rule(&root).expect("the UI's own cookbook stays exempt");
+        std::fs::write(ui.join("app.slint"), bare).expect("write app");
+        let e = super::rl_gui_autolock_rule(&root)
+            .expect_err("an unhooked Flickable in the app fails under a `cookbook` parent");
+        assert!(e.contains("app.slint") && e.contains("Flickable"), "{e}");
+        assert!(!e.contains("example.slint"), "{e}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
