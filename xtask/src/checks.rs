@@ -731,7 +731,7 @@ fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
              BEGIN\n\
              BLOCK \"StringFileInfo\"\n\
              BEGIN\n\
-             BLOCK \"0409\"\n\
+             BLOCK \"040904E4\"\n\
              BEGIN\n\
              VALUE \"CompanyName\", \"{publisher}\"\n\
              VALUE \"FileVersion\", \"{version}\"\n\

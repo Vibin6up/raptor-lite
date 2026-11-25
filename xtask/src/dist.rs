@@ -25,6 +25,30 @@
 //! is ever passed on a command line or printed: minisign asks on the inherited
 //! terminal, osslsigncode reads the password file itself.
 //!
+//! The release tree (finding 323): dist reads every tag on HEAD (`git tag
+//! --points-at HEAD`) and wants `v{version}` among them; other tags (the phase
+//! gate's `phase-N`) are ignored, and a version-shaped tag that is not
+//! `v{version}` fails. A tree with uncommitted or untracked changes builds
+//! with `-dirty` after the commit About shows (`RL_BUILD_COMMIT`). With signing
+//! configured (`RL_MINISIGN_KEY`, or for `windows` the Authenticode pair) dist
+//! refuses a dirty tree and an untagged HEAD; `--allow-dirty` lifts both for a
+//! local run (`cargo xtask dist linux --allow-dirty`).
+//!
+//! Builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
+//! your recommendation."): dist's own `cargo build` maps the workspace root,
+//! the build dir, `$CARGO_HOME` and the rustup sysroot to fixed names with
+//! rustc's `--remap-path-prefix` (through `CARGO_ENCODED_RUSTFLAGS`) and, for
+//! the C that build scripts compile, gcc's `-ffile-prefix-map` (through
+//! `CFLAGS`) — set on dist's build only, so dev builds and their caches are
+//! untouched — and dist fails when a built binary
+//! still holds one of those paths or `$HOME`. The zip's entries carry a fixed
+//! time and mode.
+//!
+//! Stale files (finding 320): every run starts its staging folders (the
+//! AppDir, the deb tree, `windows-stage`) empty and deletes the artifact it is
+//! about to build, and a packaging tool's non-zero exit fails the run, so a
+//! file an earlier run left behind is never shipped or signed.
+//!
 //! Licensing (P6-B2c, PLAN §7.6): before packaging, the committed
 //! `THIRD_PARTY_LICENSES.html` is regenerated with `cargo about` and the run
 //! fails if it changed without being committed (or the About screen lost its
@@ -47,13 +71,15 @@
 //!
 //! The smoke checks run inside the command and fail it on failure:
 //! the AppImage's `rl-cli --version` runs; the GUI starts on a display and
-//! stays up 10 s with no error on stderr (`timeout`) and must boot: it runs
+//! stays up 10 s (`timeout`) with no error on stderr or in its own log (a
+//! release build re-launches itself with stderr on `<data>/logs/rl-gui.log`,
+//! which the smoke reads and requires, finding 321) and must boot: it runs
 //! on a fresh throw-away `RL_DATA_DIR` (never the builder's wallet dir;
 //! removed afterwards) and must write its chain folder there — a 124 kill
 //! alone is no pass (P6-G15). Run dist under `xvfb-run`, or with no
 //! `DISPLAY` (the GUI check is then skipped), so no window opens on a
-//! desktop. `dpkg-deb --info` and `--contents` look right: both binaries,
-//! the licences, the desktop entry and the icon. The deb's control
+//! desktop. `dpkg-deb --info` and `--contents` look right: both binaries
+//! (executable by all), the licences, the desktop entry and the icon. The deb's control
 //! `Version:` is the Debian form (`1.0.0-rc.1` → `1.0.0~rc1`, so an rc
 //! sorts below the final); the .deb file name keeps the workspace version.
 //! The deb is never installed system-wide. For Windows, the zip is unpacked into a scratch dir under the
@@ -72,22 +98,46 @@ pub fn run(rest: &[String]) -> Result<(), String> {
     let platform = rest
         .first()
         .map(String::as_str)
-        .ok_or("usage: cargo xtask dist <platform>")?;
+        .ok_or("usage: cargo xtask dist <platform> [--allow-dirty]")?;
+    let opts = parse_opts(&rest[1..])?;
     match platform {
-        "linux" => linux(),
-        "windows" => windows(),
+        "linux" => linux(&opts),
+        "windows" => windows(&opts),
         other => Err(format!(
             "dist: `{other}` is not supported (PLAN §11 P6-B1 builds linux and windows)"
         )),
     }
 }
 
-fn linux() -> Result<(), String> {
+/// `dist <platform>` options.
+#[derive(Debug, Default, PartialEq)]
+struct DistOpts {
+    /// `--allow-dirty`: a local run may sign a dirty or untagged tree
+    /// (finding 323). The commit About shows still carries `-dirty`.
+    allow_dirty: bool,
+}
+
+/// Parse the options after the platform; an unknown one fails.
+fn parse_opts(args: &[String]) -> Result<DistOpts, String> {
+    let mut opts = DistOpts::default();
+    for a in args {
+        match a.as_str() {
+            "--allow-dirty" => opts.allow_dirty = true,
+            other => {
+                return Err(format!(
+                    "dist: unknown option `{other}` (the only option is --allow-dirty)"
+                ));
+            }
+        }
+    }
+    Ok(opts)
+}
+
+fn linux(opts: &DistOpts) -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
-    check_release_version(&version, head_tag(&root).as_deref())?;
-    let commit = head_commit(&root)?;
+    let commit = release_commit(&root, &version, false, opts)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build, if
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
@@ -97,15 +147,18 @@ fn linux() -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
     check_licenses(&root, &target)?;
     signing_preflight(false)?;
+    let builder = builder_paths(&root, &target)?;
+    let rustflags = dist_rustflags(&process_env, &remap_flags(&builder));
+    let cflags = dist_cflags(&process_env, &builder)?;
 
     // 1. Build both binaries with the dist profile. Only the two product
     //    bins — not rl-gui's ui_shots/gui_bench — so the packaging build
     //    stays as small as it needs to be. `--locked` (P6-F008): a release
     //    must build from the committed Cargo.lock exactly — a stale or
     //    drifting lock fails the build instead of silently changing the
-    //    dependency set.
+    //    dependency set. Builder paths are remapped (finding 324).
     println!(
-        "dist: cargo build --profile dist --locked (build dir {})",
+        "dist: cargo build --profile dist --locked (build dir {}; {REMAP_NOTE})",
         target.display()
     );
     let st = Command::new("cargo")
@@ -124,6 +177,8 @@ fn linux() -> Result<(), String> {
             "rl-cli",
         ])
         .env("RL_BUILD_COMMIT", &commit)
+        .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
+        .env("CFLAGS", &cflags)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("cargo build --profile dist: {e}"))?;
@@ -142,6 +197,11 @@ fn linux() -> Result<(), String> {
             b.file_name().unwrap_or_default().to_string_lossy(),
             human(n)
         );
+    }
+    // 2b. Finding 324: no builder path (home dir, user name) left inside.
+    let needles = builder_needles(&builder);
+    for b in [&gui_bin, &cli_bin] {
+        check_no_builder_paths(b, &needles)?;
     }
 
     // 3. AppImage (stages the LICENSES/ folder; verified below).
@@ -177,7 +237,7 @@ fn linux() -> Result<(), String> {
     // 10. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums])?;
 
-    println!("dist: done");
+    println!("dist: done (commit {commit})");
     println!("  {}", appimage.display());
     println!("  {}", deb.display());
     println!("  {}", sums.display());
@@ -236,32 +296,133 @@ fn workspace_publisher(root: &Path) -> Result<String, String> {
     Ok(publisher.clone())
 }
 
-/// The release version gate (finding 037), run before any build: a `0.0.0`
-/// workspace never ships, and a tagged HEAD must carry exactly `v{version}`.
-/// No tag is an untagged gate build (allowed).
-fn check_release_version(version: &str, tag: Option<&str>) -> Result<(), String> {
+/// What the release gate found HEAD to be.
+#[derive(Debug, PartialEq, Eq)]
+enum Release {
+    /// `v{version}` is among HEAD's tags.
+    Tagged,
+    /// No version tag on HEAD: a gate or local build.
+    Untagged,
+}
+
+/// The tree a dist run builds from (finding 323).
+#[derive(Debug, Clone, Copy)]
+struct TreeState {
+    /// Uncommitted or untracked changes (`git status --porcelain`).
+    dirty: bool,
+    /// Signing is configured for this run (`signing_configured`).
+    signing: bool,
+    /// `--allow-dirty`.
+    allow_dirty: bool,
+}
+
+/// A tag shaped like a version (`v1.0.0`, `1.0.0-rc.1`, `v1.0.0-rc1`), as
+/// against the phase gate's `phase-6`.
+fn version_like_tag(t: &str) -> bool {
+    t.strip_prefix('v')
+        .unwrap_or(t)
+        .starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The release version gate (findings 037, 323), run before any build: a
+/// `0.0.0` workspace never ships; HEAD is tagged when `v{version}` is among
+/// ALL its tags (other tags such as `phase-6` are ignored), and a
+/// version-shaped tag that is not `v{version}` fails. With signing
+/// configured, a dirty tree and an untagged HEAD fail unless `--allow-dirty`.
+fn check_release_version(
+    version: &str,
+    tags: &[String],
+    tree: TreeState,
+) -> Result<Release, String> {
     if version == "0.0.0" {
         return Err("dist: refusing a 0.0.0 release (set [workspace.package] version)".into());
     }
-    match tag {
-        Some(t) if t != format!("v{version}") => Err(format!(
-            "dist: tag `{t}` does not match the workspace version `{version}` (expected `v{version}`)"
-        )),
-        Some(_) => Ok(()),
-        None => {
-            println!("dist: untagged build");
-            Ok(())
+    let want = format!("v{version}");
+    let release = if tags.contains(&want) {
+        Release::Tagged
+    } else if let Some(t) = tags.iter().find(|t| version_like_tag(t)) {
+        return Err(format!(
+            "dist: tag `{t}` does not match the workspace version `{version}` (expected `{want}`)"
+        ));
+    } else {
+        Release::Untagged
+    };
+    if tree.signing && !tree.allow_dirty {
+        if tree.dirty {
+            return Err(
+                "dist: refusing to sign a build from a dirty tree (commit or stash the changes; \
+                 --allow-dirty for a local run)"
+                    .into(),
+            );
         }
+        if release == Release::Untagged {
+            return Err(format!(
+                "dist: refusing to sign an untagged build (tag HEAD `{want}`; --allow-dirty for a \
+                 local run)"
+            ));
+        }
+    }
+    Ok(release)
+}
+
+/// The commit About shows (`RL_BUILD_COMMIT`): HEAD's short hash, with
+/// `-dirty` when the tree has changes the hash does not name (finding 323).
+fn build_commit(short: &str, dirty: bool) -> String {
+    match dirty {
+        true => format!("{short}-dirty"),
+        false => short.to_owned(),
     }
 }
 
-/// The tag on HEAD exactly (`git describe --exact-match --tags HEAD`); any
-/// error (no tag, no git) = None.
-fn head_tag(root: &Path) -> Option<String> {
-    paths::git(root, &["describe", "--exact-match", "--tags", "HEAD"])
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+/// Every tag on HEAD (`git tag --points-at HEAD`, annotated tags included).
+fn head_tags(root: &Path) -> Result<Vec<String>, String> {
+    Ok(paths::git(root, &["tag", "--points-at", "HEAD"])?
+        .lines()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// Uncommitted or untracked (not ignored) changes in the tree.
+fn tree_dirty(root: &Path) -> Result<bool, String> {
+    Ok(!paths::git(root, &["status", "--porcelain"])?
+        .trim()
+        .is_empty())
+}
+
+/// Is a signing step configured for this run? minisign, or for `windows`
+/// the Authenticode pair (a half-set pair or a missing named file fails).
+fn signing_configured(windows: bool) -> Result<bool, String> {
+    let (minisign, authenticode) = signing_steps(&process_env, &[])?;
+    Ok(minisign != Signing::Skipped || (windows && authenticode != Signing::Skipped))
+}
+
+/// Run the release gate on the real tree and return the build commit.
+fn release_commit(
+    root: &Path,
+    version: &str,
+    windows: bool,
+    opts: &DistOpts,
+) -> Result<String, String> {
+    let tags = head_tags(root)?;
+    let tree = TreeState {
+        dirty: tree_dirty(root)?,
+        signing: signing_configured(windows)?,
+        allow_dirty: opts.allow_dirty,
+    };
+    let release = check_release_version(version, &tags, tree)?;
+    let commit = build_commit(&head_commit(root)?, tree.dirty);
+    if release == Release::Untagged {
+        println!("dist: untagged build");
+    }
+    if tree.dirty {
+        println!("dist: dirty tree — About shows commit {commit} (not a release build)");
+    }
+    if tree.signing && tree.allow_dirty && (tree.dirty || release == Release::Untagged) {
+        println!("dist: --allow-dirty — signing a dirty or untagged tree for a local run");
+    }
+    Ok(commit)
 }
 
 /// HEAD's short commit for About (`RL_BUILD_COMMIT`); build.rs may not run
@@ -306,6 +467,27 @@ fn remove_dir(p: impl AsRef<Path>) {
     let _ = std::fs::remove_dir_all(p.as_ref());
 }
 
+/// Empty a staging folder (finding 320): remove it with everything an
+/// earlier run staged there, then create it again. A failed removal fails.
+fn fresh_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove {}: {e}", dir.display())),
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))
+}
+
+/// Delete the artifact a step is about to build (finding 320), so a file an
+/// earlier run left there can never pass the checks after a failed tool.
+fn remove_stale(p: &Path) -> Result<(), String> {
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove stale {}: {e}", p.display())),
+    }
+}
+
 /// Locate `appimagetool`: PATH first, then `~/.local/bin` (the WSL install
 /// location).
 fn appimagetool() -> Result<PathBuf, String> {
@@ -348,6 +530,196 @@ fn run_capture(cmd: &mut Command) -> Result<(i32, String, String), String> {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
+// your recommendation.")
+
+/// What each builder path is mapped to: fixed names, so the panic-location
+/// strings in a release binary never name the builder's home dir or user
+/// name, and two builders' binaries can match.
+const REMAP_ROOT: &str = ".";
+const REMAP_TARGET: &str = "/target";
+const REMAP_CARGO_HOME: &str = "/cargo";
+const REMAP_SYSROOT: &str = "/rust";
+
+/// The build line's note on the remap.
+const REMAP_NOTE: &str = "builder paths remapped for rustc and C: root → ., build dir → \
+                          /target, $CARGO_HOME → /cargo, rustup sysroot → /rust";
+
+/// The builder's paths for one dist run.
+#[derive(Debug)]
+struct BuilderPaths {
+    root: PathBuf,
+    target: PathBuf,
+    cargo_home: PathBuf,
+    sysroot: PathBuf,
+    home: Option<PathBuf>,
+}
+
+/// Read the builder's paths: `$CARGO_HOME` (else `$HOME/.cargo`, cargo's
+/// default) and the sysroot of the toolchain the root pins (`rustc --print
+/// sysroot`, run in the root).
+fn builder_paths(root: &Path, target: &Path) -> Result<BuilderPaths, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let cargo_home = match std::env::var_os("CARGO_HOME").filter(|h| !h.is_empty()) {
+        Some(h) => PathBuf::from(h),
+        None => home
+            .as_ref()
+            .ok_or("neither CARGO_HOME nor HOME is set")?
+            .join(".cargo"),
+    };
+    let (code, stdout, stderr) = run_capture(
+        Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .current_dir(root),
+    )?;
+    let sysroot = PathBuf::from(stdout.trim());
+    if code != 0 || sysroot.as_os_str().is_empty() {
+        return Err(format!(
+            "rustc --print sysroot failed (exit {code}): {stderr}"
+        ));
+    }
+    Ok(BuilderPaths {
+        root: root.to_path_buf(),
+        target: target.to_path_buf(),
+        cargo_home,
+        sysroot,
+        home,
+    })
+}
+
+/// The (FROM, TO) prefix pairs. rustc and gcc both apply the LAST mapping
+/// that matches, so they go shortest FROM first: a path nested in another
+/// (the default build dir inside the root) wins over its parent.
+fn remap_pairs(p: &BuilderPaths) -> [(&Path, &'static str); 4] {
+    let mut pairs = [
+        (p.sysroot.as_path(), REMAP_SYSROOT),
+        (p.cargo_home.as_path(), REMAP_CARGO_HOME),
+        (p.root.as_path(), REMAP_ROOT),
+        (p.target.as_path(), REMAP_TARGET),
+    ];
+    pairs.sort_by_key(|(from, _)| from.as_os_str().len());
+    pairs
+}
+
+/// The `--remap-path-prefix=FROM=TO` flags for rustc.
+fn remap_flags(p: &BuilderPaths) -> Vec<String> {
+    remap_pairs(p)
+        .iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect()
+}
+
+/// dist's `CFLAGS`: C code that build scripts compile through the `cc`
+/// crate (rl-ghostrider's vendored hash code) embeds its source paths in
+/// `assert` messages (`__FILE__`), out of rustc's reach; gcc's
+/// `-ffile-prefix-map` maps the same prefixes there. The environment's own
+/// `CFLAGS` come first. `cc` splits `CFLAGS` on whitespace, so a builder path
+/// holding a space fails here, before the build.
+fn dist_cflags(env: Env, p: &BuilderPaths) -> Result<String, String> {
+    let mut flags: Vec<String> = env("CFLAGS")
+        .map(|c| c.split_whitespace().map(String::from).collect())
+        .unwrap_or_default();
+    for (from, to) in remap_pairs(p) {
+        let from = from.display().to_string();
+        if from.contains(char::is_whitespace) {
+            return Err(format!(
+                "dist: the builder path `{from}` holds a space, which CFLAGS cannot carry \
+                 (-ffile-prefix-map, finding 324)"
+            ));
+        }
+        flags.push(format!("-ffile-prefix-map={from}={to}"));
+    }
+    Ok(flags.join(" "))
+}
+
+/// dist's `CARGO_ENCODED_RUSTFLAGS` (0x1f between flags, so a path with a
+/// space stays one flag): the environment's own flags
+/// (`CARGO_ENCODED_RUSTFLAGS`, else `RUSTFLAGS`), then the remap flags. Set
+/// on dist's `cargo build` only. Config-file rustflags would be passed over;
+/// the repo's `.cargo/config.toml` sets none.
+fn dist_rustflags(env: Env, remap: &[String]) -> String {
+    let mut flags: Vec<String> = match env("CARGO_ENCODED_RUSTFLAGS") {
+        Some(e) => e
+            .split('\x1f')
+            .filter(|f| !f.is_empty())
+            .map(String::from)
+            .collect(),
+        None => env("RUSTFLAGS")
+            .map(|r| r.split_whitespace().map(String::from).collect())
+            .unwrap_or_default(),
+    };
+    flags.extend(remap.iter().cloned());
+    flags.join("\x1f")
+}
+
+/// The paths a release binary must not hold: the remapped ones and `$HOME`,
+/// each only with two or more named components (a short one such as `/` or
+/// `/src` would match unrelated bytes).
+fn builder_needles(p: &BuilderPaths) -> Vec<String> {
+    let mut v: Vec<String> = [
+        Some(&p.root),
+        Some(&p.target),
+        Some(&p.cargo_home),
+        Some(&p.sysroot),
+        p.home.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| {
+        path.components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count()
+            >= 2
+    })
+    .map(|path| path.display().to_string())
+    .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// The needles found in `bytes` (a std-only byte search).
+fn builder_paths_in(bytes: &[u8], needles: &[String]) -> Vec<String> {
+    needles
+        .iter()
+        .filter(|n| contains_bytes(bytes, n.as_bytes()))
+        .cloned()
+        .collect()
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return false;
+    };
+    hay.iter()
+        .enumerate()
+        .any(|(i, &b)| b == first && hay[i + 1..].starts_with(rest))
+}
+
+/// Dist step: a built binary must hold no builder path (finding 324) — the
+/// home dir names the builder's user.
+fn check_no_builder_paths(bin: &Path, needles: &[String]) -> Result<(), String> {
+    let bytes = std::fs::read(bin).map_err(|e| format!("read {}: {e}", bin.display()))?;
+    let name = bin.file_name().unwrap_or_default().to_string_lossy();
+    let found = builder_paths_in(&bytes, needles);
+    if found.is_empty() {
+        println!(
+            "dist: {name} holds no builder path ({} paths checked)",
+            needles.len()
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "dist: {name} still holds builder paths (the --remap-path-prefix flags missed \
+             them): {}",
+            found.join(", ")
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -838,8 +1210,24 @@ fn build_appimage(
     cli_bin: &Path,
     version: &str,
 ) -> Result<PathBuf, String> {
+    let appdir = stage_appdir(root, out, gui_bin, cli_bin)?;
+    let name = format!("raptor-lite-{version}-x86_64.AppImage");
+    let tool = appimagetool()?;
+    println!("dist: {} → {name}", tool.display());
+    pack_appimage(&tool, &appdir, out, &name)
+}
+
+/// Stage the AppDir under `<out>/appdir/raptor-lite/`, emptied first
+/// (finding 320). Returns the AppDir.
+fn stage_appdir(
+    root: &Path,
+    out: &Path,
+    gui_bin: &Path,
+    cli_bin: &Path,
+) -> Result<PathBuf, String> {
     let pkg = root.join("packaging/linux");
     let appdir = out.join("appdir").join("raptor-lite");
+    fresh_dir(&appdir)?;
     std::fs::create_dir_all(appdir.join("usr/bin"))
         .map_err(|e| format!("mkdir {}: {e}", appdir.display()))?;
     copy_file(&pkg.join("AppRun"), &appdir.join("AppRun"))?;
@@ -854,21 +1242,25 @@ fn build_appimage(
     copy_file(gui_bin, &appdir.join("usr/bin/rl-gui"))?;
     copy_file(cli_bin, &appdir.join("usr/bin/rl-cli"))?;
     stage_licenses(root, &appdir)?;
+    Ok(appdir)
+}
 
-    let name = format!("raptor-lite-{version}-x86_64.AppImage");
-    let tool = appimagetool()?;
-    println!("dist: {} → {name}", tool.display());
-    let mut cmd = Command::new(&tool);
-    cmd.arg(&appdir)
-        .arg(&name)
+/// Run `tool` (appimagetool) on `appdir` into `<out>/<name>`. The old image
+/// is deleted first and the tool must exit 0 and write the file (finding
+/// 320).
+fn pack_appimage(tool: &Path, appdir: &Path, out: &Path, name: &str) -> Result<PathBuf, String> {
+    let appimage = out.join(name);
+    remove_stale(&appimage)?;
+    let mut cmd = Command::new(tool);
+    cmd.arg(appdir)
+        .arg(name)
         .current_dir(out)
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
         .env("ARCH", "x86_64");
-    let (_, stdout, stderr) = run_capture(&mut cmd)?;
-    let appimage = out.join(&name);
-    if !appimage.is_file() {
+    let (code, stdout, stderr) = run_capture(&mut cmd)?;
+    if code != 0 || !appimage.is_file() {
         return Err(format!(
-            "appimagetool did not produce {}:\n{stdout}\n{stderr}",
+            "appimagetool failed (exit {code}) or did not produce {}:\n{stdout}\n{stderr}",
             appimage.display()
         ));
     }
@@ -1036,15 +1428,7 @@ fn build_deb(
     cli_bin: &Path,
     version: &str,
 ) -> Result<PathBuf, String> {
-    let stage = out.join("deb").join("raptor-lite");
-    std::fs::create_dir_all(stage.join("DEBIAN")).map_err(|e| e.to_string())?;
-    copy_file(gui_bin, &stage.join("usr/bin/rl-gui"))?;
-    copy_file(cli_bin, &stage.join("usr/bin/rl-cli"))?;
-    let pkg = root.join("packaging/linux");
-    copy_file(&pkg.join("raptor-lite.desktop"), &stage.join(DEB_DESKTOP))?;
-    copy_file(&pkg.join("raptor-lite.png"), &stage.join(DEB_ICON))?;
-    stage_licenses(root, &stage)?;
-
+    let stage = stage_deb_tree(root, out, gui_bin, cli_bin)?;
     let pkgs = dep_packages(&stage.join("usr/bin/rl-gui"))?;
     let installed_size = installed_size_kib(&stage)?;
 
@@ -1058,6 +1442,7 @@ fn build_deb(
         .map_err(|e| format!("write DEBIAN/control: {e}"))?;
 
     let deb = out.join(format!("raptor-lite_{version}_amd64.deb"));
+    remove_stale(&deb)?;
     let tool = dpkg_deb()?;
     println!(
         "dist: dpkg-deb → {} (Version: {}, Depends: {})",
@@ -1075,6 +1460,27 @@ fn build_deb(
         return Err("dpkg-deb --build exited non-zero".into());
     }
     Ok(deb)
+}
+
+/// Stage the deb tree under `<out>/deb/raptor-lite/`, emptied first
+/// (finding 320): usr/bin, the desktop entry, the icon and the licences
+/// (DEBIAN/control is written by `build_deb`). Returns the tree.
+fn stage_deb_tree(
+    root: &Path,
+    out: &Path,
+    gui_bin: &Path,
+    cli_bin: &Path,
+) -> Result<PathBuf, String> {
+    let stage = out.join("deb").join("raptor-lite");
+    fresh_dir(&stage)?;
+    std::fs::create_dir_all(stage.join("DEBIAN")).map_err(|e| e.to_string())?;
+    copy_file(gui_bin, &stage.join("usr/bin/rl-gui"))?;
+    copy_file(cli_bin, &stage.join("usr/bin/rl-cli"))?;
+    let pkg = root.join("packaging/linux");
+    copy_file(&pkg.join("raptor-lite.desktop"), &stage.join(DEB_DESKTOP))?;
+    copy_file(&pkg.join("raptor-lite.png"), &stage.join(DEB_ICON))?;
+    stage_licenses(root, &stage)?;
+    Ok(stage)
 }
 
 /// Sum of the staged file sizes in KiB (the control `Installed-Size`).
@@ -1105,13 +1511,12 @@ fn walk(dir: &Path, acc: &mut u64) -> Result<(), String> {
 /// NSIS installer from `packaging/windows/installer.nsi`, and smoke-runs the
 /// unpacked `rl-cli.exe --version` through WSL interop. The GUI is never
 /// launched and the installer is never run (Michael checks those by hand).
-fn windows() -> Result<(), String> {
+fn windows(opts: &DistOpts) -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
     let publisher = workspace_publisher(&root)?;
     println!("dist windows: version {version}, publisher {publisher}");
-    check_release_version(&version, head_tag(&root).as_deref())?;
-    let commit = head_commit(&root)?;
+    let commit = release_commit(&root, &version, true, opts)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build.
     let target = crate::target_dir(&root)?;
@@ -1119,13 +1524,19 @@ fn windows() -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
     check_licenses(&root, &target)?;
     signing_preflight(true)?;
+    let builder = builder_paths(&root, &target)?;
+    let rustflags = dist_rustflags(&process_env, &remap_flags(&builder));
+    let cflags = dist_cflags(&process_env, &builder)?;
 
     // 1. Cross-build both binaries with the dist profile. As on linux, only
     //    the two product bins — not rl-gui's ui_shots/gui_bench. `--locked`
     //    (P6-F008) as on linux: the release builds from the committed lock.
+    //    Builder paths are remapped (finding 324; with `--target` the flags
+    //    reach the target crates only, not build scripts).
     let bin_dir = target.join("x86_64-pc-windows-gnu").join("dist");
     println!(
-        "dist: cargo build --profile dist --target x86_64-pc-windows-gnu --locked (build dir {})",
+        "dist: cargo build --profile dist --target x86_64-pc-windows-gnu --locked (build dir {}; \
+         {REMAP_NOTE})",
         target.display()
     );
     let st = Command::new("cargo")
@@ -1146,6 +1557,8 @@ fn windows() -> Result<(), String> {
             "rl-cli",
         ])
         .env("RL_BUILD_COMMIT", &commit)
+        .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
+        .env("CFLAGS", &cflags)
         .current_dir(&root)
         .status()
         .map_err(|e| format!("cargo build --profile dist: {e}"))?;
@@ -1176,21 +1589,20 @@ fn windows() -> Result<(), String> {
     check_exe_icon(&gui_bin)?;
     // 2d. P6-G19: the same .rc also embeds the exe's version information
     //     (resource type 16 — Windows' file-properties dialog), with the one
-    //     publisher and the workspace version beside the icon.
-    check_exe_version(&gui_bin)?;
+    //     publisher and the workspace version beside the icon; finding 326:
+    //     read back under the declared translation's string table, as
+    //     Windows does. (The staged exe is a byte copy of this one.)
+    check_exe_version(&gui_bin, &version, &publisher)?;
+    // 2e. Finding 324: no builder path (home dir, user name) left inside.
+    let needles = builder_needles(&builder);
+    for b in [&gui_bin, &cli_bin] {
+        check_no_builder_paths(b, &needles)?;
+    }
 
-    // 3. Stage the zip contents under <out>/windows-stage/ (exes, the
-    //    LICENSES/ folder, and the installer icon — the icon is for makensis,
-    //    not the zip).
-    let stage = out.join("windows-stage");
-    std::fs::create_dir_all(&stage).map_err(|e| format!("mkdir {}: {e}", stage.display()))?;
-    copy_file(&gui_bin, &stage.join("rl-gui.exe"))?;
-    copy_file(&cli_bin, &stage.join("rl-cli.exe"))?;
-    let license = root.join("LICENSE");
-    copy_file(&license, &stage.join("LICENSE"))?;
-    stage_licenses(&root, &stage)?;
-    let icon = root.join("packaging/windows/raptor-lite.ico");
-    copy_file(&icon, &stage.join("raptor-lite.ico"))?;
+    // 3. Stage the zip contents under <out>/windows-stage/, emptied first
+    //    (finding 320): exes, the LICENSES/ folder, and the installer icon —
+    //    the icon is for makensis, not the zip.
+    let stage = stage_windows(&root, &out, &gui_bin, &cli_bin)?;
 
     // 3b. Authenticode (optional, P6-G13): the staged exes, before they go
     //     into the zip and the installer.
@@ -1210,7 +1622,7 @@ fn windows() -> Result<(), String> {
     check_zip_licenses(&zip)?;
 
     // 6. The NSIS installer.
-    let setup = build_setup(&root, &stage, &version, &publisher)?;
+    let setup = build_setup(&makensis_tool()?, &root, &stage, &version, &publisher)?;
     // 6b. Authenticode: the installer itself.
     authenticode_sign(&[&setup])?;
 
@@ -1240,13 +1652,33 @@ fn windows() -> Result<(), String> {
     // 9. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums])?;
 
-    println!("dist: done");
+    println!("dist: done (commit {commit})");
     println!("  {}", zip.display());
     println!("  {}", setup.display());
     println!("  {}", sums.display());
     println!("  {minisign}");
     println!("  {authenticode}");
     Ok(())
+}
+
+/// Stage the zip and installer contents under `<out>/windows-stage/`,
+/// emptied first (finding 320): a DLL an earlier run bundled must not ride
+/// along. The runtime DLLs and Authenticode come after. Returns the stage.
+fn stage_windows(
+    root: &Path,
+    out: &Path,
+    gui_bin: &Path,
+    cli_bin: &Path,
+) -> Result<PathBuf, String> {
+    let stage = out.join("windows-stage");
+    fresh_dir(&stage)?;
+    copy_file(gui_bin, &stage.join("rl-gui.exe"))?;
+    copy_file(cli_bin, &stage.join("rl-cli.exe"))?;
+    copy_file(&root.join("LICENSE"), &stage.join("LICENSE"))?;
+    stage_licenses(root, &stage)?;
+    let icon = root.join("packaging/windows/raptor-lite.ico");
+    copy_file(&icon, &stage.join("raptor-lite.ico"))?;
+    Ok(stage)
 }
 
 /// Artifact names (the version goes in the file name, PLAN §11 P6-B1).
@@ -1342,10 +1774,40 @@ const PE_RT_GROUP_ICON: u32 = 14;
 /// then its ID entries (8 bytes each: the ID, then the offset). An image
 /// without a resource table has no types; a malformed one is an error.
 fn pe_resource_types(b: &[u8]) -> Result<Vec<u32>, String> {
+    let Some(root) = pe_resource_root(b)? else {
+        return Ok(Vec::new());
+    };
+    Ok(pe_resource_entries(b, root)?
+        .into_iter()
+        .filter(|(name, _)| name & 0x8000_0000 == 0) // ID entries, not named ones
+        .map(|(id, _)| id & 0xffff)
+        .collect())
+}
+
+/// The file offset of `rva`: the section that holds it maps it (its raw data
+/// starts at `PointerToRawData`); `None` when no section does.
+fn pe_rva_offset(b: &[u8], rva: u32) -> Option<usize> {
+    let pe = le_u32(b, 0x3c)? as usize;
+    let sections = usize::from(le_u16(b, pe + 6)?);
+    let table = pe + 4 + 20 + usize::from(le_u16(b, pe + 20)?);
+    (0..sections).find_map(|i| {
+        let sh = table + 40 * i;
+        let vsize = le_u32(b, sh + 8)?;
+        let va = le_u32(b, sh + 12)?;
+        let raw_size = le_u32(b, sh + 16)?;
+        let raw = le_u32(b, sh + 20)?;
+        let span = vsize.max(raw_size);
+        (va <= rva && rva - va < span).then(|| raw as usize + (rva - va) as usize)
+    })
+}
+
+/// The file offset of a PE image's resource table (data directory 2), or
+/// `None` when the image has none; a table outside every section is an error.
+fn pe_resource_root(b: &[u8]) -> Result<Option<usize>, String> {
     pe_subsystem(b)?; // MZ, the PE signature and a known magic
     let pe = le_u32(b, 0x3c).ok_or("truncated DOS header")? as usize;
-    let sections = usize::from(le_u16(b, pe + 6).ok_or("truncated COFF header")?);
-    let opt_size = usize::from(le_u16(b, pe + 20).ok_or("truncated COFF header")?);
+    le_u16(b, pe + 6).ok_or("truncated COFF header")?;
+    le_u16(b, pe + 20).ok_or("truncated COFF header")?;
     let opt = pe + 4 + 20;
     let (count_at, dirs_at) = match le_u16(b, opt) {
         Some(0x20b) => (opt + 108, opt + 112),
@@ -1353,38 +1815,74 @@ fn pe_resource_types(b: &[u8]) -> Result<Vec<u32>, String> {
     };
     let count = le_u32(b, count_at).ok_or("truncated optional header")?;
     if count < 3 {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let rva = le_u32(b, dirs_at + 16).ok_or("truncated data directories")?;
     let size = le_u32(b, dirs_at + 20).ok_or("truncated data directories")?;
     if rva == 0 || size == 0 {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let table = opt + opt_size;
-    let root = (0..sections)
-        .find_map(|i| {
-            let sh = table + 40 * i;
-            let vsize = le_u32(b, sh + 8)?;
-            let va = le_u32(b, sh + 12)?;
-            let raw_size = le_u32(b, sh + 16)?;
-            let raw = le_u32(b, sh + 20)?;
-            let span = vsize.max(raw_size);
-            if va <= rva && rva - va < span {
-                Some(raw as usize + (rva - va) as usize)
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| format!("resource table RVA {rva:#x} is in no section"))?;
-    let named = usize::from(le_u16(b, root + 12).ok_or("truncated resource directory")?);
-    let ids = usize::from(le_u16(b, root + 14).ok_or("truncated resource directory")?);
-    (named..named + ids)
+    pe_rva_offset(b, rva)
+        .map(Some)
+        .ok_or_else(|| format!("resource table RVA {rva:#x} is in no section"))
+}
+
+/// The entries of the `IMAGE_RESOURCE_DIRECTORY` at file offset `dir` (16
+/// bytes, then its named entries, then its ID entries, 8 bytes each: the name
+/// or ID, then the offset), as (name-or-ID, offset) pairs.
+fn pe_resource_entries(b: &[u8], dir: usize) -> Result<Vec<(u32, u32)>, String> {
+    let named = usize::from(le_u16(b, dir + 12).ok_or("truncated resource directory")?);
+    let ids = usize::from(le_u16(b, dir + 14).ok_or("truncated resource directory")?);
+    (0..named + ids)
         .map(|i| {
-            le_u32(b, root + 16 + 8 * i)
-                .map(|id| id & 0xffff)
+            let e = dir + 16 + 8 * i;
+            le_u32(b, e)
+                .zip(le_u32(b, e + 4))
                 .ok_or_else(|| "truncated resource directory entries".to_string())
         })
         .collect()
+}
+
+/// The bytes of the first resource of type `ty` (its first name, then its
+/// first language), or `None` when the image has no such type. The name and
+/// language levels are directories (the entry's offset has the high bit set
+/// and counts from the table's start); the leaf is an
+/// `IMAGE_RESOURCE_DATA_ENTRY`: the data's RVA, then its size.
+fn pe_resource_data(b: &[u8], ty: u32) -> Result<Option<&[u8]>, String> {
+    let Some(root) = pe_resource_root(b)? else {
+        return Ok(None);
+    };
+    let Some(&(_, mut off)) = pe_resource_entries(b, root)?
+        .iter()
+        .find(|(id, _)| *id == ty)
+    else {
+        return Ok(None);
+    };
+    for level in ["name", "language"] {
+        if off & 0x8000_0000 == 0 {
+            return Err(format!(
+                "resource type {ty}: its {level} level is not a directory"
+            ));
+        }
+        let dir = root + (off & 0x7fff_ffff) as usize;
+        let Some(&(_, next)) = pe_resource_entries(b, dir)?.first() else {
+            return Err(format!("resource type {ty}: an empty {level} directory"));
+        };
+        off = next;
+    }
+    if off & 0x8000_0000 != 0 {
+        return Err(format!(
+            "resource type {ty}: a directory where its data entry belongs"
+        ));
+    }
+    let leaf = root + off as usize;
+    let rva = le_u32(b, leaf).ok_or("truncated resource data entry")?;
+    let size = le_u32(b, leaf + 4).ok_or("truncated resource data entry")? as usize;
+    let at = pe_rva_offset(b, rva)
+        .ok_or_else(|| format!("resource type {ty}: data RVA {rva:#x} is in no section"))?;
+    b.get(at..at.saturating_add(size))
+        .map(Some)
+        .ok_or_else(|| format!("resource type {ty}: its data runs past the end of the image"))
 }
 
 /// The verdict on rl-gui.exe's resources: an `RT_GROUP_ICON` passes with the
@@ -1421,33 +1919,188 @@ fn check_exe_icon(exe: &Path) -> Result<(), String> {
 /// — the company name Windows shows in the file-properties dialog.
 const PE_RT_VERSION: u32 = 16;
 
-/// The verdict on rl-gui.exe's version information: an `RT_VERSION` passes
-/// with the line `dist` prints; none fails.
-fn exe_version_verdict(name: &str, exe: &[u8]) -> Result<String, String> {
-    let types = pe_resource_types(exe).map_err(|e| format!("{name}: {e}"))?;
-    if types.contains(&PE_RT_VERSION) {
-        Ok(format!(
-            "dist: {name} version info ok — RT_VERSION in its resources (the same \
-             .rc's 1 VERSIONINFO: the one publisher and the workspace version)"
-        ))
-    } else {
-        Err(format!(
-            "{name}: no RT_VERSION resource (resource types {types:?}): Windows would show \
-             no product version (P6-G19 — rl-gui's build.rs embeds it with \
-             x86_64-w64-mingw32-windres; look for its cargo:warning)"
-        ))
+/// One block of a `VS_VERSIONINFO` tree (winver.h): `wLength`,
+/// `wValueLength`, `wType` (1 = text, whose value length counts UTF-16
+/// units), a NUL-terminated UTF-16 key, padding to 32 bits, the value,
+/// padding, then the child blocks up to `wLength`.
+struct VerBlock<'a> {
+    key: String,
+    value: &'a [u8],
+    children: Vec<VerBlock<'a>>,
+}
+
+impl<'a> VerBlock<'a> {
+    fn child(&self, key: &str) -> Option<&VerBlock<'a>> {
+        self.children.iter().find(|c| c.key == key)
     }
 }
 
-/// `dist windows` step 2d (P6-G19): the GUI exe carries its version information.
-fn check_exe_version(exe: &Path) -> Result<(), String> {
+/// The deepest a version tree goes below its root: StringFileInfo → its
+/// string table → a string.
+const VER_DEPTH: usize = 3;
+
+fn align4(n: usize) -> usize {
+    n.saturating_add(3) & !3
+}
+
+/// The block at the start of `b` (32-bit aligned) and its `wLength`.
+fn ver_block(b: &[u8], depth: usize) -> Result<(VerBlock<'_>, usize), String> {
+    let head = |at| {
+        le_u16(b, at)
+            .map(usize::from)
+            .ok_or("truncated version block")
+    };
+    let (len, value_len, text) = (head(0)?, head(2)?, head(4)? == 1);
+    let b = b
+        .get(..len)
+        .filter(|_| len >= 6)
+        .ok_or("a version block's length runs past its parent")?;
+    let mut key = Vec::new();
+    let mut at = 6;
+    while let Some(c) = le_u16(b, at).filter(|&c| c != 0) {
+        key.push(c);
+        at += 2;
+    }
+    if le_u16(b, at).is_none() {
+        return Err("a version block's key has no NUL".into());
+    }
+    let key = String::from_utf16(&key).map_err(|_| "a version block's key is not UTF-16")?;
+    let start = align4(at + 2).min(len);
+    let end = start
+        .saturating_add(if text { value_len * 2 } else { value_len })
+        .min(len);
+    let mut children = Vec::new();
+    let mut at = align4(end);
+    while at < len && le_u16(b, at).is_some_and(|l| l != 0) {
+        if depth == 0 {
+            return Err(format!("version block `{key}` nests too deep"));
+        }
+        let (child, child_len) = ver_block(&b[at..], depth - 1)?;
+        children.push(child);
+        at = align4(at + child_len);
+    }
+    let value = &b[start..end];
+    Ok((
+        VerBlock {
+            key,
+            value,
+            children,
+        },
+        len,
+    ))
+}
+
+/// A text value: UTF-16 up to its NUL.
+fn utf16z(v: &[u8]) -> String {
+    let units: Vec<u16> = v
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// The strings Windows' file-properties dialog shows, found the way
+/// `VerQueryValue` finds them (finding 326): the first `VarFileInfo` →
+/// `Translation` pair (language, code page) names the string table in eight
+/// hex digits (0x0409 / 1252 → `040904E4`). Returns that key and the table's
+/// (name, value) strings.
+fn version_strings(res: &[u8]) -> Result<(String, Vec<(String, String)>), String> {
+    let (root, _) = ver_block(res, VER_DEPTH)?;
+    if root.key != "VS_VERSION_INFO" {
+        return Err(format!("the version resource's key is `{}`", root.key));
+    }
+    let tr = root
+        .child("VarFileInfo")
+        .and_then(|v| v.child("Translation"))
+        .ok_or("no VarFileInfo\\Translation")?;
+    let (Some(lang), Some(cp)) = (le_u16(tr.value, 0), le_u16(tr.value, 2)) else {
+        return Err("an empty VarFileInfo\\Translation".into());
+    };
+    let want = format!("{lang:04X}{cp:04X}");
+    let sfi = root.child("StringFileInfo").ok_or("no StringFileInfo")?;
+    let Some(table) = sfi
+        .children
+        .iter()
+        .find(|t| t.key.eq_ignore_ascii_case(&want))
+    else {
+        let keys: Vec<&str> = sfi.children.iter().map(|t| t.key.as_str()).collect();
+        return Err(format!(
+            "its strings sit under StringFileInfo {keys:?}, but the translation \
+             {lang:#06x}/{cp} looks them up under `{want}`"
+        ));
+    };
+    let strings = table
+        .children
+        .iter()
+        .map(|s| (s.key.clone(), utf16z(s.value)))
+        .collect();
+    Ok((want, strings))
+}
+
+/// The verdict on rl-gui.exe's version information: its `RT_VERSION`
+/// resource must hold, under the declared translation's string table
+/// (finding 326), `CompanyName` = the one publisher and `ProductVersion` =
+/// the workspace version; the line `dist` prints, or what is wrong.
+fn exe_version_verdict(
+    name: &str,
+    exe: &[u8],
+    version: &str,
+    publisher: &str,
+) -> Result<String, String> {
+    let types = pe_resource_types(exe).map_err(|e| format!("{name}: {e}"))?;
+    if !types.contains(&PE_RT_VERSION) {
+        return Err(format!(
+            "{name}: no RT_VERSION resource (resource types {types:?}): Windows would show \
+             no product version (P6-G19 — rl-gui's build.rs embeds it with \
+             x86_64-w64-mingw32-windres; look for its cargo:warning)"
+        ));
+    }
+    let res = pe_resource_data(exe, PE_RT_VERSION)
+        .map_err(|e| format!("{name}: {e}"))?
+        .ok_or_else(|| format!("{name}: no RT_VERSION data"))?;
+    let (key, strings) = version_strings(res).map_err(|e| {
+        format!(
+            "{name}: version info: {e}: Windows would show no product name or version \
+             (finding 326 — rl-gui's build.rs .rc)"
+        )
+    })?;
+    let get = |k: &str| {
+        strings
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+    };
+    let wrong: Vec<String> = [("CompanyName", publisher), ("ProductVersion", version)]
+        .into_iter()
+        .filter(|&(field, want)| get(field) != Some(want))
+        .map(|(field, want)| format!("{field} {:?}, expected `{want}`", get(field)))
+        .collect();
+    if !wrong.is_empty() {
+        return Err(format!(
+            "{name}: version strings under StringFileInfo\\{key}: {}",
+            wrong.join("; ")
+        ));
+    }
+    Ok(format!(
+        "dist: {name} version info ok — StringFileInfo\\{key}: CompanyName `{publisher}`, \
+         ProductVersion `{version}`"
+    ))
+}
+
+/// `dist windows` step 2d (P6-G19, finding 326): the GUI exe carries its
+/// version information where Windows reads it.
+fn check_exe_version(exe: &Path, version: &str, publisher: &str) -> Result<(), String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("read {}: {e}", exe.display()))?;
     let name = exe
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    println!("{}", exe_version_verdict(&name, &bytes)?);
+    println!(
+        "{}",
+        exe_version_verdict(&name, &bytes, version, publisher)?
+    );
     Ok(())
 }
 
@@ -1648,27 +2301,14 @@ fn python3() -> Result<PathBuf, String> {
 fn build_zip(stage: &Path, version: &str) -> Result<PathBuf, String> {
     let out = stage.parent().ok_or("stage dir has no parent")?;
     let zip = out.join(zip_name(version));
+    remove_stale(&zip)?;
     let py = python3()?;
-    let mut files: Vec<String> = vec!["rl-gui.exe".into(), "rl-cli.exe".into()];
-    let extra = std::fs::read_dir(stage).map_err(|e| e.to_string())?;
-    let mut dlls: Vec<String> = extra
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".dll"))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    dlls.sort();
-    files.extend(dlls);
-    files.push("LICENSE".into());
-    let lic_entry = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
-    if !stage.join(&lic_entry).is_file() {
-        return Err(format!(
-            "stage is missing {lic_entry} (stage_licenses failed?)"
-        ));
-    }
-    files.push(lic_entry);
-    // arcnames are the staged paths themselves (LICENSES/... nests in the zip);
-    // source-file mtimes are carried into the entry headers.
-    let script = "import sys, zipfile\nout, names = sys.argv[1], sys.argv[2:]\nwith zipfile.ZipFile(out, \"w\", zipfile.ZIP_DEFLATED) as z:\n    for n in names:\n        z.write(n, n)\n";
+    let files = zip_entries(stage)?;
+    // arcnames are the staged paths themselves (LICENSES/... nests in the zip).
+    // Finding 324: every entry gets a fixed time (1980-01-01, the zip epoch)
+    // and mode instead of the source file's, so one commit's zip can be
+    // rebuilt byte for byte.
+    let script = "import sys, zipfile\nout, names = sys.argv[1], sys.argv[2:]\nwith zipfile.ZipFile(out, \"w\", zipfile.ZIP_DEFLATED) as z:\n    for n in names:\n        i = zipfile.ZipInfo(n, (1980, 1, 1, 0, 0, 0))\n        i.compress_type = zipfile.ZIP_DEFLATED\n        i.create_system = 3\n        i.external_attr = 0o100644 << 16\n        with open(n, \"rb\") as f:\n            z.writestr(i, f.read())\n";
     let st = Command::new(&py)
         .arg("-c")
         .arg(script)
@@ -1689,6 +2329,29 @@ fn build_zip(stage: &Path, version: &str) -> Result<PathBuf, String> {
         files.len()
     );
     Ok(zip)
+}
+
+/// The zip's entries in their fixed order: the two exes, the staged DLLs
+/// (sorted), LICENSE, LICENSES/THIRD_PARTY_LICENSES.html.
+fn zip_entries(stage: &Path) -> Result<Vec<String>, String> {
+    let mut files: Vec<String> = vec!["rl-gui.exe".into(), "rl-cli.exe".into()];
+    let extra = std::fs::read_dir(stage).map_err(|e| e.to_string())?;
+    let mut dlls: Vec<String> = extra
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".dll"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    dlls.sort();
+    files.extend(dlls);
+    files.push("LICENSE".into());
+    let lic_entry = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+    if !stage.join(&lic_entry).is_file() {
+        return Err(format!(
+            "stage is missing {lic_entry} (stage_licenses failed?)"
+        ));
+    }
+    files.push(lic_entry);
+    Ok(files)
 }
 
 // --- NSIS installer
@@ -1796,8 +2459,10 @@ fn nsis_file_list(stage: &Path) -> Result<String, String> {
 /// P6-G14: the exact file list is generated next to the stage and passed as
 /// `-DFILELIST`, with `-DVERSION_QUAD` (the numeric core of the version)
 /// and `-DSIZE_KB` (the staged size in KiB) for the installer's version
-/// resource and Uninstall key.
+/// resource and Uninstall key. Finding 320: the old installer is deleted
+/// first and `tool` (makensis) must exit 0 and write the file.
 fn build_setup(
+    tool: &Path,
     root: &Path,
     stage: &Path,
     version: &str,
@@ -1806,7 +2471,7 @@ fn build_setup(
     let out = stage.parent().ok_or("stage dir has no parent")?;
     let nsi = root.join("packaging/windows/installer.nsi");
     let setup = out.join(setup_name(version));
-    let tool = makensis_tool()?;
+    remove_stale(&setup)?;
     let filelist = out.join("installer-files.nsh");
     let list = nsis_file_list(stage)?;
     std::fs::write(&filelist, &list).map_err(|e| format!("write {}: {e}", filelist.display()))?;
@@ -1818,8 +2483,8 @@ fn build_setup(
             .filter(|l| l.trim_start().starts_with("File "))
             .count()
     );
-    let (_, stdout, stderr) = run_capture(
-        Command::new(&tool)
+    let (code, stdout, stderr) = run_capture(
+        Command::new(tool)
             .arg("-NOCD")
             .arg(format!("-DVERSION={version}"))
             .arg(format!("-DPUBLISHER={publisher}"))
@@ -1830,9 +2495,9 @@ fn build_setup(
             .arg(format!("-DSIZE_KB={size_kb}"))
             .arg(&nsi),
     )?;
-    if !setup.is_file() {
+    if code != 0 || !setup.is_file() {
         return Err(format!(
-            "makensis did not produce {}:\n{stdout}\n{stderr}",
+            "makensis failed (exit {code}) or did not produce {}:\n{stdout}\n{stderr}",
             setup.display()
         ));
     }
@@ -1962,7 +2627,27 @@ fn smoke_cli(appimage: &Path) -> Result<String, String> {
 ///   The smoke tolerates one such close and retries the full 10 s run once;
 ///   any other early exit fails at once, and a second clean early exit
 ///   still fails (with both attempts' stderr).
+///
+/// Finding 321: a release build re-launches itself with its stderr on
+/// `<data>/logs/rl-gui.log`, so the process `timeout` runs prints nothing.
+/// The smoke reads that log (with the rotated `.1` part) before the data dir
+/// is removed and scans it with the stderr rule; a missing log fails.
 fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
+    smoke_gui_for(appimage, display, SMOKE_GUI_SECS)
+}
+
+/// How long the GUI must stay up (`timeout`'s limit).
+const SMOKE_GUI_SECS: u32 = 10;
+
+/// The app's log under its data dir, and the rotated part: rl-gui's
+/// `log_file::{LOG_DIR, LOG_FILE, ROTATED_FILE}` (the test
+/// `smoke_log_names_match_rl_gui` keeps them equal).
+const GUI_LOG: &str = "logs/rl-gui.log";
+const GUI_LOG_ROTATED: &str = "logs/rl-gui.log.1";
+
+/// The GUI smoke with `secs` as the stay-up time (`smoke_gui` uses 10 s;
+/// the unit tests a short one).
+fn smoke_gui_for(appimage: &Path, display: &str, secs: u32) -> Result<(), String> {
     let cwd = appimage.parent().ok_or("AppImage has no parent dir")?;
     let data = std::path::absolute(cwd.join(format!("smoke-data-{}", std::process::id())))
         .map_err(|e| format!("smoke data dir: {e}"))?;
@@ -1970,8 +2655,8 @@ fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
     for attempt in 1..=2 {
         if attempt == 2 {
             println!(
-                "dist: smoke retry — the GUI window was closed before 10 s \
-                 (clean exit, no error on stderr); rerunning the 10 s check"
+                "dist: smoke retry — the GUI window was closed before {secs} s \
+                 (clean exit, no error on stderr or in its log); rerunning the {secs} s check"
             );
         }
         // Fresh and empty for every attempt; removed before any `?` below.
@@ -1980,7 +2665,7 @@ fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
             .map_err(|e| format!("mkdir {}: {e}", data.display()))
             .and_then(|()| {
                 let mut cmd = Command::new("timeout");
-                cmd.arg("10")
+                cmd.arg(secs.to_string())
                     .arg(appimage)
                     .env("APPIMAGE_EXTRACT_AND_RUN", "1")
                     .env("DISPLAY", display)
@@ -1991,24 +2676,33 @@ fn smoke_gui(appimage: &Path, display: &str) -> Result<(), String> {
             });
         remove_dir(cwd.join("squashfs-root"));
         let booted = smoke_data_booted(&data);
+        let log = smoke_log(&data);
         remove_dir(&data);
         let (code, _stdout, stderr) = run?;
-        let errors = smoke_bad_lines(&stderr);
+        let Some(log) = log else {
+            return Err(format!(
+                "smoke: the GUI wrote no log ({GUI_LOG} missing in its fresh data dir; exit \
+                 {code}) — a release build sends its stderr there\nGUI stderr:\n{stderr}"
+            ));
+        };
+        let output = format!("GUI stderr:\n{stderr}\nGUI log ({GUI_LOG}):\n{log}");
+        let scanned = format!("{stderr}\n{log}");
+        let errors = smoke_bad_lines(&scanned);
         match smoke_gui_verdict(code, &errors, booted, attempt) {
             GuiSmoke::Pass => {
                 println!(
                     "dist: smoke ok — GUI booted (chain folder written to a fresh data dir) \
-                     and stayed up 10 s on {display}, no error on stderr"
+                     and stayed up {secs} s on {display}, no error on stderr or in its log"
                 );
                 return Ok(());
             }
-            GuiSmoke::Retry => early_stderr = Some(stderr),
+            GuiSmoke::Retry => early_stderr = Some(output),
             GuiSmoke::Fail(why) => {
                 let extra = early_stderr
                     .as_deref()
                     .map(|s| format!("\nfirst attempt (clean early exit):\n{s}"))
                     .unwrap_or_default();
-                return Err(format!("{why}\nGUI stderr:\n{stderr}{extra}"));
+                return Err(format!("{why}\n{output}{extra}"));
             }
         }
     }
@@ -2037,7 +2731,7 @@ enum GuiSmoke {
 fn smoke_gui_verdict(code: i32, bad_lines: &[&str], booted: bool, attempt: u32) -> GuiSmoke {
     match code {
         124 if !bad_lines.is_empty() => GuiSmoke::Fail(format!(
-            "smoke: GUI stderr reported errors:\n{}",
+            "smoke: GUI stderr or log reported errors:\n{}",
             bad_lines.join("\n")
         )),
         124 if !booted => GuiSmoke::Fail(
@@ -2065,6 +2759,20 @@ fn smoke_data_booted(data: &Path) -> bool {
     entries.flatten().any(|e| {
         std::fs::metadata(e.path().join("chain.sqlite")).is_ok_and(|m| m.is_file() && m.len() > 0)
     })
+}
+
+/// The app's own log in the smoke's data dir (finding 321): the rotated
+/// part (when present) then `rl-gui.log`. None when `rl-gui.log` is missing.
+fn smoke_log(data: &Path) -> Option<String> {
+    let current = std::fs::read(data.join(GUI_LOG)).ok()?;
+    let mut text = std::fs::read(data.join(GUI_LOG_ROTATED))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&String::from_utf8_lossy(&current));
+    Some(text)
 }
 
 /// The smoke scan (P6-G-F2): the lines of `stderr` that fail it.
@@ -2163,37 +2871,62 @@ fn smoke_deb(deb: &Path) -> Result<(), String> {
     }
     deb_contents_verdict(&stdout).map_err(|e| format!("{e}\n{stdout}"))?;
     println!(
-        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli, \
+        "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli (executable), \
          {LICENSES_DIR}/{THIRD_PARTY_LICENSES}, {DEB_DESKTOP} and {DEB_ICON}"
     );
     Ok(())
 }
 
+/// The deb's two product binaries.
+const DEB_BINARIES: [&str; 2] = ["usr/bin/rl-gui", "usr/bin/rl-cli"];
+
+/// A `dpkg-deb --contents` mode column for a regular file that owner, group
+/// and others may run (`-rwxr-xr-x`): it lands in /usr/bin owned by root.
+fn executable_mode(mode: &str) -> bool {
+    let m = mode.as_bytes();
+    m.len() == 10 && m[0] == b'-' && m[3] == b'x' && m[6] == b'x' && m[9] == b'x'
+}
+
 /// The `dpkg-deb --contents` check, pure (P6-G15): the listing must hold
 /// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list, the desktop entry
 /// (`DEB_DESKTOP`) and the icon (`DEB_ICON`). Err names every missing path.
+/// Finding 321: the two binaries must also carry an executable mode.
 fn deb_contents_verdict(listing: &str) -> Result<(), String> {
     let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
     let wanted = [
-        "usr/bin/rl-gui",
-        "usr/bin/rl-cli",
+        DEB_BINARIES[0],
+        DEB_BINARIES[1],
         lic.as_str(),
         DEB_DESKTOP,
         DEB_ICON,
     ];
+    let line_for = |w: &str| {
+        let tail = format!("/{w}");
+        listing.lines().find(|l| l.trim_end().ends_with(&tail))
+    };
     let missing: Vec<&str> = wanted
         .into_iter()
-        .filter(|w| {
-            let tail = format!("/{w}");
-            !listing.lines().any(|l| l.trim_end().ends_with(&tail))
+        .filter(|w| line_for(w).is_none())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "smoke: deb contents incomplete, missing: {}",
+            missing.join(", ")
+        ));
+    }
+    let not_executable: Vec<String> = DEB_BINARIES
+        .into_iter()
+        .filter_map(|b| {
+            let mode = line_for(b)?.split_whitespace().next().unwrap_or("");
+            (!executable_mode(mode)).then(|| format!("{b} ({mode})"))
         })
         .collect();
-    if missing.is_empty() {
+    if not_executable.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "smoke: deb contents incomplete, missing: {}",
-            missing.join(", ")
+            "smoke: deb binaries are not executable: {}",
+            not_executable.join(", ")
         ))
     }
 }
@@ -2384,19 +3117,153 @@ mod tests {
         }
     }
 
+    fn tags(t: &[&str]) -> Vec<String> {
+        t.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An unsigned run from a clean tree.
+    const PLAIN: TreeState = TreeState {
+        dirty: false,
+        signing: false,
+        allow_dirty: false,
+    };
+
     #[test]
     fn release_version_gate() {
-        let e = check_release_version("0.0.0", None).unwrap_err();
+        let e = check_release_version("0.0.0", &[], PLAIN).unwrap_err();
         assert!(e.contains("refusing a 0.0.0 release"), "{e}");
-        assert!(check_release_version("0.0.0", Some("v0.0.0")).is_err());
-        let e = check_release_version("1.0.0-rc.1", Some("v1.0.0-rc1")).unwrap_err();
+        assert!(check_release_version("0.0.0", &tags(&["v0.0.0"]), PLAIN).is_err());
+        let e = check_release_version("1.0.0-rc.1", &tags(&["v1.0.0-rc1"]), PLAIN).unwrap_err();
         assert!(e.contains("v1.0.0-rc1") && e.contains("1.0.0-rc.1"), "{e}");
-        assert!(check_release_version("1.0.0-rc.1", Some("1.0.0-rc.1")).is_err());
+        assert!(check_release_version("1.0.0-rc.1", &tags(&["1.0.0-rc.1"]), PLAIN).is_err());
         assert_eq!(
-            check_release_version("1.0.0-rc.1", Some("v1.0.0-rc.1")),
-            Ok(())
+            check_release_version("1.0.0-rc.1", &tags(&["v1.0.0-rc.1"]), PLAIN),
+            Ok(Release::Tagged)
         );
-        assert_eq!(check_release_version("1.0.0-rc.1", None), Ok(()));
+        assert_eq!(
+            check_release_version("1.0.0-rc.1", &[], PLAIN),
+            Ok(Release::Untagged)
+        );
+    }
+
+    /// Finding 323: every tag on HEAD counts (the phase gate's own `phase-6`
+    /// beside the release tag is ignored), and a signed run refuses a dirty
+    /// tree or an untagged HEAD unless `--allow-dirty`.
+    #[test]
+    fn release_gate_reads_every_tag_and_refuses_a_dirty_or_untagged_signed_tree() {
+        let v = "1.0.0-rc.1";
+        for order in [["phase-6", "v1.0.0-rc.1"], ["v1.0.0-rc.1", "phase-6"]] {
+            assert_eq!(
+                check_release_version(v, &tags(&order), PLAIN),
+                Ok(Release::Tagged),
+                "{order:?}"
+            );
+        }
+        assert_eq!(
+            check_release_version(v, &tags(&["phase-6"]), PLAIN),
+            Ok(Release::Untagged)
+        );
+        for wrong in [&["v0.9.0"][..], &["phase-6", "v0.9.0"][..]] {
+            let e = check_release_version(v, &tags(wrong), PLAIN).unwrap_err();
+            assert!(
+                e.contains("v0.9.0") && e.contains("expected `v1.0.0-rc.1`"),
+                "{e}"
+            );
+        }
+        let signing = TreeState {
+            signing: true,
+            ..PLAIN
+        };
+        let dirty_signing = TreeState {
+            dirty: true,
+            ..signing
+        };
+        let e = check_release_version(v, &tags(&["v1.0.0-rc.1"]), dirty_signing).unwrap_err();
+        assert!(
+            e.contains("dirty tree") && e.contains("--allow-dirty"),
+            "{e}"
+        );
+        let e = check_release_version(v, &tags(&["phase-6"]), signing).unwrap_err();
+        assert!(e.contains("untagged") && e.contains("--allow-dirty"), "{e}");
+        assert_eq!(
+            check_release_version(v, &tags(&["phase-6", "v1.0.0-rc.1"]), signing),
+            Ok(Release::Tagged)
+        );
+        // --allow-dirty: a local run may sign a dirty, untagged tree...
+        let local = TreeState {
+            allow_dirty: true,
+            ..dirty_signing
+        };
+        assert_eq!(check_release_version(v, &[], local), Ok(Release::Untagged));
+        // ...but never a 0.0.0 workspace or a wrong version tag.
+        assert!(check_release_version("0.0.0", &[], local).is_err());
+        assert!(check_release_version(v, &tags(&["v0.9.0"]), local).is_err());
+        // Unsigned builds stay possible, dirty or not.
+        let dirty = TreeState {
+            dirty: true,
+            ..PLAIN
+        };
+        assert_eq!(check_release_version(v, &[], dirty), Ok(Release::Untagged));
+    }
+
+    #[test]
+    fn build_commit_marks_a_dirty_tree() {
+        assert_eq!(build_commit("45f2ba8b", false), "45f2ba8b");
+        assert_eq!(build_commit("45f2ba8b", true), "45f2ba8b-dirty");
+    }
+
+    #[test]
+    fn dist_options() {
+        assert_eq!(parse_opts(&[]), Ok(DistOpts { allow_dirty: false }));
+        assert_eq!(
+            parse_opts(&["--allow-dirty".into()]),
+            Ok(DistOpts { allow_dirty: true })
+        );
+        let e = parse_opts(&["--sign".into()]).unwrap_err();
+        assert!(e.contains("--sign"), "{e}");
+    }
+
+    /// Finding 323 against real git: `git tag --points-at HEAD` lists the
+    /// annotated release tag AND the phase gate's lightweight tag (`git
+    /// describe --exact-match` printed only one), and an untracked file
+    /// makes the tree dirty.
+    #[test]
+    fn head_tags_reads_every_tag_and_status_sees_an_untracked_file() {
+        let dir = std::env::temp_dir().join(format!("rl-dist-git-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        assert_eq!(head_tags(&dir), Ok(vec![]));
+        git(&["tag", "-a", "-m", "rc", "v1.0.0-rc.1"]);
+        git(&["tag", "phase-6"]);
+        let found = head_tags(&dir).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.contains(&"phase-6".to_string()), "{found:?}");
+        assert!(found.contains(&"v1.0.0-rc.1".to_string()), "{found:?}");
+        assert_eq!(
+            check_release_version("1.0.0-rc.1", &found, PLAIN),
+            Ok(Release::Tagged)
+        );
+        assert_eq!(tree_dirty(&dir), Ok(false));
+        std::fs::write(dir.join("new.rs"), b"x").unwrap();
+        assert_eq!(tree_dirty(&dir), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2701,12 +3568,47 @@ mod tests {
         );
     }
 
-    /// One `dpkg-deb --contents` line per path, in its real shape.
+    /// One `dpkg-deb --contents` line per path, in its real shape (the
+    /// usr/bin binaries executable, as `copy_file` stages them).
     fn deb_listing(paths: &[&str]) -> String {
         paths
             .iter()
-            .map(|p| format!("-rw-r--r-- root/root      1234 2026-11-23 10:00 ./{p}\n"))
+            .map(|p| {
+                let mode = match p.starts_with("usr/bin/") {
+                    true => "-rwxr-xr-x",
+                    false => "-rw-r--r--",
+                };
+                format!("{mode} root/root      1234 2026-11-23 10:00 ./{p}\n")
+            })
             .collect()
+    }
+
+    /// Finding 321 (GPT): a deb whose binaries are 0644 (or owner-only)
+    /// fails the contents check.
+    #[test]
+    fn deb_binaries_must_be_executable_by_all() {
+        let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
+        let all = deb_listing(&[
+            "usr/bin/rl-gui",
+            "usr/bin/rl-cli",
+            lic.as_str(),
+            DEB_DESKTOP,
+            DEB_ICON,
+        ]);
+        assert_eq!(deb_contents_verdict(&all), Ok(()));
+        let gui_line = "-rwxr-xr-x root/root      1234 2026-11-23 10:00 ./usr/bin/rl-gui";
+        assert!(all.contains(gui_line));
+        let plain = all.replace(gui_line, &gui_line.replace("-rwxr-xr-x", "-rw-r--r--"));
+        let e = deb_contents_verdict(&plain).unwrap_err();
+        assert!(e.contains("usr/bin/rl-gui (-rw-r--r--)"), "{e}");
+        let cli_line = gui_line.replace("rl-gui", "rl-cli");
+        let owner_only = all.replace(&cli_line, &cli_line.replace("-rwxr-xr-x", "-rwx------"));
+        let e = deb_contents_verdict(&owner_only).unwrap_err();
+        assert!(e.contains("usr/bin/rl-cli (-rwx------)"), "{e}");
+        assert!(executable_mode("-rwxr-xr-x"));
+        assert!(!executable_mode("drwxr-xr-x"));
+        assert!(!executable_mode("lrwxrwxrwx"));
+        assert!(!executable_mode(""));
     }
 
     #[test]
@@ -2946,26 +3848,216 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A `VS_VERSIONINFO` block as windres lays it out (see `ver_block`).
+    fn ver(key: &str, value: &[u8], text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+        let mut b = vec![0u8; 6];
+        b.extend(key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        b.resize(b.len().next_multiple_of(4), 0);
+        b.extend(value);
+        for c in children {
+            b.resize(b.len().next_multiple_of(4), 0);
+            b.extend(c);
+        }
+        let len = u16::try_from(b.len()).unwrap();
+        let value_len = u16::try_from(if text { value.len() / 2 } else { value.len() }).unwrap();
+        b[0..2].copy_from_slice(&len.to_le_bytes());
+        b[2..4].copy_from_slice(&value_len.to_le_bytes());
+        b[4..6].copy_from_slice(&u16::from(text).to_le_bytes());
+        b
+    }
+
+    fn ver_string(key: &str, val: &str) -> Vec<u8> {
+        let v: Vec<u8> = val
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        ver(key, &v, true, &[])
+    }
+
+    /// rl-gui's version resource (0x0409 / 1252) with its strings under `table`.
+    fn version_resource(table: &str, company: &str, product_version: &str) -> Vec<u8> {
+        let strings = ver(
+            table,
+            &[],
+            true,
+            &[
+                ver_string("CompanyName", company),
+                ver_string("ProductName", "Raptor Lite"),
+                ver_string("ProductVersion", product_version),
+            ],
+        );
+        let sfi = ver("StringFileInfo", &[], true, &[strings]);
+        let tr = ver("Translation", &[0x09, 0x04, 0xe4, 0x04], false, &[]);
+        let vfi = ver("VarFileInfo", &[], true, &[tr]);
+        ver("VS_VERSION_INFO", &[0u8; 52], false, &[sfi, vfi])
+    }
+
+    /// A PE image whose resource table holds one RT_VERSION resource (type 16
+    /// → name 1 → language 0x409 → its data entry) with `res` as its data.
+    fn synthetic_pe_with_version(res: &[u8]) -> Vec<u8> {
+        let mut b = synthetic_pe_with_resources(&[], true);
+        let opt = 0x80 + 4 + 20;
+        let sh = opt + 112 + 16 * 8;
+        b[opt + 112 + 20..opt + 112 + 24].copy_from_slice(&0x1000u32.to_le_bytes()); // table size
+        b[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualSize
+        b[sh + 16..sh + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // SizeOfRawData
+        b.resize(0x200 + 0x1000, 0);
+        let root = 0x200;
+        for (level, id) in [16u32, 1, 0x409].into_iter().enumerate() {
+            let dir = root + 0x18 * level; // a 16-byte directory + one 8-byte entry
+            let next = 0x18 * (u32::try_from(level).unwrap() + 1);
+            let off = if level < 2 { 0x8000_0000 | next } else { next };
+            b[dir + 14..dir + 16].copy_from_slice(&1u16.to_le_bytes());
+            b[dir + 16..dir + 20].copy_from_slice(&id.to_le_bytes());
+            b[dir + 20..dir + 24].copy_from_slice(&off.to_le_bytes());
+        }
+        let (leaf, data) = (root + 0x48, 0x60u32);
+        b[leaf..leaf + 4].copy_from_slice(&(0x1000 + data).to_le_bytes());
+        b[leaf + 4..leaf + 8].copy_from_slice(&u32::try_from(res.len()).unwrap().to_le_bytes());
+        let at = root + data as usize;
+        b[at..at + res.len()].copy_from_slice(res);
+        b
+    }
+
+    const V: &str = "1.0.0-rc.1";
+    const PUB: &str = "6up Labs";
+
     #[test]
     fn exe_version_check_wants_an_rt_version() {
-        let with = synthetic_pe_with_resources(&[14, 16], true);
-        assert_eq!(pe_resource_types(&with), Ok(vec![14, 16]));
-        let ok = exe_version_verdict("rl-gui.exe", &with).unwrap();
+        let with = synthetic_pe_with_version(&version_resource("040904E4", PUB, V));
+        assert_eq!(pe_resource_types(&with), Ok(vec![16]));
         assert_eq!(
-            ok,
-            "dist: rl-gui.exe version info ok — RT_VERSION in its resources (the same .rc's \
-             1 VERSIONINFO: the one publisher and the workspace version)"
+            exe_version_verdict("rl-gui.exe", &with, V, PUB).unwrap(),
+            "dist: rl-gui.exe version info ok — StringFileInfo\\040904E4: CompanyName \
+             `6up Labs`, ProductVersion `1.0.0-rc.1`"
         );
         // Icon-only resources (the pre-P6-G19 shape), no resource table at
         // all, or not an exe: each fails.
-        let e = exe_version_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[14], true))
-            .unwrap_err();
+        let e = exe_version_verdict(
+            "rl-gui.exe",
+            &synthetic_pe_with_resources(&[14], true),
+            V,
+            PUB,
+        )
+        .unwrap_err();
         assert!(e.starts_with("rl-gui.exe: no RT_VERSION resource"), "{e}");
-        let e =
-            exe_version_verdict("rl-gui.exe", &synthetic_pe_with_resources(&[], true)).unwrap_err();
+        let e = exe_version_verdict(
+            "rl-gui.exe",
+            &synthetic_pe_with_resources(&[], true),
+            V,
+            PUB,
+        )
+        .unwrap_err();
         assert!(e.contains("no RT_VERSION"), "{e}");
-        let e = exe_version_verdict("rl-gui.exe", b"not an exe").unwrap_err();
+        let e = exe_version_verdict("rl-gui.exe", b"not an exe", V, PUB).unwrap_err();
         assert!(e.starts_with("rl-gui.exe: not a PE image"), "{e}");
+    }
+
+    #[test]
+    fn exe_version_strings_sit_under_the_declared_translation() {
+        // Finding 326: BLOCK "0409" with Translation 0x409, 1252 — Windows
+        // looks under 040904E4 and finds nothing.
+        let old = synthetic_pe_with_version(&version_resource("0409", PUB, V));
+        let e = exe_version_verdict("rl-gui.exe", &old, V, PUB).unwrap_err();
+        assert!(
+            e.contains(r#"StringFileInfo ["0409"]"#) && e.contains("under `040904E4`"),
+            "{e}"
+        );
+        // The hex digits' case does not matter.
+        let lower = synthetic_pe_with_version(&version_resource("040904e4", PUB, V));
+        assert!(exe_version_verdict("rl-gui.exe", &lower, V, PUB).is_ok());
+        // The right table with a wrong company or version fails.
+        let wrong = synthetic_pe_with_version(&version_resource("040904E4", "Someone", "0.9.0"));
+        let e = exe_version_verdict("rl-gui.exe", &wrong, V, PUB).unwrap_err();
+        assert!(
+            e.contains(r#"CompanyName Some("Someone"), expected `6up Labs`"#)
+                && e.contains(r#"ProductVersion Some("0.9.0"), expected `1.0.0-rc.1`"#),
+            "{e}"
+        );
+        // No strings at all in the table.
+        let empty = ver("040904E4", &[], true, &[]);
+        let sfi = ver("StringFileInfo", &[], true, &[empty]);
+        let tr = ver("Translation", &[0x09, 0x04, 0xe4, 0x04], false, &[]);
+        let vfi = ver("VarFileInfo", &[], true, &[tr]);
+        let res = ver("VS_VERSION_INFO", &[0u8; 52], false, &[sfi, vfi]);
+        let e = exe_version_verdict("rl-gui.exe", &synthetic_pe_with_version(&res), V, PUB)
+            .unwrap_err();
+        assert!(
+            e.contains("CompanyName None") && e.contains("ProductVersion None"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn version_resource_parser_fails_closed() {
+        let good = version_resource("040904E4", PUB, V);
+        assert!(version_strings(&good).is_ok());
+        assert!(version_strings(&good[..4]).is_err(), "truncated head");
+        assert!(
+            version_strings(&good[..good.len() - 8]).is_err(),
+            "length past the data"
+        );
+        let mut no_nul = ver("VS_VERSION_INFO", &[], false, &[]);
+        no_nul.truncate(no_nul.len() - 4);
+        let short = u16::try_from(no_nul.len()).unwrap();
+        no_nul[0..2].copy_from_slice(&short.to_le_bytes());
+        assert!(version_strings(&no_nul).unwrap_err().contains("no NUL"));
+        let e = version_strings(&ver("VS_VERSION", &[0u8; 52], false, &[])).unwrap_err();
+        assert!(e.contains("key is `VS_VERSION`"), "{e}");
+        let no_tr = ver("VS_VERSION_INFO", &[0u8; 52], false, &[]);
+        assert!(
+            version_strings(&no_tr)
+                .unwrap_err()
+                .contains("no VarFileInfo")
+        );
+        // Deeper than VS_VERSION_INFO → StringFileInfo → table → string.
+        let deep = ver(
+            "a",
+            &[],
+            true,
+            &[ver("b", &[], true, &[ver_string("c", "d")])],
+        );
+        let deep = ver(
+            "VS_VERSION_INFO",
+            &[0u8; 52],
+            false,
+            &[ver("x", &[], true, &[deep])],
+        );
+        assert!(
+            version_strings(&deep)
+                .unwrap_err()
+                .contains("nests too deep")
+        );
+        // The resource tree: an empty name directory, data past the image.
+        let mut pe = synthetic_pe_with_version(&good);
+        pe[0x200 + 0x18 + 14..0x200 + 0x18 + 16].copy_from_slice(&0u16.to_le_bytes());
+        let e = pe_resource_data(&pe, 16).unwrap_err();
+        assert!(e.contains("empty name directory"), "{e}");
+        let mut pe = synthetic_pe_with_version(&good);
+        pe[0x200 + 0x48 + 4..0x200 + 0x48 + 8].copy_from_slice(&0x10_0000u32.to_le_bytes());
+        let e = pe_resource_data(&pe, 16).unwrap_err();
+        assert!(e.contains("past the end"), "{e}");
+        assert_eq!(
+            pe_resource_data(&synthetic_pe_with_version(&good), 14),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn rl_gui_rc_keys_its_strings_by_its_translation() {
+        // build.rs's .rc text (Rust-escaped quotes): the StringFileInfo key
+        // must be the Translation pair in hex (finding 326).
+        let src = std::fs::read_to_string(repo_root().join("crates/rl-gui/build.rs")).unwrap();
+        assert!(
+            src.contains(r#"VALUE \"Translation\", 0x409, 1252\n"#),
+            "translation moved"
+        );
+        assert!(
+            src.contains(r#"BLOCK \"040904E4\"\n"#),
+            "string table key is not 040904E4"
+        );
+        assert_eq!(format!("{:04X}{:04X}", 0x409, 1252), "040904E4");
     }
 
     #[test]
@@ -2974,11 +4066,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("rl-gui.exe");
-        std::fs::write(&exe, synthetic_pe_with_resources(&[14, 16], true)).unwrap();
-        assert_eq!(check_exe_version(&exe), Ok(()));
+        std::fs::write(
+            &exe,
+            synthetic_pe_with_version(&version_resource("040904E4", PUB, V)),
+        )
+        .unwrap();
+        assert_eq!(check_exe_version(&exe, V, PUB), Ok(()));
+        assert!(check_exe_version(&exe, "1.0.0", PUB).is_err());
         std::fs::write(&exe, synthetic_pe_with_resources(&[14], true)).unwrap();
-        assert!(check_exe_version(&exe).is_err());
-        assert!(check_exe_version(&dir.join("missing.exe")).is_err());
+        assert!(check_exe_version(&exe, V, PUB).is_err());
+        assert!(check_exe_version(&dir.join("missing.exe"), V, PUB).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3190,6 +4287,355 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(setup.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The repo root (the staging tests read the committed packaging files).
+    fn repo_root() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+    }
+
+    /// A fresh scratch dir for one test.
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rl-dist-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Finding 320: makensis or appimagetool failing (`false`, exit 1) or
+    /// exiting 0 without writing (`true`) must fail the step, even with an
+    /// earlier run's installer or AppImage at the same name.
+    #[test]
+    fn a_failed_packaging_tool_never_passes_a_stale_artifact() {
+        let dir = scratch("stale-tool");
+        let stage = dir.join("windows-stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("rl-gui.exe"), b"x").unwrap();
+        let setup = dir.join(setup_name("1.0.0-rc.1"));
+        let appdir = dir.join("appdir");
+        std::fs::create_dir_all(&appdir).unwrap();
+        let name = "raptor-lite-1.0.0-rc.1-x86_64.AppImage";
+        let appimage = dir.join(name);
+        for tool in ["false", "true"] {
+            std::fs::write(&setup, b"an earlier run's installer").unwrap();
+            match build_setup(
+                Path::new(tool),
+                repo_root(),
+                &stage,
+                "1.0.0-rc.1",
+                "Test Publisher",
+            ) {
+                Err(e) => assert!(e.contains("makensis"), "{e}"),
+                Ok(p) => panic!("makensis = {tool} passed the stale {}", p.display()),
+            }
+            assert!(!setup.exists(), "{tool}: the stale installer must be gone");
+            std::fs::write(&appimage, b"an earlier run's image").unwrap();
+            match pack_appimage(Path::new(tool), &appdir, &dir, name) {
+                Err(e) => assert!(e.contains("appimagetool"), "{e}"),
+                Ok(p) => panic!("appimagetool = {tool} passed the stale {}", p.display()),
+            }
+            assert!(
+                !appimage.exists(),
+                "{tool}: the stale AppImage must be gone"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 320: a file an earlier run staged (a DLL the build no longer
+    /// needs) is gone after staging again — not in the zip list, not in the
+    /// NSIS list — and the same for the AppDir and the deb tree.
+    #[test]
+    fn restaging_drops_files_an_earlier_run_left() {
+        let root = repo_root();
+        let dir = scratch("restage");
+        let bins = dir.join("bins");
+        std::fs::create_dir_all(&bins).unwrap();
+        for b in ["rl-gui", "rl-cli", "rl-gui.exe", "rl-cli.exe"] {
+            std::fs::write(bins.join(b), b"x").unwrap();
+        }
+        let out = dir.join("out");
+        let plant = |rel: &str| {
+            let p = out.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"stale").unwrap();
+            p
+        };
+
+        let old_dll = plant("windows-stage/old.dll");
+        let stage = stage_windows(
+            root,
+            &out,
+            &bins.join("rl-gui.exe"),
+            &bins.join("rl-cli.exe"),
+        )
+        .unwrap();
+        assert!(!old_dll.exists(), "windows-stage kept old.dll");
+        let entries = zip_entries(&stage).unwrap();
+        assert!(
+            !entries.iter().any(|e| e.contains("old.dll")),
+            "{entries:?}"
+        );
+        let nsis = nsis_file_list(&stage).unwrap();
+        assert!(!nsis.contains("old.dll"), "{nsis}");
+        assert!(nsis.contains("rl-gui.exe") && nsis.contains("THIRD_PARTY_LICENSES.html"));
+
+        let old_lib = plant("appdir/raptor-lite/usr/lib/old.so");
+        let appdir = stage_appdir(root, &out, &bins.join("rl-gui"), &bins.join("rl-cli")).unwrap();
+        assert!(!old_lib.exists(), "the AppDir kept usr/lib/old.so");
+        assert!(appdir.join("usr/bin/rl-gui").is_file() && appdir.join("AppRun").is_file());
+
+        let old_lib = plant("deb/raptor-lite/usr/lib/old.so");
+        let tree = stage_deb_tree(root, &out, &bins.join("rl-gui"), &bins.join("rl-cli")).unwrap();
+        assert!(!old_lib.exists(), "the deb tree kept usr/lib/old.so");
+        assert!(tree.join("usr/bin/rl-cli").is_file() && tree.join(DEB_ICON).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 324: the zip's entries carry a fixed time, so re-zipping the
+    /// same files with other mtimes gives the same bytes.
+    #[test]
+    fn zip_is_the_same_bytes_whatever_the_file_times() {
+        let dir = scratch("zip-time");
+        let stage = dir.join("windows-stage");
+        std::fs::create_dir_all(stage.join(LICENSES_DIR)).unwrap();
+        let names = [
+            "rl-gui.exe",
+            "rl-cli.exe",
+            "libgcc_s_seh-1.dll",
+            "LICENSE",
+            "LICENSES/THIRD_PARTY_LICENSES.html",
+        ];
+        for n in names {
+            std::fs::write(stage.join(n), n.as_bytes()).unwrap();
+        }
+        let first = std::fs::read(build_zip(&stage, "1.0.0-rc.1").unwrap()).unwrap();
+        let then =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        for n in names {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(stage.join(n))
+                .unwrap();
+            f.set_modified(then).unwrap();
+        }
+        let second = std::fs::read(build_zip(&stage, "1.0.0-rc.1").unwrap()).unwrap();
+        assert!(
+            first == second,
+            "the zip's bytes follow the staged files' times"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in "AppImage" for `smoke_gui_for`: it boots like the app (a
+    /// chain.sqlite in `$RL_DATA_DIR`), writes `log` into the app's log when
+    /// given — nothing on stderr, like a release build's re-launching parent —
+    /// and stays up.
+    #[cfg(unix)]
+    fn smoke_stub(dir: &Path, log: Option<&str>) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let mut sh = String::from(
+            "#!/bin/sh\nmkdir -p \"$RL_DATA_DIR/main\" \"$RL_DATA_DIR/logs\"\n\
+             printf db > \"$RL_DATA_DIR/main/chain.sqlite\"\n",
+        );
+        if let Some(log) = log {
+            sh.push_str(&format!(
+                "cat > \"$RL_DATA_DIR/{GUI_LOG}\" <<'EOF'\n{log}\nEOF\n"
+            ));
+        }
+        sh.push_str("exec sleep 30\n");
+        let stub = dir.join("stub.AppImage");
+        std::fs::write(&stub, sh).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stub
+    }
+
+    /// Finding 321: the GUI smoke reads the app's own log — a panic there
+    /// fails, a missing log fails, a normal start (the start line and a dead
+    /// seed's per-peer line) passes. The three run side by side, 2 s each.
+    #[cfg(unix)]
+    #[test]
+    fn smoke_gui_reads_the_apps_log() {
+        let dir = scratch("smoke-log");
+        let start = "--- raptor-lite 1.0.0-rc.1 start (unix time 1)";
+        let panic_log =
+            format!("{start}\nthread 'main' panicked at crates/rl-gui/src/main.rs:1:1:\nboom");
+        let ok_log = format!(
+            "{start}\nlive: 203.0.113.9:10226: connect error: Connection refused (os error 111)"
+        );
+        let panic = smoke_stub(&dir.join("panic"), Some(&panic_log));
+        let none = smoke_stub(&dir.join("none"), None);
+        let ok = smoke_stub(&dir.join("ok"), Some(&ok_log));
+        let (r_panic, r_none, r_ok) = std::thread::scope(|s| {
+            let a = s.spawn(|| smoke_gui_for(&panic, ":99", 2));
+            let b = s.spawn(|| smoke_gui_for(&none, ":99", 2));
+            let c = s.spawn(|| smoke_gui_for(&ok, ":99", 2));
+            (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
+        });
+        let e = r_panic.expect_err("a panic in the app's log must fail the smoke");
+        assert!(e.contains("panicked") && e.contains("errors"), "{e}");
+        let e = r_none.expect_err("a missing log must fail the smoke");
+        assert!(e.contains("wrote no log"), "{e}");
+        assert_eq!(r_ok, Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The smoke's log names are rl-gui's (xtask cannot depend on rl-gui).
+    #[test]
+    fn smoke_log_names_match_rl_gui() {
+        let src =
+            std::fs::read_to_string(repo_root().join("crates/rl-gui/src/log_file.rs")).unwrap();
+        for (name, want) in [
+            ("LOG_DIR", "logs"),
+            ("LOG_FILE", "rl-gui.log"),
+            ("ROTATED_FILE", "rl-gui.log.1"),
+        ] {
+            assert!(
+                src.contains(&format!("pub const {name}: &str = \"{want}\";")),
+                "rl-gui's {name} is no longer `{want}`: update GUI_LOG / GUI_LOG_ROTATED"
+            );
+        }
+        assert_eq!(GUI_LOG, "logs/rl-gui.log");
+        assert_eq!(GUI_LOG_ROTATED, "logs/rl-gui.log.1");
+    }
+
+    fn builder(
+        root: &str,
+        target: &str,
+        cargo: &str,
+        sysroot: &str,
+        home: Option<&str>,
+    ) -> BuilderPaths {
+        BuilderPaths {
+            root: root.into(),
+            target: target.into(),
+            cargo_home: cargo.into(),
+            sysroot: sysroot.into(),
+            home: home.map(PathBuf::from),
+        }
+    }
+
+    /// Finding 324: one flag per builder path, the build dir nested in the
+    /// root after the root (rustc applies the last mapping that matches).
+    #[test]
+    fn remap_flags_put_a_nested_path_after_its_parent() {
+        let p = builder(
+            "/home/u/src/raptor-lite",
+            "/home/u/src/raptor-lite/target",
+            "/home/u/.cargo",
+            "/home/u/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu",
+            Some("/home/u"),
+        );
+        assert_eq!(
+            remap_flags(&p),
+            [
+                "--remap-path-prefix=/home/u/.cargo=/cargo",
+                "--remap-path-prefix=/home/u/src/raptor-lite=.",
+                "--remap-path-prefix=/home/u/src/raptor-lite/target=/target",
+                "--remap-path-prefix=/home/u/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu=/rust",
+            ]
+        );
+    }
+
+    #[test]
+    fn dist_rustflags_keep_the_environments_flags() {
+        let remap = vec!["--remap-path-prefix=/a b/c=.".to_string()];
+        let none = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            dist_rustflags(&none, &remap),
+            "--remap-path-prefix=/a b/c=."
+        );
+        let rf = |k: &str| -> Option<String> {
+            (k == "RUSTFLAGS").then(|| "-C target-cpu=x86-64-v2  -Dwarnings".into())
+        };
+        assert_eq!(
+            dist_rustflags(&rf, &remap),
+            "-C\x1ftarget-cpu=x86-64-v2\x1f-Dwarnings\x1f--remap-path-prefix=/a b/c=."
+        );
+        let enc = |k: &str| -> Option<String> {
+            match k {
+                "CARGO_ENCODED_RUSTFLAGS" => Some("-C\x1fopt-level=3".into()),
+                "RUSTFLAGS" => Some("-Dwarnings".into()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            dist_rustflags(&enc, &remap),
+            "-C\x1fopt-level=3\x1f--remap-path-prefix=/a b/c=."
+        );
+    }
+
+    /// Finding 324: the C side — rl-ghostrider's vendored C embeds
+    /// `__FILE__` (the red build of 45f2ba8b held `<root>/crates/
+    /// rl-ghostrider/vendor/src/cryptonote/slow-hash.c`), which only gcc's
+    /// `-ffile-prefix-map` reaches.
+    #[test]
+    fn dist_cflags_map_the_same_prefixes_for_c() {
+        let p = builder(
+            "/home/u/src/raptor-lite",
+            "/home/u/src/raptor-lite/target",
+            "/home/u/.cargo",
+            "/home/u/.rustup/toolchains/1.95.0",
+            Some("/home/u"),
+        );
+        let none = |_: &str| -> Option<String> { None };
+        assert_eq!(
+            dist_cflags(&none, &p),
+            Ok("-ffile-prefix-map=/home/u/.cargo=/cargo \
+                -ffile-prefix-map=/home/u/src/raptor-lite=. \
+                -ffile-prefix-map=/home/u/src/raptor-lite/target=/target \
+                -ffile-prefix-map=/home/u/.rustup/toolchains/1.95.0=/rust"
+                .to_string())
+        );
+        let own = |k: &str| -> Option<String> { (k == "CFLAGS").then(|| " -O1  -g0 ".into()) };
+        let flags = dist_cflags(&own, &p).unwrap();
+        assert!(
+            flags.starts_with("-O1 -g0 -ffile-prefix-map=/home/u/.cargo=/cargo "),
+            "{flags}"
+        );
+        let spaced = builder("/home/u/my src/rl", "/t/x", "/c/y", "/s/z", None);
+        let e = dist_cflags(&none, &spaced).unwrap_err();
+        assert!(e.contains("my src") && e.contains("space"), "{e}");
+    }
+
+    /// Finding 324: the dist step that fails on a builder path. The
+    /// unremapped bytes have the shape the red build of 45f2ba8b showed (a
+    /// registry panic location under the builder's home).
+    #[test]
+    fn builder_path_scan_finds_the_home_path() {
+        let p = builder(
+            "/home/u/src/raptor-lite",
+            "/home/u/scratch/target-x",
+            "/home/u/.cargo",
+            "/home/u/.rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu",
+            Some("/home/u"),
+        );
+        let needles = builder_needles(&p);
+        assert_eq!(needles.len(), 5, "{needles:?}");
+        let unremapped: &[u8] =
+            b"\0\0/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/\
+              slint-1.18.1/src/lib.rs\0called `Option::unwrap()` on a `None` value\0";
+        let found = builder_paths_in(unremapped, &needles);
+        assert_eq!(found, ["/home/u", "/home/u/.cargo"], "{found:?}");
+        let remapped: &[u8] = b"\0\0/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/\
+              slint-1.18.1/src/lib.rs\0./crates/rl-gui/src/main.rs\0/target/dist/build/x/out/a.rs\0";
+        assert!(builder_paths_in(remapped, &needles).is_empty());
+        // Too short to search without matching unrelated bytes.
+        let short = builder("/src", "/target", "/cargo", "/rust", Some("/root"));
+        assert!(builder_needles(&short).is_empty());
+
+        let dir = scratch("builder-scan");
+        let bin = dir.join("rl-cli");
+        std::fs::write(&bin, unremapped).unwrap();
+        let e = check_no_builder_paths(&bin, &needles).unwrap_err();
+        assert!(e.contains("rl-cli") && e.contains("/home/u"), "{e}");
+        std::fs::write(&bin, remapped).unwrap();
+        assert_eq!(check_no_builder_paths(&bin, &needles), Ok(()));
+        assert!(contains_bytes(b"abc", b"c"));
+        assert!(!contains_bytes(b"abc", b""));
+        assert!(!contains_bytes(b"ab", b"abc"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
