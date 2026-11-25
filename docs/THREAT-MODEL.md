@@ -130,11 +130,14 @@ with a warning (PLAN §5.11). Transport is plain TCP (the 50001 port family,
 no certificate) or TLS. No public CA is consulted; instead each server's
 TLS key is pinned on first use (P6-V31, finding 010 layer 2): the leaf's
 SPKI SHA-256 is recorded in `<data_dir>/electrum-pins.txt` (the curated
-servers ship theirs), and a changed key is refused — the server is handled
-like an unreachable one — until the user trusts it in Settings → Network
-after a confirm step (`crates/rl-core/src/electrum_pins.rs`). The first
-connection to a non-curated server is still trusted. P2P remains the
-source of truth.
+servers ship theirs, several keys per server allowed, P6-X08; a shipped
+key always passes), and a key outside every pin is refused — the server
+is handled like an unreachable one — until the user trusts it in Settings
+→ Network after a confirm step (`crates/rl-core/src/electrum_pins.rs`).
+The first connection to a non-curated server is still trusted, but only
+once its key is saved: a pin file that can't be written refuses the
+server rather than trusting it unrecorded. P2P remains the source of
+truth.
 
 ### 5.3 Mainnet has no working ChainLocks or InstantSend — Final means 6 PoW-verified confirmations
 
