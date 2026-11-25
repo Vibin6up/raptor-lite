@@ -277,21 +277,24 @@ const LLMQ_TEST_DKG_INTERVAL: u64 = 30;
 /// mined in the 8 blocks up to such a tip.
 ///
 /// Why: Core's signer takes the lock's quorum from the pool at `tip - 8`
-/// (`SIGN_HEIGHT_OFFSET`), while the wallet's verifier (rl-spv
+/// (`SIGN_HEIGHT_OFFSET`), while the verifier (Core's, and the wallet's rl-spv
 /// `IsdLockChecker::check`) searches only the pools at `signHeight` (the tip,
 /// inside the lock's cycle) and `signHeight - 30`. A commitment mined in
-/// `(tip - 8, tip]` makes the first pool differ from the signer's, and the
-/// second pass does not rescue the lock: the wallet drops it ("isdlock
-/// rejected by every quorum") on every sync and the strict `instant_locked`
-/// assertion fails. P6-W33's G0 failed that way at tip 885 (`% 30 = 15`,
-/// cycle 870). P6-W33b's scratch mutation (fund at the tip that just mined a
-/// commitment) brought it back at tip 311 (cycle 300; commitments mined at
-/// 311 and 281, a normal 30 apart, so no late DKG is needed). Commitments
-/// land only at offsets 10..=18, so from a safe tip both sides use the same
-/// pool. Why the second pass misses is the product question, P6-X16's.
+/// `(tip - 8, tip]` makes the first pool differ from the signer's, so the lock
+/// rests on the second pass. At Core level that pass misses too when the two
+/// newest commitments landed less than 30 blocks apart (a late DKG under
+/// load): Core drops the lock as well. Before P6-X16 the wallet's second pass
+/// also missed with commitments a normal 30 apart (`SmlSync::quorums_at` dated
+/// each quorum to the first diff that listed it): P6-W33's G0 dropped the lock
+/// that way ("isdlock rejected by every quorum", tip 885, `% 30 = 15`, cycle
+/// 870), and P6-W33b's scratch mutation (fund at the tip that just mined a
+/// commitment) brought it back at tip 311 (commitments mined at 311 and 281).
+/// Commitments land only at offsets 10..=18, so from a safe tip both sides use
+/// the same pool and the lock never rests on the second pass.
 ///
-/// Test-only. If P6-X16 changes the verifier, a follow-up can drop this and
-/// [`settle_to_islock_safe_tip`] (called before the scenario 1 and 6 funds).
+/// Test-only. P6-X16 fixes the wallet's half; the Core-level window stays, so
+/// keep this (and [`settle_to_islock_safe_tip`], called before the scenario 1
+/// and 6 funds) while those scenarios assert the lock strictly.
 fn islock_safe_tip(tip: u64) -> bool {
     let off = tip % LLMQ_TEST_DKG_INTERVAL;
     off <= 9 || off >= 26
@@ -850,8 +853,8 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
     // right after the `regtest e2e` smoke, on a harness the step before had
     // just used. settle() completes the pending DKG and re-covers the tip; it
     // is a no-op when the tip is already chainlocked. It then steps to an
-    // IS-lock-safe tip (P6-W33): a lock signed within 8 blocks of a fresh
-    // llmq_test commitment can fail the wallet's quorum search.
+    // IS-lock-safe tip (P6-W33): a lock signed within 8 blocks after a fresh
+    // llmq_test commitment rests on the verifier's second pass, which can miss.
     settle_to_islock_safe_tip(nodes, "scenario 1");
     // Faucet pays 10 RTM and waits for the InstantSend lock (full mode:
     // spork 2 on). Parse the txid out of the verb's stdout.
