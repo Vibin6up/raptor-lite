@@ -16,6 +16,20 @@
 //!    (pass 1, "quorum from the last DKG"), then the same pool at
 //!    `signHeight − dkgInterval` (pass 2, "quorum from the DKG before last").
 //!    `requestId = SHA256d(ser_string("islock") ‖ inputs)`, `msgHash = txid`.
+//!
+//! Each pass scores its pool and takes ONE quorum
+//! (`SelectQuorumForSigning`, quorums_signing.cpp:996-1028); the pool at a
+//! height is the verified SML state at that height
+//! ([`SmlSync::quorums_at`], whose reported mined heights never exceed the
+//! asked height — P6-X16).
+//!
+//! The signers selected at `tip − 8` (`SIGN_HEIGHT_OFFSET`,
+//! quorums_signing.cpp:892); the verifier has NO `− 8` pass
+//! (quorums_instantsend.cpp:866 passes offset 0, :879 `dkgInterval`). In the
+//! 8 blocks after a new commitment is mined, a lock whose signing quorum is
+//! selected by neither pass is dropped by every plain Core node — and here.
+//! Do not add a third pass: an accepted lock shows the payment as confirmed,
+//! so the wallet is never wider than Core (P6-X16).
 
 use rl_p2p::finality::IsdLock;
 use rl_p2p::peer::transport::Endpoint;
