@@ -1,0 +1,3 @@
+# P6-V47e (gate-only regtest e2e: consolidation under two-step unlock, through the code-opened spending window)
+crates/rl-cli/tests/e2e_consolidate_2fa.rs
+.cards/P6-V47e.owns
