@@ -607,11 +607,18 @@ async fn the_address_list_refuses_a_bad_index() {
     allocate_three(&core).await;
 
     // Address 0's own text under an index that does not fit: reading the
-    // index as 0 would make this row pass.
-    for bad in [-1_i64, i64::from(u32::MAX) + 1] {
+    // index as 0 would make this row pass. P6-X17: 2^31 fits a u32 but is
+    // no normal child number, so it is not a real index either (unlocked it
+    // was an `Other` error before).
+    for bad in [-1_i64, i64::from(u32::MAX) + 1, 1_i64 << 31] {
         set_address_index(&dir, &own[0], bad);
         assert_list_refused(&core, &[], "a bad index").await;
     }
+    // Locked too (the address cache): refused at once, with nothing derived
+    // up to that index first.
+    core.lock().await;
+    assert_list_refused(&core, &[], "a bad index, locked").await;
+    core.unlock(pw()).await.unwrap();
     // An in-range index that is not the address's own is refused as well.
     set_address_index(&dir, &own[0], 7);
     assert_list_refused(&core, &[], "a wrong index").await;

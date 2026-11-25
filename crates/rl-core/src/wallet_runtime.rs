@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bitcoin::bip32::{ChildNumber, Xpub};
+use bitcoin::secp256k1::{Secp256k1, Verification};
 use rl_primitives::address::{Address, wif_encode};
+use rl_primitives::hash::{Hash160, hash160};
 use rl_primitives::network::{Chain, Params};
 use rl_primitives::tx::RawTx;
 use rl_store::{StoreError, VaultSecrets, WalletDb};
@@ -556,17 +559,20 @@ impl CoreRuntime {
     /// - a watch-only wallet: the copy bound into its vault must equal the
     ///   row;
     /// - a watch-only vault written before the binding existed has no copy:
-    ///   `Ok(Some(row))` asks the caller to bind the row now (trust on
+    ///   [`XpubBinding::bind`] asks the caller to bind the row now (trust on
     ///   first unlock, once);
     /// - a wallet made only from imported keys has no row, so one that
     ///   appears was planted.
     ///
     /// Any mismatch is the typed `WalletFileChanged`. Nothing is repaired.
+    /// P6-X17: the answer carries the row text it checked
+    /// ([`XpubBinding::row`]), so the caller builds from that text and never
+    /// reads the row a second time.
     fn check_xpub_binding(
         &self,
         secrets: &VaultSecrets,
         keychain: Option<&Keychain>,
-    ) -> Result<Option<String>, CoreError> {
+    ) -> Result<XpubBinding, CoreError> {
         let row = match self.db.as_ref() {
             Some(db) => Self::read_xpub_row(db)?,
             None => None,
@@ -580,20 +586,21 @@ impl CoreRuntime {
             let row_ok = row.as_deref() == Some(derived.as_str());
             let bound_ok = bound.is_none_or(|b| b == derived);
             return if row_ok && bound_ok {
-                Ok(None)
+                Ok(XpubBinding { row, bind: None })
             } else {
                 Err(CoreError::WalletFileChanged)
             };
         }
-        match (bound, row) {
-            (Some(b), Some(r)) if b == r => Ok(None),
-            (Some(_), _) => Err(CoreError::WalletFileChanged),
-            (None, None) => Ok(None),
+        let bind = match (bound, row.as_deref()) {
+            (Some(b), Some(r)) if b == r => None,
+            (Some(_), _) => return Err(CoreError::WalletFileChanged),
+            (None, None) => None,
             // No words and no bound copy, but a row: an older watch-only
             // vault (empty secrets) binds it; imported keys never had one.
-            (None, Some(r)) if secrets.imported_wifs().is_empty() => Ok(Some(r)),
-            (None, Some(_)) => Err(CoreError::WalletFileChanged),
-        }
+            (None, Some(r)) if secrets.imported_wifs().is_empty() => Some(r.to_owned()),
+            (None, Some(_)) => return Err(CoreError::WalletFileChanged),
+        };
+        Ok(XpubBinding { row, bind })
     }
 
     /// P6-V16c (finding 047): bind an older watch-only vault's xpub row into
@@ -771,8 +778,8 @@ impl CoreRuntime {
             }
             imported = Some(acc);
         }
-        let bind = match self.check_xpub_binding(&secrets, keychain.as_ref()) {
-            Ok(bind) => bind,
+        let checked = match self.check_xpub_binding(&secrets, keychain.as_ref()) {
+            Ok(checked) => checked,
             Err(e) => {
                 if matches!(e, CoreError::WalletFileChanged) {
                     self.watch_only = None;
@@ -782,16 +789,24 @@ impl CoreRuntime {
                 return Err(e);
             }
         };
+        #[cfg(test)]
+        if let Some(db) = self.db.as_ref() {
+            tests::after_xpub_check(db);
+        }
         // The row is verified: receive calls work again, and the cache is
         // rebuilt from it. P6-X05 (finding 120): always, not only when an
         // earlier refusal dropped the cache. A cache built at start from a
         // row that was swapped then, and put back before this unlock, would
         // otherwise outlive the check and serve the locked wallet. The new
         // cache is built before anything is replaced, so a failure here
-        // leaves the runtime as it was.
-        if let Some(db) = self.db.as_ref() {
-            let cache = Self::read_xpub_row(db)?
-                .map(|x| WatchOnly::from_xpub(&x, DEFAULT_ACCOUNT, &self.params))
+        // leaves the runtime as it was. P6-X17: from the very text the check
+        // verified, not a second read (a row rewritten between the two
+        // reads would have given the locked wallet an unverified cache).
+        if self.db.is_some() {
+            let cache = checked
+                .row
+                .as_deref()
+                .map(|x| WatchOnly::from_xpub(x, DEFAULT_ACCOUNT, &self.params))
                 .transpose()
                 .map_err(map_key)?;
             self.watch_only = cache;
@@ -808,7 +823,7 @@ impl CoreRuntime {
         self.imported = imported;
         self.secrets = Some(secrets);
         self.watch_changed();
-        Ok(bind)
+        Ok(checked.bind)
     }
 
     // ------------------------------------------------------------------
@@ -1110,9 +1125,10 @@ impl CoreRuntime {
     ///
     /// P6-X05 (finding 120): the `addresses` table is as plain as the xpub
     /// row, so the stored text is not trusted here either. Every listed
-    /// row's address is derived again at the row's index
-    /// ([`Self::derive_external`]: the keychain while unlocked, else the
-    /// account key) and must match, and the index must be a real one; else
+    /// row's address is derived again at the row's index (the keychain while
+    /// unlocked — P6-X17: its external chain key, derived once per call —
+    /// else the account key, [`Self::derive_external`]) and must match, and
+    /// the index must be a real one (a normal child number); else
     /// the whole call is `WalletFileChanged`, as in
     /// [`Self::first_unpaid_external`]. Nothing is repaired or skipped: a
     /// list with a row left out would hide the change.
@@ -1169,14 +1185,32 @@ impl CoreRuntime {
                 },
             )
             .map_err(|e| map_store(StoreError::Db(e)))?;
+        // P6-X17 (P6-X05 review note 3): while unlocked, the external
+        // chain's key comes from the keychain once per call, and each row
+        // is one public step from it (was: the full path from the master
+        // per row, ~0.25 ms a row). Locked, the rows come from the address
+        // cache built from the verified row ([`Self::derive_external`]).
+        let secp = Secp256k1::verification_only();
+        let unlocked_chain = self
+            .keychain
+            .as_ref()
+            .map(|kc| external_chain_key(kc, &secp))
+            .transpose()?;
         let mut out = Vec::new();
         for row in rows {
             let (a, index, label, used, payments, received, last_used) =
                 row.map_err(|e| map_store(StoreError::Db(e)))?;
             let address =
                 Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+            // A real index is a normal BIP32 child number (below 2^31).
             let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
-            if self.derive_external(index)? != address {
+            let child =
+                ChildNumber::from_normal_idx(index).map_err(|_| CoreError::WalletFileChanged)?;
+            let derived = match &unlocked_chain {
+                Some(chain) => chain_address(chain, child, &secp)?,
+                None => self.derive_external(index)?,
+            };
+            if derived != address {
                 return Err(CoreError::WalletFileChanged);
             }
             out.push(ReceiveAddress {
@@ -1620,6 +1654,49 @@ pub(crate) fn check_words(words: &str) -> Result<(), WordError> {
         });
     }
     Ok(())
+}
+
+/// What [`CoreRuntime::check_xpub_binding`] verified (P6-X17).
+struct XpubBinding {
+    /// The account-xpub row exactly as the check read and verified it
+    /// (`None`: the wallet has no row). The locked wallet's address cache is
+    /// built from this text: the row is read once per unlock.
+    row: Option<String>,
+    /// An older watch-only vault's row to bind into the vault now (trust on
+    /// first unlock, once); `None` otherwise.
+    bind: Option<String>,
+}
+
+/// P6-X17 (P6-X05 review note 3): the external chain's public key
+/// `m/44'/coin'/0'/0` from the keychain, derived once for a whole address
+/// list (the account key, then its chain 0) instead of the full path from
+/// the master for every row.
+fn external_chain_key<C: Verification>(
+    kc: &Keychain,
+    secp: &Secp256k1<C>,
+) -> Result<Xpub, CoreError> {
+    let chain = ChildNumber::from_normal_idx(0).map_err(|e| map_key(e.into()))?;
+    kc.xpub_for_account(DEFAULT_ACCOUNT)
+        .map_err(map_key)?
+        .ckd_pub(secp, chain)
+        .map_err(|e| map_key(e.into()))
+}
+
+/// The P2PKH address at `child` of `chain` (one public step). At a normal
+/// index this is the same key `Keychain::address` derives privately along
+/// the full path.
+fn chain_address<C: Verification>(
+    chain: &Xpub,
+    child: ChildNumber,
+    secp: &Secp256k1<C>,
+) -> Result<Address, CoreError> {
+    let pk = chain
+        .ckd_pub(secp, child)
+        .map_err(|e| map_key(e.into()))?
+        .public_key;
+    Ok(Address::p2pkh(Hash160::from_stored(hash160(
+        &pk.serialize(),
+    ))))
 }
 
 /// Store the account-xpub on both chains (B1's keychain storage).
@@ -3366,6 +3443,68 @@ mod tests {
         })
         .expect("check");
         with_runtime(|rt| rt.unlock(TEST_PW_2.as_bytes())).expect("new password unlocks");
+        shutdown();
+        test_reset();
+    }
+
+    // P6-X17 (P6-X05 review note 1): `materialize` builds the locked
+    // wallet's address cache from the xpub row `check_xpub_binding` verified,
+    // with no second read.
+
+    thread_local! {
+        /// The xpub the seam below writes into the row, once.
+        static AFTER_XPUB_CHECK: std::cell::RefCell<Option<String>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Test-only seam (this module's builds only): `materialize` calls it
+    /// between the binding check and the cache build. When a test has set
+    /// an xpub, the row is rewritten to it there, once.
+    pub(super) fn after_xpub_check(db: &WalletDb) {
+        if let Some(xpub) = AFTER_XPUB_CHECK.with(|h| h.borrow_mut().take()) {
+            store_xpub_rows(db, &xpub).expect("rewrite the xpub row");
+        }
+    }
+
+    /// A row rewritten after the unlock checked it never reaches the locked
+    /// cache: the cache is the verified row's. (Red before P6-X17:
+    /// `materialize` read the row a second time and cached the rewrite.)
+    #[test]
+    fn the_locked_cache_comes_from_the_row_the_unlock_verified() {
+        let _g = guard();
+        let dir = new_dir("x17-one-read");
+        start(cfg(dir, Chain::Regtest)).expect("start");
+        with_runtime(|rt| rt.create_wallet(&create_req("own"))).expect("create");
+        with_runtime(|rt| {
+            let own = rt
+                .keychain
+                .as_ref()
+                .expect("unlocked")
+                .address(DEFAULT_ACCOUNT, false, 0, &rt.params)
+                .map_err(map_key)?;
+            let m = Mnemonic::from_words(M12).map_err(map_key)?;
+            let foreign = Keychain::from_mnemonic(&m, "", &rt.params)
+                .map_err(map_key)?
+                .xpub_for_account(DEFAULT_ACCOUNT)
+                .map_err(map_key)?
+                .to_string();
+            rt.lock();
+            AFTER_XPUB_CHECK.with(|h| *h.borrow_mut() = Some(foreign));
+            rt.unlock(TEST_PW.as_bytes())?;
+            assert!(
+                AFTER_XPUB_CHECK.with(|h| h.borrow().is_none()),
+                "the seam ran"
+            );
+            let cached = rt
+                .watch_only
+                .as_ref()
+                .expect("the locked cache")
+                .address(false, 0, &rt.params)
+                .map_err(map_key)?;
+            assert_eq!(cached, own, "the cache is the verified row's");
+            Ok(())
+        })
+        .expect("check");
         shutdown();
         test_reset();
     }

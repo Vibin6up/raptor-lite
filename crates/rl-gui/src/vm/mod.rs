@@ -249,6 +249,20 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
     }
 }
 
+/// P6-X17: the toast for an address list Core refused with
+/// `WalletFileChanged` (the stored addresses no longer match the keys). It
+/// is Core's own sentence, the one the lock screen and the backup sheet show
+/// ([`lock::unlock_error_message`]), and it stays until dismissed like those
+/// lines do: a tampered wallet file is not a passing hiccup.
+#[must_use]
+pub fn wallet_file_changed_toast() -> Toast {
+    Toast {
+        kind: ToastKind::Error,
+        message: lock::unlock_error_message(&CoreError::WalletFileChanged),
+        sticky: true,
+    }
+}
+
 /// A result from a `Core` call the VM fired; applied by [`AppVm::pump_results`].
 pub enum VmResult {
     /// The outcome of a `Core::unlock` attempt (the lock screen).
@@ -4974,7 +4988,8 @@ impl AppVm {
 
     /// Apply one address-list page (`VmResult::ReceiveList`; node-less UI
     /// tests call this directly as their seed). A failure keeps the rows
-    /// and toasts.
+    /// and toasts; P6-X17: a changed wallet file says so, and stays
+    /// ([`wallet_file_changed_toast`]).
     pub fn apply_receive_list(
         &mut self,
         page: Result<Vec<rl_core::api::ReceiveAddress>, CoreError>,
@@ -4985,10 +5000,14 @@ impl AppVm {
             Ok(rows) => self.receive.apply_list(rows, limit, append),
             Err(e) => {
                 tracing::error!("receive_addresses failed: {e}");
-                self.push_toast(Toast {
-                    kind: ToastKind::Error,
-                    message: "Failed to load your addresses".into(),
-                    sticky: false,
+                self.push_toast(if matches!(e, CoreError::WalletFileChanged) {
+                    wallet_file_changed_toast()
+                } else {
+                    Toast {
+                        kind: ToastKind::Error,
+                        message: "Failed to load your addresses".into(),
+                        sticky: false,
+                    }
                 });
             }
         }

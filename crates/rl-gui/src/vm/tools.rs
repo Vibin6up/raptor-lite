@@ -499,6 +499,8 @@ impl ToolsVm {
     }
 
     /// The destination list's page landed: keep the used or labelled rows.
+    /// A failure keeps the earlier rows (the app VM toasts a changed wallet
+    /// file, P6-X17).
     pub fn apply_addresses(&mut self, res: Result<Vec<ReceiveAddress>, CoreError>) {
         match res {
             Ok(rows) => {
@@ -1539,7 +1541,14 @@ impl AppVm {
             }
             ToolsResult::Status(st) => self.tools.apply_status(st),
             ToolsResult::Stop(res) => self.tools.apply_stop(res),
-            ToolsResult::Addresses(res) => self.tools.apply_addresses(res),
+            ToolsResult::Addresses(res) => {
+                // P6-X17: a changed wallet file says so, and stays (the
+                // Receive list's toast); the earlier rows stay as they are.
+                if matches!(res, Err(CoreError::WalletFileChanged)) {
+                    self.push_toast(super::wallet_file_changed_toast());
+                }
+                self.tools.apply_addresses(res);
+            }
             ToolsResult::Unused(res) => self.tools.apply_unused(res),
         }
         self.sync_tools();
