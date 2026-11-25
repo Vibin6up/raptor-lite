@@ -40,6 +40,52 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ),
 ];
 
+/// P6-V22 (findings 011, 064, 066; lock-2fa spec §6): the lock, sending-window, two-step
+/// unlock and backup labels the guide's Send, Security, Lock and backup sections name. Each must
+/// stay **bold** in the guide and be a string of the app, so a renamed control fails here and
+/// in the check above, and so does a guide that stops naming it.
+const SECURITY_LABELS: &[&str] = &[
+    // Lock: the lock screen, auto-lock and Lock now.
+    "Wallet locked",
+    "Unlock",
+    "Lost your authenticator?",
+    "Lock now",
+    "Idle minutes",
+    // Send: the review sheet inside and outside the sending window.
+    "Unlocked",
+    "Code",
+    "Password",
+    "Confirm and send",
+    // Settings → Security: the switch, the code boxes, two-step unlock on and off.
+    "Sending",
+    "Ask again before sending",
+    "Turn off",
+    "Turn on",
+    "Authenticator code",
+    "Your code",
+    "Two-step unlock (2FA)",
+    "Turn on two-step unlock",
+    "Turn off two-step unlock",
+    "Keep it on",
+    "Code from your app",
+    "Wallet password",
+    // The setup page and the onboarding nudge.
+    "Two-step unlock",
+    "Reset code",
+    "I have saved this",
+    "Set up now",
+    "Later",
+    "Set it up",
+    "Dismiss",
+    // A lost phone: the reset form.
+    "Recovery words",
+    "Passphrase (optional)",
+    // The encrypted backup file (P6-V26b).
+    "Two-step code",
+    "Back up",
+    "Restore from a backup file",
+];
+
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -329,6 +375,39 @@ fn every_allowlisted_word_is_still_bold_in_the_guide() {
             "the guide no longer uses **{word}**: drop it from the allowlist"
         );
     }
+}
+
+#[test]
+fn the_guide_names_the_lock_and_two_step_labels_in_bold() {
+    let bold: BTreeSet<String> = bold_spans(&guide())
+        .into_iter()
+        .flatten()
+        .flat_map(|(_, s)| {
+            s.split('→')
+                .map(|p| p.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let strings = app_strings();
+    let not_in_guide: Vec<&str> = SECURITY_LABELS
+        .iter()
+        .copied()
+        .filter(|l| !bold.contains(*l))
+        .collect();
+    assert!(
+        not_in_guide.is_empty(),
+        "the guide no longer names these lock / two-step labels in bold (name them, or drop \
+         them from SECURITY_LABELS if the app dropped them): {not_in_guide:?}"
+    );
+    let not_in_app: Vec<&str> = SECURITY_LABELS
+        .iter()
+        .copied()
+        .filter(|l| !strings.contains(*l))
+        .collect();
+    assert!(
+        not_in_app.is_empty(),
+        "SECURITY_LABELS holds words the app does not show: {not_in_app:?}"
+    );
 }
 
 #[test]

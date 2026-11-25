@@ -1,0 +1,4 @@
+# P6-W29 (two load-flaky rl-gui tests: ui_lock wheel auto-lock at a steady clock pair; ui_assets_live per-run child logs + a child deadline)
+.cards/P6-W29.owns
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/ui_assets_live.rs
