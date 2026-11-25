@@ -33,6 +33,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "P6-V06: vm/send.rs priority_again_text formats \"Send again at {} ({} sat/vB)\" from \
          Core's Priority preset (no copy of the rate); ui_send_review asserts the exact text",
     ),
+    (
+        "Back up",
+        "P6-V48 renamed the Tools button to \"Save wallet file…\" (system Save dialog); docs are \
+         P6-V22's, which rewrites the guide's backup steps and drops this entry with them",
+    ),
 ];
 
 fn crate_dir() -> &'static Path {

@@ -14,3 +14,4 @@ crates/rl-gui/ui/screens/tools-backup.slint
 crates/rl-gui/ui/screens/onboarding-restore-backup.slint
 # tests
 crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/docs_labels.rs
