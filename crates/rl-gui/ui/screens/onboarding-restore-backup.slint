@@ -1,37 +1,42 @@
 // P6-V26b (finding 065 part A): "Restore from a backup file", opened from the
-// welcome screen beside Create / Restore / Import. The backup file's path,
-// the wallet's name on this computer and the backup's password →
+// welcome screen beside Create / Restore / Import. The backup file, the
+// wallet's name on this computer and the backup's password →
 // `Core::restore_backup`. On success the wallet opens LOCKED and the lock
 // screen asks for its password (and code); it catches up from where the
-// backup was made.
+// backup was made. P6-V48 (Michael 11-24): "Choose wallet file…" opens the
+// system's Open dialog (src/vm/file_dialog.rs) in place of a typed path box;
+// the chosen file's name shows under it.
 //
 // Layout + bindings only (PLAN §7): the VM (src/vm/backup.rs) owns every
-// string. The password box binds two-way to the global, so the VM clearing
-// the global empties the box (008/009).
+// dynamic string. The password box binds two-way to the global, so the VM
+// clearing the global empties the box (008/009).
 import { Theme } from "../theme.slint";
 import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 
 /// The restore-from-backup screen's view state (the VM writes; the form reads).
 export global OnboardingRestoreBackup {
-    in-out property<string> path;
+    // The chosen backup file's name (never its folder), or the VM's
+    // "no file chosen" line.
+    in property<string> file-text;
     in-out property<string> name;
     // The backup's password: read at the press, cleared at once by the VM.
     in-out property<string> password;
     // One error line per field, plus one for the whole form (empty = none).
-    in property<string> path-error;
+    in property<string> file-error;
     in property<string> name-error;
     in property<string> password-error;
     in property<string> form-error;
-    // A restore is running: the form is disabled.
+    // The Open dialog is open or a restore is running: the form is disabled.
     in property<bool> busy;
-    callback path-edited(text: string);
+    callback choose-requested;
     callback name-edited(text: string);
     callback restore-requested;
     callback cancel-requested;
 }
 
 export component OnboardingRestoreBackupScreen inherits FocusScope {
-    forward-focus: path-field;
+    forward-focus: choose-btn;
 
     background := Rectangle {
         width: parent.width;
@@ -62,6 +67,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
         // viewport is the space left below the title (onboarding-import's
         // steps-scroll shape).
         form-scroll := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: parent.width;
             vertical-stretch: 1;
 
@@ -92,17 +98,44 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
                         accessible-label: self.text;
                     }
 
-                    path-field := KitField {
-                        label: "Backup file";
-                        value <=> OnboardingRestoreBackup.path;
-                        error: OnboardingRestoreBackup.path-error;
-                        disabled: OnboardingRestoreBackup.busy;
-                        edited(t) => {
-                            OnboardingRestoreBackup.path-edited(t);
+                    file-label := Text {
+                        text: "Backup file";
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+
+                        choose-btn := KitButton {
+                            text: "Choose wallet file…";
+                            secondary: true;
+                            disabled: OnboardingRestoreBackup.busy;
+                            clicked => {
+                                OnboardingRestoreBackup.choose-requested();
+                            }
                         }
-                        submitted => {
-                            OnboardingRestoreBackup.restore-requested();
-                        }
+                    }
+
+                    file-t := Text {
+                        text: OnboardingRestoreBackup.file-text;
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
+                    }
+
+                    if OnboardingRestoreBackup.file-error != "": Text {
+                        text: OnboardingRestoreBackup.file-error;
+                        color: Theme.danger;
+                        font-size: Theme.t-caption;
+                        wrap: word-wrap;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: self.text;
                     }
 
                     name-field := KitField {

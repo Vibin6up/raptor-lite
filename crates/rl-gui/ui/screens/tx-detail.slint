@@ -11,6 +11,7 @@
 // src/vm/tx_detail.rs feeds the `TxDetail` global below; the screen binds.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitAddressInput, KitBadge, KitButton, KitCard, KitScrollbar, BadgeStatus } from "../components/kit.slint";
 import { KitIconButton } from "../components/icon-button.slint";
 import { KitPageHeader } from "../components/page-header.slint";
@@ -217,6 +218,7 @@ export component TxDetailScreen inherits Rectangle {
     // that 1.18.1 honours it there; it is now the page column's width — the
     // viewport's, pinned by `content-width`) and pads itself.
     flick := Flickable {
+        flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
         width: parent.width;
         height: parent.height;
         // No horizontal scroll: the viewport width IS the content width.

@@ -277,6 +277,8 @@ impl HomeVm {
     /// reference).
     #[must_use]
     pub fn rows(&self, now: i64) -> Vec<Row> {
+        // P6-V30d: the machine's zone once per refresh, not per row.
+        let zone = format::system_zone();
         self.txs
             .iter()
             .map(|t| {
@@ -286,7 +288,7 @@ impl HomeVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title: format::row_title(t, None),
-                    subtitle: format::relative_time(t.timestamp, now),
+                    subtitle: format::relative_time_in(t.timestamp, now, &zone),
                     trailing: format::net_amount(t.net_sats),
                     txid: t.txid.to_display_hex(),
                 }

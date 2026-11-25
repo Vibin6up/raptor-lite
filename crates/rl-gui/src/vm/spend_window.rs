@@ -9,6 +9,11 @@
 //! spec's "keeps a local deadline … never decides 'needs a code' from its
 //! own flag"); `Core::confirm_unlocked` still has the last word.
 //!
+//! P6-V47: the Tools page's consolidation review sheet follows the same
+//! state (`AppVm::tools_follow_spend`): the same three modes, the same row
+//! text, read when it opens and re-read when Core refuses its confirm for
+//! the window.
+//!
 //! - **The review sheet** ([`SheetAuth`]): the window open, or "Ask again
 //!   before sending" off ⇒ the row "Unlocked mm:ss · Lock now" (window
 //!   time, or the idle time left with the switch off) and Confirm calls
@@ -332,10 +337,11 @@ impl AppVm {
     }
 
     /// One tick (from [`AppVm::on_auto_lock_tick_at`]): only while the
-    /// tooltip or the sheet's row shows, the texts follow the clocks, and a
-    /// window whose countdown reached zero is read again.
+    /// tooltip or the sheet's row shows (P6-V47: the Tools review sheet's
+    /// row too), the texts follow the clocks, and a window whose countdown
+    /// reached zero is read again.
     pub(super) fn spend_tick(&mut self, now: Instant, now_wall: SystemTime) {
-        if !self.spend.tooltip_showing && !self.sheet_row_shown() {
+        if !self.spend.tooltip_showing && !self.sheet_row_shown() && !self.tools_row_shown() {
             return;
         }
         if self.spend.ran_out(now) {
@@ -401,6 +407,18 @@ impl AppVm {
                 self.spend.detail_pushed = text;
                 self.spend.writes += 1;
             }
+        }
+        // P6-V47: the Tools review sheet asks for what the Send sheet asks
+        // for — the same mode, the same row text.
+        if self.router.current() == Screen::Tools {
+            let secs = match sending {
+                Sending::Open(left) => Some(left),
+                _ => idle,
+            };
+            let auth = self.spend.sheet_auth(now);
+            let second_factor = self.spend.second_factor();
+            self.tools_follow_spend(auth, second_factor, unlocked_text(secs));
+            return;
         }
         if !Self::sheet_route(self.router.current()) {
             return;

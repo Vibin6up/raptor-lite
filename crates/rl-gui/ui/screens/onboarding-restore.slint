@@ -13,6 +13,7 @@
 // form on submit — same handling as the create screen (P5-A2-1). The only
 // word oracle is Core::check_words; rl-gui never parses BIP39 itself.
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 import { KitButton, KitChipRow, KitField, KitScrollbar } from "../components/kit.slint";
 import { ListView } from "std-widgets.slint";
@@ -119,6 +120,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
         // runtime). A stretched child contributes only its minimum to the
         // layoutinfo, so the feedback edge is gone.
         steps-scroll := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: parent.width;
             vertical-stretch: 1;
 
@@ -738,6 +740,7 @@ export component OnboardingRestoreScreen inherits FocusScope {
                 }
 
                 bday-list := ListView {
+                    scrolled => { AutoLock.activity(); } // P6-V34b: a user scroll is input
                     width: parent.width;
                     height: parent.height;
                     // P5-V N-a: the fluent scrollbar's thumb is an

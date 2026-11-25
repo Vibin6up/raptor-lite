@@ -4,6 +4,7 @@
 // One import point for screens, the gallery renders (src/shots/kit_1.rs, kit_2.rs) and the
 // headless tests (tests/ui_components.rs): `import { KitButton, ... } from "components/kit.slint";`
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 import { KitButton } from "button.slint";
 import { KitChip, KitChipRow } from "chip.slint";
 import { KitIconButton } from "icon-button.slint";
@@ -29,6 +30,7 @@ import { KitTitleBar } from "title-bar.slint"; // P6-M16
 import { KitTooltip } from "tooltip.slint"; // P6-V10
 import { KitLockButton } from "lock-button.slint"; // P6-V10
 import { KitPasswordChecklist } from "password-checklist.slint"; // P6-V20
+import { KitDatePicker } from "date-picker.slint"; // P6-V45
 
 export { KitButton } from "button.slint";
 export { KitFocusRing, KitRowNav } from "focus.slint"; // P6-V28: the focus ring + keyboard list
@@ -61,6 +63,7 @@ export { KitHistoryRow } from "history-row.slint"; // P6-V35: the one history ro
 export { KitLockButton } from "lock-button.slint"; // P6-V10: the wallet lock icon
 export { KitTopStrip, TopStrip } from "top-strip.slint"; // P6-V10: the permanent top strip
 export { KitPasswordChecklist, PasswordChecks } from "password-checklist.slint"; // P6-V20
+export { KitDatePicker, KitToday } from "date-picker.slint"; // P6-V45: the rolling date picker
 
 // Kit 1 gallery: one instance of every component, for `cargo xtask ui-shots --screen
 // kit-1` (light and dark, large and minimum window). Pure presentation — no data flows
@@ -187,6 +190,7 @@ export component KitGallery inherits Window {
         // the box — the kit bar shows at its right edge and its thumb drags.
         // The rows are inert; the demo is about the bar (kit-1 shot).
         demo-flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: Theme.s8 * 4;
             height: Theme.s5 * 3;
             content-col := VerticalLayout {
@@ -298,6 +302,17 @@ export component KitGallery2 inherits Window {
             qr := KitQrView { }
             KitButton {
                 text: "Open sheet";
+            }
+            // P6-V45: the rolling date picker (three rows per wheel here; a fixed
+            // "today" so the shot does not follow the clock).
+            KitDatePicker {
+                rows-shown: 3;
+                max-year: 2026;
+                max-month: 11;
+                max-day: 24;
+                year: 2024;
+                month: 2;
+                day: 29;
             }
         }
     }

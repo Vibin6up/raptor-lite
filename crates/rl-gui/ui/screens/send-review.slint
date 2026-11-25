@@ -28,6 +28,7 @@
 // src/vm/send.rs (`ReviewVm`). Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitToggle } from "../components/kit.slint";
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 
@@ -203,6 +204,7 @@ export component SendReviewSheet inherits Rectangle {
         border-radius: Theme.r-lg;
 
         flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             // P6-UI1: the body fills the panel above the fixed footer, pinned at the top-left
             // (an element without x/y is centred in its parent).
             x: 0;

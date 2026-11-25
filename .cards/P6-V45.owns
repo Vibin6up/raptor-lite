@@ -1,0 +1,10 @@
+# P6-V45 — the kit's rolling month/day/year date picker (Claude 11-24, Michael's ask)
+crates/rl-gui/ui/components/date-picker.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/date_pick.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_date_picker.rs
+crates/rl-gui/tests/it/main.rs
+.cards/P6-V45.*
+xtask/src/checks.rs

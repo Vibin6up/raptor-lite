@@ -1,7 +1,8 @@
 // P6-V26b (finding 065 part A): the Tools page's first section — "Back up
-// the wallet file (encrypted)". A path field (prefilled by the VM with a
-// suggested file in the home folder), the password box, the code box when
-// two-step unlock is on, and one Back up button → `Core::backup_wallet`.
+// the wallet file (encrypted)". The password box, the code box when two-step
+// unlock is on, and one "Save wallet file…" button: P6-V48 (Michael 11-24)
+// opens the system's Save dialog there (src/vm/file_dialog.rs), then the VM
+// calls `Core::backup_wallet` for the chosen file. No typed path box.
 //
 // Layout + bindings only (PLAN §7): the VM (src/vm/backup.rs) owns every
 // string here. The password and code boxes bind two-way to the global, so
@@ -12,23 +13,23 @@ import { KitButton, KitField } from "../components/kit.slint";
 
 /// The backup section's view state (the VM writes; the form reads).
 export global ToolsBackup {
-    // The destination file (prefilled; the user may change it).
-    in-out property<string> path;
-    // The secret boxes: read at the press, cleared at once by the VM.
+    // The secret boxes: read when the dialog returns a file, cleared at once
+    // by the VM.
     in-out property<string> password;
     in-out property<string> code;
     // Two-step unlock is on (Core's hint), or Core asked for the code.
     in property<bool> code-shown;
-    // The error lines, one per box (empty = none).
-    in property<string> path-error;
+    // The error lines: the file's (under the button), the password's and
+    // the code's (under their boxes); empty = none.
+    in property<string> file-error;
     in property<string> password-error;
     in property<string> code-error;
-    // The success line ("Backup saved (…) to …") — the only place the path
-    // is repeated.
+    // The success line ("Backup saved (…) as <file name>"): the file's name
+    // only, never its folder.
     in property<string> done-text;
-    // A backup is being written, or a wait runs: the button is disabled.
+    // The Save dialog is open, a backup is being written, or a wait runs:
+    // the boxes and the button are disabled.
     in property<bool> busy;
-    callback path-edited(text: string);
     callback backup-pressed;
 }
 
@@ -79,16 +80,6 @@ export component ToolsBackupCard inherits VerticalLayout {
                 accessible-label: self.text;
             }
 
-            path-field := KitField {
-                label: "Backup file";
-                value <=> ToolsBackup.path;
-                error: ToolsBackup.path-error;
-                disabled: ToolsBackup.busy;
-                edited(t) => {
-                    ToolsBackup.path-edited(t);
-                }
-            }
-
             password-field := KitField {
                 label: "Wallet password";
                 password: true;
@@ -115,12 +106,21 @@ export component ToolsBackupCard inherits VerticalLayout {
                 alignment: start;
 
                 backup-btn := KitButton {
-                    text: "Back up";
+                    text: "Save wallet file…";
                     disabled: ToolsBackup.busy;
                     clicked => {
                         ToolsBackup.backup-pressed();
                     }
                 }
+            }
+
+            if ToolsBackup.file-error != "": Text {
+                text: ToolsBackup.file-error;
+                color: Theme.danger;
+                font-size: Theme.t-caption;
+                wrap: word-wrap;
+                accessible-role: AccessibleRole.text;
+                accessible-label: self.text;
             }
 
             if ToolsBackup.done-text != "": Text {

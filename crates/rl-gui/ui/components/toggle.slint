@@ -7,6 +7,7 @@
 // Keyboard: Space/Return while focused (material StateLayer pattern).
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 import { KitFocusRing } from "focus.slint";
 
 export component KitToggle inherits FocusScope {
@@ -128,6 +129,7 @@ export component KitToggle inherits FocusScope {
             }
         }
         clicked => {
+            AutoLock.activity(); // P6-V34b: a click on a switch is input
             root.do-toggle();
         }
     }

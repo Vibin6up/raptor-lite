@@ -19,6 +19,7 @@
 
 import { Theme } from "../theme.slint";
 import { KitButton, KitField, KitPageHeader, KitScrollbar } from "../components/kit.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 
 /// The reset form's view state (the VM writes; the boxes read/write their
 /// own values).
@@ -52,6 +53,7 @@ export component LockResetScreen inherits Rectangle {
         }
 
         form-flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             vertical-stretch: 1;
             width: parent.width - 2 * Theme.s4;
 
