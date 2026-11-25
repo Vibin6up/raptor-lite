@@ -1005,6 +1005,9 @@ pub struct SpvRuntime {
     /// side has already followed the fork, so no second `Reorg` would ask
     /// for it again).
     pending_rewind: Option<u64>,
+    /// P6-X15: the held rewind is (also) a growth rollback, which sets an
+    /// UNSET marker too ([`Self::rollback_scanned_height`]).
+    pending_rollback: bool,
     /// Fable 016 (D3): the header store's base while a scan start sits
     /// below it — set when the scan's coverage gate refuses to run,
     /// cleared once the scan runs from covered ground. While set, the
@@ -1171,6 +1174,7 @@ impl SpvRuntime {
             tip_window: Vec::new(),
             reorg_fork: None,
             pending_rewind: None,
+            pending_rollback: false,
             uncovered_below: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
@@ -2083,7 +2087,7 @@ impl SpvRuntime {
                                 // holds it; the retry writes it before any
                                 // phase runs, and the Scan phase then re-reads
                                 // the grown watch and starts from the floor).
-                                self.rewind_scanned_height(start.saturating_sub(1))?;
+                                self.rollback_scanned_height(start.saturating_sub(1))?;
                                 self.set_watch(grown.clone());
                                 watch = grown;
                                 continue; // rescan the same range, wider window
@@ -2108,6 +2112,14 @@ impl SpvRuntime {
                         // resumes from the persisted point once the pause
                         // is lifted. The withheld warnings defer to the
                         // next scan (the cap persists them either way).
+                        // X15-R finding 1, the startup's side of it: a
+                        // pause before ANY batch finished on a wallet with
+                        // no marker yet (a restore's first batch) would
+                        // leave none, and the side's scan step only runs
+                        // from a stored marker. Store the range's floor.
+                        if scanned == u64::MAX {
+                            self.rollback_scanned_height(start.saturating_sub(1))?;
+                        }
                     } else {
                         // P6-A2m: before the final cap, resolve the
                         // withheld list against the full blocks it names
@@ -2567,14 +2579,21 @@ impl SpvRuntime {
     /// marker above the fork, over blocks the fork replaced. A failed read
     /// or write is an error ([`CoreError::Io`]): the caller stops, and no
     /// marker moves forward until the rewind is on disk.
-    fn cap_scanned_height(&self, fork: u64) -> Result<(), CoreError> {
+    ///
+    /// P6-X15 (X15-R finding 1): `set_unset` is the growth rollback's
+    /// difference. A fork leaves an UNSET marker unset (nothing was scanned,
+    /// so nothing is invalidated). A growth rollback writes its floor then
+    /// too: the live side's scan step only runs from a stored marker, so a
+    /// wallet that appeared mid-run and lost its first rescan batch would
+    /// otherwise not be scanned again in this run.
+    fn cap_scanned_height(&self, fork: u64, set_unset: bool) -> Result<(), CoreError> {
         let Some(path) = self.wallet_db.as_deref() else {
             return Ok(());
         };
         let in_tx = self.settings_in_batch_tx(path);
         match self.with_settings(path, |c| {
             let cur = settings_get_on(c, "scanned_height")?.and_then(|s| s.parse::<u64>().ok());
-            if cur.map(|c| c > fork).unwrap_or(false) {
+            if cur.map_or(set_unset, |c| c > fork) {
                 settings_set_on(c, "scanned_height", &fork.to_string()).map(|_| true)
             } else {
                 Ok(false)
@@ -2595,21 +2614,30 @@ impl SpvRuntime {
     /// P6-X03 (finding 213): [`Self::cap_scanned_height`] for a running
     /// round. A failed rewind is remembered in `pending_rewind` (the lowest
     /// fork wins), so the next round retries it before anything else.
-    /// P6-X15: a growth rollback (the gap window grew, the range goes back
-    /// to its floor for the rescan) takes the same path; once on disk, the
-    /// next round re-scans from it as from a fork.
     fn rewind_scanned_height(&mut self, fork: u64) -> Result<(), CoreError> {
-        let fork = self.pending_rewind.map_or(fork, |p| p.min(fork));
-        match self.cap_scanned_height(fork) {
-            Ok(()) => {
-                self.pending_rewind = None;
-                Ok(())
-            }
-            Err(e) => {
-                self.pending_rewind = Some(fork);
-                Err(e)
-            }
-        }
+        self.lower_scanned_height(fork, false)
+    }
+
+    /// P6-X15: a growth rollback (the gap window grew, the range goes back
+    /// to its floor for the rescan) takes the fork rewind's path: held in
+    /// `pending_rewind` when it fails, and once on disk the next round
+    /// re-scans from it as from a fork. Unlike a fork rewind it also sets an
+    /// UNSET marker (see [`Self::cap_scanned_height`]); `floor` is at most
+    /// `scan_start() - 1`, so nothing unscanned is ever marked scanned.
+    fn rollback_scanned_height(&mut self, floor: u64) -> Result<(), CoreError> {
+        self.lower_scanned_height(floor, true)
+    }
+
+    /// The shared body. A held growth rollback keeps its "set an unset
+    /// marker" through every retry, also one a fork rewind starts: the
+    /// lower target of the two is written, which only scans more.
+    fn lower_scanned_height(&mut self, to: u64, rollback: bool) -> Result<(), CoreError> {
+        let to = self.pending_rewind.map_or(to, |p| p.min(to));
+        let rollback = rollback || self.pending_rollback;
+        let done = self.cap_scanned_height(to, rollback);
+        self.pending_rewind = done.is_err().then_some(to);
+        self.pending_rollback = done.is_err() && rollback;
+        done
     }
 
     /// P4-A6-2: persist the scan resume point (`scanned_height`) — called
@@ -4040,7 +4068,11 @@ impl SpvRuntime {
                 // retries it before anything else, and once it is on disk
                 // that round re-scans from the floor with the grown set
                 // (already handed to the side above).
-                self.rewind_scanned_height(start.saturating_sub(1))?;
+                // X15-R finding 1: a wallet that appeared mid-run has NO
+                // marker yet. The rollback writes the floor then too, so a
+                // first batch that fails or is paused below leaves a
+                // marker for the side's scan step to resume from.
+                self.rollback_scanned_height(start.saturating_sub(1))?;
                 let mut grown = grown;
                 let mut paused = false;
                 for pass in 0..SCAN_GROWTH_MAX_PASSES {
