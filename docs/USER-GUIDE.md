@@ -96,8 +96,9 @@ minisign -Vm raptor-lite-<version>-setup.exe -P RWRwn3oqPAR87cxIEOgHD4V/7L6jbTON
 The hash `Get-FileHash` prints must equal the file's line in `SHA256SUMS-windows` (upper or lower
 case does not matter), and each `minisign` line must print "Signature and comment signature
 verified". Do the same for the zip if you use it. `-P` takes the public key line above, so no key
-file is needed; to use the repository's key file instead, pass `-p <path to minisign.pub>`
-(`minisign -Vm <file> -p minisign.pub`). The key id is the hex after "minisign public key" on the
+file is needed. To use the repository's key file instead, pass `-p` with its path in your clone of
+the repository, never a `minisign.pub` from the download folder
+(`minisign -Vm <file> -p C:\src\raptor-lite\packaging\minisign.pub`). The key id is the hex after "minisign public key" on the
 first line of `minisign.pub`: it must be `ED7C043C2A7A9F70`.
 
 ### Data directory
