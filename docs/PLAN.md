@@ -1690,7 +1690,8 @@ phase gate".
 | P6-A2 | A | P5-G | Performance pass vs §2.3, header pruning, startup profiling. | `bench --check` green |
 | P6-B1 | B | P5-G | Packaging: Linux AppImage + `.deb`; Windows `x86_64-pc-windows-gnu` zip + NSIS installer (built in WSL). macOS left to CI after GitHub push. | artifacts run on your Windows host and in WSLg |
 | P6-B2 | B | P5-G | Release engineering: SHA256SUMS + minisign, CHANGELOG, user guide, SECURITY.md, threat model, THIRD_PARTY_LICENSES, Slint license check. | docs complete |
-| P6-I, P6-G | B | reviews | Full G2 + tag `v1.0.0-rc1`. | RC tag |
+| P6-I, P6-G | B | reviews | Full G2 + tag `v1.0.0-rc.1` (the workspace version is `1.0.0-rc.1`, and `cargo xtask dist` builds a release only from a tree tagged `v<workspace version>`). CHANGELOG: `[Unreleased]` becomes `[1.0.0-rc.1] - <date>`. | RC tag |
+| P6-R1 | B | P6-G | Release day (Michael 11-25: rc for the P6-G gate and tag, 1.0.0 after the final gate). Bump the version to `1.0.0`, text only: the workspace version, README's Status line, SECURITY.md's supported-versions row, and the CHANGELOG heading `[1.0.0-rc.1]` becomes `[1.0.0] - <date>`. Then tag `v1.0.0` and build the release with `cargo xtask dist` (docs/RELEASE.md). | tag `v1.0.0` |
 
 Totals: 50 build cards, 50 reviews, 14 integrate/gate cards (plus fix cards).
 

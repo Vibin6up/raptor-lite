@@ -43,3 +43,22 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   changed without being committed; every artifact carries a `LICENSES/` folder (the `.deb` under
   `/usr/share/doc/raptor-lite/`).
 - Check the result with `tools/verify-release.sh <dir>` (User Guide, *Verify your download*).
+
+## Checklist for a tag
+
+Michael 11-25: the P6-G gate tags the release candidate `v1.0.0-rc.1`; after the final gate,
+card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `v1.0.0`.
+
+- [ ] `CHANGELOG.md`'s `[Unreleased]` is not empty, and it lists the user-visible changes on the
+  tagged commit. Until P6-G it holds everything in v1: no release heading exists yet.
+- [ ] **The release candidate (P6-G).** The workspace version is `1.0.0-rc.1`. `[Unreleased]`
+  becomes `## [1.0.0-rc.1] - <date>`, with a new empty `## [Unreleased]` above it. Tag
+  `v1.0.0-rc.1` (dist wants `v<workspace version>`, so `v1.0.0-rc1` does not build).
+- [ ] **Release day (P6-R1, after the final gate).** The version becomes `1.0.0` in the workspace
+  `Cargo.toml`, README's Status line and SECURITY.md's supported-versions row
+  (`docs_labels::readme_and_security_name_the_build_version` checks the last two against the
+  build). Anything listed under `[Unreleased]` since the RC moves into the release section, and
+  the `[1.0.0-rc.1]` heading becomes `## [1.0.0] - <date>`. Tag `v1.0.0`.
+- [ ] The tree is clean and HEAD carries the tag; then `cargo xtask dist linux` and
+  `cargo xtask dist windows`, signing on the key's box, and `tools/verify-release.sh <dir>`
+  passes on the signed result.

@@ -10,9 +10,13 @@
 #
 #   invoke <file> <fn> <callback> reason <why this test may skip the element>
 #
-# Kit hosts (`host.invoke_*`), the cookbook components, element actions
-# (`invoke_accessible_*`) and `invoke_from_event_loop` are not screen globals
-# and need no line. A listed call that is gone is stale: remove its line in
+# Kit hosts (`host.invoke_*`), the cookbook components, an element's own
+# accessible actions (`invoke_accessible_*` on an ElementHandle) and
+# `invoke_from_event_loop` are not screen globals and need no line. On a
+# screen global every `invoke_*` call counts, `invoke_accessible_*` names
+# included: there it is a callback (`accessible-save` generates
+# `invoke_accessible_save`), never an element action (P6-X14b), so it needs
+# its line too. A listed call that is gone is stale: remove its line in
 # the same change (xtask's `invoke_rule_allowlist_matches_the_tree` test fails
 # on a stale line, the gate step warns). The unit-level view-model tests below
 # stay (finding 010 item 5): they are fast and useful, but they are not proof
