@@ -15,7 +15,7 @@
 //! detected zone; turning it on with no zone saved preselects the detected
 //! one, and turning it off keeps the saved zone (but stops using it).
 //!
-//! No time crate here: zones are IANA IDs, and [`format`]'s functions
+//! No time crate here: zones are IANA IDs, and [`mod@format`]'s functions
 //! (P6-V30d) look them up, describe them and hold the effective one.
 
 use std::cell::Cell;
