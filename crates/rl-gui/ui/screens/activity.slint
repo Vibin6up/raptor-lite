@@ -76,13 +76,18 @@ export component ActivityScreen inherits Rectangle {
     forward-focus: list-nav;
     out property<bool> has-rows: Activity.rows.length > 0;
     // P6-V28 (finding 032): the status legend gives the focus back to its opener, the
-    // info button, however it closes — its Close button, a tap outside, or Escape (the
-    // VM closes it). The overlay is destroyed on close, which dropped the focus.
+    // info button, when the keyboard closes it — Escape (the VM closes it), or Space/
+    // Return on its Close button. The overlay is destroyed on close, which dropped the
+    // focus. P6-W35 (the ring follows keyboard focus only): a pointer close — a click on
+    // Close or on the backdrop — leaves the focus where it is (a click never focuses the
+    // info button), so no ring shows.
+    property<bool> pointer-close: false;
     property<bool> legend-seen: Activity.legend-open;
     changed legend-seen => {
-        if (!self.legend-seen && root.visible) {
+        if (!self.legend-seen && !self.pointer-close && root.visible) {
             info-btn.focus();
         }
+        self.pointer-close = false;
     }
     background: Theme.bg;
 
@@ -302,6 +307,9 @@ export component ActivityScreen inherits Rectangle {
             accessible-role: AccessibleRole.button;
             accessible-label: "Close the status legend";
             clicked => {
+                // P6-W35-R: a pointer close, unless Close held the keyboard
+                // focus (Tab moved it there): then the focus goes back to info.
+                root.pointer-close = !close-btn.has-focus;
                 Activity.legend-open = false;
             }
         }
@@ -343,6 +351,10 @@ export component ActivityScreen inherits Rectangle {
                     text: "Close";
                     secondary: true;
                     clicked => {
+                        // P6-W35-R: a pointer close only when Close did not hold
+                        // the focus; a click on a Close that Tab reached gives the
+                        // focus back to info (else it dies with the overlay).
+                        root.pointer-close = !self.has-focus;
                         Activity.legend-open = false;
                     }
                 }
