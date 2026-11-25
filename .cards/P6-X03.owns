@@ -1,0 +1,5 @@
+# P6-X03 (closing review finding 213: steady-state scan books events + marker in one transaction; a failed fork rewind stops the round)
+.cards/P6-X03.owns
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/restart_regtest.rs

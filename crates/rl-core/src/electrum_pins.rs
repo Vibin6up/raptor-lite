@@ -12,13 +12,22 @@
 //!
 //! The rule ([`ElectrumPins`], the [`rl_electrum::TlsPins`] policy every
 //! wallet Electrum connection uses):
-//! - the pin a server is held to is its `pin` line, else the fingerprint the
-//!   app ships for it ([`crate::CURATED_ELECTRUM_PINS`]);
-//! - no pin at all: the key is recorded (first use) and the connection goes on;
-//! - the same key: the connection goes on;
+//! - the keys a server is held to are its `pin` line plus every fingerprint
+//!   the app ships for it ([`crate::CURATED_ELECTRUM_PINS`], several per
+//!   server since P6-X08), so a shipped key passes even over a stale
+//!   recorded one;
+//! - no pin at all: the key is recorded (first use) and the connection goes
+//!   on — unless it can't be saved, then the server is refused
+//!   ([`rl_electrum::CertRefused::PinsUnsaved`], P6-X08: an unrecorded first
+//!   use would let any key through every time);
+//! - one of its keys: the connection goes on;
 //! - another key: refused ([`rl_electrum::CertRefused::Changed`]) and noted
 //!   as a `refused` line, which Settings → Network shows with its "Trust the
 //!   new certificate" action ([`trust_new`], after a confirm step).
+//!
+//! Servers are keyed by [`normalize_server`] (lower-case host, one trailing
+//! dot dropped), in the file and in every lookup, so another spelling of a
+//! curated server still meets its shipped keys (P6-X08).
 //!
 //! A refused server is handled like an unreachable one (the next server, or
 //! the P2P scan): pinning never blocks a restore or a sync.
@@ -62,7 +71,7 @@ pub fn pin_path(data_dir: &Path) -> PathBuf {
 /// One `pin` or `refused` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinEntry {
-    /// `host:port` as dialed.
+    /// `host:port`, [`normalize_server`]d.
     pub server: String,
     /// The key's SPKI SHA-256, lowercase 64-hex.
     pub spki_sha256: String,
@@ -96,39 +105,111 @@ pub enum PinStoreError {
 pub struct Refusal {
     /// `host:port`.
     pub server: String,
-    /// The pin it is held to (recorded or shipped), lowercase 64-hex.
+    /// The first key it is held to (its recorded pin, else its first shipped
+    /// one), lowercase 64-hex.
     pub old: String,
     /// The key it offered instead, lowercase 64-hex.
     pub new: String,
 }
 
-/// The shipped fingerprint for `server`, if it is a curated server.
+/// A shipped pin table: `(server, SPKI SHA-256)` lines, several per server
+/// allowed ([`crate::CURATED_ELECTRUM_PINS`]; unit tests pass their own).
+type Shipped = &'static [(&'static str, &'static str)];
+
+/// The pin-store spelling of `server` (`host:port`): the host lower-cased
+/// (ASCII) with one trailing dot dropped, the port as is. `X1.Raptoreum.com.:50002`
+/// and `x1.raptoreum.com:50002` reach the same server, so they share one
+/// pin and the shipped keys (P6-X08, finding 216).
+#[must_use]
+pub fn normalize_server(server: &str) -> String {
+    match server.rsplit_once(':') {
+        Some((host, port)) => server_key(host, port),
+        None => server.to_ascii_lowercase(),
+    }
+}
+
+/// [`normalize_server`] of `host:port`.
+fn server_key(host: &str, port: impl std::fmt::Display) -> String {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    format!("{}:{port}", host.to_ascii_lowercase())
+}
+
+/// The keys `table` ships for the (normalised) `server`, in table order.
+fn shipped_in(table: Shipped, server: &str) -> Vec<&'static str> {
+    table
+        .iter()
+        .filter(|(s, _)| *s == server)
+        .map(|(_, p)| *p)
+        .collect()
+}
+
+/// Every fingerprint the app ships for `server` (any spelling of a curated
+/// server; empty for any other), in [`crate::CURATED_ELECTRUM_PINS`] order.
+#[must_use]
+pub fn shipped_pins(server: &str) -> Vec<&'static str> {
+    shipped_in(crate::CURATED_ELECTRUM_PINS, &normalize_server(server))
+}
+
+/// The first shipped fingerprint for `server`, if it is a curated server
+/// (any of [`shipped_pins`] passes; this one is what a confirm step shows).
 #[must_use]
 pub fn shipped_pin(server: &str) -> Option<&'static str> {
-    crate::CURATED_ELECTRUM_PINS
-        .iter()
-        .find(|(s, _)| *s == server)
-        .map(|(_, p)| *p)
+    shipped_pins(server).first().copied()
+}
+
+/// What a [`PinFile::decide`] pass changed in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// Nothing to save.
+    Nothing,
+    /// A first-use pin was recorded: the decision holds only once it is saved.
+    FirstUse,
+    /// A refusal line was added, updated or dropped.
+    Refusals,
 }
 
 impl PinFile {
+    /// `server` must already be [`normalize_server`]d.
     fn pin(&self, server: &str) -> Option<&PinEntry> {
         self.pins.iter().find(|e| e.server == server)
     }
 
+    /// `server` must already be [`normalize_server`]d.
     fn refusal(&self, server: &str) -> Option<&PinEntry> {
         self.refused.iter().find(|e| e.server == server)
     }
 
-    /// The pin `server` is held to: its recorded pin, else the shipped one.
-    #[must_use]
-    pub fn effective_pin(&self, server: &str) -> Option<String> {
-        self.pin(server)
+    /// The keys the (normalised) `server` is held to: its recorded pin
+    /// first, then each key `table` ships for it (repeats dropped).
+    fn accepted(&self, table: Shipped, server: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .pin(server)
             .map(|e| e.spki_sha256.clone())
-            .or_else(|| shipped_pin(server).map(str::to_string))
+            .into_iter()
+            .collect();
+        for key in shipped_in(table, server) {
+            if !out.iter().any(|k| k == key) {
+                out.push(key.to_string());
+            }
+        }
+        out
     }
 
-    /// Every refused server with the pin it is held to, by server name.
+    /// Every key `server` is held to: its recorded pin first, then each
+    /// shipped one. Any of them passes; empty means first use.
+    #[must_use]
+    pub fn accepted_pins(&self, server: &str) -> Vec<String> {
+        self.accepted(crate::CURATED_ELECTRUM_PINS, &normalize_server(server))
+    }
+
+    /// The first key `server` is held to: its recorded pin, else its first
+    /// shipped one ([`Self::accepted_pins`] lists them all).
+    #[must_use]
+    pub fn effective_pin(&self, server: &str) -> Option<String> {
+        self.accepted_pins(server).into_iter().next()
+    }
+
+    /// Every refused server with the first key it is held to, by server name.
     #[must_use]
     pub fn refusals(&self) -> Vec<Refusal> {
         let mut out: Vec<Refusal> = self
@@ -146,52 +227,62 @@ impl PinFile {
         out
     }
 
-    /// Apply the trust-on-first-use rule for `server` offering `seen`;
-    /// returns the decision and whether the file changed.
-    fn decide(&mut self, server: &str, seen: &str, today: &str) -> (Result<(), CertRefused>, bool) {
-        match self.effective_pin(server) {
-            Some(pinned) if pinned == seen => {
-                // The pinned key is back: a stale refusal goes.
-                let before = self.refused.len();
-                self.refused.retain(|e| e.server != server);
-                (Ok(()), self.refused.len() != before)
-            }
-            Some(pinned) => {
-                let changed = match self.refused.iter_mut().find(|e| e.server == server) {
-                    Some(e) if e.spki_sha256 == seen => false,
-                    Some(e) => {
-                        e.spki_sha256 = seen.to_string();
-                        e.date = today.to_string();
-                        true
-                    }
-                    None => {
-                        self.refused.push(PinEntry {
-                            server: server.to_string(),
-                            spki_sha256: seen.to_string(),
-                            date: today.to_string(),
-                        });
-                        true
-                    }
-                };
-                (
-                    Err(CertRefused::Changed {
-                        server: server.to_string(),
-                        pinned,
-                        seen: seen.to_string(),
-                    }),
-                    changed,
-                )
+    /// Apply the trust-on-first-use rule for the (normalised) `server`
+    /// offering `seen`, against the shipped keys in `table`; returns the
+    /// decision and what changed in the file.
+    fn decide(
+        &mut self,
+        table: Shipped,
+        server: &str,
+        seen: &str,
+        today: &str,
+    ) -> (Result<(), CertRefused>, Write) {
+        let accepted = self.accepted(table, server);
+        if accepted.iter().any(|k| k == seen) {
+            // One of its keys (a shipped one wins over a stale recorded
+            // pin): a stale refusal goes.
+            let before = self.refused.len();
+            self.refused.retain(|e| e.server != server);
+            let write = if self.refused.len() == before {
+                Write::Nothing
+            } else {
+                Write::Refusals
+            };
+            return (Ok(()), write);
+        }
+        let Some(pinned) = accepted.into_iter().next() else {
+            self.pins.push(PinEntry {
+                server: server.to_string(),
+                spki_sha256: seen.to_string(),
+                date: today.to_string(),
+            });
+            self.refused.retain(|e| e.server != server);
+            return (Ok(()), Write::FirstUse);
+        };
+        let write = match self.refused.iter_mut().find(|e| e.server == server) {
+            Some(e) if e.spki_sha256 == seen => Write::Nothing,
+            Some(e) => {
+                e.spki_sha256 = seen.to_string();
+                e.date = today.to_string();
+                Write::Refusals
             }
             None => {
-                self.pins.push(PinEntry {
+                self.refused.push(PinEntry {
                     server: server.to_string(),
                     spki_sha256: seen.to_string(),
                     date: today.to_string(),
                 });
-                self.refused.retain(|e| e.server != server);
-                (Ok(()), true)
+                Write::Refusals
             }
-        }
+        };
+        (
+            Err(CertRefused::Changed {
+                server: server.to_string(),
+                pinned,
+                seen: seen.to_string(),
+            }),
+            write,
+        )
     }
 }
 
@@ -238,13 +329,16 @@ fn parse(text: &str) -> Result<PinFile, String> {
             "refused" => &mut file.refused,
             _ => return Err(format!("line {n}: unknown kind")),
         };
-        if list.iter().any(|e| e.server == *server) {
+        // P6-X08: one spelling per server (a hand-typed `X1.Example.com.`
+        // line is the same server as `x1.example.com`).
+        let server = normalize_server(server);
+        if list.iter().any(|e| e.server == server) {
             return Err(format!(
                 "line {n}: a second {kind} line for the same server"
             ));
         }
         list.push(PinEntry {
-            server: (*server).to_string(),
+            server,
             spki_sha256: (*spki).to_string(),
             date: (*date).to_string(),
         });
@@ -297,6 +391,8 @@ fn save(data_dir: &Path, file: &PinFile) -> Result<(), PinStoreError> {
 /// showed) and drop the refusal. `Ok(false)` when the file no longer holds
 /// that refusal (nothing changes); a damaged file is an error and stays as is.
 pub fn trust_new(data_dir: &Path, server: &str, new_spki: &str) -> Result<bool, PinStoreError> {
+    let server = normalize_server(server);
+    let server = server.as_str();
     let _guard = PIN_FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = load(data_dir)?;
     if file.refusal(server).map(|e| e.spki_sha256.as_str()) != Some(new_spki) {
@@ -339,6 +435,9 @@ pub fn refusal_sentence(refused: &CertRefused) -> String {
         CertRefused::PinsDamaged { server, .. } => format!(
             "{SENTENCE_START}{server} can't be checked because the saved certificates file ({PIN_FILE} in the data folder) is damaged, so the wallet doesn't use this server: move that file aside to start over"
         ),
+        CertRefused::PinsUnsaved { server, .. } => format!(
+            "{SENTENCE_START}{server} can't be recorded because the saved certificates file ({PIN_FILE} in the data folder) can't be written, so the wallet doesn't use this server: check that the data folder is writable and not full"
+        ),
     }
 }
 
@@ -360,6 +459,9 @@ pub fn is_refusal_message(text: &str) -> bool {
 #[derive(Debug)]
 pub struct ElectrumPins {
     backing: Backing,
+    /// The shipped keys ([`crate::CURATED_ELECTRUM_PINS`]; unit tests swap
+    /// in a table with several keys per server).
+    shipped: Shipped,
 }
 
 #[derive(Debug)]
@@ -374,6 +476,7 @@ impl ElectrumPins {
     pub fn open(data_dir: &Path) -> Self {
         Self {
             backing: Backing::File(data_dir.to_path_buf()),
+            shipped: crate::CURATED_ELECTRUM_PINS,
         }
     }
 
@@ -382,45 +485,75 @@ impl ElectrumPins {
     pub fn in_memory() -> Self {
         Self {
             backing: Backing::Memory(Mutex::new(PinFile::default())),
+            shipped: crate::CURATED_ELECTRUM_PINS,
         }
+    }
+
+    /// Test seam: hold servers to `table`'s keys instead of the curated ones.
+    #[cfg(test)]
+    fn with_shipped(mut self, table: Shipped) -> Self {
+        self.shipped = table;
+        self
     }
 }
 
 impl TlsPins for ElectrumPins {
     fn check(&self, host: &str, port: u16, spki_sha256: &str) -> Result<(), CertRefused> {
-        let server = format!("{host}:{port}");
+        let server = server_key(host, port);
         let today = today_utc();
         match &self.backing {
             Backing::Memory(m) => {
                 let mut file = m.lock().unwrap_or_else(|p| p.into_inner());
-                file.decide(&server, spki_sha256, &today).0
+                file.decide(self.shipped, &server, spki_sha256, &today).0
             }
             Backing::File(data_dir) => {
                 let _guard = PIN_FILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 match load(data_dir) {
                     Ok(mut file) => {
-                        let (decision, changed) = file.decide(&server, spki_sha256, &today);
-                        if changed && let Err(e) = save(data_dir, &file) {
-                            // The decision stands for this connection; the
-                            // next run decides again from the old file.
-                            tracing::warn!("electrum pins: {e}");
+                        let (decision, write) =
+                            file.decide(self.shipped, &server, spki_sha256, &today);
+                        if write == Write::Nothing {
+                            return decision;
                         }
-                        decision
+                        match save(data_dir, &file) {
+                            Ok(()) => decision,
+                            // P6-X08 (finding 216): a first-use key that
+                            // isn't on disk would be "first use" again next
+                            // time, for any key: refused (fail closed).
+                            Err(e) if write == Write::FirstUse => {
+                                tracing::warn!("electrum pins: {e}");
+                                Err(CertRefused::PinsUnsaved {
+                                    server,
+                                    seen: spki_sha256.to_string(),
+                                })
+                            }
+                            // Only a refusal line was lost: the decision
+                            // stands; the next run decides again.
+                            Err(e) => {
+                                tracing::warn!("electrum pins: {e}");
+                                decision
+                            }
+                        }
                     }
                     // Damaged (G16 rule): nothing is written; the shipped
                     // fingerprints still apply; no pin → refused.
-                    Err(_) => match shipped_pin(&server) {
-                        Some(p) if p == spki_sha256 => Ok(()),
-                        Some(p) => Err(CertRefused::Changed {
-                            server,
-                            pinned: p.to_string(),
-                            seen: spki_sha256.to_string(),
-                        }),
-                        None => Err(CertRefused::PinsDamaged {
-                            server,
-                            seen: spki_sha256.to_string(),
-                        }),
-                    },
+                    Err(_) => {
+                        let shipped = shipped_in(self.shipped, &server);
+                        if shipped.contains(&spki_sha256) {
+                            Ok(())
+                        } else if let Some(p) = shipped.first() {
+                            Err(CertRefused::Changed {
+                                server,
+                                pinned: (*p).to_string(),
+                                seen: spki_sha256.to_string(),
+                            })
+                        } else {
+                            Err(CertRefused::PinsDamaged {
+                                server,
+                                seen: spki_sha256.to_string(),
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -498,10 +631,11 @@ mod tests {
     }
 
     #[test]
-    fn shipped_fingerprints_are_64_lowercase_hex_one_per_curated_server() {
-        // No gap: every curated server ships a fingerprint (fetched
-        // 2026-11-24, both reachable). A future gap would be named in the
-        // CURATED_ELECTRUM_PINS comment and listed here.
+    fn shipped_fingerprints_are_well_formed() {
+        // No gap: every curated server ships at least one fingerprint
+        // (fetched 2026-11-24, both reachable). A future gap would be named
+        // in the CURATED_ELECTRUM_PINS comment and listed here. Several per
+        // server are fine (P6-X08): adding a key is one data line.
         const NAMED_GAPS: &[&str] = &[];
         for server in crate::CURATED_ELECTRUM_SERVERS {
             let n = crate::CURATED_ELECTRUM_PINS
@@ -511,16 +645,202 @@ mod tests {
             if NAMED_GAPS.contains(server) {
                 assert_eq!(n, 0, "{server} is a named gap");
             } else {
-                assert_eq!(n, 1, "{server} needs exactly one shipped fingerprint");
+                assert!(n >= 1, "{server} needs a shipped fingerprint");
             }
         }
-        for (server, pin) in crate::CURATED_ELECTRUM_PINS {
+        for (i, (server, pin)) in crate::CURATED_ELECTRUM_PINS.iter().enumerate() {
             assert!(
                 crate::CURATED_ELECTRUM_SERVERS.contains(server),
                 "{server} isn't curated"
             );
+            assert_eq!(
+                normalize_server(server),
+                *server,
+                "{server}: write the lower-case host, no trailing dot"
+            );
             assert!(is_hex64(pin), "{server}: {pin} isn't 64 lowercase hex");
+            assert!(
+                !crate::CURATED_ELECTRUM_PINS[..i].contains(&(*server, *pin)),
+                "{server}: {pin} is listed twice"
+            );
         }
+    }
+
+    /// P6-X08 (finding 214): a table with two keys for one server.
+    const TWO_KEYS: &[(&str, &str)] = &[("two.example:50002", KEY_A), ("two.example:50002", KEY_B)];
+    const KEY_C: &str = "0c5e2f7a41b9d38e6f05a7c2d94b1e8f3a6c0d5b7e9f1a2c4d6e8f0a1b3c5d7e";
+
+    #[test]
+    fn several_shipped_keys_for_one_server_either_passes() {
+        let dir = temp_dir("twokeys");
+        let pins = ElectrumPins::open(&dir).with_shipped(TWO_KEYS);
+        pins.check("two.example", 50002, KEY_A)
+            .expect("the first shipped key");
+        pins.check("two.example", 50002, KEY_B)
+            .expect("the second shipped key");
+        let err = pins.check("two.example", 50002, KEY_C).unwrap_err();
+        assert_eq!(
+            err,
+            CertRefused::Changed {
+                server: "two.example:50002".into(),
+                pinned: KEY_A.into(),
+                seen: KEY_C.into(),
+            },
+            "a key outside every pin is still refused"
+        );
+        // Neither shipped key is recorded as a first use.
+        assert!(load(&dir).unwrap().pins.is_empty());
+        // The same in memory, and with a damaged file (shipped keys apply).
+        let mem = ElectrumPins::in_memory().with_shipped(TWO_KEYS);
+        mem.check("two.example", 50002, KEY_B).expect("in memory");
+        assert!(mem.check("two.example", 50002, KEY_C).is_err());
+        std::fs::write(pin_path(&dir), "pin nonsense\n").unwrap();
+        pins.check("two.example", 50002, KEY_B)
+            .expect("damaged file");
+        assert!(matches!(
+            pins.check("two.example", 50002, KEY_C),
+            Err(CertRefused::Changed { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_matching_shipped_key_passes_over_a_stale_recorded_pin() {
+        // The user trusted KEY_A (or it was a first use); a later release
+        // ships KEY_B and KEY_C for the server, which now offers KEY_C.
+        let dir = temp_dir("stale");
+        std::fs::write(
+            pin_path(&dir),
+            format!("pin two.example:50002 {KEY_A} 2026-11-01\n"),
+        )
+        .unwrap();
+        const LATER: &[(&str, &str)] =
+            &[("two.example:50002", KEY_B), ("two.example:50002", KEY_C)];
+        let pins = ElectrumPins::open(&dir).with_shipped(LATER);
+        pins.check("two.example", 50002, KEY_C)
+            .expect("a shipped key wins over the stale recorded one");
+        pins.check("two.example", 50002, KEY_A)
+            .expect("the recorded key still passes");
+        let f = load(&dir).unwrap();
+        assert!(f.refused.is_empty(), "nothing was refused");
+        assert_eq!(
+            f.pins[0].spki_sha256, KEY_A,
+            "the recorded line is left as is"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_use_key_that_cannot_be_saved_is_refused() {
+        // A data folder the pin file can't be written in: here one that
+        // doesn't exist (portable; a read-only folder takes the same path:
+        // `save` fails), so nothing can be recorded.
+        let parent = temp_dir("unsaved");
+        let dir = parent.join("missing");
+        let pins = ElectrumPins::open(&dir);
+        for key in [KEY_A, KEY_B] {
+            let err = pins.check("example.org", 50002, key).unwrap_err();
+            assert_eq!(
+                err,
+                CertRefused::PinsUnsaved {
+                    server: "example.org:50002".into(),
+                    seen: key.into(),
+                },
+                "an unsaved first use is never trusted"
+            );
+        }
+        assert!(!pin_path(&dir).exists());
+        // A curated server whose shipped key matches needs no write: passes.
+        let (server, shipped) = crate::CURATED_ELECTRUM_PINS[0];
+        let (host, port) = server.rsplit_once(':').unwrap();
+        pins.check(host, port.parse().unwrap(), shipped)
+            .expect("shipped key, nothing to save");
+        // A changed key on a curated server is still Changed (the refusal
+        // line is lost, the decision stands).
+        let other = if shipped == KEY_A { KEY_B } else { KEY_A };
+        assert!(matches!(
+            pins.check(host, port.parse().unwrap(), other),
+            Err(CertRefused::Changed { .. })
+        ));
+        let s = refusal_sentence(&CertRefused::PinsUnsaved {
+            server: "example.org:50002".into(),
+            seen: KEY_A.into(),
+        });
+        assert!(is_refusal_message(&s), "{s}");
+        assert!(s.contains(PIN_FILE) && !s.contains('/'), "no path: {s}");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_data_folder_refuses_a_first_use_key() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp_dir("readonly");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores the mode; only assert where the folder really is
+        // read-only for this process.
+        let probe = dir.join("probe");
+        if std::fs::write(&probe, b"x").is_err() {
+            let pins = ElectrumPins::open(&dir);
+            let err = pins.check("example.org", 50002, KEY_A).unwrap_err();
+            assert!(matches!(err, CertRefused::PinsUnsaved { .. }), "{err:?}");
+            assert!(pins.check("example.org", 50002, KEY_B).is_err());
+            let (server, shipped) = crate::CURATED_ELECTRUM_PINS[0];
+            let (host, port) = server.rsplit_once(':').unwrap();
+            pins.check(host, port.parse().unwrap(), shipped)
+                .expect("shipped key still passes");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_spellings_share_one_pin_and_the_shipped_keys() {
+        let x1 = crate::CURATED_ELECTRUM_PINS[0];
+        assert_eq!(x1.0, "x1.raptoreum.com:50002");
+        for spelling in [
+            "x1.raptoreum.com:50002",
+            "X1.Raptoreum.com:50002",
+            "x1.raptoreum.com.:50002",
+            "X1.RAPTOREUM.COM.:50002",
+        ] {
+            assert_eq!(shipped_pin(spelling), Some(x1.1), "{spelling}");
+            assert_eq!(normalize_server(spelling), x1.0, "{spelling}");
+        }
+        assert_eq!(
+            shipped_pin("x1.raptoreum.com:50001"),
+            None,
+            "the port counts"
+        );
+        // Through the policy: another spelling meets the shipped key, and a
+        // first use under one spelling pins every spelling.
+        let dir = temp_dir("spelling");
+        let pins = ElectrumPins::open(&dir);
+        let other = if x1.1 == KEY_A { KEY_B } else { KEY_A };
+        assert!(matches!(
+            pins.check("X1.Raptoreum.com.", 50002, other),
+            Err(CertRefused::Changed { ref server, .. }) if server == x1.0
+        ));
+        pins.check("X1.Raptoreum.com.", 50002, x1.1)
+            .expect("shipped key");
+        pins.check("Example.ORG.", 50002, KEY_A).expect("first use");
+        assert!(pins.check("example.org", 50002, KEY_B).is_err());
+        let f = load(&dir).unwrap();
+        assert_eq!(f.pins[0].server, "example.org:50002");
+        assert!(trust_new(&dir, "EXAMPLE.org.:50002", KEY_B).unwrap());
+        pins.check("example.org", 50002, KEY_B)
+            .expect("trusted under another spelling");
+        // A hand-typed line is read in the same spelling; two spellings of
+        // one server are a second line (damaged).
+        let f = parse(&format!("pin Example.ORG.:1 {KEY_A} 2026-11-24\n")).unwrap();
+        assert_eq!(f.pins[0].server, "example.org:1");
+        assert!(
+            parse(&format!(
+                "pin example.org:1 {KEY_A} 2026-11-24\npin EXAMPLE.org:1 {KEY_A} 2026-11-24\n"
+            ))
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,8 @@
+# P6-X13 (save-dialog guards: data folder, lock note, no-backend line, local-date name)
+.cards/P6-X13.owns
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/ui_export.rs

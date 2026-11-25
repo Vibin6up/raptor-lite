@@ -48,7 +48,7 @@ use slint::ComponentHandle;
 use tokio::runtime::Runtime;
 
 use super::date_pick::{GENESIS_DAY, Ymd};
-use super::file_dialog::FileFilter;
+use super::file_dialog::{FileFilter, IN_DATA_FOLDER, NO_DIALOG, in_data_folder};
 use super::format;
 use super::router::Screen;
 use super::tx_detail::params_for;
@@ -409,6 +409,9 @@ pub enum ExportError {
     Exists,
     /// The file could not be written (no folder, no permission, disk full).
     Write(std::io::ErrorKind),
+    /// P6-X13: the chosen file is inside the app's data folder (refused
+    /// before anything is written).
+    DataFolder,
 }
 
 impl ExportError {
@@ -420,6 +423,7 @@ impl ExportError {
             Self::NoName => "Enter a file name for the export.",
             Self::Exists => "A file with that name is already there. Pick another name.",
             Self::Write(_) => "Couldn't save the file there. Check the folder and try again.",
+            Self::DataFolder => IN_DATA_FOLDER,
         }
     }
 }
@@ -835,6 +839,12 @@ impl ExportVm {
         self.count
     }
 
+    /// The Save dialog is open (its answer has not come back yet).
+    #[must_use]
+    pub fn save_dialog_open(&self) -> bool {
+        self.dialog_open
+    }
+
     /// The Save dialog is open or the file is being written.
     #[must_use]
     pub fn busy(&self) -> bool {
@@ -1205,12 +1215,21 @@ impl AppVm {
     }
 
     /// The Save dialog answered. Cancel (or an answer after the sheet
-    /// closed or the wallet locked) writes nothing and says nothing; a file:
-    /// read the range in full, build the CSV and write it off the UI thread.
+    /// closed or the wallet locked) writes nothing and says nothing (P6-X13:
+    /// a cancel because no dialog could open says [`NO_DIALOG`]); a file:
+    /// read the range in full, build the CSV and write it off the UI thread
+    /// — never into the data folder (P6-X13, [`in_data_folder`]).
     fn export_file_chosen(&mut self, chosen: Option<PathBuf>) {
         self.export.dialog_open = false;
         let dropped = std::mem::take(&mut self.export.dialog_dropped);
         let go = !dropped && self.export.open && self.lock.is_unlocked() && self.export.range_ok();
+        if go && chosen.is_none() && !self.file_dialog.available() {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: NO_DIALOG.to_owned(),
+                sticky: false,
+            });
+        }
         let Some(chosen) = chosen.filter(|_| go) else {
             self.sync_export();
             return;
@@ -1222,6 +1241,7 @@ impl AppVm {
         let zone = Arc::clone(&self.export_zone);
         let range = self.export.ts_range(&*zone);
         let tx = self.results_tx.clone();
+        let data_dir = self.save_guard_dir();
         self.export_source.fetch(
             self.handle.as_ref(),
             range,
@@ -1229,6 +1249,10 @@ impl AppVm {
             true,
             Box::new(move |res| {
                 let out = res.map_err(|_| ExportError::Read).and_then(|data| {
+                    // P6-X13 item 1: checked right before the write.
+                    if in_data_folder(&dest, data_dir.as_deref()) {
+                        return Err(ExportError::DataFolder);
+                    }
                     let csv = csv_text(&data, &*zone);
                     write_file_atomic(&dest, replace, csv.as_bytes()).map(|()| data.txs.len())
                 });
