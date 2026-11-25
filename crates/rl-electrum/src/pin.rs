@@ -22,8 +22,9 @@ use crate::error::ElectrumError;
 /// [`ElectrumError::Tls`]; read it back with [`CertRefused::from_error`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CertRefused {
-    /// The server's key differs from the pinned one (the recorded first-use
-    /// key, or the fingerprint the app ships for a curated server).
+    /// The server's key differs from every pinned one (the recorded
+    /// first-use or trusted key, and the fingerprints the app ships for a
+    /// curated server); `pinned` is the first of them.
     #[error("the TLS certificate of {server} changed (pinned key {pinned}, offered key {seen})")]
     Changed {
         /// `host:port` as dialed.
@@ -45,6 +46,18 @@ pub enum CertRefused {
         /// The offered SPKI SHA-256 (lowercase 64-hex).
         seen: String,
     },
+    /// The server has no pin, and its first-use key can't be saved (the pin
+    /// store can't be written: a read-only or full data folder, a failed
+    /// rename): the server is refused rather than trusted unrecorded, since
+    /// an unrecorded first use would let any key through on every
+    /// connection (fail closed, P6-X08).
+    #[error("the TLS certificate of {server} can't be checked: its first-use key can't be saved")]
+    PinsUnsaved {
+        /// `host:port` as dialed.
+        server: String,
+        /// The offered SPKI SHA-256 (lowercase 64-hex).
+        seen: String,
+    },
 }
 
 impl CertRefused {
@@ -52,7 +65,19 @@ impl CertRefused {
     #[must_use]
     pub fn server(&self) -> &str {
         match self {
-            Self::Changed { server, .. } | Self::PinsDamaged { server, .. } => server,
+            Self::Changed { server, .. }
+            | Self::PinsDamaged { server, .. }
+            | Self::PinsUnsaved { server, .. } => server,
+        }
+    }
+
+    /// The SPKI SHA-256 the server offered (lowercase 64-hex).
+    #[must_use]
+    pub fn seen(&self) -> &str {
+        match self {
+            Self::Changed { seen, .. }
+            | Self::PinsDamaged { seen, .. }
+            | Self::PinsUnsaved { seen, .. } => seen,
         }
     }
 

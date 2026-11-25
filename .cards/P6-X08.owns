@@ -1,0 +1,9 @@
+# P6-X08 (closing review C-J2-2, findings 214 + 216: Electrum certificate pins, several per server)
+.cards/P6-X08.owns
+crates/rl-core/src/lib.rs
+crates/rl-core/src/electrum_pins.rs
+crates/rl-core/src/spv.rs
+crates/rl-electrum/src/pin.rs
+crates/rl-gui/src/vm/settings_network.rs
+docs/PLAN.md
+docs/THREAT-MODEL.md
