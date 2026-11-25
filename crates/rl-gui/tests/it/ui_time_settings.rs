@@ -220,18 +220,26 @@ fn row_date(app: &rl_gui::App) -> String {
         .to_string()
 }
 
-/// To Settings on top of the tx detail (the rail is hidden on the detail, so
-/// the push is the VM's: the detail stays under it for `back`).
-fn to_settings(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>) {
-    vm.lock().expect("vm lock").navigate(Screen::Settings);
-    pump();
-    assert_eq!(app.get_route_mirror(), Screen::Settings.discriminant());
+/// The tx detail's Back button: Activity again.
+fn leave_the_tx(app: &rl_gui::App) {
+    click(app, "Back", AccessibleRole::Button);
+    assert_eq!(app.get_route_mirror(), Screen::Activity.discriminant());
 }
 
-fn back(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, to: Screen) {
-    vm.lock().expect("vm lock").escape();
+/// A nav-rail row (the rail shows on Activity and Settings; the tx detail
+/// hides it, so the tests leave the detail first).
+fn rail(app: &rl_gui::App, label: &str, want: Screen) {
+    by_label(app, label, AccessibleRole::ListItem).mock_single_click(PointerEventButton::Left);
     pump();
-    assert_eq!(app.get_route_mirror(), to.discriminant());
+    assert_eq!(app.get_route_mirror(), want.discriminant());
+}
+
+/// Tap the Activity row again: the tx detail, refilled (the Core fetch's
+/// stand-in) in the settings now in force.
+fn reopen_the_tx(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>) {
+    click(app, "Open transaction details", AccessibleRole::Button);
+    assert_eq!(app.get_route_mirror(), Screen::TxDetail.discriminant());
+    vm.lock().expect("vm lock").apply_tx_detail(Some(detail()));
 }
 
 fn zone_select(app: &rl_gui::App) -> ElementHandle {
@@ -254,7 +262,8 @@ fn twelve_hour_by_default_and_the_chip_switches_to_24_hour() {
     open_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
 
-    to_settings(&app, &vm);
+    leave_the_tx(&app);
+    rail(&app, "Settings", Screen::Settings);
     assert!(
         find(&*app, "Time format", AccessibleRole::Groupbox).is_some(),
         "the chips are named"
@@ -268,17 +277,20 @@ fn twelve_hour_by_default_and_the_chip_switches_to_24_hour() {
         "gui.toml keeps the choice"
     );
 
-    back(&app, &vm, Screen::TxDetail);
+    rail(&app, "Activity", Screen::Activity);
+    reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 14:30 MST");
 
     // And back to 12-hour.
-    to_settings(&app, &vm);
+    leave_the_tx(&app);
+    rail(&app, "Settings", Screen::Settings);
     click(&*app, "12-hour", AccessibleRole::Button);
     assert_eq!(
         GuiConfig::load(&dir).expect("reload").time_format,
         TimeFormat::H12
     );
-    back(&app, &vm, Screen::TxDetail);
+    rail(&app, "Activity", Screen::Activity);
+    reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -310,8 +322,9 @@ fn switch_off_greys_the_drop_down_on_the_detected_zone() {
 }
 
 /// Switch on preselects the detected zone; a Tokyo pick (typed search, then
-/// a row click) moves the tx detail's time AND the Activity row's date
-/// across midnight at once, and persists across a restart.
+/// a row click) moves the Activity row's date across midnight at once (the
+/// page is not fed again) and the tx detail's time, and persists across a
+/// restart.
 #[test]
 fn picking_tokyo_moves_the_tx_time_and_the_day_and_persists() {
     let _reset = ResetTime;
@@ -320,7 +333,8 @@ fn picking_tokyo_moves_the_tx_time_and_the_day_and_persists() {
     open_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
 
-    to_settings(&app, &vm);
+    leave_the_tx(&app);
+    rail(&app, "Settings", Screen::Settings);
     zone_switch(&app).mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(zone_switch(&app).accessible_checked(), Some(true));
@@ -363,14 +377,14 @@ fn picking_tokyo_moves_the_tx_time_and_the_day_and_persists() {
         "a pick closes the list"
     );
 
-    back(&app, &vm, Screen::TxDetail);
-    assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
-    back(&app, &vm, Screen::Activity);
+    rail(&app, "Activity", Screen::Activity);
     assert!(
         row_date(&app).starts_with("Nov 11"),
-        "the row's day moved too: {}",
+        "the row's day moved at once: {}",
         row_date(&app)
     );
+    reopen_the_tx(&app, &vm);
+    assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
 
     // A restart from the saved file keeps Tokyo.
     let saved = GuiConfig::load(&dir).expect("reload");
@@ -401,7 +415,8 @@ fn switch_off_returns_to_the_detected_zone() {
     open_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
 
-    to_settings(&app, &vm);
+    leave_the_tx(&app);
+    rail(&app, "Settings", Screen::Settings);
     zone_switch(&app).mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(zone_switch(&app).accessible_checked(), Some(false));
@@ -418,17 +433,18 @@ fn switch_off_returns_to_the_detected_zone() {
         Some(PHOENIX_LINE)
     );
 
-    back(&app, &vm, Screen::TxDetail);
-    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
-    back(&app, &vm, Screen::Activity);
+    rail(&app, "Activity", Screen::Activity);
     assert!(
         row_date(&app).starts_with("Nov 10"),
         "the row's day is back: {}",
         row_date(&app)
     );
+    reopen_the_tx(&app, &vm);
+    assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
 
     // On again: the kept zone, not the detected one.
-    to_settings(&app, &vm);
+    leave_the_tx(&app);
+    rail(&app, "Settings", Screen::Settings);
     zone_switch(&app).mock_single_click(PointerEventButton::Left);
     pump();
     assert_eq!(
