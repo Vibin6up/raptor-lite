@@ -176,7 +176,7 @@ fn path_str(p: &Path) -> String {
 fn happy_path_signed_per_platform_sums_exit_0() {
     let f = Fixture::new("happy");
     let a = signed_release(&f, "SHA256SUMS-linux", "a");
-    let o = f.run(&[&path_str(&a)]);
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
     assert_eq!(code(&o), 0, "{}", show(&o));
     assert!(
         stdout(&o).contains("minisign public key id"),
@@ -190,7 +190,7 @@ fn unlisted_extra_file_exit_1_and_named() {
     let f = Fixture::new("unlisted");
     let a = signed_release(&f, "SHA256SUMS", "a");
     f.write("raptor-lite-setup.exe", b"never checked");
-    let o = f.run(&[&path_str(&a)]);
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
     assert_eq!(code(&o), 1, "{}", show(&o));
     assert!(
         stderr(&o).contains("unlisted file: raptor-lite-setup.exe"),
@@ -207,7 +207,7 @@ fn listed_name_in_sub_folder_refused_exit_1() {
     f.write("sub/a.bin", b"nested");
     f.sums("SHA256SUMS", &["top.bin", "sub/a.bin"]);
     f.sign("a", &["top.bin", "sub/a.bin", "SHA256SUMS"]);
-    let o = f.run(&[&path_str(&a)]);
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
     assert_eq!(code(&o), 1, "{}", show(&o));
     assert!(
         stderr(&o).contains("refusing listed name: sub/a.bin"),
@@ -236,7 +236,7 @@ fn tampered_sums_signature_exit_1() {
         let f = Fixture::new("badsums");
         let a = signed_release(&f, sums, "a");
         corrupt_sig(&f.rel().join(format!("{sums}.minisig")));
-        let o = f.run(&[&path_str(&a)]);
+        let o = f.run(&[&path_str(&a), "--allow-other-key"]);
         assert_eq!(code(&o), 1, "{sums}: {}", show(&o));
     }
 }
@@ -249,7 +249,7 @@ fn missing_sums_signature_exit_1() {
         fs::remove_file(f.rel().join("SHA256SUMS.minisig")),
         "rm sums sig",
     );
-    let o = f.run(&[&path_str(&a)]);
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
     assert_eq!(code(&o), 1, "{}", show(&o));
 }
 
@@ -257,8 +257,63 @@ fn missing_sums_signature_exit_1() {
 fn signed_with_other_key_exit_1() {
     let f = Fixture::new("wrongkey");
     let a = signed_release(&f, "SHA256SUMS-linux", "b");
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
+    assert_eq!(code(&o), 1, "{}", show(&o));
+}
+
+/// The key id a test key's `minisign.pub` comment line names.
+fn test_key_id(pubkey: &Path) -> String {
+    let text = ok(fs::read_to_string(pubkey), "read test pubkey");
+    match text
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("untrusted comment: minisign public key "))
+    {
+        Some(id) => format!("{:0>16}", id.trim()),
+        None => panic!(
+            "test fixture setup failed: no key id in {}",
+            pubkey.display()
+        ),
+    }
+}
+
+/// Delta a6 F3 (P6-X14): a release signed with another key, and that key
+/// passed as the argument (a swapped release with its own `minisign.pub`),
+/// is refused with exit 1 naming both ids, although every signature is
+/// valid for that key. `--allow-other-key` accepts it with a warning, and a
+/// passing run ends with the key id.
+#[test]
+fn a_key_that_is_not_the_release_key_is_refused() {
+    let f = Fixture::new("swapped");
+    let a = signed_release(&f, "SHA256SUMS-linux", "a");
+    let id = test_key_id(&a);
+    assert_ne!(id, "ED7C043C2A7A9F70");
     let o = f.run(&[&path_str(&a)]);
     assert_eq!(code(&o), 1, "{}", show(&o));
+    assert!(
+        stderr(&o).contains(&format!(
+            "key id {id} is NOT the Raptor Lite release key id ED7C043C2A7A9F70"
+        )),
+        "{}",
+        show(&o)
+    );
+    assert!(!stdout(&o).contains("signature ok"), "{}", show(&o));
+    let o = f.run(&[&path_str(&a), "--allow-other-key"]);
+    assert_eq!(code(&o), 0, "{}", show(&o));
+    let out = stdout(&o);
+    assert!(out.contains("WARNING: key id"), "{}", show(&o));
+    assert_eq!(
+        out.lines().last(),
+        Some(
+            format!("verify-release: all signatures ok — key id {id}, NOT the release key (--allow-other-key)")
+                .as_str()
+        ),
+        "{}",
+        show(&o)
+    );
+    // An unknown option is still a usage error.
+    let o = f.run(&[&path_str(&a), "--allow-any-key"]);
+    assert_eq!(code(&o), 2, "{}", show(&o));
 }
 
 fn unsigned_release(f: &Fixture) {
@@ -403,6 +458,11 @@ fn committed_release_key_is_real_and_its_id_is_the_documented_one() {
     assert!(
         read("xtask/src/dist.rs").contains(&format!("key id {id}")),
         "xtask dist's off-box verify step must name the release key id {id}"
+    );
+    // verify-release.sh refuses any other key id (delta a6 F3, P6-X14).
+    assert!(
+        read("tools/verify-release.sh").contains(&format!("\nRELEASE_KEY_ID={id}\n")),
+        "tools/verify-release.sh must pin RELEASE_KEY_ID={id}"
     );
     // verify-release.sh, with no key passed, falls back to the committed key
     // and prints its id exactly as the docs write it (minisign's upper hex).
