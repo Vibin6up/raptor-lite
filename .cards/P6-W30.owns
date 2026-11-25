@@ -1,0 +1,4 @@
+# P6-W30 (Claude 11-24): url 2.5.9 for RUSTSEC-2026-0592
+.cards/P6-W30.*
+Cargo.lock
+THIRD_PARTY_LICENSES.html
