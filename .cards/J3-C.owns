@@ -1,0 +1,10 @@
+# J3-C (closing-review finding 330): commit the release public key (key id ED7C043C2A7A9F70) and print its id.
+# dist.rs: one line in offbox_minisign_text (the printed verify step names the key id).
+# verify-release.sh: key_id prints upper-case hex, as minisign and the key's comment line do.
+packaging/minisign.pub
+tools/verify-release.sh
+README.md
+docs/USER-GUIDE.md
+xtask/tests/verify_release.rs
+xtask/src/dist.rs
+.cards/J3-C.*

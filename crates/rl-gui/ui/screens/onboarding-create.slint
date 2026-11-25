@@ -20,6 +20,7 @@
 // only (Claude 11-10), Theme tokens only.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
 import { KitPasswordChecklist, PasswordChecks } from "../components/kit.slint"; // P6-V20
 // The words grid (Fable 031 B6): all 24 words visible at once — a numbered
@@ -193,6 +194,7 @@ export component OnboardingCreateScreen inherits FocusScope {
             vertical-stretch: 1;
 
             steps-scroll := Flickable {
+                flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
                 width: parent.width;
                 height: parent.height;
 

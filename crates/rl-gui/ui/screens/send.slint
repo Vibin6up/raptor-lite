@@ -13,6 +13,7 @@
 // Theme tokens only (PLAN §7); base kit components, no std-widgets.
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitAddressInput } from "../components/address-input.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
 import { KitButton } from "../components/button.slint";
@@ -281,6 +282,7 @@ export component SendScreen inherits Rectangle {
     // top-aligned at larger sizes — the old `alignment: start` look — while
     // collapsing to zero when the form overflows, so it scrolls.
     flick := Flickable {
+        flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
         width: parent.width;
         height: parent.height;
         // Pin the scrollable content to the viewport width (there is no
@@ -421,6 +423,7 @@ export component SendScreen inherits Rectangle {
                         }
 
                         book-flick := Flickable {
+                            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
                             x: Theme.s2;
                             y: Theme.s2 + root.book-search-h;
                             width: parent.width - Theme.s2 * 2;

@@ -5,8 +5,9 @@
 //! Real input only (finding 010): mouse-wheel events and pointer presses,
 //! moves and releases through the window, clicks on the wheels, keys into the
 //! focused wheel, and the wheels' accessible actions (the screen reader's
-//! path). The date is read back through the host's `out` mirrors; nothing in
-//! the picker is set from a test. The test sets "today" through the host's
+//! path). The date is read back through the host's mirrors; only the two
+//! VM-write tests set the date, the way the app does (P6-V45-R: a VM write is
+//! clamped and never fires `changed`). The test sets "today" through the host's
 //! `today-*`, which alias the `KitToday` global the VM writes (the picker's
 //! default upper bound).
 //!
@@ -449,4 +450,68 @@ fn date_picker_fits_at_480x360() {
         .next()
         .expect("the button after the picker");
     crate::support::input::assert_actionable(&h, &export);
+}
+
+/// A VM write (the app setting the date) is clamped into the bounds exactly as
+/// `Ymd::clamp_to` does, the wheels follow it, and it never fires `changed`
+/// (P6-V45-R; the reviewer's 14 dates, bad months and days included).
+#[test]
+fn date_picker_vm_writes_clamp_like_rust_and_never_fire_changed() {
+    let today = Ymd::new(2026, 11, 24);
+    let h = host(today);
+    let samples = [
+        Ymd::new(2020, 6, 1),
+        Ymd::new(2020, 1, 15),
+        Ymd::new(2021, 1, 31),
+        Ymd::new(2021, 2, 3),
+        Ymd::new(2024, 2, 31),
+        Ymd::new(2025, 2, 29),
+        Ymd::new(2025, 4, 31),
+        Ymd::new(2023, 7, 14),
+        Ymd::new(2026, 12, 5),
+        Ymd::new(2026, 11, 30),
+        Ymd::new(2027, 1, 1),
+        Ymd::new(2027, 12, 31),
+        Ymd::new(2024, 13, 0),
+        Ymd::new(2022, 0, 40),
+    ];
+    for s in samples {
+        h.set_year(s.year);
+        h.set_month(s.month);
+        h.set_day(s.day);
+        settle();
+        let want = s.clamp_to(GENESIS_DAY, today);
+        assert_eq!(date(&h), (want.year, want.month, want.day), "write {s:?}");
+        assert_eq!(h.get_day_pos(), (want.day - 1) as f32, "day wheel {s:?}");
+        assert_eq!(
+            h.get_month_pos(),
+            (want.month - 1) as f32,
+            "month wheel {s:?}"
+        );
+    }
+    assert_eq!(h.get_changed_count(), 0, "a VM write never fires changed");
+}
+
+/// "Today" moving back (the VM's midnight roll, or a clock fix) clamps a picked
+/// date silently: no `changed`, and the keys then stop at the new today.
+#[test]
+fn date_picker_today_moving_back_clamps_silently() {
+    let h = host(Ymd::new(2026, 11, 24));
+    for label in ["Year", "Month", "Day"] {
+        click(&h, &wheel(&h, label));
+        press_key(&h, Key::End);
+    }
+    settle();
+    assert_eq!(date(&h), (2026, 11, 24));
+    let n = h.get_changed_count();
+    assert_eq!(n, 1, "three key picks, one settled change");
+    h.set_today_year(2025);
+    h.set_today_month(6);
+    h.set_today_day(15);
+    settle();
+    assert_eq!(date(&h), (2025, 6, 15));
+    assert_eq!(h.get_changed_count(), n, "a bounds change fires no changed");
+    press_key(&h, Key::DownArrow);
+    settle();
+    assert_eq!(date(&h), (2025, 6, 15), "the keys stop at the new today");
 }
