@@ -407,6 +407,31 @@ fn an_edit_in_a_kit_field_postpones_auto_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A kit-field edit while the caller holds the VM never deadlocks (P6-V34b
+/// fix): the field's edit raises `AutoLock.activity()`, whose handler used
+/// to block on the VM Mutex the caller already held, so the UI thread hung
+/// for good (the asset_live harness fills the create flow's verify fields
+/// inside a VM lock). Red before the fix: this test hangs at the
+/// set-value (shown with `timeout`, rc 124).
+#[test]
+fn a_kit_field_edit_while_the_vm_is_held_does_not_hang() {
+    init_no_event_loop();
+    let (app, vm, handle, _stop_guard, dir) = unlocked_send("v34b-held");
+    {
+        let _held = vm.lock().expect("vm lock");
+        find(&app, "Label").set_accessible_value("held");
+    }
+    assert_eq!(
+        app.global::<rl_gui::SendForm>().get_label_value(),
+        "held",
+        "the edit reached the field"
+    );
+    // The VM still answers once the caller lets go.
+    assert!(vm.lock().expect("vm lock").is_unlocked());
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Hover is not input (P6-V34's rule): the pointer moving over the Send
 /// form's switches, the amount box and the page, right up to and past the
 /// limit, does not hold the auto-lock off. Shown red with a scratch edit

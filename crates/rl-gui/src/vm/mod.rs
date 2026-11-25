@@ -6112,10 +6112,20 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // Real user input (window-level key/pointer hooks + Send-form mirrors,
     // P5-FX-007) resets the idle clock. Toasts and pump results never call
     // this — they arrive without any input.
+    // P6-V34b: kit fields, kit switches and scroll areas raise this from
+    // inside Slint callbacks, so it can arrive while the same (UI) thread
+    // already holds the VM: a caller filling a field through its
+    // accessible value, or VM code that fires a callback synchronously.
+    // The Mutex is not re-entrant, so blocking here would hang the UI
+    // thread for good (the asset_live harness hung exactly so). When the
+    // VM is held, that input is already inside a VM call: skip the note.
     let v = vm.clone();
-    app.global::<AutoLock>().on_activity(move || {
-        with_vm(&v, |vm| vm.note_activity());
-    });
+    app.global::<AutoLock>()
+        .on_activity(move || match v.try_lock() {
+            Ok(mut guard) => guard.note_activity(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().note_activity(),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
     let v = vm.clone();
