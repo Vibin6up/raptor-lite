@@ -14,9 +14,9 @@
 //! later conflict/drop release leaves the winner's mark untouched.
 //!
 //! The hold runs for an `Instant` row too (P6-BADGE-1, P6-FSHOTS-F2 repro):
-//! `RecordingBroadcaster` records the `OwnBroadcast` only after `broadcast()`
-//! returns, which can take the whole echo budget — meanwhile peer echoes and
-//! a verified IS lock may have booked the row Pending → Instant first. The
+//! a restart's reload or a queued replay can apply the `OwnBroadcast` after
+//! peer echoes and a verified IS lock booked the row Pending → Instant
+//! (since P6-X01 the first record is written before the broadcast). The
 //! inputs are held whatever unmined state the row reached; a re-broadcast is
 //! idempotent.
 //!
@@ -753,4 +753,99 @@ fn instant_row_holds_its_inputs_on_own_broadcast() {
             locked: 0
         }
     );
+}
+
+// ── P6-X01 (finding 103): the provisional own record and its undo ─────────
+
+/// An own send is recorded before its broadcast. When the network provably
+/// did not take it, `OwnBroadcastUndone` removes the row, its change coin
+/// and the input hold: the ledger reads exactly as before the send, and the
+/// same transaction can be recorded again.
+#[test]
+fn p6_x01_undo_removes_the_provisional_own_row() {
+    let (_dir, mut ledger) = make_ledger("x01-undo");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(spent_by_of(&ledger, &a), Some((b.txid(), 0)));
+
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        None,
+        "the row is gone"
+    );
+    assert_eq!(
+        spent_by_of(&ledger, &a),
+        None,
+        "the coin is spendable again"
+    );
+    assert!(
+        ledger.utxos().unwrap().iter().all(|v| v.txid != b.txid()),
+        "its change coin is gone"
+    );
+    assert_eq!(ledger.balances().unwrap().available, 5000);
+
+    // The same transaction sent again is recorded like a first send.
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Pending)
+    );
+    assert_eq!(spent_by_of(&ledger, &a), Some((b.txid(), 0)));
+}
+
+/// The undo never removes a transaction the network knows: a peer relayed
+/// it, a block mined it, or it is not an own row. An unknown txid is a no-op.
+#[test]
+fn p6_x01_undo_keeps_a_row_the_network_knows() {
+    // A peer relayed it back.
+    let (_dir, mut ledger) = make_ledger("x01-keep-seen");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    ledger.apply(&seen(&b, 1)).unwrap();
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Pending),
+        "a relayed own tx stays"
+    );
+    assert_eq!(spent_by_of(&ledger, &a), Some((b.txid(), 0)));
+
+    // It was mined.
+    let (_dir, mut ledger) = make_ledger("x01-keep-mined");
+    let a = fund(&mut ledger);
+    let b = spend_tx(&a);
+    ledger.apply(&own_broadcast(&b)).unwrap();
+    ledger.apply(&mined(&b, 101)).unwrap();
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: b.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&b.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    assert_eq!(spent_by_of(&ledger, &a), Some((b.txid(), 0)));
+
+    // A peer's transaction (never our own broadcast) and an unknown txid.
+    let (_dir, mut ledger) = make_ledger("x01-keep-peer");
+    let a = fund(&mut ledger);
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: a.txid() })
+        .unwrap();
+    assert_eq!(
+        ledger.status_of(&a.txid()).unwrap(),
+        Some(TxStatus::Confirmed)
+    );
+    let b = spend_tx(&a);
+    ledger
+        .apply(&LedgerEvent::OwnBroadcastUndone { txid: b.txid() })
+        .unwrap();
+    assert_eq!(ledger.balances().unwrap().available, 5000);
 }

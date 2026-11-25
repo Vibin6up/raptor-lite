@@ -44,15 +44,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rl_core::api::{
-    Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
-    SendAmount, SendRequest,
+    Core, CoreConfig, CoreError, CreateWallet, HistoryQuery, RestoreSource, RestoreWallet,
+    SecretString, SendAmount, SendRequest,
 };
 use rl_core::broadcast::Broadcaster;
 use rl_core::spv::{RuntimeWatch, WalletWatch};
 use rl_core::{Address, Chain, Params};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
-use rl_wallet::ledger::{Ledger, LedgerEvent};
+use rl_wallet::ledger::{Ledger, LedgerEvent, TxStatus};
 
 /// One RTM in satoshi.
 const RTM: u64 = 100_000_000;
@@ -323,8 +323,9 @@ async fn failed_sends_reuse_one_change_address() {
     feed_ledger(&dir, &coin_a, 100, Hash256::of(b"reuse-block-1"));
     feed_ledger(&dir, &coin_b, 101, Hash256::of(b"reuse-block-2"));
 
-    // The production wrapper: a success records the own broadcast (its
-    // change row is "paid" at once), a failure records nothing.
+    // The production wrapper: the own broadcast is recorded before it goes
+    // out (its change row is "paid" at once, P6-X01); a failure undoes the
+    // record, so nothing stays.
     let sw = Arc::new(Switch::default());
     sw.fail.store(true, Ordering::SeqCst);
     rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(sw.clone()))).unwrap();
@@ -894,6 +895,292 @@ async fn a_lock_forgets_the_refused_send() {
     core.confirm(d.id, pw()).await.unwrap_err();
     core.lock().await;
     core.unlock(pw()).await.unwrap();
+    assert!(matches!(
+        core.redraft_at_priority(d.id).await,
+        Err(CoreError::UnknownDraft)
+    ));
+    release(&mut guard).await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-X01 (closing-review findings 103, 104; Michael 11-24 "Fix in v1"): an
+// own send is recorded BEFORE its broadcast, and the hold of a send in
+// flight survives a lock.
+
+/// What the ledger on disk says about `coin` (its output 0): the txid that
+/// spends it and that transaction's status, or `None` while it is unspent.
+fn spend_on_disk(data_dir: &Path, coin: &RawTx) -> Option<(Txid, Option<TxStatus>)> {
+    let ledger = Ledger::open(ledger_path(data_dir), Params::REGTEST).expect("ledger open");
+    let row = ledger
+        .utxos()
+        .expect("utxos")
+        .into_iter()
+        .find(|v| v.txid == coin.txid() && v.vout == 0)
+        .expect("the funding coin's row");
+    row.spent_by
+        .map(|(by, _)| (by, ledger.status_of(&by).expect("status_of")))
+}
+
+/// Finding 103, test 1: while the broadcast is still pending, the ledger on
+/// disk already lists the transaction (Pending) and holds its input. Before
+/// P6-X01 the row was written only after the broadcast returned.
+#[tokio::test]
+async fn p6_x01_the_send_is_on_disk_while_its_broadcast_waits() {
+    let (mut guard, dir, _words) = start_wallet("x01-flight").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let coin = funding(&addr, 2 * RTM, 0);
+    feed_ledger(&dir, &coin, 100, Hash256::of(b"x01-flight-1"));
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(gate.clone()))).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+
+    let (sent, in_flight) = tokio::join!(core.confirm(d.id, pw()), async {
+        gate.in_flight().await;
+        let seen = spend_on_disk(&dir, &coin);
+        gate.open.notify_one();
+        seen
+    });
+    let txid = sent.unwrap_or_else(|e| panic!("the confirm goes out: {e}"));
+    assert_eq!(
+        in_flight,
+        Some((txid, Some(TxStatus::Pending))),
+        "the send is a ledger fact, and its coin is held, before the broadcast returns"
+    );
+    assert_eq!(
+        spend_on_disk(&dir, &coin),
+        Some((txid, Some(TxStatus::Pending))),
+        "and it stays one after an accepted broadcast"
+    );
+    release(&mut guard).await;
+}
+
+/// Finding 103, the crash-in-the-window test: the app dies between the
+/// record and the end of the broadcast (the confirm future is dropped while
+/// the broadcaster waits — nothing after the broadcast ever runs). After a
+/// restart on the same data dir the payment is in the history, its input is
+/// still held, and the next send cannot spend that coin again. Before
+/// P6-X01 the restarted wallet had no row and offered the coin again.
+#[tokio::test]
+async fn p6_x01_a_kill_during_the_broadcast_keeps_the_payment() {
+    let (mut guard, dir, _words) = start_wallet("x01-kill").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let coin = funding(&addr, 2 * RTM, 0);
+    feed_ledger(&dir, &coin, 100, Hash256::of(b"x01-kill-1"));
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(gate.clone()))).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+
+    // The kill: the confirm is dropped while its broadcast is in flight.
+    tokio::select! {
+        r = core.confirm(d.id, pw()) => panic!("the gated confirm returned: {r:?}"),
+        () = gate.in_flight() => {}
+    }
+    let (txid, status) = spend_on_disk(&dir, &coin).expect("recorded before the broadcast");
+    assert_eq!(status, Some(TxStatus::Pending));
+    release(&mut guard).await;
+
+    // Restart on the same data dir.
+    *guard = Some(Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("restart: {e}")));
+    let core = guard.as_ref().unwrap();
+    assert_eq!(
+        spend_on_disk(&dir, &coin),
+        Some((txid, Some(TxStatus::Pending))),
+        "the payment and its hold survive the restart"
+    );
+    core.unlock(pw()).await.unwrap();
+    let history = core.history(HistoryQuery::default()).await;
+    assert!(
+        history.iter().any(|t| t.txid == txid),
+        "the payment is in the history after the restart: {history:?}"
+    );
+    // The only coin is held: a second payment of the same amount cannot be
+    // built from it (the unconfirmed change is smaller than the amount).
+    let e = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .expect_err("the held coin must not be offered again");
+    assert!(matches!(e, CoreError::InsufficientFunds { .. }), "{e:?}");
+    release(&mut guard).await;
+}
+
+/// Finding 103, "must not change": a send the network did not take leaves
+/// no row and its coin spendable — the record written before the broadcast
+/// is undone. The same wallet then sends normally.
+#[tokio::test]
+async fn p6_x01_a_send_the_network_did_not_take_leaves_no_row() {
+    let (mut guard, dir, _words) = start_wallet("x01-undo").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    let coin = funding(&addr, 2 * RTM, 0);
+    feed_ledger(&dir, &coin, 100, Hash256::of(b"x01-undo-1"));
+    let sw = Arc::new(Switch::default());
+    sw.fail.store(true, Ordering::SeqCst);
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(sw.clone()))).unwrap();
+
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    core.confirm(d.id, pw()).await.unwrap_err();
+    let refused = sw.last.lock().unwrap().clone().expect("the signed tx");
+    assert_eq!(spend_on_disk(&dir, &coin), None, "the coin is free again");
+    {
+        let ledger = Ledger::open(ledger_path(&dir), Params::REGTEST).expect("ledger");
+        assert_eq!(
+            ledger.status_of(&refused.txid()).expect("status_of"),
+            None,
+            "a send that never went out leaves no row"
+        );
+        assert!(
+            ledger
+                .utxos()
+                .expect("utxos")
+                .iter()
+                .all(|v| v.txid != refused.txid()),
+            "and no change coin"
+        );
+    }
+
+    sw.fail.store(false, Ordering::SeqCst);
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap_or_else(|e| panic!("the coin is spendable again: {e}"));
+    let txid = core.confirm(d.id, pw()).await.unwrap();
+    assert_eq!(
+        spend_on_disk(&dir, &coin),
+        Some((txid, Some(TxStatus::Pending)))
+    );
+    release(&mut guard).await;
+}
+
+/// Finding 104: a lock while a send is being broadcast keeps that send's
+/// hold. After the unlock, a new draft over the same coin is refused at
+/// confirm ("held by another send") and nothing is signed twice. The raw
+/// gate (no recorder) leaves the in-flight entry as the only hold, which is
+/// the hold this finding is about. Before: the lock dropped it and the
+/// second confirm was signed and sent.
+#[tokio::test]
+async fn p6_x01_a_lock_keeps_the_hold_of_a_send_in_flight() {
+    let (mut guard, dir, _words) = start_wallet("x01-lock").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"x01-lock-1"),
+    );
+    let gate = Arc::new(Gate::default());
+    rl_core::set_broadcaster(gate.clone()).unwrap();
+    let d1 = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    // A draft still awaiting confirmation: the lock drops it, as before.
+    let waiting = core
+        .draft_send(send_req(foreign_addr(), RTM / 4))
+        .await
+        .unwrap();
+
+    let (r1, r2) = tokio::join!(core.confirm(d1.id, pw()), async {
+        gate.in_flight().await;
+        core.lock().await;
+        core.unlock(pw()).await.unwrap();
+        let gone = core.confirm(waiting.id, pw()).await;
+        assert!(
+            matches!(gone, Err(CoreError::UnknownDraft)),
+            "a draft awaiting confirmation is dropped by the lock: {gone:?}"
+        );
+        let d2 = core
+            .draft_send(send_req(foreign_addr(), RTM / 2))
+            .await
+            .unwrap();
+        assert_eq!(d1.inputs, d2.inputs, "both drafts spend the same coin");
+        let r = core.confirm(d2.id, pw()).await;
+        gate.open.notify_one();
+        r
+    });
+    r1.unwrap_or_else(|e| panic!("the first confirm goes out: {e}"));
+    let e = r2.expect_err("the second confirm must be refused");
+    assert!(
+        matches!(&e, CoreError::Other(m) if m == "draft is stale: an input is held by another send"),
+        "refused before signing: {e:?}"
+    );
+    assert_eq!(
+        gate.calls.load(Ordering::SeqCst),
+        1,
+        "nothing is signed and broadcast twice"
+    );
+    release(&mut guard).await;
+}
+
+/// A broadcaster whose call waits like [`Gate`] and is then refused for its
+/// fee.
+#[derive(Default)]
+struct GatedRefuser {
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+}
+
+impl Broadcaster for GatedRefuser {
+    fn broadcast<'a>(
+        &'a self,
+        _tx: &'a RawTx,
+    ) -> Pin<Box<dyn Future<Output = Result<Txid, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.open.notified().await;
+            Err(CoreError::BroadcastRejected(FEE_REASON.into()))
+        })
+    }
+}
+
+/// P6-V06-R holds with finding 104's kept entry: a fee refusal that arrives
+/// after a lock offers no "Send again at Priority" (nothing is ever built
+/// from before a lock).
+#[tokio::test]
+async fn p6_x01_a_fee_refusal_after_a_lock_offers_nothing() {
+    let (mut guard, dir, _words) = start_wallet("x01-lock-fee").await;
+    let core = guard.as_ref().unwrap();
+    core.unlock(pw()).await.unwrap();
+    let addr = core.receive_address(None).await;
+    feed_ledger(
+        &dir,
+        &funding(&addr, 2 * RTM, 0),
+        100,
+        Hash256::of(b"x01-lock-fee-1"),
+    );
+    let refuser = Arc::new(GatedRefuser::default());
+    rl_core::set_broadcaster(refuser.clone()).unwrap();
+    let d = core
+        .draft_send(send_req(foreign_addr(), RTM))
+        .await
+        .unwrap();
+    let (r, ()) = tokio::join!(core.confirm(d.id, pw()), async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            refuser.entered.notified(),
+        )
+        .await
+        .expect("the confirm never reached the broadcaster");
+        core.lock().await;
+        core.unlock(pw()).await.unwrap();
+        refuser.open.notify_one();
+    });
+    assert!(matches!(r, Err(CoreError::BroadcastRejected(_))), "{r:?}");
     assert!(matches!(
         core.redraft_at_priority(d.id).await,
         Err(CoreError::UnknownDraft)

@@ -898,7 +898,10 @@ mode back automatically.
   aborted when the send returns, so no idle connections linger). Each observation carries the
   peer's role, so no single peer decides the outcome: only the unwritten peer's echo counts (a
   sender's `inv` is ignored); a reject needs every written sender, and then fails the send with
-  the first reason (a listener echo after a reject still counts as success); locks are confirmed
+  the first reason (a listener echo after a reject still counts as success) — but only when two
+  senders were written: when one sender took the write and it rejects, one peer does not decide,
+  and the send ends at once as Unconfirmed with the reject reason (P6-X01, closing-review finding
+  110; no extra echo wait); locks are confirmed
   by the mempool watcher, not on this path, which cannot verify their signature (P6-G03). The
   30 s deadline with at least one write ok (one reject or none) is **Unconfirmed** — the send is recorded exactly like a success
   (inputs held, rebroadcast registry) and the user is warned "Sent — waiting for the network to
@@ -907,6 +910,24 @@ mode back automatically.
   only", and after a reject (a Rejected send, or a sender's reject shown in the Unconfirmed warning)
   the user is told "This payment may still go through; check Activity before sending again"
   (P6-V40b).
+- **When an own send becomes a ledger fact (P6-X01, closing-review finding 103; Michael 11-24:
+  "Fix in v1").** An own send is recorded on disk BEFORE its first byte goes to a peer: the
+  transaction row (Pending, own), its change coin and the hold on its inputs. If the record cannot
+  be written, nothing is sent. Before this decision the record was written only after the broadcast
+  returned (up to 30 s later), so an app killed in that window forgot the payment, showed the old
+  balance, and could pay a second time with other coins. Now:
+  - broadcast accepted or Unconfirmed: the record stands (rebroadcast registry, 48 h rule), as before;
+  - the broadcast proves the network did not take it — the tx was never written to a peer, or
+    both written senders rejected it: the record is undone (row, change coin and input hold
+    removed), so a rejected send leaves no row and its coins spendable, as before. A row that a
+    peer has relayed, a lock has reached or a block has mined is never undone;
+  - unknown outcome (the app is killed, closed or crashes during the broadcast): the record stays.
+    After the restart the payment is in Activity as Unconfirmed, its coins stay held, the reload
+    puts it back in the rebroadcast registry, and the usual rules settle it (seen or mined,
+    conflict, or dropped after 48 h unseen).
+  Every sender goes through this one recorder: the GUI, the CLI and each transaction of an input
+  consolidation. A lock during the broadcast keeps the in-flight send's hold on its coins and
+  change index (finding 104); drafts still awaiting confirmation are dropped by the lock as before.
   Rebroadcast in the first steady round after start and every 10 minutes while unmined (the
   unmined set is reloaded from the ledger at startup — a fresh process starts with an empty
   registry); drop after 48 h if never seen (user is told).

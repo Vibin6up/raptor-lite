@@ -318,7 +318,9 @@ async fn send_and_watch(
     // - the listener's `inv` echo of our txid → Accepted (even after a
     //   sender's reject); a sender's `inv` is not independent → ignored;
     // - every written sender rejected → Rejected with the first reason; a
-    //   listener's or unwritten peer's reject is ignored;
+    //   listener's or unwritten peer's reject is ignored. With only ONE
+    //   written sender its reject is not proof: Unconfirmed at once, with
+    //   the reason (P6-X01, finding 110);
     // - the deadline → Unconfirmed, with the first reject reason (if any)
     //   on stderr.
     let deadline = tokio::time::Instant::now() + BROADCAST_TIMEOUT;
@@ -359,6 +361,28 @@ async fn send_and_watch(
                     if written.is_subset(&rejected)
                         && let Some((endpoint, reason)) = first_reject.take()
                     {
+                        // P6-X01 (closing-review finding 110, Michael
+                        // 11-24): with ONE written sender, its reject alone
+                        // proves nothing — that peer may be dishonest or out
+                        // of step and relay the tx itself. `Rejected` makes
+                        // the wallet undo its record of the send and free
+                        // the coins, so one peer must never decide it. The
+                        // send ends at once as Unconfirmed (no echo wait):
+                        // it stays recorded, its coins stay held, and the
+                        // user reads the reject reason and "may still go
+                        // through". Two written senders that both reject
+                        // still fail the send at once.
+                        if one_peer {
+                            eprintln!(
+                                "rl-spv broadcast: the only written sender {endpoint} rejected the tx ({reason}); unconfirmed"
+                            );
+                            note(txid, |n| {
+                                n.unconfirmed = true;
+                                n.one_peer = true;
+                                n.reject_reason = Some(reason);
+                            });
+                            return Ok(txid);
+                        }
                         return Err(BroadcastError::Rejected { endpoint, reason });
                     }
                 }
@@ -1076,6 +1100,36 @@ mod tests {
                 ..SendNotes::default()
             },
             "a send written to one peer only says so"
+        );
+    }
+
+    /// P6-X01 (closing-review finding 110): one sender's write fails and
+    /// the only written sender rejects. One peer never decides that a send
+    /// failed: the outcome is Unconfirmed (`Ok`), at once (no echo wait),
+    /// with the one-peer note and the reject reason. Before: `Rejected`.
+    #[tokio::test]
+    async fn the_only_written_senders_reject_is_unconfirmed_at_once() {
+        let magic = Params::REGTEST.magic;
+        let (tx, txid) = test_tx_n(40_110);
+        let p0 = spawn_mock_peer(magic, vec![]).await;
+        let p1 = spawn_mock_peer(magic, vec![reject_frame(magic, txid, "bad-txns")]).await;
+        let p2 = spawn_mock_peer(magic, vec![]).await;
+
+        let t0 = std::time::Instant::now();
+        let r = send_fixed_broken(magic, &[p0, p1, p2], &tx, third, &[0]).await;
+        assert_eq!(r, Ok(txid), "a lone sender's reject does not fail the send");
+        assert!(
+            t0.elapsed().as_secs() < 20,
+            "no echo wait after the lone reject: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            take_send_notes(txid),
+            SendNotes {
+                unconfirmed: true,
+                one_peer: true,
+                reject_reason: Some("tx: bad-txns".into()),
+            }
         );
     }
 

@@ -30,6 +30,10 @@
 //! - [`LedgerEvent::Dropped`] — an unconfirmed tx went 48 h unseen (the 48 h
 //!   clock is owned by the Broadcaster, P3-B3-2) → Dropped (and releases
 //!   the inputs it held).
+//! - [`LedgerEvent::OwnBroadcastUndone`] — an own send that was recorded
+//!   before its broadcast (P6-X01) was provably not taken by the network:
+//!   the provisional row, its outputs and its input holds are removed, as
+//!   if the send had never been recorded.
 //!
 //! **Final rule (PLAN §5.13):** a confirmed tx at height `h` is `Final` when
 //! it has at least [`FINALITY_DEPTH`] (6) confirmations and every header
@@ -195,6 +199,20 @@ pub enum LedgerEvent {
     /// Instant → `Dropped`, terminal. The 48 h clock itself is owned by the
     /// Broadcaster (P3-B3-2), which emits this event when it fires.
     Dropped { txid: Txid },
+    /// P6-X01 (closing-review finding 103): an own send is recorded with
+    /// [`LedgerEvent::OwnBroadcast`] BEFORE it is handed to the network, so
+    /// a kill during the broadcast cannot forget it. When the broadcast then
+    /// proves the tx was not taken (never written to a peer, or rejected by
+    /// every peer it was written to), this event undoes that provisional
+    /// record: the row and its outputs are deleted and its inputs become
+    /// spendable again.
+    ///
+    /// It only undoes a row that is still exactly what `OwnBroadcast` wrote:
+    /// own, `Pending`, unmined, relayed by no peer, and with none of its
+    /// outputs spent. Any other row (a peer relayed it, a lock or a block
+    /// arrived, the txid is unknown) is left as it is — the network knows
+    /// the tx, so the wallet keeps it. Never an error for those cases.
+    OwnBroadcastUndone { txid: Txid },
 }
 
 /// Chain context the Final rule needs; persisted in `settings` so
@@ -683,6 +701,9 @@ impl Ledger {
             LedgerEvent::Reorg { fork_height } => self.on_reorg(*fork_height, conn).map(Some),
             LedgerEvent::Conflict { txid, by } => self.on_conflict(txid, by, conn).map(|_| None),
             LedgerEvent::Dropped { txid } => self.on_drop(txid, conn).map(|_| None),
+            LedgerEvent::OwnBroadcastUndone { txid } => {
+                self.on_own_undone(txid, conn).map(|_| None)
+            }
         };
         // Bump the change counter inside the savepoint before the RELEASE
         // (P6-A2f): readers key their history utxo-map cache on it, so the
@@ -1577,10 +1598,10 @@ impl Ledger {
         // a spend a competing tx already recorded.
         //
         // P6-BADGE-1 (P6-FSHOTS-F2 repro): the hold runs for an `Instant`
-        // row too. `RecordingBroadcaster` records this event only after
-        // `broadcast()` returns, which can take the whole echo budget (30 s
-        // seen); meanwhile peer echoes and a verified IS lock can book the
-        // row Pending → Instant first. We still authored and signed the tx,
+        // row too. Since P6-X01 `RecordingBroadcaster` records this event
+        // before the broadcast, but a restart's reload or a queued replay
+        // can still apply it after peer echoes and a verified IS lock
+        // booked the row Pending → Instant. We still authored and signed the tx,
         // so its inputs are held whatever unmined state the row reached —
         // otherwise they stay selectable, `balances` counts them plus the
         // change, and the next `send` picks the same coins again
@@ -1933,6 +1954,34 @@ impl Ledger {
             params![txid.as_bytes().to_vec()],
         )?;
         sync_utxo_status(conn, txid, row.status, TxStatus::Dropped)?;
+        Ok(())
+    }
+
+    /// [`LedgerEvent::OwnBroadcastUndone`]: remove a provisional own row
+    /// the network provably never took. A no-op unless the row is still
+    /// own, `Pending`, unmined, unrelayed and unspent (see the event).
+    fn on_own_undone(&self, txid: &Txid, conn: &Connection) -> Result<(), LedgerError> {
+        let id = txid.as_bytes().to_vec();
+        let provisional: bool = conn.query_row_cached(
+            "SELECT EXISTS(SELECT 1 FROM transactions t
+                 WHERE t.txid = ?1 AND t.is_own = 1 AND t.status = 'Pending'
+                   AND t.height IS NULL AND t.relay_peer_count = 0
+                   AND NOT EXISTS (SELECT 1 FROM utxos u
+                       WHERE u.txid = t.txid AND u.spent_by_txid IS NOT NULL))",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !provisional {
+            return Ok(());
+        }
+        // Release the inputs it held, then drop its outputs and the row.
+        conn.execute_cached(
+            "UPDATE utxos SET spent_by_txid = NULL, spent_by_vin = NULL
+             WHERE spent_by_txid = ?1",
+            params![id],
+        )?;
+        conn.execute_cached("DELETE FROM utxos WHERE txid = ?1", params![id])?;
+        conn.execute_cached("DELETE FROM transactions WHERE txid = ?1", params![id])?;
         Ok(())
     }
 

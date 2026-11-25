@@ -1407,8 +1407,9 @@ async fn a_wallet_switch_ends_the_run_and_the_next_wallet_gets_none_of_it() {
 /// P6-V24b (the V24a review's note 2): from Queued to Sent a run's coin is
 /// never free for a draft. While its transaction is queued or in flight it
 /// is reserved; the RecordingBroadcaster writes the ledger's own-broadcast
-/// row (the hold) before it returns, and only then is the transaction Sent
-/// and its coins out of the reserved set.
+/// row (the hold) before it sends (P6-X01, closing-review finding 103: a
+/// kill mid-broadcast must not forget the transaction), and only after it
+/// returns is the transaction Sent and its coins out of the reserved set.
 #[tokio::test]
 async fn a_coin_is_reserved_until_sent_and_held_by_the_ledger_after() {
     let mut fx = Fx::hd("queued-to-sent").await;
@@ -1426,13 +1427,17 @@ async fn a_coin_is_reserved_until_sent_and_held_by_the_ledger_after() {
     let id = fx.plan(THRESHOLD, None).await.id.unwrap();
     fx.confirm(id).await.unwrap();
 
-    // In flight: still Queued, so reserved; the ledger knows nothing yet.
+    // In flight: still Queued, so reserved; the ledger's row is there
+    // already (P6-X01: recorded before the broadcast).
     fx.until("the broadcast in flight", |_| fx.bc.entered().len() == 1)
         .await;
     let txid = fx.bc.entered()[0].txid();
     let s = fx.core().consolidation_status().await.unwrap();
     assert_eq!(s.txs[0].state, ConsolidationTxState::Queued);
-    assert!(fx.ledger().status_of(&txid).unwrap().is_none());
+    assert!(
+        fx.ledger().status_of(&txid).unwrap().is_some(),
+        "the own-broadcast row is written before the broadcast"
+    );
     let d = fx.core().draft_send(send_all.clone()).await.unwrap();
     assert_eq!(
         d.inputs
@@ -1449,7 +1454,7 @@ async fn a_coin_is_reserved_until_sent_and_held_by_the_ledger_after() {
         .await;
     assert!(
         fx.ledger().status_of(&txid).unwrap().is_some(),
-        "the own-broadcast row is written before the transaction is Sent"
+        "the own-broadcast row stays once the transaction is Sent"
     );
     assert_eq!(rec.done(), 1);
     let d = fx.core().draft_send(send_all).await.unwrap();
