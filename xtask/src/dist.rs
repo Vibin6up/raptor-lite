@@ -28,11 +28,17 @@
 //! The release tree (finding 323): dist reads every tag on HEAD (`git tag
 //! --points-at HEAD`) and wants `v{version}` among them; other tags (the phase
 //! gate's `phase-N`) are ignored, and a version-shaped tag that is not
-//! `v{version}` fails. A tree with uncommitted or untracked changes builds
-//! with `-dirty` after the commit About shows (`RL_BUILD_COMMIT`). With signing
-//! configured (`RL_MINISIGN_KEY`, or for `windows` the Authenticode pair) dist
-//! refuses a dirty tree and an untagged HEAD; `--allow-dirty` lifts both for a
-//! local run (`cargo xtask dist linux --allow-dirty`).
+//! `v{version}` fails. dist refuses a dirty tree (uncommitted or untracked
+//! changes) and an untagged HEAD whatever the signing setup (delta a6 F1: the
+//! minisign key stays off this box, so the build box never "has signing").
+//! `--allow-dirty` (never the default) makes a TEST build of such a tree
+//! (`cargo xtask dist linux --allow-dirty`): About shows the commit with
+//! `-dirty` when the tree has changes (`RL_BUILD_COMMIT`), dist prints no
+//! signing commands and ends with "NOT a release build: do not sign or
+//! publish these files", and a test build with signing configured fails
+//! before the build. The tree is checked again right after the build (a
+//! change during it fails the run), and one dist run at a time holds the
+//! build dir's `dist/.dist.lock`.
 //!
 //! Builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
 //! your recommendation."): dist's own `cargo build` maps the workspace root,
@@ -54,7 +60,8 @@
 //! fails if it changed without being committed (or the About screen lost its
 //! `AboutSlint` badge, or the royalty-free text is missing). Every artifact
 //! (AppImage, deb, Windows zip) carries a `LICENSES/` folder with the
-//! license list, and dist verifies the folder landed inside the produced
+//! license list (the deb under `usr/share/doc/raptor-lite/`), and dist
+//! verifies the folder landed inside the produced
 //! artifacts. Verification is otherwise `tools/verify-release.sh <dir>`
 //! (checksums, then minisign when a public key is present — the minisign
 //! secret key stays off this box, D4).
@@ -64,7 +71,10 @@
 //! them. The .deb's `Depends` lists the shared libraries `ldd` shows the GUI
 //! needs, mapped to Debian/Ubuntu package names via a static table — a library
 //! outside the table fails the build (fail closed: a new dependency must not
-//! silently drop a `Depends` entry). The Windows zip bundles the mingw
+//! silently drop a `Depends` entry) — plus what the GUI loads at run time,
+//! which `ldd` cannot see (`DEB_RUNTIME_DEPENDS`: libdbus-1-3 for the
+//! Save/Open dialogs' portal, tzdata for local times), and Recommends
+//! `xdg-desktop-portal | zenity`. The Windows zip bundles the mingw
 //! runtime DLLs the exes import (unless linked statically) — same fail-closed
 //! rule: an import that is neither a Windows system DLL nor resolvable on the
 //! host fails the build.
@@ -73,7 +83,8 @@
 //! the AppImage's `rl-cli --version` runs; the GUI starts on a display and
 //! stays up 10 s (`timeout`) with no error on stderr or in its own log (a
 //! release build re-launches itself with stderr on `<data>/logs/rl-gui.log`,
-//! which the smoke reads and requires, finding 321) and must boot: it runs
+//! which the smoke reads and requires, with the re-launch's start line;
+//! finding 321, delta a6 GPT F5) and must boot: it runs
 //! on a fresh throw-away `RL_DATA_DIR` (never the builder's wallet dir;
 //! removed afterwards) and must write its chain folder there — a 124 kill
 //! alone is no pass (P6-G15). Run dist under `xvfb-run`, or with no
@@ -112,8 +123,9 @@ pub fn run(rest: &[String]) -> Result<(), String> {
 /// `dist <platform>` options.
 #[derive(Debug, Default, PartialEq)]
 struct DistOpts {
-    /// `--allow-dirty`: a local run may sign a dirty or untagged tree
-    /// (finding 323). The commit About shows still carries `-dirty`.
+    /// `--allow-dirty`: build a dirty or untagged tree as a TEST build, never
+    /// signed or published (finding 323, delta a6 F1). The commit About shows
+    /// still carries `-dirty`.
     allow_dirty: bool,
 }
 
@@ -137,7 +149,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     let root = paths::repo_root()?;
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
-    let commit = release_commit(&root, &version, false, opts)?;
+    let (commit, build) = release_commit(&root, &version, false, opts)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build, if
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
@@ -145,6 +157,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
+    let _lock = lock_out_dir(&out)?;
     check_licenses(&root, &target)?;
     signing_preflight(false)?;
     let builder = builder_paths(&root, &target)?;
@@ -185,6 +198,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     if !st.success() {
         return Err("cargo build --profile dist exited non-zero".into());
     }
+    recheck_tree(&root, &commit)?;
 
     // 2. Sizes — printed for information only (no budget, nothing fails).
     let bin_dir = target.join("dist");
@@ -235,7 +249,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     );
 
     // 10. minisign: the artifacts, then the checksum file (P6-G13).
-    let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums])?;
+    let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums], build)?;
 
     println!("dist: done (commit {commit})");
     println!("  {}", appimage.display());
@@ -243,6 +257,9 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     println!("  {}", sums.display());
     println!("  {minisign}");
     println!("  authenticode: n/a (linux)");
+    if build == Build::Test {
+        println!("dist: {NOT_A_RELEASE}");
+    }
     Ok(())
 }
 
@@ -296,13 +313,14 @@ fn workspace_publisher(root: &Path) -> Result<String, String> {
     Ok(publisher.clone())
 }
 
-/// What the release gate found HEAD to be.
-#[derive(Debug, PartialEq, Eq)]
-enum Release {
-    /// `v{version}` is among HEAD's tags.
-    Tagged,
-    /// No version tag on HEAD: a gate or local build.
-    Untagged,
+/// What a dist run builds (finding 323; delta a6 F1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Build {
+    /// A clean tree whose HEAD carries `v{version}`: a release build.
+    Release,
+    /// `--allow-dirty` on a dirty or untagged tree: a test build. It is never
+    /// signed, and dist prints no signing commands for it.
+    Test,
 }
 
 /// The tree a dist run builds from (finding 323).
@@ -324,45 +342,58 @@ fn version_like_tag(t: &str) -> bool {
         .starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// The release version gate (findings 037, 323), run before any build: a
-/// `0.0.0` workspace never ships; HEAD is tagged when `v{version}` is among
-/// ALL its tags (other tags such as `phase-6` are ignored), and a
-/// version-shaped tag that is not `v{version}` fails. With signing
-/// configured, a dirty tree and an untagged HEAD fail unless `--allow-dirty`.
-fn check_release_version(
-    version: &str,
-    tags: &[String],
-    tree: TreeState,
-) -> Result<Release, String> {
+/// The release version gate (findings 037, 323; delta a6 F1), run before any
+/// build: a `0.0.0` workspace never ships; HEAD is tagged when `v{version}`
+/// is among ALL its tags (other tags such as `phase-6` are ignored), and a
+/// version-shaped tag that is not `v{version}` fails. A dirty tree or an
+/// untagged HEAD fails whatever the signing setup (the minisign key stays
+/// off this box, so "signing configured" says nothing about a release),
+/// unless `--allow-dirty` makes it a test build; a test build with signing
+/// configured fails too, so no release key ever signs one.
+fn check_release_version(version: &str, tags: &[String], tree: TreeState) -> Result<Build, String> {
     if version == "0.0.0" {
         return Err("dist: refusing a 0.0.0 release (set [workspace.package] version)".into());
     }
     let want = format!("v{version}");
-    let release = if tags.contains(&want) {
-        Release::Tagged
+    let tagged = if tags.contains(&want) {
+        true
     } else if let Some(t) = tags.iter().find(|t| version_like_tag(t)) {
         return Err(format!(
             "dist: tag `{t}` does not match the workspace version `{version}` (expected `{want}`)"
         ));
     } else {
-        Release::Untagged
+        false
     };
-    if tree.signing && !tree.allow_dirty {
-        if tree.dirty {
-            return Err(
-                "dist: refusing to sign a build from a dirty tree (commit or stash the changes; \
-                 --allow-dirty for a local run)"
-                    .into(),
-            );
-        }
-        if release == Release::Untagged {
-            return Err(format!(
-                "dist: refusing to sign an untagged build (tag HEAD `{want}`; --allow-dirty for a \
-                 local run)"
-            ));
-        }
+    if tagged && !tree.dirty {
+        return Ok(Build::Release);
     }
-    Ok(release)
+    let why = not_release_reasons(tree.dirty, tagged, &want);
+    if !tree.allow_dirty {
+        return Err(format!(
+            "dist: not a release tree ({why}): a release builds from a clean tree whose HEAD \
+             carries `{want}` (commit or stash the changes, tag HEAD). `--allow-dirty` makes a \
+             test build instead, which is never signed or published"
+        ));
+    }
+    if tree.signing {
+        return Err(format!(
+            "dist: refusing to sign a test build ({why}; --allow-dirty): unset \
+             {ENV_MINISIGN_KEY}, {ENV_PFX} and {ENV_PASS_FILE}, or build a clean tree tagged `{want}`"
+        ));
+    }
+    Ok(Build::Test)
+}
+
+/// Why a tree is not a release tree, for the gate's messages.
+fn not_release_reasons(dirty: bool, tagged: bool, want: &str) -> String {
+    let mut why = Vec::new();
+    if dirty {
+        why.push("uncommitted or untracked changes".to_string());
+    }
+    if !tagged {
+        why.push(format!("HEAD has no tag `{want}`"));
+    }
+    why.join(", ")
 }
 
 /// The commit About shows (`RL_BUILD_COMMIT`): HEAD's short hash, with
@@ -384,11 +415,15 @@ fn head_tags(root: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Uncommitted or untracked (not ignored) changes in the tree.
+/// Uncommitted or untracked (not ignored) changes in the tree. Untracked
+/// files are asked for explicitly: a builder's `status.showUntrackedFiles=no`
+/// would hide them from a plain `git status` (delta a6 F1, GPT F2).
 fn tree_dirty(root: &Path) -> Result<bool, String> {
-    Ok(!paths::git(root, &["status", "--porcelain"])?
-        .trim()
-        .is_empty())
+    Ok(
+        !paths::git(root, &["status", "--porcelain", "--untracked-files=normal"])?
+            .trim()
+            .is_empty(),
+    )
 }
 
 /// Is a signing step configured for this run? minisign, or for `windows`
@@ -398,31 +433,74 @@ fn signing_configured(windows: bool) -> Result<bool, String> {
     Ok(minisign != Signing::Skipped || (windows && authenticode != Signing::Skipped))
 }
 
-/// Run the release gate on the real tree and return the build commit.
+/// Run the release gate on the real tree; returns the build commit and what
+/// the run builds.
 fn release_commit(
     root: &Path,
     version: &str,
     windows: bool,
     opts: &DistOpts,
-) -> Result<String, String> {
+) -> Result<(String, Build), String> {
     let tags = head_tags(root)?;
     let tree = TreeState {
         dirty: tree_dirty(root)?,
         signing: signing_configured(windows)?,
         allow_dirty: opts.allow_dirty,
     };
-    let release = check_release_version(version, &tags, tree)?;
+    let build = check_release_version(version, &tags, tree)?;
     let commit = build_commit(&head_commit(root)?, tree.dirty);
-    if release == Release::Untagged {
-        println!("dist: untagged build");
+    let want = format!("v{version}");
+    match build {
+        Build::Release => println!("dist: release build — HEAD is tagged {want}, tree clean"),
+        Build::Test => {
+            let why = not_release_reasons(tree.dirty, tags.contains(&want), &want);
+            println!(
+                "dist: TEST build (--allow-dirty; {why}) — About shows commit {commit}; \
+                 {NOT_A_RELEASE}"
+            );
+        }
     }
-    if tree.dirty {
-        println!("dist: dirty tree — About shows commit {commit} (not a release build)");
+    Ok((commit, build))
+}
+
+/// A test build's verdict, printed when the gate passes it and again as the
+/// run's last line.
+const NOT_A_RELEASE: &str = "NOT a release build: do not sign or publish these files";
+
+/// The tree must still be the one the gate passed (delta a6, GPT F2): an
+/// edit, commit or checkout during the build would ship source that the
+/// commit About shows does not name. Run right after the build.
+fn recheck_tree(root: &Path, commit: &str) -> Result<(), String> {
+    let now = build_commit(&head_commit(root)?, tree_dirty(root)?);
+    match now == commit {
+        true => Ok(()),
+        false => Err(format!(
+            "dist: the tree changed during the build (built as {commit}, now {now}): run dist \
+             again on an unchanged tree"
+        )),
     }
-    if tree.signing && tree.allow_dirty && (tree.dirty || release == Release::Untagged) {
-        println!("dist: --allow-dirty — signing a dirty or untagged tree for a local run");
+}
+
+/// One dist run per build dir at a time (delta a6, GPT F3): two runs would
+/// empty each other's staging folders and could package each other's
+/// files. The lock is held until the returned file is dropped (the end of
+/// the run); a second run fails at once instead of waiting.
+fn lock_out_dir(out: &Path) -> Result<std::fs::File, String> {
+    let p = out.join(".dist.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&p)
+        .map_err(|e| format!("open {}: {e}", p.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "dist: another dist run is using {} — wait for it to finish",
+            out.display()
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", p.display())),
     }
-    Ok(commit)
 }
 
 /// HEAD's short commit for About (`RL_BUILD_COMMIT`); build.rs may not run
@@ -458,6 +536,10 @@ fn copy_file(src: &Path, dst: &Path) -> Result<(), String> {
                 .map_err(|e| format!("chmod {}: {e}", dst.display()))?;
         }
     }
+    // No executable bit off unix; the stat above still fails a missing source
+    // early (and keeps the Windows-target clippy run free of unused-variable).
+    #[cfg(not(unix))]
+    let _ = st;
     Ok(())
 }
 
@@ -1089,31 +1171,56 @@ fn offbox_minisign_text(files: &[&Path]) -> String {
     t
 }
 
+/// What dist prints when it does not sign (delta a6 F1): for a release build
+/// the off-box signing commands; for a test build no commands at all, only
+/// that it must not be signed. Returns (the summary's status line, the text).
+fn unsigned_report(build: Build, files: &[&Path]) -> (String, String) {
+    match build {
+        Build::Release => {
+            let line = format!("minisign: skipped ({ENV_MINISIGN_KEY} not set)");
+            let text = format!(
+                "dist: {line}. Sign on the box that holds the key:\n{}",
+                offbox_minisign_text(files)
+            );
+            (line, text)
+        }
+        Build::Test => {
+            let line = "minisign: not signed (test build)".to_string();
+            let text = format!("dist: {line} — {NOT_A_RELEASE}\n");
+            (line, text)
+        }
+    }
+}
+
 /// minisign over the release `files` (the artifacts, then the checksum file),
 /// then `tools/verify-release.sh` must pass; without `RL_MINISIGN_KEY`, print
-/// the off-box commands instead. Returns the status line for the summary.
+/// the off-box commands instead. A test build is never signed (the gate
+/// refuses one with signing configured). Returns the summary's status line.
 fn minisign_release(
     root: &Path,
     target: &Path,
     platform: &str,
     files: &[&Path],
+    build: Build,
 ) -> Result<String, String> {
     // This run rebuilt the files: a signature left beside one no longer matches.
     for f in files {
         let _ = std::fs::remove_file(minisig_path(f));
     }
-    match minisign_steps(&process_env, files)? {
-        Signing::Skipped => {
-            let line = format!("minisign: skipped ({ENV_MINISIGN_KEY} not set)");
-            println!("dist: {line}. Sign on the box that holds the key:");
-            print!("{}", offbox_minisign_text(files));
+    match (build, minisign_steps(&process_env, files)?) {
+        (_, Signing::Skipped) => {
+            let (line, text) = unsigned_report(build, files);
+            print!("{text}");
             Ok(line)
         }
-        Signing::Steps(steps) => {
+        (Build::Release, Signing::Steps(steps)) => {
             run_sign_steps(&steps)?;
             verify_signed(root, target, platform, files)?;
             Ok("minisign: signed, verify-release ok".into())
         }
+        (Build::Test, Signing::Steps(_)) => Err(format!(
+            "dist: refusing to sign a test build ({ENV_MINISIGN_KEY} is set)"
+        )),
     }
 }
 
@@ -1400,10 +1507,32 @@ fn dep_packages(bin: &Path) -> Result<Vec<String>, String> {
     Ok(pkgs)
 }
 
+/// The packages the GUI loads at run time, which `ldd` cannot see (delta a6
+/// F2): rfd's Save/Open dialogs `dlopen` libdbus-1.so.3 to reach the desktop
+/// portal (zenity is rfd's fallback; the control file Recommends both), and
+/// jiff reads the system time-zone database under /usr/share/zoneinfo.
+const DEB_RUNTIME_DEPENDS: [&str; 2] = ["libdbus-1-3", "tzdata"];
+
+/// The control `Depends`: the `ldd` packages plus `DEB_RUNTIME_DEPENDS`,
+/// deduplicated and sorted.
+fn deb_depends(mut pkgs: Vec<String>) -> Vec<String> {
+    for p in DEB_RUNTIME_DEPENDS {
+        if !pkgs.iter().any(|q| q == p) {
+            pkgs.push(p.to_string());
+        }
+    }
+    pkgs.sort();
+    pkgs
+}
+
 /// Where the .deb installs the desktop entry and the 512x512 icon (finding
 /// 053): after `apt install` the app is in the desktop menu.
 const DEB_DESKTOP: &str = "usr/share/applications/raptor-lite.desktop";
 const DEB_ICON: &str = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
+/// The package's doc folder, which holds the `LICENSES/` folder (P6-X14: it
+/// was staged at the deb's root, so `apt install` wrote /LICENSES/).
+const DEB_DOC_DIR: &str = "usr/share/doc/raptor-lite";
+const DEB_LICENSES: &str = "usr/share/doc/raptor-lite/LICENSES/THIRD_PARTY_LICENSES.html";
 
 /// The Debian form of the workspace version (finding 053). Debian reads the
 /// text after the last `-` as the package revision, so `1.0.0-rc.1` would
@@ -1430,7 +1559,7 @@ fn build_deb(
     version: &str,
 ) -> Result<PathBuf, String> {
     let stage = stage_deb_tree(root, out, gui_bin, cli_bin)?;
-    let pkgs = dep_packages(&stage.join("usr/bin/rl-gui"))?;
+    let pkgs = deb_depends(dep_packages(&stage.join("usr/bin/rl-gui"))?);
     let installed_size = installed_size_kib(&stage)?;
 
     let control = std::fs::read_to_string(root.join("packaging/linux/deb/control"))
@@ -1480,7 +1609,7 @@ fn stage_deb_tree(
     let pkg = root.join("packaging/linux");
     copy_file(&pkg.join("raptor-lite.desktop"), &stage.join(DEB_DESKTOP))?;
     copy_file(&pkg.join("raptor-lite.png"), &stage.join(DEB_ICON))?;
-    stage_licenses(root, &stage)?;
+    stage_licenses(root, &stage.join(DEB_DOC_DIR))?;
     Ok(stage)
 }
 
@@ -1517,12 +1646,13 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     let version = workspace_version(&root)?;
     let publisher = workspace_publisher(&root)?;
     println!("dist windows: version {version}, publisher {publisher}");
-    let commit = release_commit(&root, &version, true, opts)?;
+    let (commit, build) = release_commit(&root, &version, true, opts)?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build.
     let target = crate::target_dir(&root)?;
     let out = target.join("dist");
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
+    let _lock = lock_out_dir(&out)?;
     check_licenses(&root, &target)?;
     signing_preflight(true)?;
     let builder = builder_paths(&root, &target)?;
@@ -1568,6 +1698,7 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
             "cargo build --profile dist --target x86_64-pc-windows-gnu exited non-zero".into(),
         );
     }
+    recheck_tree(&root, &commit)?;
 
     // 2. Sizes — printed for information only (no budget, nothing fails).
     let gui_bin = bin_dir.join("rl-gui.exe");
@@ -1651,7 +1782,7 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     );
 
     // 9. minisign: the artifacts, then the checksum file (P6-G13).
-    let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums])?;
+    let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums], build)?;
 
     println!("dist: done (commit {commit})");
     println!("  {}", zip.display());
@@ -1659,6 +1790,9 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     println!("  {}", sums.display());
     println!("  {minisign}");
     println!("  {authenticode}");
+    if build == Build::Test {
+        println!("dist: {NOT_A_RELEASE}");
+    }
     Ok(())
 }
 
@@ -2680,12 +2814,19 @@ fn smoke_gui_for(appimage: &Path, display: &str, secs: u32) -> Result<(), String
         let log = smoke_log(&data);
         remove_dir(&data);
         let (code, _stdout, stderr) = run?;
-        let Some(log) = log else {
+        let Some(log) = log.map_err(|e| format!("{e}\nGUI stderr:\n{stderr}"))? else {
             return Err(format!(
                 "smoke: the GUI wrote no log ({GUI_LOG} missing in its fresh data dir; exit \
                  {code}) — a release build sends its stderr there\nGUI stderr:\n{stderr}"
             ));
         };
+        if !log.lines().any(smoke_log_start_line) {
+            return Err(format!(
+                "smoke: the GUI's log has no start line (`{GUI_LOG_START}<version> start …`, \
+                 written by the release re-launch before the app runs; exit {code})\n\
+                 GUI stderr:\n{stderr}\nGUI log ({GUI_LOG}):\n{log}"
+            ));
+        }
         let output = format!("GUI stderr:\n{stderr}\nGUI log ({GUI_LOG}):\n{log}");
         let scanned = format!("{stderr}\n{log}");
         let errors = smoke_bad_lines(&scanned);
@@ -2763,17 +2904,37 @@ fn smoke_data_booted(data: &Path) -> bool {
 }
 
 /// The app's own log in the smoke's data dir (finding 321): the rotated
-/// part (when present) then `rl-gui.log`. None when `rl-gui.log` is missing.
-fn smoke_log(data: &Path) -> Option<String> {
-    let current = std::fs::read(data.join(GUI_LOG)).ok()?;
-    let mut text = std::fs::read(data.join(GUI_LOG_ROTATED))
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+/// part (when present) then `rl-gui.log`. Ok(None) when `rl-gui.log` is
+/// missing; a log that exists but cannot be read (either part) is an error,
+/// never an empty log (delta a6, GPT F5).
+fn smoke_log(data: &Path) -> Result<Option<String>, String> {
+    let read = |rel: &str| match std::fs::read(data.join(rel)) {
+        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("smoke: cannot read the GUI's {rel}: {e}")),
+    };
+    let Some(current) = read(GUI_LOG)? else {
+        return Ok(None);
+    };
+    let mut text = read(GUI_LOG_ROTATED)?.unwrap_or_default();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&String::from_utf8_lossy(&current));
-    Some(text)
+    text.push_str(&current);
+    Ok(Some(text))
+}
+
+/// The start of the line rl-gui's release re-launch writes into its log
+/// before the app runs (`log_file::run_child`: `--- raptor-lite <version>
+/// start (unix time <n>)`; the test `smoke_log_names_match_rl_gui` keeps the
+/// two equal).
+const GUI_LOG_START: &str = "--- raptor-lite ";
+
+/// Is `line` the re-launch's start line? Its presence shows the smoke read
+/// the log of this run's app, not an empty or unrelated file.
+fn smoke_log_start_line(line: &str) -> bool {
+    line.strip_prefix(GUI_LOG_START)
+        .is_some_and(|rest| rest.contains(" start (unix time "))
 }
 
 /// The smoke scan (P6-G-F2): the lines of `stderr` that fail it.
@@ -2873,7 +3034,7 @@ fn smoke_deb(deb: &Path) -> Result<(), String> {
     deb_contents_verdict(&stdout).map_err(|e| format!("{e}\n{stdout}"))?;
     println!(
         "dist: smoke ok — deb contents carry usr/bin/rl-gui, usr/bin/rl-cli (executable), \
-         {LICENSES_DIR}/{THIRD_PARTY_LICENSES}, {DEB_DESKTOP} and {DEB_ICON}"
+         {DEB_LICENSES}, {DEB_DESKTOP} and {DEB_ICON}"
     );
     Ok(())
 }
@@ -2889,21 +3050,27 @@ fn executable_mode(mode: &str) -> bool {
 }
 
 /// The `dpkg-deb --contents` check, pure (P6-G15): the listing must hold
-/// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list, the desktop entry
-/// (`DEB_DESKTOP`) and the icon (`DEB_ICON`). Err names every missing path.
-/// Finding 321: the two binaries must also carry an executable mode.
+/// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list (`DEB_LICENSES`), the
+/// desktop entry (`DEB_DESKTOP`) and the icon (`DEB_ICON`), each at exactly
+/// that path (delta a6, GPT F6: `./opt/usr/bin/rl-gui` is not
+/// `usr/bin/rl-gui`). Err names every missing path. Finding 321: the two
+/// binaries must also carry an executable mode.
 fn deb_contents_verdict(listing: &str) -> Result<(), String> {
-    let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
     let wanted = [
         DEB_BINARIES[0],
         DEB_BINARIES[1],
-        lic.as_str(),
+        DEB_LICENSES,
         DEB_DESKTOP,
         DEB_ICON,
     ];
+    // A listing line ends with the member path (`./usr/bin/rl-gui`); none
+    // of the wanted paths holds a space.
     let line_for = |w: &str| {
-        let tail = format!("/{w}");
-        listing.lines().find(|l| l.trim_end().ends_with(&tail))
+        listing.lines().find(|l| {
+            l.split_whitespace()
+                .last()
+                .is_some_and(|p| p.strip_prefix("./").unwrap_or(p) == w)
+        })
     };
     let missing: Vec<&str> = wanted
         .into_iter()
@@ -3139,31 +3306,26 @@ mod tests {
         assert!(check_release_version("1.0.0-rc.1", &tags(&["1.0.0-rc.1"]), PLAIN).is_err());
         assert_eq!(
             check_release_version("1.0.0-rc.1", &tags(&["v1.0.0-rc.1"]), PLAIN),
-            Ok(Release::Tagged)
+            Ok(Build::Release)
         );
-        assert_eq!(
-            check_release_version("1.0.0-rc.1", &[], PLAIN),
-            Ok(Release::Untagged)
-        );
+        assert!(check_release_version("1.0.0-rc.1", &[], PLAIN).is_err());
     }
 
     /// Finding 323: every tag on HEAD counts (the phase gate's own `phase-6`
-    /// beside the release tag is ignored), and a signed run refuses a dirty
-    /// tree or an untagged HEAD unless `--allow-dirty`.
+    /// beside the release tag is ignored). Delta a6 F1 (Fable F1 + GPT F1):
+    /// a dirty tree or an untagged HEAD is refused WITHOUT signing configured
+    /// — the real release route, the key being off this box — unless
+    /// `--allow-dirty` makes it a test build, which signing then refuses.
     #[test]
-    fn release_gate_reads_every_tag_and_refuses_a_dirty_or_untagged_signed_tree() {
+    fn release_gate_refuses_a_dirty_or_untagged_tree_whatever_the_signing() {
         let v = "1.0.0-rc.1";
         for order in [["phase-6", "v1.0.0-rc.1"], ["v1.0.0-rc.1", "phase-6"]] {
             assert_eq!(
                 check_release_version(v, &tags(&order), PLAIN),
-                Ok(Release::Tagged),
+                Ok(Build::Release),
                 "{order:?}"
             );
         }
-        assert_eq!(
-            check_release_version(v, &tags(&["phase-6"]), PLAIN),
-            Ok(Release::Untagged)
-        );
         for wrong in [&["v0.9.0"][..], &["phase-6", "v0.9.0"][..]] {
             let e = check_release_version(v, &tags(wrong), PLAIN).unwrap_err();
             assert!(
@@ -3171,40 +3333,124 @@ mod tests {
                 "{e}"
             );
         }
-        let signing = TreeState {
-            signing: true,
-            ..PLAIN
-        };
-        let dirty_signing = TreeState {
-            dirty: true,
-            ..signing
-        };
-        let e = check_release_version(v, &tags(&["v1.0.0-rc.1"]), dirty_signing).unwrap_err();
-        assert!(
-            e.contains("dirty tree") && e.contains("--allow-dirty"),
-            "{e}"
-        );
-        let e = check_release_version(v, &tags(&["phase-6"]), signing).unwrap_err();
-        assert!(e.contains("untagged") && e.contains("--allow-dirty"), "{e}");
-        assert_eq!(
-            check_release_version(v, &tags(&["phase-6", "v1.0.0-rc.1"]), signing),
-            Ok(Release::Tagged)
-        );
-        // --allow-dirty: a local run may sign a dirty, untagged tree...
-        let local = TreeState {
-            allow_dirty: true,
-            ..dirty_signing
-        };
-        assert_eq!(check_release_version(v, &[], local), Ok(Release::Untagged));
-        // ...but never a 0.0.0 workspace or a wrong version tag.
-        assert!(check_release_version("0.0.0", &[], local).is_err());
-        assert!(check_release_version(v, &tags(&["v0.9.0"]), local).is_err());
-        // Unsigned builds stay possible, dirty or not.
         let dirty = TreeState {
             dirty: true,
             ..PLAIN
         };
-        assert_eq!(check_release_version(v, &[], dirty), Ok(Release::Untagged));
+        let signing = TreeState {
+            signing: true,
+            ..PLAIN
+        };
+        // Signing off (the off-box key) and signing on: refused alike.
+        for (name, tree) in [
+            ("unsigned", PLAIN),
+            ("signing", signing),
+            ("unsigned dirty", dirty),
+            (
+                "signing dirty",
+                TreeState {
+                    signing: true,
+                    ..dirty
+                },
+            ),
+        ] {
+            let e = check_release_version(v, &tags(&["phase-6"]), tree).unwrap_err();
+            assert!(
+                e.contains("not a release tree")
+                    && e.contains("HEAD has no tag `v1.0.0-rc.1`")
+                    && e.contains("--allow-dirty"),
+                "{name}: {e}"
+            );
+        }
+        for tree in [
+            dirty,
+            TreeState {
+                signing: true,
+                ..dirty
+            },
+        ] {
+            let e = check_release_version(v, &tags(&["v1.0.0-rc.1"]), tree).unwrap_err();
+            assert!(
+                e.contains("uncommitted or untracked changes") && !e.contains("no tag"),
+                "{e}"
+            );
+        }
+        // A clean tagged tree is a release, signed here or off the box.
+        assert_eq!(
+            check_release_version(v, &tags(&["phase-6", "v1.0.0-rc.1"]), signing),
+            Ok(Build::Release)
+        );
+        // --allow-dirty: a test build of a dirty or untagged tree...
+        let test = TreeState {
+            allow_dirty: true,
+            ..dirty
+        };
+        assert_eq!(check_release_version(v, &[], test), Ok(Build::Test));
+        assert_eq!(
+            check_release_version(v, &tags(&["v1.0.0-rc.1"]), test),
+            Ok(Build::Test)
+        );
+        let untagged_test = TreeState {
+            allow_dirty: true,
+            ..PLAIN
+        };
+        assert_eq!(
+            check_release_version(v, &[], untagged_test),
+            Ok(Build::Test)
+        );
+        // ...a clean tagged tree is still a release with the flag...
+        assert_eq!(
+            check_release_version(v, &tags(&["v1.0.0-rc.1"]), untagged_test),
+            Ok(Build::Release)
+        );
+        // ...a test build is never signed...
+        let e = check_release_version(
+            v,
+            &[],
+            TreeState {
+                signing: true,
+                ..test
+            },
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("refusing to sign a test build") && e.contains(ENV_MINISIGN_KEY),
+            "{e}"
+        );
+        // ...and never a 0.0.0 workspace or a wrong version tag.
+        assert!(check_release_version("0.0.0", &[], test).is_err());
+        assert!(check_release_version(v, &tags(&["v0.9.0"]), test).is_err());
+    }
+
+    /// Delta a6 F1: a test build prints no signing commands, only that it is
+    /// not a release; a release build without the key prints the off-box
+    /// commands.
+    #[test]
+    fn a_test_build_gets_no_signing_commands() {
+        let (a, s) = (
+            Path::new("/t/dist/a.deb"),
+            Path::new("/t/dist/SHA256SUMS-linux"),
+        );
+        let (line, text) = unsigned_report(Build::Test, &[a, s]);
+        assert_eq!(line, "minisign: not signed (test build)");
+        assert!(
+            text.contains("NOT a release build: do not sign or publish"),
+            "{text}"
+        );
+        for never in ["minisign -S", "Sign on the box", "verify-release", "a.deb"] {
+            assert!(
+                !text.contains(never),
+                "a test build printed `{never}`:\n{text}"
+            );
+        }
+        let (line, text) = unsigned_report(Build::Release, &[a, s]);
+        assert!(line.contains("skipped"), "{line}");
+        assert!(
+            text.contains("Sign on the box that holds the key")
+                && text.contains("minisign -S -s ~/.minisign/minisign.key -m a.deb")
+                && text.contains("ED7C043C2A7A9F70"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3259,11 +3505,42 @@ mod tests {
         assert!(found.contains(&"v1.0.0-rc.1".to_string()), "{found:?}");
         assert_eq!(
             check_release_version("1.0.0-rc.1", &found, PLAIN),
-            Ok(Release::Tagged)
+            Ok(Build::Release)
         );
         assert_eq!(tree_dirty(&dir), Ok(false));
+        // The gate's commit, then the post-build re-check (delta a6, GPT
+        // F2): an unchanged tree passes...
+        let commit = build_commit(&head_commit(&dir).unwrap(), false);
+        assert_eq!(recheck_tree(&dir, &commit), Ok(()));
+        // ...and a builder config that hides untracked files from `git
+        // status` (delta a6 F1, GPT F2) does not hide them from dist.
+        git(&["config", "status.showUntrackedFiles", "no"]);
         std::fs::write(dir.join("new.rs"), b"x").unwrap();
         assert_eq!(tree_dirty(&dir), Ok(true));
+        // A file that appeared during the build fails the re-check...
+        let e = recheck_tree(&dir, &commit).unwrap_err();
+        assert!(
+            e.contains("changed during the build") && e.contains("-dirty"),
+            "{e}"
+        );
+        // ...and so does a commit made during it.
+        std::fs::remove_file(dir.join("new.rs")).unwrap();
+        git(&["commit", "-q", "--allow-empty", "-m", "c2"]);
+        let e = recheck_tree(&dir, &commit).unwrap_err();
+        assert!(e.contains("changed during the build"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Delta a6, GPT F3: a second dist run on the same build dir fails at
+    /// once while the first holds the lock, and runs once it is released.
+    #[test]
+    fn one_dist_run_per_build_dir() {
+        let dir = scratch("lock");
+        let first = lock_out_dir(&dir).unwrap();
+        let e = lock_out_dir(&dir).unwrap_err();
+        assert!(e.contains("another dist run is using"), "{e}");
+        drop(first);
+        assert!(lock_out_dir(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3588,11 +3865,10 @@ mod tests {
     /// fails the contents check.
     #[test]
     fn deb_binaries_must_be_executable_by_all() {
-        let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
         let all = deb_listing(&[
             "usr/bin/rl-gui",
             "usr/bin/rl-cli",
-            lic.as_str(),
+            DEB_LICENSES,
             DEB_DESKTOP,
             DEB_ICON,
         ]);
@@ -3612,10 +3888,73 @@ mod tests {
         assert!(!executable_mode(""));
     }
 
+    /// Delta a6, GPT F6: every wanted path must be that exact member, not a
+    /// path that only ends with it; and the licence list sits in the
+    /// package's doc folder, not at the filesystem root (P6-X14).
+    #[test]
+    fn deb_contents_want_exact_paths() {
+        let all = [
+            "usr/bin/rl-gui",
+            "usr/bin/rl-cli",
+            DEB_LICENSES,
+            DEB_DESKTOP,
+            DEB_ICON,
+        ];
+        assert_eq!(deb_contents_verdict(&deb_listing(&all)), Ok(()));
+        // Both binaries, executable, but under opt/usr/bin only.
+        let moved = deb_listing(&all)
+            .replace("./usr/bin/rl-gui", "./opt/usr/bin/rl-gui")
+            .replace("./usr/bin/rl-cli", "./opt/usr/bin/rl-cli");
+        assert!(
+            moved.contains("-rwxr-xr-x root/root      1234 2026-11-23 10:00 ./opt/usr/bin/rl-gui")
+        );
+        let e = deb_contents_verdict(&moved).unwrap_err();
+        assert!(e.contains("missing: usr/bin/rl-gui, usr/bin/rl-cli"), "{e}");
+        // The licence list at the deb's root (the old staging) is not it.
+        let lic_at_root = deb_listing(&[
+            all[0],
+            all[1],
+            "LICENSES/THIRD_PARTY_LICENSES.html",
+            all[3],
+            all[4],
+        ]);
+        let e = deb_contents_verdict(&lic_at_root).unwrap_err();
+        assert!(e.contains(DEB_LICENSES), "{e}");
+        assert!(DEB_LICENSES.starts_with(&format!("{DEB_DOC_DIR}/{LICENSES_DIR}/")));
+        // A listing without the `./` prefix reads the same.
+        assert_eq!(
+            deb_contents_verdict(&deb_listing(&all).replace(" ./", " ")),
+            Ok(())
+        );
+    }
+
+    /// Delta a6 F2: the deb depends on what the GUI loads at run time, which
+    /// `ldd` never shows (libdbus for the Save/Open dialogs, tzdata for local
+    /// times), and recommends the portal or zenity.
+    #[test]
+    fn deb_depends_on_what_the_gui_loads_at_run_time() {
+        let got = deb_depends(vec!["libxkbcommon0".into(), "libc6".into()]);
+        assert_eq!(got, ["libc6", "libdbus-1-3", "libxkbcommon0", "tzdata"]);
+        // No duplicate when ldd ever reports one of them.
+        let got = deb_depends(vec!["tzdata".into(), "libc6".into()]);
+        assert_eq!(got, ["libc6", "libdbus-1-3", "tzdata"]);
+        let control =
+            std::fs::read_to_string(repo_root().join("packaging/linux/deb/control")).unwrap();
+        assert!(
+            control.lines().any(|l| l == "Depends: @DEPENDS@"),
+            "{control}"
+        );
+        assert!(
+            control
+                .lines()
+                .any(|l| l == "Recommends: xdg-desktop-portal | zenity"),
+            "{control}"
+        );
+    }
+
     #[test]
     fn deb_contents_need_the_launcher_and_icon() {
-        let lic = format!("{LICENSES_DIR}/{THIRD_PARTY_LICENSES}");
-        let today = ["usr/bin/rl-gui", "usr/bin/rl-cli", lic.as_str()];
+        let today = ["usr/bin/rl-gui", "usr/bin/rl-cli", DEB_LICENSES];
         let desktop = "usr/share/applications/raptor-lite.desktop";
         let icon = "usr/share/icons/hicolor/512x512/apps/raptor-lite.png";
         let no_desktop = deb_listing(&[today[0], today[1], today[2], icon]);
@@ -4391,6 +4730,12 @@ mod tests {
         let tree = stage_deb_tree(root, &out, &bins.join("rl-gui"), &bins.join("rl-cli")).unwrap();
         assert!(!old_lib.exists(), "the deb tree kept usr/lib/old.so");
         assert!(tree.join("usr/bin/rl-cli").is_file() && tree.join(DEB_ICON).is_file());
+        // P6-X14: the licence list goes to the doc folder, not /LICENSES.
+        assert!(tree.join(DEB_LICENSES).is_file(), "no {DEB_LICENSES}");
+        assert!(
+            !tree.join(LICENSES_DIR).exists(),
+            "the deb still stages /LICENSES"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4466,21 +4811,61 @@ mod tests {
         let ok_log = format!(
             "{start}\nlive: 203.0.113.9:10226: connect error: Connection refused (os error 111)"
         );
+        // Delta a6, GPT F5: a log without the re-launch's start line is not
+        // this app's log.
+        let no_start_log = "live: 203.0.113.9:10226: connect error: Connection refused";
         let panic = smoke_stub(&dir.join("panic"), Some(&panic_log));
         let none = smoke_stub(&dir.join("none"), None);
         let ok = smoke_stub(&dir.join("ok"), Some(&ok_log));
-        let (r_panic, r_none, r_ok) = std::thread::scope(|s| {
+        let no_start = smoke_stub(&dir.join("nostart"), Some(no_start_log));
+        let (r_panic, r_none, r_ok, r_no_start) = std::thread::scope(|s| {
             let a = s.spawn(|| smoke_gui_for(&panic, ":99", 2));
             let b = s.spawn(|| smoke_gui_for(&none, ":99", 2));
             let c = s.spawn(|| smoke_gui_for(&ok, ":99", 2));
-            (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
+            let d = s.spawn(|| smoke_gui_for(&no_start, ":99", 2));
+            (
+                a.join().unwrap(),
+                b.join().unwrap(),
+                c.join().unwrap(),
+                d.join().unwrap(),
+            )
         });
         let e = r_panic.expect_err("a panic in the app's log must fail the smoke");
         assert!(e.contains("panicked") && e.contains("errors"), "{e}");
         let e = r_none.expect_err("a missing log must fail the smoke");
         assert!(e.contains("wrote no log"), "{e}");
         assert_eq!(r_ok, Ok(()));
+        let e = r_no_start.expect_err("a log without the start line must fail the smoke");
+        assert!(e.contains("no start line"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Delta a6, GPT F5: a rotated log that exists but cannot be read is an
+    /// error, not an empty part; an absent one is fine.
+    #[test]
+    fn smoke_log_fails_on_an_unreadable_rotated_part() {
+        let data = scratch("smoke-log-read");
+        assert_eq!(smoke_log(&data), Ok(None));
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        std::fs::write(
+            data.join(GUI_LOG),
+            "--- raptor-lite 1 start (unix time 1)\n",
+        )
+        .unwrap();
+        let text = smoke_log(&data).unwrap().unwrap();
+        assert!(text.lines().any(smoke_log_start_line), "{text}");
+        // A directory where the rotated file belongs: read fails (EISDIR).
+        std::fs::create_dir_all(data.join(GUI_LOG_ROTATED)).unwrap();
+        let e = smoke_log(&data).unwrap_err();
+        assert!(
+            e.contains("cannot read") && e.contains("rl-gui.log.1"),
+            "{e}"
+        );
+        assert!(!smoke_log_start_line("--- raptor-lite"));
+        assert!(!smoke_log_start_line(
+            "x --- raptor-lite 1 start (unix time 1)"
+        ));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// The smoke's log names are rl-gui's (xtask cannot depend on rl-gui).
@@ -4500,6 +4885,14 @@ mod tests {
         }
         assert_eq!(GUI_LOG, "logs/rl-gui.log");
         assert_eq!(GUI_LOG_ROTATED, "logs/rl-gui.log.1");
+        // The re-launch's start line, which the smoke requires.
+        assert!(
+            src.contains("\"--- raptor-lite {} start (unix time {})\""),
+            "rl-gui's log start line changed: update GUI_LOG_START / smoke_log_start_line"
+        );
+        assert!(smoke_log_start_line(
+            "--- raptor-lite 1.0.0-rc.1 start (unix time 1764000000)"
+        ));
     }
 
     fn builder(
