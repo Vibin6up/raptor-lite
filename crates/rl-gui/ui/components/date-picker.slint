@@ -449,9 +449,10 @@ export component DatePickerHost inherits Window {
     in-out property<int> today-month <=> KitToday.month;
     in-out property<int> today-day <=> KitToday.day;
 
-    out property<int> year: picker.year;
-    out property<int> month: picker.month;
-    out property<int> day: picker.day;
+    // in-out: the VM-write tests set the date the way the app does (P6-V45-R).
+    in-out property<int> year <=> picker.year;
+    in-out property<int> month <=> picker.month;
+    in-out property<int> day <=> picker.day;
     out property<int> changed-count: 0;
     out property<float> month-pos: picker.month-pos;
     out property<float> day-pos: picker.day-pos;

@@ -1702,3 +1702,121 @@ fn the_two_step_lock_screen_fits_480x360_and_1024x700() {
         }
     }
 }
+
+// ── P6-X04 (closing review 119): the lock screen holds against late results ──
+//
+// A draft or a broadcast runs off the UI thread (a broadcast up to 30 s) and
+// its result rides the VM's result channel. These tests post the markers the
+// production closures post, after the wallet locked: the lock screen must
+// stay, and only an unlock may take it away.
+
+/// A node-less app on Home (the wallet counts as locked: the Lock button
+/// shows the lock screen without a Core round trip).
+fn node_less_home() -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>) {
+    init_no_event_loop();
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO,
+        Screen::Home,
+    )));
+    vm.lock().expect("vm lock").start();
+    vm::wire(&app, &vm);
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    (app, vm)
+}
+
+/// Post one result on the VM's channel and pump it, as the app's tick does.
+fn deliver(vm: &Rc<Mutex<AppVm>>, r: vm::VmResult) {
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(r).expect("the result queues");
+    assert!(
+        vm.lock().expect("vm lock").pump_results(),
+        "the posted result pumped"
+    );
+}
+
+fn assert_lock_screen(app: &Rc<rl_gui::App>, vm: &Rc<Mutex<AppVm>>, why: &str) {
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Lock, "{why}");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "{why} (the shown route)"
+    );
+}
+
+/// 119: `SendConfirmed` lands after a lock. The lock screen stays (no
+/// Home, no "Sent" toast over it); the unlock then lands on Home, the
+/// stack `[Home]`, with the "Sent …" toast, as the send would have ended
+/// without the lock.
+#[test]
+fn a_send_confirmed_after_a_lock_keeps_the_lock_screen() {
+    let (app, vm) = node_less_home();
+    vm.lock().expect("vm lock").navigate(Screen::Send);
+    // Unlocked behaviour is unchanged: a landed draft opens the sheet.
+    deliver(&vm, vm::VmResult::SendSheetOpen { future: false });
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::SendReview);
+
+    // The wallet locks while the broadcast runs.
+    vm.lock().expect("vm lock").lock_pressed();
+    assert_lock_screen(&app, &vm, "the Lock button shows the lock screen");
+
+    let txid = rl_core::Txid::of(&[7]);
+    deliver(&vm, vm::VmResult::SendConfirmed { txid });
+    assert_lock_screen(&app, &vm, "a late SendConfirmed keeps the lock screen");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "",
+        "no Sent toast over the lock screen"
+    );
+    // Any later result still writes the lock screen.
+    deliver(&vm, vm::VmResult::FiatPrice(None));
+    assert_lock_screen(&app, &vm, "a later pump keeps the lock screen");
+
+    // The unlock finishes the send's flow.
+    deliver(&vm, vm::VmResult::Unlock(Ok(())));
+    let v = vm.lock().expect("vm lock");
+    assert_eq!(v.route(), Screen::Home, "the unlock lands on Home");
+    assert_eq!(v.route_depth(), 1, "the stack is [Home]");
+    drop(v);
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant());
+    assert_eq!(
+        app.get_toast_message().to_string(),
+        send::sent_toast_message(txid),
+        "the Sent toast shows after the unlock"
+    );
+}
+
+/// 119: `SendSheetOpen` (plain and future) and `ReviewSheetClosed` land
+/// after a lock. No sheet is pushed over the lock screen; the unlock
+/// returns to the Send form the user left.
+#[test]
+fn a_send_sheet_open_after_a_lock_keeps_the_lock_screen() {
+    let (app, vm) = node_less_home();
+    vm.lock().expect("vm lock").navigate(Screen::Send);
+    vm.lock().expect("vm lock").lock_pressed();
+    assert_lock_screen(&app, &vm, "the Lock button shows the lock screen");
+    let depth = vm.lock().expect("vm lock").route_depth();
+    assert_eq!(depth, 3, "[Home, Send, Lock]");
+
+    for (r, what) in [
+        (vm::VmResult::SendSheetOpen { future: false }, "plain sheet"),
+        (vm::VmResult::SendSheetOpen { future: true }, "future sheet"),
+        (vm::VmResult::ReviewSheetClosed, "asset sheet closed"),
+    ] {
+        deliver(&vm, r);
+        assert_lock_screen(&app, &vm, what);
+        assert_eq!(
+            vm.lock().expect("vm lock").route_depth(),
+            depth,
+            "{what}: nothing pushed on the lock screen"
+        );
+    }
+
+    deliver(&vm, vm::VmResult::Unlock(Ok(())));
+    let v = vm.lock().expect("vm lock");
+    assert_eq!(v.route(), Screen::Send, "back on the form");
+    assert_eq!(v.route_depth(), 2, "[Home, Send]");
+}

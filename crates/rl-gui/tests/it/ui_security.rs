@@ -1098,3 +1098,105 @@ fn change_password_fields_stack_in_one_column_at_1024x700() {
 fn change_password_fields_stack_in_one_column_at_480x360() {
     assert_change_fields_stacked(480.0, 360.0);
 }
+
+// ── P6-X04 (closing review 121): a late Show-words result is dropped ────
+
+fn vector_words() -> zeroize::Zeroizing<Vec<String>> {
+    zeroize::Zeroizing::new(VECTOR_12.iter().map(|w| (*w).to_owned()).collect())
+}
+
+/// Post one result on the VM's channel and pump it.
+fn deliver(vm: &Rc<Mutex<AppVm>>, r: vm::VmResult) {
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(r).expect("the result queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+}
+
+fn assert_no_words_anywhere(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, why: &str) {
+    let sec = app.global::<rl_gui::Security>();
+    assert!(
+        !vm.lock().expect("vm lock").security().has_words(),
+        "{why}: the VM holds no words"
+    );
+    assert!(!sec.get_has_words(), "{why}: has-words is false");
+    assert_eq!(sec.get_words().row_count(), 0, "{why}: the model is empty");
+}
+
+/// 121: the export's result lands after the user left Security. It is
+/// thrown away: nothing in the VM, nothing in the Slint model.
+#[test]
+fn a_show_words_result_after_leaving_security_is_dropped() {
+    let dir = temp_dir("x04-words-left");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    vm.lock().expect("vm lock").navigate(Screen::Settings);
+    pump();
+    deliver(&vm, vm::VmResult::WordsExport(Ok(vector_words())));
+    assert_no_words_anywhere(app.as_ref(), &vm, "landed away from Security");
+}
+
+/// 121: the export's result lands after a lock. Dropped; after the unlock
+/// the Security page comes back without words.
+#[test]
+fn a_show_words_result_after_a_lock_is_dropped() {
+    let dir = temp_dir("x04-words-lock");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    vm.lock().expect("vm lock").lock_pressed();
+    assert_eq!(app.get_route_mirror(), Screen::Lock.discriminant());
+    deliver(&vm, vm::VmResult::WordsExport(Ok(vector_words())));
+    assert_no_words_anywhere(app.as_ref(), &vm, "landed on the lock screen");
+
+    deliver(&vm, vm::VmResult::Unlock(Ok(())));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant(),
+        "the unlock returns to Security"
+    );
+    assert_no_words_anywhere(app.as_ref(), &vm, "after the unlock");
+    // The normal reveal still works on the page.
+    deliver(&vm, vm::VmResult::WordsExport(Ok(vector_words())));
+    assert!(vm.lock().expect("vm lock").security().has_words());
+    assert_eq!(app.global::<rl_gui::Security>().get_words().row_count(), 12);
+}
+
+/// 121: a request of an earlier visit is dropped with its page. The user
+/// asks for the words (the real button), leaves and comes back before the
+/// answer lands: that answer must not show on the new visit. The next
+/// answer (a fresh request) is taken as usual.
+#[test]
+fn a_show_words_result_of_an_earlier_visit_is_dropped() {
+    use crate::support::input::{click, type_into};
+    let dir = temp_dir("x04-words-revisit");
+    let (app, vm) = app_on(Screen::SettingsSecurity, None, GuiConfig::defaults(dir));
+    let sec = || app.global::<rl_gui::Security>();
+    type_into(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Your password", AccessibleRole::TextInput),
+        "any-password",
+    );
+    click(
+        app.as_ref(),
+        &by_label(app.as_ref(), "Show words", AccessibleRole::Button),
+    );
+    // Node-less: the answer (a refusal) is already on the channel, unpumped.
+    assert!(
+        vm.lock().expect("vm lock").security().words_in_flight(),
+        "the request is in flight"
+    );
+    vm.lock().expect("vm lock").navigate(Screen::Settings);
+    vm.lock()
+        .expect("vm lock")
+        .navigate(Screen::SettingsSecurity);
+    assert!(vm.lock().expect("vm lock").pump_results());
+    assert_eq!(
+        sec().get_words_error().as_str(),
+        "",
+        "the earlier visit's answer shows nothing on this one"
+    );
+    assert_no_words_anywhere(app.as_ref(), &vm, "the earlier answer");
+
+    deliver(&vm, vm::VmResult::WordsExport(Ok(vector_words())));
+    assert!(
+        vm.lock().expect("vm lock").security().has_words(),
+        "exactly one result was dropped: the next one is taken"
+    );
+}

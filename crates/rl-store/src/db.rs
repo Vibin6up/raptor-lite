@@ -66,6 +66,19 @@ pub struct WalletDb {
     checkpoint_pending: AtomicBool,
 }
 
+/// Open-time hardening for a wallet database file, which is data from disk
+/// (closing-review card C-J2-4): `trusted_schema = OFF`, so SQL functions
+/// and virtual tables named by the file's own schema (views, triggers,
+/// defaults, checks, generated columns) cannot run anything harmful, and
+/// SQLite's defensive mode, which refuses writes to the schema table and
+/// to shadow tables. Every [`WalletDb`] connection sets both before its
+/// first statement; `rl-core` sets them on the raw connection that reads a
+/// restored image's schema version.
+pub fn harden(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.execute_batch("PRAGMA trusted_schema = OFF;")
+}
+
 impl WalletDb {
     /// Create a new wallet database at `path` (or open an existing one,
     /// which migrates forward if behind) and migrate to the latest schema.
@@ -151,6 +164,7 @@ impl WalletDb {
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        harden(&conn)?;
         let have = migrations::current_version(&conn)?;
         let want = migrations::MIGRATIONS.last().map_or(0, |m| m.version);
         if have != want {
@@ -191,6 +205,7 @@ impl WalletDb {
     fn prepare(conn: &Connection) -> Result<(), StoreError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        harden(conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StoreError::JournalMode(mode));

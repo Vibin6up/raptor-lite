@@ -48,6 +48,9 @@ fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
     let patch = std::env::var("CARGO_PKG_VERSION_PATCH")?;
     let version = std::env::var("CARGO_PKG_VERSION")?;
     let publisher = std::env::var("CARGO_PKG_AUTHORS")?;
+    // Finding 326: Windows looks the strings up under the Translation pair
+    // as eight hex digits (language 0x0409, code page 1252 = 0x04E4), so the
+    // string table's key is "040904E4"; a bare "0409" is never found.
     std::fs::write(
         &rc,
         format!(
@@ -58,7 +61,7 @@ fn windows_icon() -> Result<(), Box<dyn std::error::Error>> {
              BEGIN\n\
              BLOCK \"StringFileInfo\"\n\
              BEGIN\n\
-             BLOCK \"0409\"\n\
+             BLOCK \"040904E4\"\n\
              BEGIN\n\
              VALUE \"CompanyName\", \"{publisher}\"\n\
              VALUE \"FileVersion\", \"{version}\"\n\

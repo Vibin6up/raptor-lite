@@ -220,6 +220,12 @@ pub enum CoreError {
     /// [`Core::restore_backup`]: the backup holds a wallet this data
     /// folder already has (the same account xpub) (finding 065 A, P6-V23).
     WalletAlreadyHere,
+    /// [`Core::restore_backup`]: the file is in backup format version 1,
+    /// which only test builds wrote and which cannot be checked for
+    /// changes (an unkeyed checksum). It is never read; the user makes a
+    /// new backup from the wallet. Nothing was written (closing-review
+    /// finding 201, P6-X02; Michael 11-24).
+    BackupOldFormat,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -372,6 +378,10 @@ impl std::fmt::Display for CoreError {
                 "This backup was made by a newer version of Raptor Lite. Update Raptor Lite, then restore it."
             ),
             CoreError::WalletAlreadyHere => write!(f, "This wallet is already on this computer."),
+            CoreError::BackupOldFormat => write!(
+                f,
+                "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
+            ),
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -2267,8 +2277,11 @@ impl Core {
     /// exists is `BackupFileExists` (no password is judged and no code is
     /// used up for a file that cannot be written).
     ///
-    /// The file is the store's backup envelope (magic, version, length,
-    /// the checkpointed wallet database, SHA-256; ADR-0005): the vault in
+    /// The file is the store's backup envelope, format version 2 (magic,
+    /// version, KDF cost and salt, a password check, length, a snapshot of
+    /// the wallet database, and an HMAC-SHA-256 over the whole file keyed
+    /// from the wallet password; ADR-0005, P6-X02): a file that was changed
+    /// does not restore. The vault in
     /// it stays encrypted under the wallet password, but the addresses,
     /// labels, history and the account xpub in it are plain, so the file
     /// is private. It is written new, never over an existing file: a
@@ -2291,11 +2304,17 @@ impl Core {
     /// Restore a backup file made by [`Self::backup_wallet`] as the new
     /// wallet `name` (finding 065 A; Michael 11-24).
     ///
-    /// In order: the envelope is verified (magic, version, length,
-    /// checksum) before any byte is written — a damaged file is
-    /// `BackupDamaged`, a newer file format `BackupTooNew`; `name` must be
+    /// In order: the file is read bounded (a regular file under the
+    /// store's size cap) and its envelope is authenticated with the
+    /// password (magic, version, length, then the HMAC over the whole
+    /// file) before any byte is written and before the database image is
+    /// opened — a file that is no backup, or was changed or damaged, is
+    /// `BackupDamaged`; a newer file format `BackupTooNew`; format version
+    /// 1 (test builds only, not authenticated) `BackupOldFormat`; a wrong
+    /// password `WrongPassword` (a change inside the first 72 header bytes
+    /// reads as a wrong password too); `name` must be
     /// a valid wallet name; a wallet schema newer than this build is
-    /// `BackupTooNew`; the password must open the backup's vault
+    /// `BackupTooNew`; the password must also open the backup's vault
     /// (`WrongPassword` otherwise; the code is not asked here); a wallet
     /// this data folder already has is `WalletAlreadyHere`; a taken name,
     /// or any other wallet already in the folder (one wallet per data

@@ -1,0 +1,8 @@
+# P6-X04 (closing review C1: the lock screen holds against late results; onboarding Back wipes typed secrets)
+.cards/P6-X04.owns
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_onboarding_import.rs
+crates/rl-gui/tests/it/ui_onboarding_restore.rs
+crates/rl-gui/tests/it/ui_security.rs

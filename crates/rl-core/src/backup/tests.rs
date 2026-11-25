@@ -476,8 +476,10 @@ async fn an_error_midway_leaves_no_file_behind() {
 // ---------------------------------------------------------------------------
 // restore_backup refusals
 
-/// A damaged file — one payload byte, the magic, the checksum, a missing
-/// last byte — is `BackupDamaged`, refused before anything is written.
+/// A damaged file — one payload byte, the magic, the length, the MAC, a
+/// missing last byte — is `BackupDamaged`, refused before anything is
+/// written (the restore's scratch copy lives in `wallets/`, so an empty
+/// folder also shows the image was never handed to SQLite).
 #[tokio::test]
 async fn a_damaged_backup_is_refused_before_any_write() {
     let _g = guard().await;
@@ -491,7 +493,10 @@ async fn a_damaged_backup_is_refused_before_any_write() {
     let cases = [
         ("a payload byte", flip(rl_store::backup::HEADER_LEN + 4_000)),
         ("the magic", flip(0)),
-        ("the checksum", flip(good.len() - 1)),
+        ("the payload length", flip(rl_store::backup::HEADER_LEN - 8)),
+        ("the first payload byte", flip(rl_store::backup::HEADER_LEN)),
+        ("the MAC", flip(good.len() - 1)),
+        ("the MAC's first byte", flip(good.len() - 32)),
         ("the last byte cut", good[..good.len() - 1].to_vec()),
     ];
 
@@ -616,7 +621,11 @@ async fn a_backup_from_a_newer_version_is_refused() {
     // A newer schema: one more `schema_version` row in the database image,
     // wrapped in a valid envelope.
     let db_file = out.join("image.sqlite");
-    std::fs::write(&db_file, rl_store::backup::decode(&good).unwrap()).unwrap();
+    std::fs::write(
+        &db_file,
+        rl_store::backup::decode(&good, PASSWORD.as_bytes()).unwrap(),
+    )
+    .unwrap();
     {
         let conn = rusqlite::Connection::open(&db_file).unwrap();
         conn.execute(
@@ -628,14 +637,14 @@ async fn a_backup_from_a_newer_version_is_refused() {
     let newer_schema = out.join("newer-schema.rlbackup");
     std::fs::write(
         &newer_schema,
-        rl_store::backup::encode(&std::fs::read(&db_file).unwrap()),
+        rl_store::backup::encode(&std::fs::read(&db_file).unwrap(), PASSWORD.as_bytes()).unwrap(),
     )
     .unwrap();
 
-    // A newer envelope format (the version field; the checksum covers the
-    // payload only, so it still matches).
+    // A newer envelope format (the version field is read before the MAC:
+    // this build cannot know a newer layout).
     let mut bytes = good.clone();
-    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
     let newer_format = out.join("newer-format.rlbackup");
     std::fs::write(&newer_format, &bytes).unwrap();
 
@@ -652,6 +661,169 @@ async fn a_backup_from_a_newer_version_is_refused() {
         );
         assert!(entries(&wallets_dir(&dir2)).is_empty());
         assert!(!core.lock_status().exists);
+    }
+    done(core, &[&dir2, &out]).await;
+}
+
+// ---------------------------------------------------------------------------
+// P6-X02 (closing-review finding 201): the file is authenticated with the
+// password before anything in it is used
+
+/// Nothing of a refused restore is left: no wallet, no scratch file.
+fn assert_nothing_restored(core: &Core, dir: &Path, what: &str) {
+    assert!(
+        entries(&wallets_dir(dir)).is_empty(),
+        "{what}: something was written"
+    );
+    assert!(!core.lock_status().exists, "{what}");
+}
+
+/// The finding's attack: someone who can write the backup file, but does
+/// not know the password, changes a contact in the database image. Every
+/// way to wrap the edited image again is refused before any write: the
+/// real header and MAC around it (`BackupDamaged`), a new envelope under
+/// another password (`WrongPassword`), and the old version 1 envelope
+/// with a matching SHA-256 (`BackupOldFormat`), which restored cleanly
+/// before this card. The untouched file still restores.
+#[tokio::test]
+async fn an_edited_backup_is_refused_however_it_is_wrapped_again() {
+    use bitcoin::hashes::{Hash, sha256};
+    let _g = guard().await;
+    let (out, dest) = backup_of("edited", "alpha", WORDS).await;
+    let good = std::fs::read(&dest).unwrap();
+    let header = rl_store::backup::HEADER_LEN;
+
+    // The edited image: one more contact.
+    let db_file = out.join("image.sqlite");
+    std::fs::write(
+        &db_file,
+        rl_store::backup::decode(&good, PASSWORD.as_bytes()).unwrap(),
+    )
+    .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        conn.execute(
+            "INSERT INTO address_book (address, label) VALUES ('yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe', 'Alice')",
+            [],
+        )
+        .unwrap();
+    }
+    let edited = std::fs::read(&db_file).unwrap();
+    assert_ne!(edited, good[header..good.len() - 32]);
+
+    // 1. The real header (salt, password check) and the real MAC, with the
+    //    length field set for the new image.
+    let mut spliced = good[..header - 8].to_vec();
+    spliced.extend_from_slice(&(edited.len() as u64).to_le_bytes());
+    spliced.extend_from_slice(&edited);
+    spliced.extend_from_slice(&good[good.len() - 32..]);
+    // 2. A fresh envelope under a password the attacker picked.
+    let resealed = rl_store::backup::encode(&edited, b"the-attackers-own-1!").unwrap();
+    // 3. The unauthenticated version 1 envelope, its checksum recomputed.
+    let mut v1 = Vec::new();
+    v1.extend_from_slice(rl_store::backup::MAGIC);
+    v1.extend_from_slice(&1_u32.to_le_bytes());
+    v1.extend_from_slice(&(edited.len() as u64).to_le_bytes());
+    v1.extend_from_slice(&edited);
+    v1.extend_from_slice(&sha256::Hash::hash(&edited).to_byte_array());
+
+    let dir2 = fresh_dir("edited-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    let bad = out.join("bad.rlbackup");
+    for (what, bytes, want) in [
+        ("spliced", spliced, CoreError::BackupDamaged),
+        ("resealed", resealed, CoreError::WrongPassword),
+        ("version 1", v1, CoreError::BackupOldFormat),
+    ] {
+        std::fs::write(&bad, &bytes).unwrap();
+        let err = core
+            .restore_backup(bad.clone(), "beta".into(), pw())
+            .await
+            .unwrap_err();
+        assert_eq!(err, want, "{what}");
+        assert_nothing_restored(&core, &dir2, what);
+    }
+    let text = CoreError::BackupOldFormat.to_string();
+    assert!(text.contains("make a new backup"), "{text}");
+
+    core.restore_backup(dest.clone(), "beta".into(), pw())
+        .await
+        .unwrap();
+    assert!(core.address_book().await.is_empty(), "no contact came in");
+    done(core, &[&dir2, &out]).await;
+}
+
+/// A change inside the header fields before the payload length (the KDF
+/// cost, the salt, the password check) is refused before any write too;
+/// it reads as a wrong password, or as damage when the cost is out of
+/// bounds.
+#[tokio::test]
+async fn a_changed_header_is_refused_before_any_write() {
+    let _g = guard().await;
+    let (out, dest) = backup_of("header", "alpha", WORDS).await;
+    let good = std::fs::read(&dest).unwrap();
+    let dir2 = fresh_dir("header-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+    let bad = out.join("bad.rlbackup");
+    for (what, at, bit, want) in [
+        ("the KDF memory cost", 12, 0x01, CoreError::WrongPassword),
+        (
+            "a KDF cost out of bounds",
+            15,
+            0x80,
+            CoreError::BackupDamaged,
+        ),
+        ("the salt", 24, 0x01, CoreError::WrongPassword),
+        ("the password check", 71, 0x80, CoreError::WrongPassword),
+    ] {
+        let mut bytes = good.clone();
+        bytes[at] ^= bit;
+        std::fs::write(&bad, &bytes).unwrap();
+        assert_eq!(
+            core.restore_backup(bad.clone(), "beta".into(), pw())
+                .await
+                .unwrap_err(),
+            want,
+            "{what}"
+        );
+        assert_nothing_restored(&core, &dir2, what);
+    }
+    done(core, &[&dir2, &out]).await;
+}
+
+/// The picked file is read bounded: a folder is an I/O error that names
+/// no path, and a file over the size cap is `BackupDamaged` at once,
+/// unread.
+#[tokio::test]
+async fn a_folder_or_a_huge_file_is_refused_unread() {
+    let _g = guard().await;
+    let out = fresh_dir("bounded-out");
+    let dir2 = fresh_dir("bounded-dst");
+    let core = Core::start(cfg(&dir2)).unwrap();
+
+    let err = core
+        .restore_backup(out.clone(), "beta".into(), pw())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Io(_)), "{err:?}");
+    assert!(!err.to_string().contains(&*out.to_string_lossy()), "{err}");
+    assert_nothing_restored(&core, &dir2, "a folder");
+
+    #[cfg(unix)]
+    {
+        let big = out.join("huge.rlbackup");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(rl_store::backup::MAX_FILE_LEN + 1).unwrap();
+        drop(f);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            core.restore_backup(big, "beta".into(), pw())
+                .await
+                .unwrap_err(),
+            CoreError::BackupDamaged
+        );
+        assert!(started.elapsed().as_secs() < 5, "the file was read");
+        assert_nothing_restored(&core, &dir2, "a huge file");
     }
     done(core, &[&dir2, &out]).await;
 }
