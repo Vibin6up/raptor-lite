@@ -36,7 +36,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
     (
         "Back up",
         "P6-V48 renamed the Tools button to \"Save wallet file…\" (system Save dialog); docs are \
-         P6-V22's, which rewrites the guide's backup steps and drops this entry with them",
+         P6-X12's (closing-review docs touch), which rewrites the guide's backup steps and drops this entry",
     ),
 ];
 
@@ -82,7 +82,6 @@ const SECURITY_LABELS: &[&str] = &[
     "Passphrase (optional)",
     // The encrypted backup file (P6-V26b).
     "Two-step code",
-    "Back up",
     "Restore from a backup file",
 ];
 
