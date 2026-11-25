@@ -301,6 +301,9 @@ export component FieldHost inherits Window {
     in property<bool> disabled: false;
     in property<bool> password: false;
     in property<bool> show-error-line: true;
+    // P6-W31 (finding 309 item 1): the Show/Hide toggle.
+    in property<bool> reveal-toggle: false;
+    in-out property<bool> revealed: false;
     out property<color> input-border: field.input-border;
     out property<color> input-background: field.input-background;
     out property<color> input-text-color: field.input-text-color;
@@ -318,6 +321,8 @@ export component FieldHost inherits Window {
         disabled: root.disabled;
         password: root.password;
         show-error-line: root.show-error-line;
+        reveal-toggle: root.reveal-toggle;
+        revealed <=> root.revealed;
     }
 }
 

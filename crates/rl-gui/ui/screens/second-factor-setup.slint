@@ -65,6 +65,15 @@ export global SecondFactor {
 export component SecondFactorSetupScreen inherits Rectangle {
     background: Theme.bg;
 
+    // P6-W31 (focus-current join, route 23): arriving puts the focus in the code
+    // box. The box sits in `if SecondFactor.ready`, so the ask is a counter it
+    // watches, and a box that appears while the page is shown (the secret came
+    // after the navigation) takes the focus itself.
+    property<int> focus-ask: 0;
+    public function focus-first() {
+        root.focus-ask += 1;
+    }
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
@@ -186,6 +195,16 @@ export component SecondFactorSetupScreen inherits Rectangle {
                 }
 
                 if SecondFactor.ready: code-field := KitField {
+                    // P6-W31: the arrival focus (focus-first above).
+                    property<int> asked: root.focus-ask;
+                    changed asked => {
+                        self.focus();
+                    }
+                    init => {
+                        if (root.visible) {
+                            self.focus();
+                        }
+                    }
                     label: "Code from your app";
                     value <=> SecondFactor.code;
                     placeholder: "6-digit code";

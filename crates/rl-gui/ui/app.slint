@@ -172,6 +172,9 @@ export component App inherits Window {
     // P6-V10: the strip's Home button holds focus / draws its focus ring.
     out property<bool> strip-home-focused: topbar.home-focused;
     out property<bool> strip-home-ring-shown: topbar.home-ring-shown;
+    // P6-W31 (finding 309 item 2): the rail's Home row — its focus ring's colour and its fill.
+    out property<color> rail-home-ring-color: rail.home-ring-color;
+    out property<color> rail-home-fill-color: rail.home-fill-color;
     out property<bool> toast-visible: toast.shown;
     out property<string> toast-message: toast.current-message;
     out property<bool> lock-field-focused: lock-screen.field-focused;

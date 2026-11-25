@@ -174,6 +174,14 @@ export component SendReviewSheet inherits Rectangle {
     // P6-V19b: each box (password, code) does it itself — the one shown —
     // also when it appears with the error (the window shut at Confirm).
     in property<bool> shown: false;
+    // P6-W31 (focus-current join): arriving on the route puts the focus in the
+    // shown box (password, or code with two-step on) — the boxes sit in `if`s,
+    // so the ask is a counter each box watches. With the window open there is
+    // no box and the screen root keeps the focus (Enter never lands on Confirm).
+    property<int> focus-ask: 0;
+    public function focus-box() {
+        root.focus-ask += 1;
+    }
 
     // P6-V07 (Fable 034): when "Make this a Future" opens, scroll the body to
     // its end so the expander's Build button (the body's last control) is in
@@ -733,6 +741,11 @@ export component SendReviewSheet inherits Rectangle {
                 // error line is off (its border still turns red), which also
                 // keeps the footer 20 px shorter.
                 show-error-line: false;
+                // P6-W31: focus-current() on arrival (route 10).
+                property<int> asked: root.focus-ask;
+                changed asked => {
+                    self.focus();
+                }
                 init => {
                     if self.error != "" && root.shown {
                         self.focus();
@@ -753,6 +766,11 @@ export component SendReviewSheet inherits Rectangle {
                 error: SendReview.confirm-error;
                 placeholder: "6-digit code";
                 show-error-line: false;
+                // P6-W31: focus-current() on arrival (route 10).
+                property<int> asked: root.focus-ask;
+                changed asked => {
+                    self.focus();
+                }
                 init => {
                     if self.error != "" && root.shown {
                         self.focus();
@@ -825,6 +843,11 @@ export component SendReviewSheet inherits Rectangle {
 /// stretch, P5-B1-2).
 export component SendReviewScreen inherits Rectangle {
     background: Theme.bg;
+
+    // P6-W31: app.slint's focus-current() (route 10).
+    public function focus-box() {
+        sheet.focus-box();
+    }
 
     sheet := SendReviewSheet {
         shown: root.visible;

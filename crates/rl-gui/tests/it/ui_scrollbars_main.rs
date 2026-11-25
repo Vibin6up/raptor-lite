@@ -34,7 +34,8 @@ use rl_gui::vm::receive::ReceiveData;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::send::{self, ReviewVm, SendVm};
 use rl_gui::vm::{self, AppVm};
-use slint::{ComponentHandle, LogicalSize, Model, WindowSize};
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, WindowSize};
 
 const MIN: (f32, f32) = (480.0, 360.0);
 const DESIGN: (f32, f32) = (1024.0, 700.0);
@@ -611,6 +612,58 @@ fn address_book_at(size: (f32, f32), n: usize) -> (Rc<App>, Last) {
         label: format!("Contact {n}"),
     };
     (app, last)
+}
+
+// ── P6-W31 (finding 301): a thumb drag follows the pointer ─────────────────
+
+/// One pointer move with the left button held (the drag's move events).
+fn pointer_to(app: &App, x: f32, y: f32) {
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(x, y),
+    });
+    settle();
+}
+
+/// Home's bar at 480x360: press on the thumb, then three moves at +10, +20
+/// and +30 px from the press point — the thumb follows the pointer, 30 px
+/// down (the old drag added the whole press distance again on every event:
+/// +10, +30, +60). Back at the press point the thumb is where it started.
+#[test]
+fn home_bar_thumb_drag_follows_the_pointer_at_the_minimum_window() {
+    let (app, _last) = home_at(MIN);
+    let bar = by_id(&app, HOME.bar).expect("Home's bar renders at 480x360");
+    let start = thumb(&bar);
+    let track = Rect::of(&bar);
+    assert!(
+        track.bottom() - start.bottom() >= 70.0,
+        "the thumb has room to travel 60+ px (track {track:?}, thumb {start:?})"
+    );
+    let (px, py) = (start.x + start.w / 2.0, start.y + 4.0);
+    pointer_to(&app, px, py);
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position: LogicalPosition::new(px, py),
+        button: PointerEventButton::Left,
+    });
+    settle();
+    for dy in [10.0, 20.0, 30.0] {
+        pointer_to(&app, px, py + dy);
+    }
+    let moved = thumb(&bar).y - start.y;
+    assert!(
+        (moved - 30.0).abs() <= 1.0,
+        "the thumb follows the pointer: 30 px down, not {moved:.1} px"
+    );
+    pointer_to(&app, px, py);
+    let back = thumb(&bar).y - start.y;
+    assert!(
+        back.abs() <= 1.0,
+        "back at the press point the thumb is where it started (off by {back:.1} px)"
+    );
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position: LogicalPosition::new(px, py),
+        button: PointerEventButton::Left,
+    });
+    settle();
 }
 
 // ── 480x360: the bar shows and the pointer scroll reaches the last element ──

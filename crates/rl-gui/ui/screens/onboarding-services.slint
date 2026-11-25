@@ -42,6 +42,9 @@ export component OnboardingServicesScreen inherits FocusScope {
     // Window focus lands here while this screen is shown; it forwards to the
     // first toggle (always declared, so the binding target always exists).
     forward-focus: price-toggle;
+    // P6-W31 (left from V28): the root is no Tab stop of its own (it drew no ring);
+    // focus() still forwards to the first control.
+    focus-on-tab-navigation: false;
 
     // Test mirror (PLAN §7).
     out property<bool> price-focused: price-toggle.has-focus;
