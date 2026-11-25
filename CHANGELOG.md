@@ -7,12 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Two-step unlock (2FA): a code from an authenticator app at every unlock and for the
+  sensitive actions, with a reset for a lost phone (the recovery words, or a reset code for a
+  wallet made from imported keys).
+- The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
+  password opens; **Ask again before sending** in Settings → Security turns it off.
+- The padlock in the top bar locks at once and shows the time left; **Lock now** on the
+  Security page and on the review sheet.
+- **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
+  Save dialog and restored with **Restore from a backup file** on the welcome screen;
+  **Export transactions** (a CSV file of a date range); and **Input consolidation**, which
+  combines many small coins into a few large ones (also `rl-cli consolidate`).
+- Settings → Time: a 12-hour or 24-hour clock and a manual time zone. Times are local, and a
+  transaction's time shows the zone's short name.
+- Settings → Network: **Show peers on Home** (on by default); Electrum certificates are pinned
+  on first use, and a changed one is refused until you press **Trust the new certificate**.
+- Send: **Send again at Priority (2 sat/vB)** after the network refuses a send for its fee.
+- Explorer links in a transaction's detail (on by default, mainnet only), with a one-time notice.
+
 ### Changed
 
+- A new password must meet the password rule: 12 characters, an upper-case and a lower-case
+  letter, a number and a special character, and not a common password. Existing wallets still
+  unlock with their old password.
+- The SOCKS5 proxy is now a switch, **Use a SOCKS5 proxy**, off by default, above an address box
+  prefilled with Tor's default; the address is used only while the switch is on. A proxy set in
+  an older `gui.toml` stays on.
+- Fee presets: **Minimum** (1 sat/vB, the default) and **Priority** (2 sat/vB), or a custom
+  rate.
+- The backup file uses format version 2, sealed with the wallet password: a changed file is
+  refused, and backups from early test builds can't be restored.
 - Release verification: an unsigned release no longer passes `tools/verify-release.sh` — it exits
   3 ("checksums ok, NOT signed"); `--allow-unsigned` accepts checksum-only verification. The
   minisign public key comes from the argument or `packaging/minisign.pub`, never from inside the
-  release directory (a planted key is ignored).
+  release directory (a planted key is ignored). Only the Raptor Lite release key id is accepted:
+  another key exits 1 unless `--allow-other-key` (test builds only).
+- The `.deb` also depends on `libdbus-1-3` and `tzdata`, recommends `xdg-desktop-portal | zenity`,
+  and keeps its licence list under `/usr/share/doc/raptor-lite/`.
+- `cargo xtask dist` builds a release only from a clean tree tagged `v<version>`; `--allow-dirty`
+  makes a test build that is never signed.
 
 ## [1.0.0-rc1] - 2026-11-17
 

@@ -661,7 +661,7 @@ changes.
 - `CoreRuntime::authorize(password, code)` is the one gate for later calls that hand out secrets (the encrypted
   backup, exports).
 
-**Input consolidation (P6-V24a, finding 039, Michael 11-22; additive contract change).** Four calls and one event
+**Input consolidation (P6-V24a, finding 039, Michael 11-22; additive contract change).** Five calls and one event
 arm; no new `CoreError` variant (the texts ride `Other`):
 
 ```rust
@@ -1036,7 +1036,9 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - **The plain `second_factor` row (migration 9)** holds only what must be read or written without the password:
   two hints for the lock screen (two-step unlock is on; which reset form), the wrong-code counter with its saved
   wait (4 free tries, then 30 s doubling to 15 minutes) and the last accepted time step. The vault decides whether
-  two-step unlock is on; deleting or changing this row bypasses nothing.
+  two-step unlock is on, so deleting or changing this row cannot turn it off or skip the code. A file writer can
+  reset the wrong-code wait and the last accepted time step this row holds; the password is still checked before
+  any code (THREAT-MODEL §2; wording fixed in P6-X12a, finding 332 item 10).
 - **Password encoding** (P6-V09, finding 064): a new password is Unicode **NFC**-normalised before the KDF,
   and the envelope records it — envelope **v3** (the v2 layout; the version byte says "NFC"). A **v2**
   envelope (no encoding recorded) derives from the bytes as typed, so every existing wallet unlocks with its
