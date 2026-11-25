@@ -1,0 +1,5 @@
+# P6-W33 — rl-cli e2e_regtest IS-lock gate flake (X01 1x, X08 2x, X09 2x 11-25): scenarios 1 and 6 no longer
+# assert instant_locked after ONE sync; they re-sync (mocked clock +3 s per retry, 90 s budget) until the row
+# carries the lock node0 holds. Test timing, not product: a lock missed by one sync is recorded by the next.
+crates/rl-cli/tests/e2e_regtest.rs
+.cards/P6-W33.*

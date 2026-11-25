@@ -298,8 +298,10 @@ fn json_stdout(out: &std::process::Output) -> Value {
 
 /// A one-shot `sync --connect …` that must reach steady state (exit 0).
 /// Without a wired SPV side the runtime never converges and `sync` exits
-/// 5 on its timeout — the panic message says where we stand.
-fn sync(dir: &str, endpoints: &str) {
+/// 5 on its timeout — the panic message says where we stand. Returns the
+/// run's stderr (the runtime's mempool / finality lines) so a caller can
+/// show why a fact did not land in this run (P6-W33).
+fn sync(dir: &str, endpoints: &str) -> String {
     let t0 = std::time::Instant::now();
     let out = cli(&[
         "sync",
@@ -331,6 +333,86 @@ fn sync(dir: &str, endpoints: &str) {
     );
     let v = json_stdout(&out);
     assert_eq!(v.get("synced"), Some(&Value::Bool(true)), "{v}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// How long [`wait_instant_locked`] keeps re-syncing for a lock that node0
+/// already holds (P6-W33). A sync takes ~7-10 s on an idle harness, so 90 s
+/// is several syncs; a lock that never reaches the wallet still fails.
+const LOCK_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The runtime's stderr lines that say what happened to a lock in one sync
+/// run: the mempool phase (peers, spork 2, settle, dropped locks) and
+/// finality.
+fn lock_lines(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("mempool") || l.contains("lock") || l.contains("finality")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// [`lock_lines`] of each sync run, separated by `--`.
+fn runs_lock_lines(runs: &[String]) -> String {
+    runs.iter()
+        .map(|s| lock_lines(s))
+        .collect::<Vec<_>>()
+        .join("\n--\n")
+}
+
+/// Full mode only, once node0 holds the fund tx's IS lock: the wallet's row
+/// must come to carry `instant_locked` (P6-W33). A one-shot `sync` records
+/// what its mempool phase sees in one bounded settle (two ~3 s quiet windows,
+/// 20 s cap); a lock its peers do not announce, or that it does not verify,
+/// in that window is not in that run. The lock is not lost: the next sync's
+/// `mempool` request gets the tx and its lock again (Core sends a lock inv
+/// after each matching mempool tx) and the runtime records it on the Pending
+/// row. Loaded G0 runs (load 9-10) had the first sync miss it (the row read
+/// "unconfirmed 0/6" without the flag); that one-shot assertion was the
+/// flake. So re-sync until the row carries the lock, within
+/// [`LOCK_SYNC_BUDGET`]; a lock that never reaches the wallet still fails,
+/// with each run's lock lines. Each retry first moves the mocked clock 3 s,
+/// like every harness wait for a lock (`wait_fund_lock`). Nothing is mined
+/// while we wait, so the row must keep the pre-block word throughout.
+/// `first` is the stderr of the sync the caller just ran.
+fn wait_instant_locked(dir: &str, endpoints: &str, txid: &str, first: String) -> Value {
+    let t0 = std::time::Instant::now();
+    let mut runs = vec![first];
+    loop {
+        let row = row_for(dir, txid);
+        assert_eq!(
+            row["status"].as_str().unwrap_or_default(),
+            "unconfirmed 0/6",
+            "the fund tx stays pre-block while the wallet waits for its lock: {row}"
+        );
+        if row["instant_locked"] == Value::Bool(true) {
+            if runs.len() > 1 {
+                eprintln!(
+                    "[e2e] IS lock for {txid} recorded on sync {} ({} ms after the first); \
+                     earlier runs' lock lines:\n{}",
+                    runs.len(),
+                    t0.elapsed().as_millis(),
+                    runs_lock_lines(&runs[..runs.len() - 1])
+                );
+            }
+            return row;
+        }
+        assert!(
+            t0.elapsed() < LOCK_SYNC_BUDGET,
+            "the IS lock rides the instant_locked field: node0 holds the lock on {txid}, but \
+             the wallet's row still lacks it after {} syncs over {} s: {row}\n\
+             each run's lock lines:\n{}",
+            runs.len(),
+            t0.elapsed().as_secs(),
+            runs_lock_lines(&runs)
+        );
+        mocktime(3);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        runs.push(sync(dir, endpoints));
+    }
 }
 
 fn history_rows(dir: &str) -> Vec<Value> {
@@ -693,20 +775,18 @@ fn scenario_1_full_mode(dir: &str, nodes: &[Node], endpoints: &str) {
         "scenario 1 runs in full mode — the faucet tx must IS-lock: {out}"
     );
 
-    sync(dir, endpoints);
+    let first = sync(dir, endpoints);
     assert_eq!(
         row_status(dir, &txid),
         "unconfirmed 0/6",
         "fund tx must be instant (locked, unmined) before any mine — the P6-BADGE-2 \
          word for the pre-block state"
     );
+    // The IS lock rides the instant_locked field: the row must come to carry
+    // it before any mine (P6-W33: a loaded gate may need a second sync).
+    let row = wait_instant_locked(dir, endpoints, &txid, first);
     assert_eq!(
-        row_for(dir, &txid)["instant_locked"],
-        Value::Bool(true),
-        "the IS lock rides the instant_locked field"
-    );
-    assert_eq!(
-        row_for(dir, &txid)["net_sats"].as_i64().unwrap_or(0),
+        row["net_sats"].as_i64().unwrap_or(0),
         1_000_000_000,
         "10 RTM credit"
     );
@@ -1296,19 +1376,17 @@ fn scenario_6_uncompressed_import_sweep(dir: &str, nodes: &[Node], endpoints: &s
     // mode the IS-locked fund tx reads "unconfirmed 0/6" WITH the
     // instant_locked flag before its mine (scenario 1's shape); a
     // mainnet-mode run reads the same word unlocked (P6-BADGE-2: both are
-    // pre-block now — the lock is the flag, not a word).
-    sync(&w6, endpoints);
+    // pre-block now — the lock is the flag, not a word). A locked run waits
+    // (bounded) for the flag to land (P6-W33: a loaded gate may need a
+    // second sync); a mainnet-mode run expects no lock and never waits.
+    let first = sync(&w6, endpoints);
     let fund_state = row_status(&w6, &txid);
     assert_eq!(
         fund_state, "unconfirmed 0/6",
         "the fund tx must be in history as unmined after the first sync (finding 028 regression: a compressed-form address would not own the coin)"
     );
     if locked {
-        assert_eq!(
-            row_for(&w6, &txid)["instant_locked"],
-            Value::Bool(true),
-            "the IS lock rides the instant_locked field"
-        );
+        wait_instant_locked(&w6, endpoints, &txid, first);
     }
     assert_eq!(
         row_for(&w6, &txid)["net_sats"].as_i64().unwrap_or(0),
