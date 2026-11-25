@@ -49,6 +49,7 @@ pub mod settings;
 pub mod settings_network;
 pub mod settings_security;
 pub mod spend_window;
+pub mod time_settings;
 pub mod tools;
 pub mod tx_detail;
 
@@ -1014,6 +1015,10 @@ impl AppVm {
         auto_lock: Duration,
         initial: Screen,
     ) -> Self {
+        // P6-V44: the time settings are process-wide (every time text reads
+        // them); a new app starts from the defaults until `gui.toml` seeds
+        // them (so each UI test starts clean too).
+        format::reset_time_settings();
         let (results_tx, results_rx) = mpsc::channel();
         let tools_door = handle
             .clone()
@@ -4469,6 +4474,73 @@ impl AppVm {
         self.sync_settings();
     }
 
+    /// A Time format chip fired (P6-V44: persists at once; every time on
+    /// screen follows without a restart). The row set `time-format-choice`
+    /// before firing: 1 = 24-hour, anything else 12-hour (the default).
+    pub fn on_time_format_selected(&mut self) {
+        self.note_activity();
+        let i = self.app.global::<SettingsGlobal>().get_time_format_choice();
+        let format = if i == 1 {
+            crate::config::TimeFormat::H24
+        } else {
+            crate::config::TimeFormat::H12
+        };
+        let res = self.settings.set_time_format(format);
+        self.after_time_setting(res);
+    }
+
+    /// The "Manually adjust time zone" switch clicked (P6-V44): persists at
+    /// once; on with no zone saved yet preselects the detected zone.
+    pub fn on_time_zone_manual_changed(&mut self) {
+        self.note_activity();
+        let on = self.app.global::<SettingsGlobal>().get_time_zone_manual();
+        let res = self.settings.set_time_zone_manual(on, home::unix_now());
+        self.after_time_setting(res);
+    }
+
+    /// A zone picked in the drop-down (P6-V44; `index` into its filtered
+    /// list): persists at once.
+    pub fn on_time_zone_picked(&mut self, index: i32) {
+        self.note_activity();
+        let res = self.settings.pick_time_zone(index);
+        self.after_time_setting(res);
+    }
+
+    /// The drop-down's search line edited (P6-V44): the list filters.
+    pub fn on_time_zone_search_edited(&mut self) {
+        self.note_activity();
+        let text = self.app.global::<SettingsGlobal>().get_time_zone_search();
+        self.settings.set_time_zone_search(&text);
+        self.sync_settings();
+    }
+
+    /// After a Time change (P6-V44): a failed write toasts (the control
+    /// reverts on the sync); either way every screen that shows a time is
+    /// rewritten — at once when shown, else by the pass that shows it (the
+    /// P6-V41b sections), so no time text outlives the change.
+    fn after_time_setting(&mut self, res: Result<(), settings::SettingsSaveError>) {
+        if let Err(e) = res {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        self.sections.home.dirty = true;
+        self.sections.activity.dirty = true;
+        self.sections.tx_detail.dirty = true;
+        self.sync_home();
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+        if self.route() == Screen::TxDetail {
+            self.sync_tx_detail();
+        }
+        // The futures "about <date>" line lives on the Send form.
+        self.sync_send_form();
+        self.sync_settings();
+    }
+
     /// The SOCKS5 field edited (live validation; the error shows under the
     /// field as the user types).
     pub fn on_socks5_edited(&mut self) {
@@ -6612,6 +6684,27 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     app.global::<SettingsGlobal>().on_scheme_selected(move || {
         with_vm(&v, |vm| vm.on_scheme_selected());
     });
+    // Settings > Time (P6-V44).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_time_format_selected(move || {
+            with_vm(&v, |vm| vm.on_time_format_selected());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_time_zone_manual_changed(move || {
+            with_vm(&v, |vm| vm.on_time_zone_manual_changed());
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_time_zone_picked(move |index: i32| {
+            with_vm(&v, |vm| vm.on_time_zone_picked(index));
+        });
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_time_zone_search_edited(move || {
+            with_vm(&v, |vm| vm.on_time_zone_search_edited());
+        });
     // Services section (P5-B3-1b: the shared onboarding VM): the toggles
     // and IPFS rows delegate to the settings VM (the global's in-out
     // binding already moved the new value), Save fires the persist.

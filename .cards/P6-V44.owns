@@ -1,0 +1,65 @@
+# P6-V44 (Settings > Time: 12/24-hour, manual time zone drop-down, KitSelect) — stacked on P6-V30c (on P6-V30b, on P6-V30), with P6-V30d (jiff) merged.
+#
+# This card's files:
+.cards/P6-V44.*
+.cards/P6-V44.owns
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/time_settings.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/ui/components/select.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_time_settings.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/tests/ui_settings.rs
+#
+# Carried from P6-V30c (the base branch, until it is in main):
+.cards/P6-V30c.*
+.cards/P6-V30c.owns
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+THIRD_PARTY_LICENSES.html
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/vm/tx_detail.rs
+# Carried from P6-V30b (the base branch, until it is in main):
+.cards/P6-V30b.*
+.cards/P6-V30b.owns
+crates/rl-gui/tests/it/format.rs
+#
+# Carried from P6-V30 (P6-V30b's base, until it is in main):
+.cards/P6-V30.*
+.cards/P6-V30.owns
+crates/rl-primitives/src/amount.rs
+crates/rl-primitives/src/lib.rs
+crates/rl-primitives/src/network.rs
+crates/rl-primitives/src/address.rs
+crates/rl-primitives/fuzz/fuzz_targets/uri.rs
+crates/rl-wallet/src/coinselect/mod.rs
+crates/rl-wallet/src/builder/mod.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/send.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/spv.rs
+crates/rl-cli/src/cli.rs
+crates/rl-gui/src/vm/assets.rs
+crates/rl-gui/src/vm/uri.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/fuzz/fuzz_targets/uri.rs
+xtask/src/checks.rs
+xtask/src/gate.rs
+xtask/src/main.rs
+#
+# Carried from P6-V30d (jiff, merged; until it is in main):
+.cards/P6-V30d.*
+.cards/P6-V30d.owns
+.cards/P6-W30.*
+.cards/P6-W30.owns
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/home.rs

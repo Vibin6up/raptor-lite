@@ -15,9 +15,29 @@ import { KitChipRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
 import { KitListRow } from "../components/kit.slint"; // P5-FX-002a: the page rows
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1c: the page bar
+import { KitSelect } from "../components/select.slint"; // P6-V44: the time zone list
 
 /// The settings screen's view state (the VM writes; the callbacks fire).
 export global Settings {
+    // Settings > Time (P6-V44): 0 = 12-hour (the default), 1 = 24-hour; the
+    // chip row sets it before firing `time-format-selected`.
+    in-out property<int> time-format-choice: 0;
+    callback time-format-selected;
+    // "Manually adjust time zone" (default off; the switch's in-out binding
+    // moves the new value in before `time-zone-manual-changed`).
+    in-out property<bool> time-zone-manual: false;
+    callback time-zone-manual-changed;
+    // The drop-down: its button text (the manual zone, or the detected one
+    // while the switch is off), the filtered lines, the saved zone's line
+    // (-1 = filtered out), and the search line (two-way; each edit fires
+    // `time-zone-search-edited`).
+    in property<string> time-zone-text: "";
+    in property<[string]> time-zone-options: [];
+    in property<int> time-zone-current: -1;
+    in-out property<string> time-zone-search: "";
+    callback time-zone-search-edited;
+    callback time-zone-picked(index: int);
+
     // The selected currency, as an index into the fixed list (decision 2).
     in-out property<int> currency-choice: 0;
     // The last rejected currency ("" = none) — shown under the chips.
@@ -337,6 +357,61 @@ export component SettingsScreen inherits Rectangle {
                     changed(idx) => {
                         Settings.scheme-choice = idx;
                         Settings.scheme-selected();
+                    }
+                }
+
+                // ── Time (P6-V44, Michael 11-24: applied at once) ───────────
+                // The hour format, then the manual zone: the switch (off by
+                // default) and the drop-down, greyed out and showing the
+                // detected zone until the switch is on. The drop-down's list
+                // opens in the page, under it (KitSelect).
+                head-time := VerticalLayout {
+                    horizontal-stretch: 1;
+                    height: self.preferred-height;
+                    padding-top: Theme.s6;
+
+                    section-time := Text {
+                        text: "Time";
+                        color: Theme.text;
+                        font-size: Theme.t-subtitle;
+                        font-weight: 600;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: "Time";
+                    }
+                }
+
+                time-format-row := KitChipRow {
+                    accessible-role: AccessibleRole.groupbox;
+                    accessible-label: "Time format";
+                    options: ["12-hour", "24-hour"];
+                    selected-index: Settings.time-format-choice;
+                    changed(idx) => {
+                        Settings.time-format-choice = idx;
+                        Settings.time-format-selected();
+                    }
+                }
+
+                time-zone-toggle := KitToggle {
+                    label: "Manually adjust time zone";
+                    checked <=> Settings.time-zone-manual;
+                    changed => {
+                        Settings.time-zone-manual-changed();
+                    }
+                }
+
+                time-zone-select := KitSelect {
+                    label: "Time zone";
+                    search-placeholder: "Type to search time zones";
+                    text: Settings.time-zone-text;
+                    disabled: !Settings.time-zone-manual;
+                    options: Settings.time-zone-options;
+                    current-index: Settings.time-zone-current;
+                    search-text <=> Settings.time-zone-search;
+                    search-edited(t) => {
+                        Settings.time-zone-search-edited();
+                    }
+                    picked(i) => {
+                        Settings.time-zone-picked(i);
                     }
                 }
 

@@ -1,0 +1,362 @@
+// Kit Select (P6-V44): a drop-down for a long list — a button showing the current
+// choice; pressing it opens the list below it, with a type-to-filter search line on top.
+//
+// The list opens IN the page, under the button (it pushes what follows down), not in a
+// PopupWindow: the software renderer captures one window per shot, so a popup would be
+// missing from every ui-shot (the send-review sheet's reason, P5-T2), and elements inside
+// a popup can't be read from outside (cookbook pattern 13, #4438).
+//
+// The owner filters: `options` is the list to show (already filtered), `search-edited`
+// reports each change of the search line, `picked(i)` is a row of `options`.
+// `current-index` marks the chosen row (-1 = not in the list).
+//
+// Input: a click on the button (or Return / Space / Down on it) opens the list and puts
+// the caret in the search line. In the search line Up/Down move the highlighted row,
+// Return picks it, Escape closes (the key is accepted, so the app's Escape — the route
+// pop — does not also fire). A click on a row picks it. A disabled select shows its text
+// greyed and does not open; disabling it closes the list. The list is a ListView (only the
+// rows in view exist — the time zone list has ~600) with the kit scrollbar and the P6-V34
+// activity hook on scrolling.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { KitFocusRing } from "focus.slint";
+import { KitScrollbar } from "scrollbar.slint";
+import { AutoLock } from "auto-lock.slint";
+
+export component KitSelect inherits VerticalLayout {
+    // The accessible name ("Time zone") — the button's and, with "Search", the search line's.
+    in property<string> label: "";
+    // The current choice, shown on the button.
+    in property<string> text: "";
+    in property<bool> disabled: false;
+    in property<[string]> options: [];
+    in property<int> current-index: -1;
+    in-out property<string> search-text: "";
+    in property<string> search-placeholder: "Type to search";
+    // Rows shown at once while open.
+    in property<int> visible-rows: 6;
+    callback search-edited(text: string);
+    callback picked(index: int);
+
+    // Test mirrors.
+    out property<bool> open: root.is-open;
+    out property<int> highlighted: root.highlight;
+    out property<bool> focus-ring-shown: button-ring.visible;
+
+    property<bool> is-open: false;
+    property<int> highlight: 0;
+    property<length> row-h: Theme.s7;
+    property<bool> keyboard-focus: false;
+
+    spacing: Theme.s1;
+    horizontal-stretch: 1;
+
+    changed disabled => {
+        if (root.disabled) {
+            root.is-open = false;
+        }
+    }
+
+    // Keep the highlighted row in view (the activity list's pattern).
+    function reveal() {
+        if (root.highlight * root.row-h < -list.content-y) {
+            list.content-y = -root.highlight * root.row-h;
+        } else if ((root.highlight + 1) * root.row-h > -list.content-y + list.visible-height) {
+            list.content-y = list.visible-height - (root.highlight + 1) * root.row-h;
+        }
+    }
+
+    function open-list() {
+        if (root.disabled) {
+            return;
+        }
+        root.is-open = true;
+        root.highlight = max(0, root.current-index);
+        list.content-y = 0px;
+        root.reveal();
+        search-input.focus();
+    }
+
+    function close-list() {
+        root.is-open = false;
+        button.focus();
+    }
+
+    function pick(i: int) {
+        if (i >= 0 && i < root.options.length) {
+            root.is-open = false;
+            root.picked(i);
+            button.focus();
+        }
+    }
+
+    button := FocusScope {
+        height: Theme.s6 + Theme.s2;
+        enabled: !root.disabled;
+        accessible-role: AccessibleRole.combobox;
+        accessible-label: root.label;
+        accessible-value: root.text;
+        accessible-enabled: !root.disabled;
+        accessible-action-default => {
+            if (root.is-open) {
+                root.close-list();
+            } else {
+                root.open-list();
+            }
+        }
+
+        focus-gained(reason) => {
+            root.keyboard-focus = reason != FocusReason.pointer-click;
+        }
+        focus-lost(reason) => {
+            root.keyboard-focus = false;
+        }
+
+        key-pressed(event) => {
+            if (root.disabled) {
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                root.open-list();
+                return accept;
+            }
+            if (event.text == Key.Escape && root.is-open) {
+                root.is-open = false;
+                return accept;
+            }
+            return reject;
+        }
+
+        box := Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: Theme.r-md;
+            background: Theme.surface;
+            border-color: root.is-open ? Theme.accent-text : Theme.control-border;
+            border-width: Theme.s1 / 2;
+            opacity: root.disabled ? 0.6 : 1.0;
+
+            button-ring := KitFocusRing {
+                shown: button.has-focus && root.keyboard-focus;
+                target-width: parent.width;
+                target-height: parent.height;
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.s3;
+                padding-right: Theme.s3;
+                spacing: Theme.s2;
+
+                value-t := Text {
+                    accessible-role: none;
+                    text: root.text;
+                    color: root.disabled ? Theme.muted : Theme.text;
+                    font-size: Theme.t-body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                chevron-t := Text {
+                    accessible-role: none;
+                    text: root.is-open ? "▴" : "▾";
+                    color: Theme.muted;
+                    font-size: Theme.t-body;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        TouchArea {
+            enabled: !root.disabled;
+            mouse-cursor: pointer;
+            clicked => {
+                root.keyboard-focus = false;
+                if (root.is-open) {
+                    root.close-list();
+                } else {
+                    root.open-list();
+                }
+            }
+        }
+    }
+
+    // The open list. 1.18.1 keeps layout space for `visible: false`, so the height
+    // collapses to 0 while closed.
+    panel := Rectangle {
+        visible: root.is-open;
+        height: root.is-open ? search-box.height + Theme.s1 + list-frame.height : 0px;
+        clip: true;
+
+        search-box := Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: Theme.s6 + Theme.s2;
+            border-radius: Theme.r-md;
+            background: Theme.surface;
+            border-color: search-input.has-focus ? Theme.accent-text : Theme.control-border;
+            border-width: Theme.s1 / 2;
+
+            search-ring := KitFocusRing {
+                shown: search-input.has-focus;
+                target-width: parent.width;
+                target-height: parent.height;
+            }
+
+            search-input := TextInput {
+                x: Theme.s3;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - Theme.s6;
+                height: Theme.s4;
+                single-line: true;
+                text <=> root.search-text;
+                color: Theme.text;
+                font-size: Theme.t-body;
+                enabled: root.is-open;
+                accessible-role: AccessibleRole.text-input;
+                accessible-label: "Search " + root.label;
+                accessible-value: self.text;
+                edited => {
+                    root.highlight = 0;
+                    list.content-y = 0px;
+                    root.search-edited(self.text);
+                }
+                // Headless typing goes through this action (the KitField pattern).
+                accessible-action-set-value(value) => {
+                    root.search-text = value;
+                    root.highlight = 0;
+                    list.content-y = 0px;
+                    root.search-edited(value);
+                }
+                // Runs before the TextInput's own handling: the list keys never move
+                // the caret.
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        root.highlight = max(0, root.highlight - 1);
+                        root.reveal();
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.highlight = max(0, min(root.options.length - 1, root.highlight + 1));
+                        root.reveal();
+                        return accept;
+                    }
+                    if (event.text == Key.Return) {
+                        root.pick(root.highlight);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        root.close-list();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            placeholder-t := Text {
+                accessible-role: none;
+                x: search-input.x;
+                y: search-input.y;
+                height: search-input.height;
+                text: root.search-placeholder;
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                vertical-alignment: center;
+                visible: search-input.text == "";
+            }
+        }
+
+        list-frame := Rectangle {
+            x: 0;
+            y: search-box.height + Theme.s1;
+            width: parent.width;
+            height: root.row-h * max(1, min(root.visible-rows, root.options.length)) + 2 * Theme.s1 / 2;
+            border-radius: Theme.r-md;
+            background: Theme.surface;
+            border-color: Theme.control-border;
+            border-width: Theme.s1 / 2;
+            clip: true;
+
+            if root.options.length == 0 : empty-t := Text {
+                accessible-role: AccessibleRole.text;
+                accessible-label: "No matches";
+                x: Theme.s3;
+                height: parent.height;
+                text: "No matches";
+                color: Theme.muted;
+                font-size: Theme.t-body;
+                vertical-alignment: center;
+            }
+
+            list := ListView {
+                x: Theme.s1 / 2;
+                y: Theme.s1 / 2;
+                width: parent.width - Theme.s1;
+                height: parent.height - Theme.s1;
+                // The kit scrollbar below replaces the fluent one (an unreadable 8 %
+                // grey on the dark surface — the birthday list's reason, P5-V N-a).
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                mouse-drag-pan-enabled: true;
+                scrolled() => {
+                    // P6-V34: a wheel or drag scroll is user input.
+                    AutoLock.activity();
+                }
+
+                for opt[i] in root.options : row := Rectangle {
+                    height: root.row-h;
+                    background: i == root.highlight ? Theme.border : transparent;
+                    accessible-role: AccessibleRole.radio-button;
+                    accessible-checkable: true;
+                    accessible-checked: i == root.current-index;
+                    accessible-label: opt;
+                    accessible-action-default => {
+                        root.pick(i);
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Theme.s3;
+                        padding-right: Theme.s3;
+                        spacing: Theme.s2;
+
+                        mark-t := Text {
+                            accessible-role: none;
+                            text: i == root.current-index ? "✓" : "";
+                            width: Theme.s4;
+                            color: Theme.accent-text;
+                            font-size: Theme.t-body;
+                            vertical-alignment: center;
+                        }
+
+                        row-t := Text {
+                            accessible-role: none;
+                            text: opt;
+                            color: Theme.text;
+                            font-size: Theme.t-body;
+                            font-weight: i == root.current-index ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.pick(i);
+                        }
+                    }
+                }
+            }
+
+            list-bar := KitScrollbar {
+                x: parent.width - self.width;
+                y: list.y;
+                viewport-height: list.visible-height;
+                content-height: list.content-height;
+                viewport-y <=> list.content-y;
+            }
+        }
+    }
+}
