@@ -170,11 +170,11 @@ FunctionEnd
 Section "Install"
   SetShellVarContext current
   ; A running app locks its own exe — catch it before touching anything.
-  IfFileExists "$INSTDIR\rl-gui.exe" 0 +1
+  IfFileExists "$INSTDIR\rl-gui.exe" 0 +2
   Call RL_CHECK_RUNNING
   ; Upgrade: remove the previous install with its own exact file list
   ; (silent; the wallet data is untouched).
-  IfFileExists "$INSTDIR\Uninstall Raptor Lite.exe" 0 +1
+  IfFileExists "$INSTDIR\Uninstall Raptor Lite.exe" 0 +2
   ExecWait '"$INSTDIR\Uninstall Raptor Lite.exe" /S _?=$INSTDIR'
   ; Exactly the staged files (P6-G14) — no wildcard glob.
   !insertmacro RL_INSTALL_FILES
@@ -200,7 +200,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   ; Same guard as the install: no silent failure on a locked exe.
-  IfFileExists "$INSTDIR\rl-gui.exe" 0 +1
+  IfFileExists "$INSTDIR\rl-gui.exe" 0 +2
   Call un.RL_CHECK_RUNNING
   ; Exactly the staged files (P6-G14) — no wildcard glob.
   !insertmacro RL_UNINSTALL_FILES

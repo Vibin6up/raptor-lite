@@ -15,6 +15,7 @@
 
 use std::fmt;
 
+use crate::amount::COIN;
 use crate::encoding::{Decodable, DecodeError, Decoder, Encodable, Encoder};
 use crate::hash::Hash256;
 
@@ -190,9 +191,9 @@ impl Params {
         ]),
         ports: Ports { p2p: 10226 },
         block_time_secs: 120,
-        max_money_satoshi: 21_000_000_000 * 100_000_000,
+        max_money_satoshi: 21_000_000_000 * COIN,
         halving_interval: 210_240,
-        initial_subsidy_satoshi: 5000 * 100_000_000,
+        initial_subsidy_satoshi: 5000 * COIN,
         bip44_coin_type: 200,
         xpub_prefix: [0x04, 0x88, 0xb2, 0x1e],
         xprv_prefix: [0x04, 0x88, 0xad, 0xe4],
@@ -215,9 +216,9 @@ impl Params {
         genesis_merkle_root: Params::MAINNET.genesis_merkle_root,
         ports: Ports { p2p: 19899 },
         block_time_secs: 120,
-        max_money_satoshi: 21_000_000_000 * 100_000_000,
+        max_money_satoshi: 21_000_000_000 * COIN,
         halving_interval: 150,
-        initial_subsidy_satoshi: 5000 * 100_000_000,
+        initial_subsidy_satoshi: 5000 * COIN,
         bip44_coin_type: 1,
         xpub_prefix: [0x04, 0x35, 0x87, 0xcf],
         xprv_prefix: [0x04, 0x35, 0x83, 0x94],
