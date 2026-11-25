@@ -75,10 +75,11 @@ pub const EXIT_NOT_SYNCED: i32 = 5;
 const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
-  1  usage error (bad arguments, missing input)
+  1  usage error (bad arguments, missing input, a new password the rule refuses)
   2  vault / wrong password / two-step unlock (2FA) code
-  3  store error (I/O, no wallet, wallet already exists, runtime)
-  4  import parse error (restore/import source is malformed)
+  3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
+  4  import parse error (restore/import source or backup file is malformed,
+     damaged, or from an early test build or a newer version)
   5  sync timed out before reaching steady state";
 
 /// P6-F005 (finding 005): the custom fee-rate ceiling in sat/vB — the
@@ -157,6 +158,12 @@ pub enum Cmd {
     Restore(RestoreArgs),
     /// Import a WIF key file (first non-comment line) into the wallet.
     Import(ImportArgs),
+    /// Back up the wallet to a new encrypted backup file (asks the
+    /// password, and the code when two-step unlock is on; never
+    /// overwrites a file).
+    Backup(BackupArgs),
+    /// Restore a backup file made by `backup` (or the app) as a new wallet.
+    RestoreBackup(RestoreBackupArgs),
     /// Print a fresh receive address (next unused external).
     Address(AddressArgs),
     /// Print the wallet's account xpub (v0 shortcut — see help epilogue).
@@ -323,6 +330,62 @@ pub struct ImportArgs {
     /// token is the WIF.
     #[arg(value_name = "WIF_FILE")]
     pub wif_file: PathBuf,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// P6-X09 (finding 209): `backup --out <FILE>` — the encrypted wallet-file
+/// backup (`Core::backup_wallet`, format version 2), the same file the
+/// app's Tools → Back up writes.
+#[derive(Args, Debug)]
+pub struct BackupArgs {
+    /// The new backup file. It must not exist yet: an existing file is
+    /// never overwritten (exit 3). Keep the file private: its vault is
+    /// locked with the wallet password, but its addresses, labels and
+    /// history are readable.
+    #[arg(long, value_name = "FILE")]
+    pub out: PathBuf,
+    /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
+    /// is removed. Keeps the secret off the command line (`--password`
+    /// stays visible in the process list). `$RL_VAULT_PASSWORD` remains
+    /// the last fallback. Asked for every backup.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
+    /// Vault password (or `$RL_VAULT_PASSWORD`).
+    #[arg(long, hide = true, value_name = "PW")]
+    pub password: Option<String>,
+    /// Two-step unlock (2FA) code from your authenticator app, for a
+    /// wallet with two-step unlock on (else `$RL_2FA_CODE`, else asked
+    /// at a terminal). Ignored by a wallet without it.
+    #[arg(long, value_name = "CODE")]
+    pub code: Option<String>,
+    /// Strict JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// P6-X09 (finding 209): `restore-backup --file <FILE> --name <NAME>` —
+/// restores a backup file as a new wallet (`Core::restore_backup`). The
+/// wallet comes up locked; the next command that unlocks it asks the code
+/// when two-step unlock was on in the backup.
+#[derive(Args, Debug)]
+pub struct RestoreBackupArgs {
+    /// The backup file (made by `backup` or the app's Tools → Back up).
+    #[arg(long, value_name = "FILE")]
+    pub file: PathBuf,
+    /// Name of the restored wallet (1-64 chars; no '/', '\\' or leading '.').
+    #[arg(long, default_value = "main", value_name = "NAME")]
+    pub name: String,
+    /// The backup's password (the wallet password when the backup was
+    /// made) from a file (or `-` for stdin); one trailing line ending (LF
+    /// or CR LF) is removed. `$RL_VAULT_PASSWORD` remains the last
+    /// fallback.
+    #[arg(long, value_name = "PATH")]
+    pub password_file: Option<PathBuf>,
+    /// The backup's password (or `$RL_VAULT_PASSWORD`).
+    #[arg(long, hide = true, value_name = "PW")]
+    pub password: Option<String>,
     /// Strict JSON output.
     #[arg(long)]
     pub json: bool,
@@ -1000,6 +1063,9 @@ fn dispatch(cli: &Cli) -> i32 {
         Cmd::Create(a) => cmd_create(cli, a),
         Cmd::Restore(a) => cmd_restore(cli, a),
         Cmd::Import(a) => cmd_import(cli, a),
+        // P6-X09 (finding 209): the encrypted wallet-file backup.
+        Cmd::Backup(a) => cmd_backup(cli, a),
+        Cmd::RestoreBackup(a) => cmd_restore_backup(cli, a),
         // v1 (card P3-B4-4).
         Cmd::Sync(a) => cmd_sync(cli, a),
         Cmd::Balance(a) => cmd_balance(cli, a),
@@ -1393,8 +1459,14 @@ impl Drop for CoreGuard {
 /// maps importer/key-parse errors to `Other` — to exit 4; only safe for
 /// restore/import, whose pre-checks already ruled out the other `Other`
 /// sources (bad name, existing wallet).
+///
+/// P6-X09 (finding 209): a new password the rule refuses (`WeakPassword`,
+/// from create, restore and import) is a usage error (1), not a store
+/// error: nothing touched the store, and a script that retries on 3 must
+/// not loop on a password that can never pass.
 fn core_exit_code(e: &CoreError, importing: bool) -> i32 {
     match e {
+        CoreError::WeakPassword(_) => EXIT_USAGE,
         CoreError::WrongPassword | CoreError::WalletLocked => EXIT_VAULT,
         CoreError::Other(_) if importing => EXIT_IMPORT,
         _ => EXIT_STORE,
@@ -1677,6 +1749,197 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
             EXIT_OK
         }
         Err(e) => report_error(&e.to_string(), a.json, core_exit_code(&e, true)),
+    }
+}
+
+/// P6-X09 (finding 209): the exit code of a `backup` / `restore-backup`
+/// refusal. A file that is no backup, was changed or damaged, was made by
+/// an early test build (format version 1) or by a newer version is a
+/// malformed restore source (4, like a bad dumpwallet file); a wrong
+/// password and the two-step unlock answers are vault answers (2); a file
+/// or wallet that is already there, I/O and the rest are store errors (3).
+fn backup_exit_code(e: &CoreError) -> i32 {
+    match e {
+        CoreError::BackupDamaged | CoreError::BackupOldFormat | CoreError::BackupTooNew => {
+            EXIT_IMPORT
+        }
+        _ => v1_exit_code(e),
+    }
+}
+
+/// P6-X09: a wrong password at `restore-backup`, in plain words (Core's
+/// own "wrong password" does not say which password is meant).
+const BACKUP_WRONG_PASSWORD: &str =
+    "wrong password: enter the wallet password the backup was made with";
+
+/// P6-X09 (finding 209): `backup --out <FILE>`, the CLI side of the app's
+/// Tools → Back up. `Core::backup_wallet` writes a new backup file (format
+/// version 2, ADR-0005), never over an existing one, and asks the password
+/// — and the code when two-step unlock is on — every time, also for a
+/// wallet that is unlocked. The code comes like the unlock's
+/// ([`second_factor_code`]: `--code`, `$RL_2FA_CODE`, a prompt at a
+/// terminal, else an error, never a wait) and goes only to Core. No path
+/// appears in any output or error (finding 065).
+fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
+    // Before any secret is read or any core starts: an `--out` without a
+    // file name, or one that is already there, is refused at once. Core
+    // checks both again, and its final move never replaces a file.
+    if a.out.file_name().is_none() {
+        return report_error("Choose a file name for the backup.", a.json, EXIT_USAGE);
+    }
+    if fs::symlink_metadata(&a.out).is_ok() {
+        return report_error(&CoreError::BackupFileExists.to_string(), a.json, EXIT_STORE);
+    }
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
+        // Kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    match wallet_state(&data_dir, cli.network.chain_name()) {
+        WalletState::None => {
+            return report_error(
+                "no wallet in this data directory: run `create` or `restore` first",
+                a.json,
+                EXIT_STORE,
+            );
+        }
+        WalletState::Many => {
+            return report_error(
+                "multiple wallet files found (v0: one wallet per data dir)",
+                a.json,
+                EXIT_STORE,
+            );
+        }
+        WalletState::One => {}
+    }
+    let (core, driver) = match start_core(
+        &data_dir,
+        cli.network,
+        false,
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
+    ) {
+        Ok(cd) => cd,
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, false)),
+    };
+    let guard = match CoreGuard::new(core, driver) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    let backup = |pw: SecretString, code: Option<SecretString>| {
+        guard
+            .run(|c, rt| rt.block_on(c.backup_wallet(a.out.clone(), pw, code)))
+            .flatten()
+    };
+    let code_or_fail =
+        || second_factor_code(a.code.as_deref()).map_err(|m| report_error(&m, a.json, EXIT_VAULT));
+    // Core's lock-status hint says whether two-step unlock is on: then the
+    // code is fetched first. If the hint is off but the vault asks for it
+    // (the vault is what counts), it is fetched the same way and the
+    // backup runs once more — as `unlock_wallet` does.
+    let hint = guard
+        .run(|c, _rt| c.lock_status().second_factor)
+        .unwrap_or(false);
+    let result = if hint {
+        match code_or_fail() {
+            Ok(code) => backup(password, Some(code)),
+            Err(exit) => return exit,
+        }
+    } else {
+        match backup(password.clone(), None) {
+            Err(CoreError::SecondFactorRequired) => match code_or_fail() {
+                Ok(code) => backup(password, Some(code)),
+                Err(exit) => return exit,
+            },
+            other => other,
+        }
+    };
+    match result {
+        Ok(info) => {
+            if a.json {
+                print_json_line(&json!({
+                    "ok": true,
+                    "wallet": info.wallet_name,
+                    "bytes": info.bytes,
+                }));
+            } else {
+                println!(
+                    "backup written: wallet {}, {} bytes",
+                    info.wallet_name, info.bytes
+                );
+                println!(
+                    "keep the file private: its addresses, labels and history are readable without the password"
+                );
+            }
+            EXIT_OK
+        }
+        Err(e) => report_error(&unlock_error_message(&e), a.json, backup_exit_code(&e)),
+    }
+}
+
+/// P6-X09 (finding 209): `restore-backup --file <FILE> --name <NAME>`.
+/// `Core::restore_backup` authenticates the whole file with the password
+/// before it writes a byte, then places the wallet, which comes up locked.
+/// Refusals, each in plain words with no path: a wrong password (2); a
+/// file that is no backup or was changed (4); a backup from an early test
+/// build (4, "make a new one"); one from a newer version (4); a wallet
+/// already in this data directory (3, checked before Core starts, like
+/// `restore`).
+fn cmd_restore_backup(cli: &Cli, a: &RestoreBackupArgs) -> i32 {
+    if let Err(m) = validate_name(&a.name) {
+        return report_error(&m, a.json, EXIT_USAGE);
+    }
+    let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
+        // Kept Zeroizing (SecretString) until the API call consumes it.
+        Ok(p) => p,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    if wallet_state(&data_dir, cli.network.chain_name()) != WalletState::None {
+        return report_error(
+            "a wallet already exists in this data directory (v0: one wallet per data dir)",
+            a.json,
+            EXIT_STORE,
+        );
+    }
+    let (core, driver) = match start_core(
+        &data_dir,
+        cli.network,
+        false,
+        None,                  // Electrum stays off (P4-A1-3): only `restore --fast` enables it
+        cli.socks5.as_deref(), // P4F-8: every command honours --socks5
+        cli.connect.clone(),
+    ) {
+        Ok(cd) => cd,
+        Err(e) => return report_start_error(&e, a.json, core_exit_code(&e, false)),
+    };
+    let guard = match CoreGuard::new(core, driver) {
+        Ok(g) => g,
+        Err(m) => return report_error(&m, a.json, EXIT_STORE),
+    };
+    match guard
+        .run(|c, rt| rt.block_on(c.restore_backup(a.file.clone(), a.name.clone(), password)))
+        .flatten()
+    {
+        Ok(info) => {
+            print_wallet_result("restored from backup", &info, a.json);
+            EXIT_OK
+        }
+        Err(e) => {
+            let msg = match e {
+                CoreError::WrongPassword => BACKUP_WRONG_PASSWORD.to_string(),
+                _ => e.to_string(),
+            };
+            report_error(&msg, a.json, backup_exit_code(&e))
+        }
     }
 }
 
@@ -5788,6 +6051,43 @@ mod tests {
         );
         assert_eq!(v1_exit_code(&CoreError::Io("disk".into())), EXIT_STORE);
         assert_eq!(v1_exit_code(&CoreError::Other("misc".into())), EXIT_STORE);
+    }
+
+    /// P6-X09 (finding 209): a refused new password is a usage error for
+    /// create (`importing` false) and restore/import (`importing` true);
+    /// the backup refusals map to the closest existing codes.
+    #[test]
+    fn x09_weak_password_and_backup_exit_codes() {
+        use rl_core::api::PasswordProblem;
+        for importing in [false, true] {
+            for p in [PasswordProblem::TooShort, PasswordProblem::Common] {
+                let e = CoreError::WeakPassword(p);
+                assert_eq!(core_exit_code(&e, importing), EXIT_USAGE, "{e:?}");
+            }
+        }
+        for e in [
+            CoreError::BackupDamaged,
+            CoreError::BackupOldFormat,
+            CoreError::BackupTooNew,
+        ] {
+            assert_eq!(backup_exit_code(&e), EXIT_IMPORT, "{e:?}");
+        }
+        for e in [
+            CoreError::WrongPassword,
+            CoreError::SecondFactorRequired,
+            CoreError::SecondFactorWrong,
+            CoreError::SecondFactorWait { seconds: 30 },
+        ] {
+            assert_eq!(backup_exit_code(&e), EXIT_VAULT, "{e:?}");
+        }
+        for e in [
+            CoreError::BackupFileExists,
+            CoreError::WalletAlreadyHere,
+            CoreError::NoWallet,
+            CoreError::Io("could not read the backup file".into()),
+        ] {
+            assert_eq!(backup_exit_code(&e), EXIT_STORE, "{e:?}");
+        }
     }
 
     /// P4-B4-2: `services set <name> <value>` parsing — typos are usage

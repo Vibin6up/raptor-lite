@@ -6,10 +6,13 @@
 //!
 //! Exit codes (documented in the `--help` epilogue):
 //! - `0` ok
-//! - `1` usage error (clap argument errors, missing input, invalid name)
+//! - `1` usage error (clap argument errors, missing input, invalid name, a
+//!   new password the rule refuses)
 //! - `2` vault / wrong password
-//! - `3` store error (I/O, no wallet, wallet already exists, runtime)
-//! - `4` import parse error (restore/import source content is malformed)
+//! - `3` store error (I/O, no wallet, wallet or backup file already exists,
+//!   runtime)
+//! - `4` import parse error (restore/import source content or backup file
+//!   is malformed, damaged, or from an early test build or a newer version)
 
 #![forbid(unsafe_code)]
 
