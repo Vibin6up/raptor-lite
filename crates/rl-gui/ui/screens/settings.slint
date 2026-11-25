@@ -9,6 +9,7 @@
 // actions to the app VM (`vm::wire`), and the public functions let the
 // headless tests drive the same actions the clicks would fire.
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitButton } from "../components/kit.slint";
 import { KitChipRow } from "../components/kit.slint";
 import { KitToggle } from "../components/kit.slint";
@@ -145,6 +146,7 @@ export component SettingsScreen inherits Rectangle {
         // width is explicit from the SCREEN root's width, never the content,
         // and the column stretches its children across it.
         form-flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             vertical-stretch: 1;
             width: parent.width - 2 * Theme.s4;
 

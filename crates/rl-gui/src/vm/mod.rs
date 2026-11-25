@@ -785,6 +785,14 @@ pub struct AppVm {
     /// flight fails today's rule (judged before the field clears). Memory
     /// only — nothing about a password's strength is written anywhere.
     unlock_weak: bool,
+    /// P6-X04 (finding 119): a send confirmed while the lock screen was up.
+    /// The lock screen stays; the next unlock lands on Home with the
+    /// "Sent …" toast. Only the txid (public) is kept.
+    sent_while_locked: Option<Txid>,
+    /// P6-X04 (finding 121): Show-words results still on their way whose
+    /// request was dropped (the wallet locked, or Security was opened
+    /// again); each one is thrown away when it lands.
+    stale_words_results: u32,
     /// P6-V20: the weak-password notice has been shown (once per run).
     weak_notice_shown: bool,
     /// P6-V41b (finding 069 item 1): Home global writes this run — a test
@@ -1065,6 +1073,8 @@ impl AppVm {
             auto_lock_pushed: None,
             net_pushed: (None, None),
             unlock_weak: false,
+            sent_while_locked: None,
+            stale_words_results: 0,
             weak_notice_shown: false,
             home_syncs: 0,
             send_syncs: 0,
@@ -1572,10 +1582,15 @@ impl AppVm {
         // The lock screen replaces the whole app: the revealed words wipe
         // (closed lane — decision 1), even though the route change here
         // bypasses `navigate`.
-        if self.router.current() == Screen::SettingsSecurity {
-            self.security.clear_words();
-            self.sync_security();
+        // P6-X04 (finding 121): on EVERY route — a Show-words result can
+        // land after the user left Security, so the words are wiped
+        // wherever the lock finds the app, and a request still running is
+        // dropped (its result is thrown away when it lands).
+        if self.security.words_in_flight() {
+            self.stale_words_results = self.stale_words_results.saturating_add(1);
         }
+        self.security.cancel_show_words();
+        self.sync_security();
         // P6-V21: the two-step setup page and the reset form come off the
         // stack (the unlock returns to the page under them).
         self.leave_second_factor_routes();
@@ -1806,12 +1821,24 @@ impl AppVm {
                 let g = self.app.global::<OnboardingRestoreGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
+                // P6-X04 (finding 123 item 4, Michael 11-24: "Wipe typed
+                // words on onboarding Back"): the typed recovery words and
+                // the passphrase go with the screen too.
+                self.onboarding_restore.wipe_words();
+                g.set_words(clear());
+                g.set_passphrase(clear());
+                self.sections.onboarding_restore.dirty = true;
             }
             Screen::OnboardingImport => {
                 self.onboarding_import.clear_checklist();
                 let g = self.app.global::<OnboardingImportGlobal>();
                 g.set_password(clear());
                 g.set_confirm_password(clear());
+                // P6-X04 (finding 123 item 4): the pasted private key goes
+                // with the screen too, masked again.
+                g.set_wif(clear());
+                g.set_wif_revealed(false);
+                self.sections.onboarding_import.dirty = true;
             }
             _ => {}
         }
@@ -2433,7 +2460,19 @@ impl AppVm {
                         // P5-FX-001) has nothing under it: Home becomes the
                         // new root, so Escape on Home stays on Home instead
                         // of popping back to the lock screen.
-                        if self.router.can_go_back() {
+                        //
+                        // P6-X04 (finding 119): a send that confirmed
+                        // behind the lock screen finishes now — the stack
+                        // resets to [Home] with the "Sent …" toast, as it
+                        // would have without the lock.
+                        if let Some(txid) = self.sent_while_locked.take() {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Info,
+                                message: send::sent_toast_message(txid),
+                                sticky: false,
+                            });
+                            self.router.reset_root(Screen::Home);
+                        } else if self.router.can_go_back() {
                             let _ = self.router.go_back();
                         } else {
                             self.router.reset_root(Screen::Home);
@@ -2651,8 +2690,23 @@ impl AppVm {
                     // into the VM's zeroized storage (the grid shows); a
                     // refusal shows the error and clears the password field
                     // once (the sync consumes the latch).
-                    self.security.apply_show_words(res);
-                    self.sync_security();
+                    //
+                    // P6-X04 (finding 121): the words are taken only on the
+                    // Security page that asked for them. A result whose
+                    // request was dropped (a lock, a new visit), or one
+                    // that lands on any other route (the lock screen is
+                    // one), is thrown away — `res` zeroizes on drop.
+                    if self.stale_words_results > 0 {
+                        self.stale_words_results -= 1;
+                        drop(res);
+                    } else if self.router.current() == Screen::SettingsSecurity {
+                        self.security.apply_show_words(res);
+                        self.sync_security();
+                    } else {
+                        drop(res);
+                        self.security.cancel_show_words();
+                        self.sync_security();
+                    }
                 }
                 VmResult::PasswordChange(res) => {
                     // The change landed (P5-B3-2): success → a toast; either
@@ -2853,15 +2907,27 @@ impl AppVm {
                     // channel by the event-loop closure — an `Rc<AppVm>` is
                     // not `Send`): the route is already Home; bring the
                     // router top in line (a no-op for the plain sheet — it
-                    // never pushes SendReview).
-                    self.review_sheet_closed();
+                    // never pushes SendReview). P6-X04 (119): not while
+                    // the lock screen is up.
+                    if !self.lock_screen_up() {
+                        self.review_sheet_closed();
+                    }
                 }
                 VmResult::SendSheetOpen { future } => {
                     // P5-FX-010: the send sheet's open rides the result
                     // channel too — the router pushes the sheet route on
                     // top of the form's, so this pump's sync_all writes
                     // the sheet route (10 / 11) instead of the form's.
-                    self.send_sheet_opened(future);
+                    //
+                    // P6-X04 (finding 119): a draft that lands after a lock
+                    // opens nothing — the lock screen stays, the draft is
+                    // dropped and the form un-busies (Core forgot the draft
+                    // when it locked).
+                    if self.lock_screen_up() {
+                        self.drop_late_send_sheet();
+                    } else {
+                        self.send_sheet_opened(future);
+                    }
                 }
                 VmResult::SendSheetClosed => {
                     // P5-FX-010: a send sheet closed (cancel / Escape / a
@@ -2883,12 +2949,21 @@ impl AppVm {
                     // queues (it shows the txid as first 8…last 8), and
                     // the completed flow leaves the form's route behind:
                     // the stack resets to [Home] and Home re-seeds.
-                    self.push_toast(Toast {
-                        kind: ToastKind::Info,
-                        message: send::sent_toast_message(txid),
-                        sticky: false,
-                    });
-                    self.send_confirmed();
+                    //
+                    // P6-X04 (finding 119): a broadcast takes up to 30 s.
+                    // When the wallet locked meanwhile, the lock screen
+                    // stays (the auto-lock tick would never put it back);
+                    // the toast and the move to Home wait for the unlock.
+                    if self.lock_screen_up() {
+                        self.sent_while_locked = Some(txid);
+                    } else {
+                        self.push_toast(Toast {
+                            kind: ToastKind::Info,
+                            message: send::sent_toast_message(txid),
+                            sticky: false,
+                        });
+                        self.send_confirmed();
+                    }
                 }
                 VmResult::SendErrorToast(m) => {
                     // P5-FX-010: a draft / broadcast failure's message —
@@ -3887,6 +3962,11 @@ impl AppVm {
         // P6-V20: the weak-password line belongs to the unlocked session,
         // not to one visit — carry it into the fresh VM.
         let weak = !self.security.weak_password_line().is_empty();
+        // P6-X04 (finding 121): a Show-words request of the earlier visit
+        // is dropped with its page — its result must not land on this one.
+        if self.security.words_in_flight() {
+            self.stale_words_results = self.stale_words_results.saturating_add(1);
+        }
         self.security = settings_security::SettingsSecurityVm::new();
         self.security.set_weak_password(weak);
         self.sync_security();
@@ -5597,6 +5677,29 @@ impl AppVm {
         }
     }
 
+    /// P6-X04 (finding 119): the lock screen (or the lost-authenticator
+    /// form on top of it) covers the app. Results that would change the
+    /// route are held or dropped while this is true; only an unlock takes
+    /// the lock screen away.
+    fn lock_screen_up(&self) -> bool {
+        matches!(self.router.current(), Screen::Lock | Screen::LockReset)
+    }
+
+    /// P6-X04 (finding 119): a draft landed behind the lock screen. No
+    /// route change; the sheet's draft is dropped and the form's in-flight
+    /// guard clears, so Next works again after the unlock.
+    fn drop_late_send_sheet(&mut self) {
+        if let Some(r) = &self.asset_review {
+            r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
+        }
+        if let Some(send_vm) = &self.send_vm {
+            send_vm
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .end_draft();
+        }
+    }
+
     /// A send confirmed (P5-FX-010): the completed flow leaves the form's
     /// route behind — the stack resets to `[Home]` and Home re-seeds (the
     /// broadcast changed the ledger). The "Sent …" toast is queued by the
@@ -6244,10 +6347,20 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     // Real user input (window-level key/pointer hooks + Send-form mirrors,
     // P5-FX-007) resets the idle clock. Toasts and pump results never call
     // this — they arrive without any input.
+    // P6-V34b: kit fields, kit switches and scroll areas raise this from
+    // inside Slint callbacks, so it can arrive while the same (UI) thread
+    // already holds the VM: a caller filling a field through its
+    // accessible value, or VM code that fires a callback synchronously.
+    // The Mutex is not re-entrant, so blocking here would hang the UI
+    // thread for good (the asset_live harness hung exactly so). When the
+    // VM is held, that input is already inside a VM call: skip the note.
     let v = vm.clone();
-    app.global::<AutoLock>().on_activity(move || {
-        with_vm(&v, |vm| vm.note_activity());
-    });
+    app.global::<AutoLock>()
+        .on_activity(move || match v.try_lock() {
+            Ok(mut guard) => guard.note_activity(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().note_activity(),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        });
     // Onboarding create (P5-A2-1): every action callback syncs after the VM
     // mutates, so the globals follow in the same tick.
     let v = vm.clone();

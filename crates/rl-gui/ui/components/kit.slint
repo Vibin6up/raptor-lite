@@ -4,6 +4,7 @@
 // One import point for screens, the gallery renders (src/shots/kit_1.rs, kit_2.rs) and the
 // headless tests (tests/ui_components.rs): `import { KitButton, ... } from "components/kit.slint";`
 import { Theme } from "../theme.slint";
+import { AutoLock } from "auto-lock.slint";
 import { KitButton } from "button.slint";
 import { KitChip, KitChipRow } from "chip.slint";
 import { KitIconButton } from "icon-button.slint";
@@ -189,6 +190,7 @@ export component KitGallery inherits Window {
         // the box — the kit bar shows at its right edge and its thumb drags.
         // The rows are inert; the demo is about the bar (kit-1 shot).
         demo-flick := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: Theme.s8 * 4;
             height: Theme.s5 * 3;
             content-col := VerticalLayout {

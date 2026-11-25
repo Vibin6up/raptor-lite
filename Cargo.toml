@@ -90,6 +90,9 @@ qrcode = "0.14"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
+# P6-V48 (Michael 11-24): native Save/Open dialogs for the wallet backup and CSV export. Linux uses
+# the XDG desktop portal (libdbus loaded at run time, zenity as rfd's fallback): no GTK at build time.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 # P6-V30d (Michael 11-24: jiff 1.0.3, "since it's actually a v1"): local time and zone
 # names on times ("14:30 EST"), replacing chrono + chrono-tz + iana-time-zone (both
 # unmaintained, RUSTSEC-2026-0543/0555). `tz-system` finds the machine's zone;
@@ -97,9 +100,6 @@ arboard = { version = "3.7", default-features = false }
 # the tzdb only where the OS has none (Windows). Off: tz-fat (heap), tzdb-concatenated
 # (Android), perf-inline (binary size).
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
-# P6-V48 (Michael 11-24): native Save/Open dialogs for the wallet backup and CSV export. Linux uses
-# the XDG desktop portal (libdbus loaded at run time, zenity as rfd's fallback): no GTK at build time.
-rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 toml = "1.1"
 directories = "6"
 cc = "1.10"

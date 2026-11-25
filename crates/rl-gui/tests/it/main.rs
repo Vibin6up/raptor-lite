@@ -30,6 +30,7 @@ mod format;
 mod journeys;
 mod ui_a11y_names;
 mod ui_activity;
+mod ui_activity_scroll;
 mod ui_address_book;
 mod ui_assets;
 mod ui_backup;

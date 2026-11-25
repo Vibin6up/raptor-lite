@@ -29,6 +29,7 @@
 // hidden item's footprint in 1.18.1 (the send.slint pattern).
 
 import { Theme } from "../theme.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 import { KitAddressRow, KitButton, KitIconButton, KitQrView, KitScrollbar } from "../components/kit.slint";
 import { KitPageHeader } from "../components/page-header.slint";
 import { KitAmountInput } from "../components/amount-input.slint";
@@ -109,6 +110,7 @@ export component ReceiveScreen inherits Rectangle {
     private property<length> column-width: Math.min(self.width - Theme.s8, Theme.content-max-form);
 
     flick := Flickable {
+        flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
         width: parent.width;
         height: parent.height;
         content-width: self.width;

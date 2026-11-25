@@ -60,16 +60,16 @@ qrcode = { version = "0.14" }
 png = { version = "0.18" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 arboard = { version = "3.7", default-features = false }
-# P6-V30d: local time and zone names on times; Michael 11-24 ("Let's just do jiff now";
-# 1.0.3 "since it's actually a v1"). Replaces chrono, chrono-tz and iana-time-zone (no
-# advisory ignores). The system zone, /usr/share/zoneinfo on Linux, the bundled tzdb on
-# Windows only. Unlicense OR MIT.
-jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # P6-V48 (card-named): native Save/Open dialogs for the wallet backup and CSV export; Michael 11-24.
 # `xdg-portal` = the desktop portal on Linux through libdbus loaded at run time (rfd falls back to
 # zenity), so no GTK build dependency; `wayland` = the dialog's parent window on Wayland. Never
 # `gtk3`/`gtk4` (C libraries and headers at build time).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+# P6-V30d: local time and zone names on times; Michael 11-24 ("Let's just do jiff now";
+# 1.0.3 "since it's actually a v1"). Replaces chrono, chrono-tz and iana-time-zone (no
+# advisory ignores). The system zone, /usr/share/zoneinfo on Linux, the bundled tzdb on
+# Windows only. Unlicense OR MIT.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 toml = { version = "1.1" }
 directories = { version = "6" }
 cc = { version = "1.10" }
