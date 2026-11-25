@@ -1,0 +1,17 @@
+# P6-V48 (the wallet backup uses the system Save dialog, restore uses Open; rfd, Michael 11-24)
+.cards/P6-V48.owns
+# the rfd dependency
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+crates/rl-gui/Cargo.toml
+# the dialog seam and its users
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/ui/screens/tools-backup.slint
+crates/rl-gui/ui/screens/onboarding-restore-backup.slint
+# tests
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/docs_labels.rs
