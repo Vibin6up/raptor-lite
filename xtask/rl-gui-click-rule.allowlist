@@ -50,14 +50,12 @@ invoke crates/rl-gui/tests/it/ui_components.rs kit_icon_button_render_click_keyb
 invoke crates/rl-gui/tests/it/ui_components.rs kit_list_row_render_click_keyboard_disabled focus_target removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_list_row_render_click_keyboard_disabled set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_qr_view_renders_vm_image_and_empty set_dark removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_components.rs kit_sheet_open_dismiss_and_app_close close_target removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_sheet_open_dismiss_and_app_close set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_skeleton_loading_swap set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_sync_pill_render_and_syncing set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_toast_show_tick_and_dismiss set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled focus_target removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled set_dark removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_cookbook.rs p13_popup_bottom_sheet close_sheet removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_cookbook.rs p20_weak_handles call_note removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_security.rs auto_lock_minutes_validate_persist_and_apply auto_lock_edited removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip change_requested removed-by P6-W6d
