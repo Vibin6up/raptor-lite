@@ -24,12 +24,16 @@ use rl_core::Txid;
 use rl_core::api::{CreateWallet, SecretString, TxStatus, TxSummary};
 use rl_core::driver::LiveDriver;
 use rl_gui::App;
+use rl_gui::config::GuiConfig;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::date_pick::Ymd;
 use rl_gui::vm::export::{
     CSV_FILTER, CSV_HEADER, ExportTx, FixedSource, FixedZone, START_AFTER_END,
 };
-use rl_gui::vm::file_dialog::{DialogAsk, DialogDone, FileDialog, FileFilter, ScriptedDialog};
+use rl_gui::vm::file_dialog::{
+    DialogAsk, DialogDone, FileDialog, FileFilter, IN_DATA_FOLDER, LOCKED_WHILE_SAVING, NO_DIALOG,
+    ScriptedDialog,
+};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::platform::WindowEvent;
@@ -297,6 +301,23 @@ fn unlocked_at_tools(h: &CoreHandle) -> (Rc<App>, Rc<Mutex<AppVm>>, ScriptedDial
     (app, vm, dialog)
 }
 
+/// The lock screen's Password box and Unlock; wait for the unlock.
+fn unlock(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    type_into(
+        app.as_ref(),
+        &get(app, "Password", AccessibleRole::TextInput),
+        PW,
+    );
+    press(app, "Unlock");
+    pump_until(vm, "the unlock", AppVm::is_unlocked);
+    tick(2);
+}
+
+/// This toast is on screen now.
+fn toast_shows(app: &App, text: &str) -> bool {
+    app.get_toast_visible() && app.get_toast_message().as_str() == text
+}
+
 /// "Export transactions…", then the count line's answer.
 fn open_sheet(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     press(app, OPEN);
@@ -532,7 +553,9 @@ fn export_writes_the_chosen_file_and_cancel_writes_nothing() {
 
 /// The wallet locks while the Save dialog is open: its answer, landing
 /// after the lock, writes nothing. Red: a VM that writes whatever the
-/// dialog answers.
+/// dialog answers. P6-X13 item 2: the next unlock says "The wallet locked
+/// while the Save dialog was open. Nothing was saved." once (a later lock
+/// and unlock says nothing). Red: V46's silent drop.
 #[test]
 fn a_dialog_answer_after_the_lock_writes_nothing() {
     let dir = scratch("lock");
@@ -561,6 +584,77 @@ fn a_dialog_answer_after_the_lock_writes_nothing() {
     assert!(!vm.lock().expect("vm lock").export().is_open());
     assert!(files_in(&out).is_empty(), "nothing written after the lock");
     assert!(!toast_text(&app, &vm).starts_with("Exported"));
+
+    unlock(&app, &vm);
+    assert!(
+        toast_shows(&app, LOCKED_WHILE_SAVING),
+        "the note after the unlock: {:?}",
+        app.get_toast_message()
+    );
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    press(&app, "Lock wallet");
+    pump_until(&vm, "the second lock", |v| {
+        v.route() == Screen::Lock && !v.is_unlocked()
+    });
+    unlock(&app, &vm);
+    assert!(
+        !toast_shows(&app, LOCKED_WHILE_SAVING),
+        "the note shows once"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X13 item 1: an export into the app's data folder is refused before
+/// anything is written (the toast says why, the sheet stays for another
+/// try); item 3: when no dialog can open, Export says so instead of
+/// nothing; a normal folder still works. Red: the guard off (the CSV lands
+/// in the data folder) and V46's silent cancel.
+#[test]
+fn export_refuses_the_data_folder_and_says_when_no_dialog_opens() {
+    let dir = scratch("guard");
+    let out = scratch("guard-out");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    vm.lock()
+        .expect("vm lock")
+        .apply_gui_config(GuiConfig::defaults(dir.clone()));
+    open_sheet(&app, &vm);
+
+    let wallets = dir.join("regtest").join("wallets");
+    let inside = wallets.join("in-data.csv");
+    dialog.answer(Some(inside.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the refusal", |v| !v.export().busy());
+    assert_eq!(toast_text(&app, &vm), IN_DATA_FOLDER);
+    assert!(!inside.exists(), "nothing written in the data folder");
+    assert!(
+        files_in(&wallets)
+            .iter()
+            .all(|n| !n.starts_with(".rl-export-")),
+        "no temporary file"
+    );
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "the sheet stays for another try"
+    );
+
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    dialog.set_available(false);
+    press(&app, "Export");
+    pump_until(&vm, "the answer", |v| !v.export().busy());
+    assert_eq!(toast_text(&app, &vm), NO_DIALOG);
+    assert!(vm.lock().expect("vm lock").export().is_open());
+
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    dialog.set_available(true);
+    let fine = out.join("fine.csv");
+    dialog.answer(Some(fine.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert!(fine.is_file(), "a normal folder still works");
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);

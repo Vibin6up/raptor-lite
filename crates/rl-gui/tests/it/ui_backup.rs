@@ -23,12 +23,15 @@ use i_slint_backend_testing::{
 };
 use rl_core::api::{CreateWallet, RestoreSource, RestoreWallet, SecretString};
 use rl_core::driver::LiveDriver;
+use rl_gui::config::GuiConfig;
 use rl_gui::core_handle::CoreHandle;
 use rl_gui::vm::backup::{
     ALREADY_HERE, BACKUP_FILTER, BackupResult, CHOOSE_BACKUP_FILE, DAMAGED, FILE_EXISTS,
     NAME_TAKEN, NO_FILE_CHOSEN, WRONG_PASSWORD,
 };
-use rl_gui::vm::file_dialog::{DialogAsk, ScriptedDialog};
+use rl_gui::vm::file_dialog::{
+    DialogAsk, IN_DATA_FOLDER, LOCKED_WHILE_SAVING, NO_DIALOG, ScriptedDialog,
+};
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm, VmResult};
 use rl_gui::{App, OnboardingRestoreBackup, ToolsBackup};
@@ -1044,4 +1047,236 @@ fn the_backup_screens_fit_both_window_sizes() {
             reach(&app, b, AccessibleRole::Button, size, steps);
         }
     }
+}
+
+// ---- P6-X13: the Save guards (V48-R notes) -----------------------------------
+
+/// The app's data folder is `dir`: gui.toml's defaults for it, handed over
+/// the way `bootstrap` does at start.
+fn data_folder_is(vm: &Rc<Mutex<AppVm>>, dir: &Path) {
+    vm.lock()
+        .expect("vm lock")
+        .apply_gui_config(GuiConfig::defaults(dir.to_path_buf()));
+}
+
+/// The lock screen's Password box and Unlock; wait for the unlock.
+fn unlock(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    type_into(
+        app.as_ref(),
+        &get(app, "Password", AccessibleRole::TextInput),
+        PW,
+    );
+    press(app, "Unlock");
+    pump_until(vm, "the unlock", AppVm::is_unlocked);
+    tick(2);
+}
+
+/// This toast is on screen now.
+fn toast_shows(app: &App, text: &str) -> bool {
+    app.get_toast_visible() && app.get_toast_message().as_str() == text
+}
+
+/// P6-X13 item 1: a Save into the app's data folder is refused before
+/// anything is written — Core's live wallet file is never replaced (same
+/// file, still a database); a new name there, one in a subfolder and one
+/// reached through a symlink (Linux) are never created — and the file line
+/// says why. A normal folder still saves. Red (guard off: `in_data_folder`
+/// answering `false`): the backup replaces the wallet file.
+#[test]
+fn a_save_into_the_data_folder_is_refused() {
+    let out = scratch("dg-out");
+    let dir = scratch("dg");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    data_folder_is(&vm, &dir);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    let wallets = dir.join("regtest").join("wallets");
+    let db = wallets.join("alpha.sqlite");
+    assert!(db.is_file(), "the wallet file");
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&db).expect("meta").ino()
+    };
+    let mut targets = vec![
+        db.clone(),
+        dir.join("new-copy.rlbackup"),
+        wallets.join("sub-copy.rlbackup"),
+    ];
+    #[cfg(unix)]
+    {
+        let link = out.join("into-data");
+        std::os::unix::fs::symlink(&dir, &link).expect("symlink");
+        targets.push(link.join("sym-copy.rlbackup"));
+    }
+    for t in &targets {
+        back_up(&app, &vm, &dialog, t, PW, None);
+        let err = app.global::<ToolsBackup>().get_file_error().to_string();
+        assert_eq!(err, IN_DATA_FOLDER, "refused: {}", t.display());
+        assert!(
+            app.global::<ToolsBackup>().get_done_text().is_empty(),
+            "no success line"
+        );
+        assert!(says(&app, IN_DATA_FOLDER), "the line shows");
+        assert!(tools_boxes_empty(&app), "the boxes are empty");
+    }
+    // Core itself writes its live file (sync state), so its bytes may move;
+    // the file is still Core's own (a replace renames a new file over it).
+    let after = std::fs::read(&db).expect("read back");
+    assert!(
+        after.starts_with(b"SQLite format 3\0"),
+        "still Core's database"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(&db).expect("meta").ino(),
+            ino_before,
+            "the wallet file was never replaced"
+        );
+    }
+    for p in [
+        dir.join("new-copy.rlbackup"),
+        dir.join("sym-copy.rlbackup"),
+        wallets.join("sub-copy.rlbackup"),
+    ] {
+        assert!(!p.exists(), "never created: {}", p.display());
+    }
+    for d in [&dir, &wallets] {
+        assert!(
+            files_in(d).iter().all(|n| !n.starts_with(".rl-save-")),
+            "no temporary file"
+        );
+    }
+
+    let fine = out.join("fine-copy.rlbackup");
+    back_up(&app, &vm, &dialog, &fine, PW, None);
+    let done = app.global::<ToolsBackup>().get_done_text().to_string();
+    assert!(
+        done.starts_with("Backup saved ("),
+        "a normal folder: {done}"
+    );
+    assert!(fine.is_file(), "the normal folder's file was written");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X13 item 2: the auto-lock fires while the Save dialog is open (an
+/// open dialog never pauses it: the tick's clock seam passes the idle
+/// limit); the answer that comes after the lock writes nothing; the next
+/// unlock says "The wallet locked while the Save dialog was open. Nothing
+/// was saved." — not over the lock screen, and once: a later lock and
+/// unlock says nothing. Red: V48's silent drop (no line after the unlock).
+#[test]
+fn a_lock_with_the_save_dialog_open_says_so_once_after_the_unlock() {
+    let out = scratch("lk-out");
+    let dir = scratch("lk");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    core_call(&h, |core, rt| rt.block_on(core.lock()));
+    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    unlock(&app, &vm);
+    open_tools(&app, &vm);
+
+    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    dialog.hold();
+    press(&app, SAVE);
+    assert!(
+        vm.lock().expect("vm lock").backup().busy(),
+        "the dialog is open"
+    );
+    {
+        let later = Duration::from_secs(3601);
+        let mut v = vm.lock().expect("vm lock");
+        v.on_auto_lock_tick_at(Instant::now() + later, SystemTime::now() + later);
+    }
+    pump_until(&vm, "the auto-lock", |v| {
+        v.route() == Screen::Lock && !v.is_unlocked()
+    });
+    assert!(
+        !toast_shows(&app, LOCKED_WHILE_SAVING),
+        "nothing over the lock screen"
+    );
+    // The user picks a file in the still-open dialog: the answer lands now.
+    let late = out.join("late-copy.rlbackup");
+    assert!(dialog.release(Some(late.clone())), "the dialog was open");
+    pump_until(&vm, "the dropped answer", |v| !v.backup().busy());
+    assert!(files_in(&out).is_empty(), "nothing written");
+    assert!(
+        app.global::<ToolsBackup>().get_file_error().is_empty(),
+        "no line behind the lock screen"
+    );
+
+    unlock(&app, &vm);
+    assert!(
+        toast_shows(&app, LOCKED_WHILE_SAVING),
+        "the note after the unlock: {:?}",
+        app.get_toast_message()
+    );
+    // Once: the toast goes, then a later lock and unlock says nothing.
+    vm.lock().expect("vm lock").on_toast_dismissed();
+    press(&app, "Lock wallet");
+    pump_until(&vm, "the lock", |v| {
+        v.route() == Screen::Lock && !v.is_unlocked()
+    });
+    unlock(&app, &vm);
+    assert!(
+        !toast_shows(&app, LOCKED_WHILE_SAVING),
+        "the note shows once"
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// P6-X13 item 3: no dialog can open (Linux without the desktop portal or
+/// zenity): "Save wallet file…" says so on its file line instead of
+/// nothing, and the password stays in its box. Red: V48's silent cancel.
+#[test]
+fn save_says_when_no_file_dialog_can_open() {
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    dialog.set_available(false);
+    open_tools(&app, &vm);
+    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    press(&app, SAVE);
+    pump_until(&vm, "the answer", |v| !v.backup().busy());
+    assert_eq!(
+        app.global::<ToolsBackup>().get_file_error().as_str(),
+        NO_DIALOG
+    );
+    assert!(says(&app, NO_DIALOG), "the line shows");
+    assert_eq!(
+        app.global::<ToolsBackup>().get_password().as_str(),
+        PW,
+        "the password box kept its text"
+    );
+}
+
+/// P6-X13 item 3: the restore screen's "Choose wallet file…" says so too.
+/// Red: V48's silent cancel.
+#[test]
+fn choose_says_when_no_file_dialog_can_open() {
+    let (app, vm) = app_at(None, Screen::OnboardingWelcome, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    dialog.set_available(false);
+    open_restore(&app, &vm);
+    press(&app, CHOOSE);
+    pump_until(&vm, "the answer", |v| !v.restore_backup().busy());
+    assert_eq!(
+        app.global::<OnboardingRestoreBackup>()
+            .get_file_error()
+            .as_str(),
+        NO_DIALOG
+    );
+    assert!(says(&app, NO_DIALOG), "the line shows");
+    assert!(says(&app, NO_FILE_CHOSEN), "still no file");
 }

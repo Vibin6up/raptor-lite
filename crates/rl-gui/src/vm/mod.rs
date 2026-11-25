@@ -793,6 +793,13 @@ pub struct AppVm {
     /// request was dropped (the wallet locked, or Security was opened
     /// again); each one is thrown away when it lands.
     stale_words_results: u32,
+    /// P6-X13 item 2: the wallet locked while a Save dialog (the backup's or
+    /// the export's) was open — its answer is dropped; the next unlock
+    /// says so once ([`file_dialog::LOCKED_WHILE_SAVING`]).
+    save_lost_to_lock: bool,
+    /// P6-X13 item 1: the app's data folder (gui.toml's, from
+    /// [`AppVm::apply_gui_config`]); no Save goes inside it.
+    data_dir: Option<std::path::PathBuf>,
     /// P6-V20: the weak-password notice has been shown (once per run).
     weak_notice_shown: bool,
     /// P6-V41b (finding 069 item 1): Home global writes this run — a test
@@ -1076,6 +1083,8 @@ impl AppVm {
             unlock_weak: false,
             sent_while_locked: None,
             stale_words_results: 0,
+            save_lost_to_lock: false,
+            data_dir: None,
             weak_notice_shown: false,
             home_syncs: 0,
             send_syncs: 0,
@@ -1602,6 +1611,12 @@ impl AppVm {
         // P6-V26: the lock closes the Tools review sheet (its plan may be
         // gone); a running consolidation's progress view stays.
         self.tools_on_lock();
+        // P6-X13 item 2: a Save dialog still open loses its answer (just
+        // below); the next unlock tells the user. Auto-lock never waits for
+        // a dialog: a user who walks away keeps a locked wallet.
+        if self.backup.save_dialog_open() || self.export.save_dialog_open() {
+            self.save_lost_to_lock = true;
+        }
         // P6-V26b: the backup section's lines clear (its success line names
         // the file); its boxes cleared just above. P6-V48: an open Save
         // dialog's answer is dropped when it comes.
@@ -2477,6 +2492,15 @@ impl AppVm {
                             let _ = self.router.go_back();
                         } else {
                             self.router.reset_root(Screen::Home);
+                        }
+                        // P6-X13 item 2: the lock dropped an open Save
+                        // dialog's answer — say so once, now.
+                        if std::mem::take(&mut self.save_lost_to_lock) {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Warning,
+                                message: file_dialog::LOCKED_WHILE_SAVING.to_owned(),
+                                sticky: false,
+                            });
                         }
                         // Unlock lands on Home (P5-FX-012 items 1–2): seed
                         // its rows and refresh the price there too —
@@ -3843,6 +3867,8 @@ impl AppVm {
             .set_explorer_notice_seen(cfg.explorer_notice_seen);
         // P6-V31: the Electrum pin file lives in the same data dir.
         self.cert_pins.set_data_dir(cfg.data_dir.clone());
+        // P6-X13: no Save goes inside it.
+        self.data_dir = Some(cfg.data_dir.clone());
         // P6-V21: the nudge's saved answer.
         self.second_factor_apply_gui_config(&cfg);
         self.settings.apply_gui_config(cfg);
@@ -5678,6 +5704,16 @@ impl AppVm {
                 .unwrap_or_else(|p| p.into_inner())
                 .end_draft();
         }
+    }
+
+    /// P6-X13 item 1: the data folder a Save may not write into — gui.toml's
+    /// (set at start by [`Self::apply_gui_config`]), else the default
+    /// resolution `main` uses (`config::resolve_data_dir`). `None` (it can't
+    /// be resolved) refuses every Save ([`file_dialog::in_data_folder`]).
+    fn save_guard_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir
+            .clone()
+            .or_else(|| crate::config::resolve_data_dir().ok())
     }
 
     /// P6-X04 (finding 119): the lock screen (or the lost-authenticator
