@@ -38,7 +38,7 @@ use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::events::UiFlush;
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::send::ReviewDoor;
-use rl_gui::vm::tools::{ToolsDone, ToolsDoor};
+use rl_gui::vm::tools::{ConsolidationProof, ToolsDone, ToolsDoor};
 use rl_gui::vm::{self, AppVm, VmResult};
 use rl_gui::window::{ResizeEdge, WindowMover};
 use rl_gui::{App, Tools};
@@ -83,6 +83,8 @@ struct Fake {
     next_id: AtomicU64,
     two_rounds: AtomicBool,
     confirms: Mutex<Vec<(PlanId, String)>>,
+    /// P6-V47: each confirm's proof kind ("Unlocked", "Code", "Password").
+    kinds: Mutex<Vec<String>>,
     confirm_answers: Mutex<VecDeque<Result<RunId, CoreError>>>,
     status: Mutex<Option<ConsolidationStatus>>,
     status_calls: AtomicU32,
@@ -111,6 +113,7 @@ impl Fake {
             next_id: AtomicU64::new(0),
             two_rounds: AtomicBool::new(false),
             confirms: Mutex::new(Vec::new()),
+            kinds: Mutex::new(Vec::new()),
             confirm_answers: Mutex::new(VecDeque::new()),
             status: Mutex::new(None),
             status_calls: AtomicU32::new(0),
@@ -200,11 +203,15 @@ impl ToolsDoor for Fake {
         done(Ok(self.make_plan(threshold_sats, destination, fee_rate)));
     }
 
-    fn confirm(&self, plan: PlanId, password: SecretString, done: ToolsDone<RunId>) {
-        self.confirms
-            .lock()
-            .unwrap()
-            .push((plan, password.as_str().to_owned()));
+    fn confirm(&self, plan: PlanId, proof: ConsolidationProof, done: ToolsDone<RunId>) {
+        // P6-V47: which box the sheet read (the proof's kind) and what was
+        // typed in it (test values only; "" for the row).
+        self.kinds.lock().unwrap().push(format!("{proof:?}"));
+        let typed = match &proof {
+            ConsolidationProof::Unlocked => String::new(),
+            ConsolidationProof::Code(s) | ConsolidationProof::Password(s) => s.as_str().to_owned(),
+        };
+        self.confirms.lock().unwrap().push((plan, typed));
         let answer = self
             .confirm_answers
             .lock()
@@ -1139,4 +1146,531 @@ fn send_all_too_large_opens_input_consolidation() {
         Screen::Send,
         "Back returns to Send"
     );
+}
+
+// ---- P6-V47: the review sheet asks for what the Send sheet asks for ------
+
+/// P6-V47: the consolidation review sheet takes the two-step code the way
+/// the Send review sheet does (P6-V19b). Its mode comes from Core's lock
+/// status only, read through the Send review door (`wire_send` binds it):
+/// the window open (or "Ask again before sending" off) — no box, the row
+/// "Unlocked m:ss · Lock now"; the window shut — the code box (two-step on)
+/// or the password box (off). The fake review door answers `lock_status`
+/// at once with the status the test sets; the fake Tools door records which
+/// box the sheet read (the proof's kind) and what was typed.
+///
+/// The production door is checked against a real node-less `Core` (no
+/// coins, so no real plan): the code (or, with two-step off, the password)
+/// opens the 5-minute window, then the unknown plan comes back
+/// `UnknownDraft`. What only a regtest e2e (and Michael's live run) can
+/// prove: a real plan signed inside the window the code opened.
+mod two_step_sheet {
+    use super::*;
+
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use rl_core::api::{CoreConfig, CreateWallet, LockStatus};
+    use rl_core::driver::LiveDriver;
+    use rl_gui::core_handle::CoreHandle;
+    use rl_gui::vm::send::{ReviewVm, SendVm};
+    use rl_gui::vm::tools::CoreToolsDoor;
+
+    use crate::core_guard::StopOnDrop;
+
+    /// Test values only (never a real secret).
+    const PW: &str = "Kp4!zW9#mQ2x";
+    const WRONG_PW: &str = "Hb5!xN7#cJ4e";
+    const CODE: &str = "123456";
+    const SHEET: &str = "Review input consolidation";
+
+    /// The Send review door, reduced to what the Tools sheet uses: Core's
+    /// lock status (answered at once; the reads are counted).
+    struct StatusDoor {
+        status: Mutex<LockStatus>,
+        reads: AtomicU32,
+    }
+
+    impl StatusDoor {
+        fn set(&self, st: LockStatus) {
+            *self.status.lock().unwrap() = st;
+        }
+    }
+
+    impl ReviewDoor for StatusDoor {
+        fn draft_send(
+            &self,
+            _req: SendRequest,
+            _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+        ) {
+        }
+        fn draft_asset_send(
+            &self,
+            _req: AssetSendRequest,
+            _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
+        ) {
+        }
+        fn confirm(
+            &self,
+            _id: DraftId,
+            _password: SecretString,
+            _on_done: Box<dyn FnOnce(Result<Txid, CoreError>) + Send + 'static>,
+        ) {
+        }
+        fn lock_status(
+            &self,
+            on_done: Box<dyn FnOnce(Result<LockStatus, CoreError>) + Send + 'static>,
+        ) {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let st = *self.status.lock().unwrap();
+            on_done(Ok(st));
+        }
+    }
+
+    /// Core's status for an unlocked wallet.
+    fn lock_st(second_factor: bool, ask_again: bool, window_secs: Option<u32>) -> LockStatus {
+        LockStatus {
+            exists: true,
+            unlocked: true,
+            second_factor,
+            ask_again,
+            spend_secs_left: window_secs,
+            ..LockStatus::default()
+        }
+    }
+
+    /// The Send VMs `wire_send` hands back (kept for the test's length).
+    type Wired = (Arc<Mutex<SendVm>>, Arc<Mutex<ReviewVm>>);
+    /// The app, its VM, the fake Tools door, the status door, the Send VMs.
+    type Wiring = (Rc<App>, Rc<Mutex<AppVm>>, Arc<Fake>, Arc<StatusDoor>, Wired);
+
+    /// The production wiring (`wire`, then `wire_send` with the status
+    /// door) on an unlocked wallet at Home.
+    fn window_setup(st: LockStatus) -> Wiring {
+        let (app, vm, fake) = setup();
+        let door = Arc::new(StatusDoor {
+            status: Mutex::new(st),
+            reads: AtomicU32::new(0),
+        });
+        let door_dyn: Arc<dyn ReviewDoor> = door.clone();
+        let wired = vm::wire_send(&app, Chain::Mainnet, door_dyn, Some(&vm));
+        {
+            let mut v = vm.lock().unwrap();
+            let _ = v.results_sender().send(VmResult::Unlock(Ok(())));
+            let _ = v.pump_results();
+        }
+        tick(1);
+        assert!(vm.lock().unwrap().is_unlocked(), "unlocked");
+        (app, vm, fake, door, wired)
+    }
+
+    /// Which boxes the sheet shows: (password, code, the row's "Lock now").
+    fn boxes(app: &App) -> (bool, bool, bool) {
+        (
+            shown(app, "Password", AccessibleRole::TextInput).is_some(),
+            shown(app, "Code", AccessibleRole::TextInput).is_some(),
+            shown(app, "Lock now", AccessibleRole::Button).is_some(),
+        )
+    }
+
+    /// The row's text ("Unlocked 3:10"), if it shows.
+    fn row_text(app: &App) -> Option<String> {
+        app.root_element()
+            .query_descendants()
+            .match_predicate(|e| {
+                e.accessible_role() == Some(AccessibleRole::Text)
+                    && e.accessible_label()
+                        .is_some_and(|l| l.as_str().starts_with("Unlocked"))
+            })
+            .find_first()
+            .and_then(|e| e.accessible_label())
+            .map(|l| l.to_string())
+    }
+
+    /// The Tools page, then "Input Consolidation" (the status read lands).
+    fn open_sheet(app: &Rc<App>) {
+        open_tools(app);
+        press(app, "Input Consolidation");
+        tick(2);
+        assert!(says(app, SHEET), "the review sheet opened");
+    }
+
+    fn type_code(app: &Rc<App>, code: &str) {
+        type_into(
+            app.as_ref(),
+            &get(app, "Code", AccessibleRole::TextInput),
+            code,
+        );
+    }
+
+    fn kinds(fake: &Fake) -> Vec<String> {
+        fake.kinds.lock().unwrap().clone()
+    }
+
+    /// Two-step on and the window shut: the code box (the Send sheet's box),
+    /// no password box; a right code goes to Core's code path with the plan
+    /// and the run starts. Red: a sheet that never leaves the password mode
+    /// (the pre-V47 sheet) has no "Code" box.
+    #[test]
+    fn two_step_window_shut_asks_for_the_code_and_a_right_code_consolidates() {
+        let (app, _vm, fake, door, _w) = window_setup(lock_st(true, true, None));
+        use ConsolidationTxState as S;
+        fake.set_status(status(1, &[(1, S::Queued); 5], None, None));
+        open_tools(&app);
+        let reads = door.reads.load(Ordering::SeqCst);
+        press(&app, "Input Consolidation");
+        tick(2);
+        assert!(says(&app, SHEET), "the review sheet opened");
+        assert!(
+            door.reads.load(Ordering::SeqCst) > reads,
+            "opening the sheet reads Core's lock status"
+        );
+        assert_eq!(boxes(&app), (false, true, false), "the code box only");
+        assert!(
+            !enabled(&app, "Confirm and send"),
+            "an empty code box: Confirm waits"
+        );
+
+        type_code(&app, CODE);
+        assert!(enabled(&app, "Confirm and send"));
+        press(&app, "Confirm and send");
+        tick(3);
+        assert_eq!(kinds(&fake), ["Code"], "the code path, not the password");
+        let confirms = fake.confirms.lock().unwrap().clone();
+        assert_eq!(confirms.len(), 1);
+        assert_eq!(confirms[0].1, CODE, "the typed code went to Core");
+        assert!(
+            app.global::<Tools>().get_code().is_empty(),
+            "the box is empty"
+        );
+        assert!(!says(&app, SHEET), "the sheet closed");
+        assert_eq!(title(&app), "Sending 1 of 5…");
+    }
+
+    /// A wrong code, a code wait and a wrong clock keep the sheet, the plan
+    /// and the code box, each with the Send sheet's typed message (never
+    /// the raw error); the next right code confirms the SAME plan. Red:
+    /// without the `keeps_sheet_open` arm these refusals close the sheet
+    /// and re-plan.
+    #[test]
+    fn a_wrong_code_keeps_the_sheet_and_the_plan() {
+        let (app, _vm, fake, _door, _w) = window_setup(lock_st(true, true, None));
+        fake.confirm_answers.lock().unwrap().extend([
+            Err(CoreError::SecondFactorWrong),
+            Err(CoreError::SecondFactorWait { seconds: 12 }),
+            Err(CoreError::ClockOff),
+            Ok(RunId(3)),
+        ]);
+        open_sheet(&app);
+        for said in [
+            "That code is not right. Try again.",
+            "Wait 12 seconds, then enter a new code.",
+            "Check this computer's date and time.",
+        ] {
+            type_code(&app, "654321");
+            press(&app, "Confirm and send");
+            tick(3);
+            assert!(says(&app, SHEET), "the sheet stays ({said})");
+            assert!(says(&app, said), "the message {said:?}");
+            assert_eq!(boxes(&app), (false, true, false), "still the code box");
+            assert!(
+                app.global::<Tools>().get_code().is_empty(),
+                "the box is empty"
+            );
+            assert_eq!(fake.plans().len(), 1, "no re-plan");
+        }
+        type_code(&app, CODE);
+        press(&app, "Confirm and send");
+        tick(3);
+        let confirms = fake.confirms.lock().unwrap().clone();
+        assert_eq!(confirms.len(), 4);
+        assert!(
+            confirms.iter().all(|c| c.0 == confirms[0].0),
+            "the same plan every time"
+        );
+        assert_eq!(kinds(&fake), ["Code"; 4]);
+        assert!(!says(&app, SHEET), "the right code confirmed");
+    }
+
+    /// Two-step off and the window shut: the password box, no code box; the
+    /// password goes to Core as the password proof. Red: a sheet that shows
+    /// the code box whenever the window is shut (ignoring Core's two-step
+    /// flag) fails here.
+    #[test]
+    fn without_two_step_the_sheet_asks_for_the_password() {
+        let (app, _vm, fake, _door, _w) = window_setup(lock_st(false, true, None));
+        fake.confirm_answers
+            .lock()
+            .unwrap()
+            .extend([Err(CoreError::WrongPassword), Ok(RunId(3))]);
+        open_sheet(&app);
+        assert_eq!(boxes(&app), (true, false, false), "the password box only");
+        confirm_with(&app, WRONG_PW);
+        assert!(says(&app, SHEET), "a wrong password keeps the sheet");
+        assert!(says(&app, "Wrong password"));
+        assert!(app.global::<Tools>().get_password().is_empty());
+        confirm_with(&app, PW);
+        assert_eq!(kinds(&fake), ["Password"; 2]);
+        assert_eq!(fake.confirms.lock().unwrap()[1].1, PW);
+        assert!(!says(&app, SHEET), "the right password confirmed");
+    }
+
+    /// The window open: no box — the row "Unlocked m:ss · Lock now", and
+    /// Confirm needs nothing typed. A window that shut before the confirm
+    /// brings the code box back (the plan stays; Core's status is read
+    /// again), and the code then confirms. Red: a sheet that never leaves
+    /// the password mode shows the password box with the window open.
+    #[test]
+    fn an_open_window_needs_no_box() {
+        let (app, _vm, fake, door, _w) = window_setup(lock_st(true, true, Some(190)));
+        fake.confirm_answers
+            .lock()
+            .unwrap()
+            .extend([Err(CoreError::SpendingWindowClosed), Ok(RunId(3))]);
+        open_sheet(&app);
+        assert_eq!(boxes(&app), (false, false, true), "no box, the row");
+        let row = row_text(&app).expect("the Unlocked row");
+        assert!(
+            row == "Unlocked 3:10" || row == "Unlocked 3:09",
+            "the window's time: {row:?}"
+        );
+        assert!(enabled(&app, "Confirm and send"), "nothing to type");
+
+        // The window shut meanwhile: Core refuses, the code box comes back.
+        door.set(lock_st(true, true, None));
+        let reads = door.reads.load(Ordering::SeqCst);
+        press(&app, "Confirm and send");
+        tick(3);
+        assert!(says(&app, SHEET), "the sheet stays");
+        assert!(says(&app, "The sending window closed."));
+        assert_eq!(boxes(&app), (false, true, false), "the code box is back");
+        assert!(
+            door.reads.load(Ordering::SeqCst) > reads,
+            "Core's status is read again"
+        );
+        type_code(&app, CODE);
+        press(&app, "Confirm and send");
+        tick(3);
+        assert_eq!(kinds(&fake), ["Unlocked", "Code"]);
+        let confirms = fake.confirms.lock().unwrap().clone();
+        assert_eq!(confirms[0].0, confirms[1].0, "the same plan");
+        assert!(!says(&app, SHEET));
+    }
+
+    /// The secret boxes never outlive the sheet: a lock while it is open
+    /// closes it and empties the code box (and the password box); Cancel
+    /// empties it too; the row's "Lock now" locks. Red: without V47's code
+    /// wipes (`clear_secret_globals` item 12, `tools_on_lock`, the sheet's
+    /// box wipe) the typed code survives the lock.
+    #[test]
+    fn a_lock_while_the_sheet_is_open_clears_the_boxes() {
+        let (app, vm, _fake, door, _w) = window_setup(lock_st(true, true, None));
+        open_sheet(&app);
+        type_code(&app, CODE);
+        assert!(!app.global::<Tools>().get_code().is_empty());
+        lock_and_unlock(&app, &vm, || {
+            let g = app.global::<Tools>();
+            assert!(!g.get_review_open(), "the lock closed the sheet");
+            assert!(g.get_code().is_empty(), "the code box is empty");
+            assert!(g.get_password().is_empty(), "the password box is empty");
+        });
+        tick(3);
+        assert!(!says(&app, SHEET));
+        assert!(app.global::<Tools>().get_code().is_empty());
+
+        // Cancel empties the code box.
+        press(&app, "Input Consolidation");
+        tick(2);
+        type_code(&app, CODE);
+        press(&app, "Cancel");
+        tick(1);
+        assert!(!says(&app, SHEET));
+        assert!(
+            app.global::<Tools>().get_code().is_empty(),
+            "Cancel empties it"
+        );
+
+        // The row's "Lock now" locks the wallet (the lock button's path).
+        door.set(lock_st(true, true, Some(200)));
+        tick(3);
+        press(&app, "Input Consolidation");
+        tick(2);
+        assert_eq!(boxes(&app), (false, false, true), "the row");
+        press(&app, "Lock now");
+        tick(1);
+        assert_eq!(vm.lock().unwrap().route(), Screen::Lock, "Lock now locks");
+        assert!(!app.global::<Tools>().get_review_open());
+    }
+
+    // ---- the production door against a real Core ------------------------
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rl-gui-ui-tools-v47-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// A node-less `Core` on `dir` (the fake endpoint has no node behind it).
+    fn start_core(dir: &Path) -> CoreHandle {
+        let cfg = CoreConfig {
+            data_dir: dir.to_path_buf(),
+            network: Chain::Regtest,
+            peer_limit: 4,
+            socks5: None,
+            electrum_enabled: false,
+            electrum_servers: Vec::new(),
+            paranoid: false,
+        };
+        let (core, driver) = LiveDriver::start(cfg, Some(vec![("127.0.0.1".to_string(), 18445)]))
+            .expect("LiveDriver starts without a node");
+        CoreHandle::new(core, driver).expect("handle builds")
+    }
+
+    /// One `Core` call through the handle, waited for.
+    fn core_call<T: Send + 'static>(
+        handle: &CoreHandle,
+        f: impl FnOnce(&rl_core::api::Core, &tokio::runtime::Runtime) -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        handle.call(f, move |res| {
+            let _ = tx.send(res);
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the Core answer arrives")
+            .expect("the Core call runs")
+    }
+
+    /// The production door's confirm, waited for.
+    fn door_confirm(door: &CoreToolsDoor, proof: ConsolidationProof) -> Result<RunId, CoreError> {
+        let (tx, rx) = mpsc::channel();
+        door.confirm(
+            PlanId(7),
+            proof,
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+        );
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the door answers")
+    }
+
+    /// Seconds left in Core's spending window (`None` = shut).
+    fn window(handle: &CoreHandle) -> Option<u32> {
+        core_call(handle, |core, _rt| core.lock_status()).spend_secs_left
+    }
+
+    /// A fresh unlocked wallet (password [`PW`]) whose spending window is
+    /// shut: the create opened it (D1); turning "Ask again before sending"
+    /// off and on again closes it.
+    fn shut_window_wallet(tag: &str) -> (CoreHandle, StopOnDrop) {
+        let dir = temp_dir(tag);
+        let handle = start_core(&dir);
+        let stop = StopOnDrop::new(&handle);
+        let created = core_call(&handle, |core, rt| {
+            rt.block_on(core.create_wallet(CreateWallet {
+                name: "tools-v47".to_owned(),
+                password: SecretString::new(PW.to_owned()),
+                passphrase: None,
+            }))
+        });
+        assert!(created.is_ok(), "create_wallet succeeds");
+        for on in [false, true] {
+            let r = core_call(&handle, move |core, rt| {
+                rt.block_on(core.set_ask_again(on, SecretString::new(PW.to_owned()), None))
+            });
+            assert!(r.is_ok(), "the switch moves (on: {on})");
+        }
+        assert_eq!(window(&handle), None, "the window is shut");
+        (handle, stop)
+    }
+
+    fn unix_now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default()
+    }
+
+    /// The six digits an authenticator app shows for `step`.
+    fn code_at(key: &[u8], step: u64) -> String {
+        format!("{:06}", rl_core::totp::hotp(key, step) % 1_000_000)
+    }
+
+    /// Two-step on, the window shut: the production door's code path opens
+    /// the 5-minute window with the code (no password), then confirms — the
+    /// coin-less wallet's unknown plan comes back `UnknownDraft` with the
+    /// window open. A password proof is refused for the code. Red (the
+    /// card's mutation): a door that calls the legacy
+    /// `confirm_consolidation(plan, code)` again gets `WrongPassword` and
+    /// the window stays shut.
+    #[test]
+    fn the_door_opens_the_window_with_the_code_then_confirms() {
+        let (handle, _stop) = shut_window_wallet("code");
+        let setup = core_call(&handle, |core, rt| {
+            rt.block_on(core.begin_second_factor_setup())
+        })
+        .expect("two-step setup begins");
+        let typed = SecretString::new(
+            setup
+                .setup_key
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect(),
+        );
+        let key = rl_core::totp::base32_decode(&typed).expect("the setup key is Base32");
+        let step = rl_core::totp::step_at(unix_now());
+        let code = SecretString::new(code_at(&key, step));
+        let st = core_call(&handle, move |core, rt| {
+            rt.block_on(core.confirm_second_factor_setup(SecretString::new(PW.to_owned()), code))
+        })
+        .expect("two-step setup confirms");
+        assert!(st.second_factor, "two-step unlock is on");
+        assert_eq!(window(&handle), None, "the window is still shut");
+
+        let door = CoreToolsDoor::new(handle.clone());
+        let res = door_confirm(
+            &door,
+            ConsolidationProof::Password(SecretString::new(PW.to_owned())),
+        );
+        assert!(
+            matches!(res, Err(CoreError::SecondFactorRequired)),
+            "two-step on: the password alone does not open sending ({res:?})"
+        );
+        assert_eq!(window(&handle), None);
+
+        // The one code left after the setup's own (step S): S + 1.
+        let next = SecretString::new(code_at(&key, step + 1));
+        let res = door_confirm(&door, ConsolidationProof::Code(next));
+        assert!(
+            matches!(res, Err(CoreError::UnknownDraft)),
+            "the code was taken, then the (unknown) plan looked at ({res:?})"
+        );
+        let left = window(&handle).expect("the code opened the spending window");
+        assert!(left > 0 && left <= 300, "a fresh 5-minute window: {left}");
+    }
+
+    /// Two-step off, the window shut: the production door's password path —
+    /// a wrong password is refused and leaves the window shut; the right
+    /// one opens it, then the (unknown) plan is looked at.
+    #[test]
+    fn the_door_opens_the_window_with_the_password_without_two_step() {
+        let (handle, _stop) = shut_window_wallet("password");
+        let door = CoreToolsDoor::new(handle.clone());
+        let res = door_confirm(
+            &door,
+            ConsolidationProof::Password(SecretString::new(WRONG_PW.to_owned())),
+        );
+        assert!(matches!(res, Err(CoreError::WrongPassword)), "{res:?}");
+        assert_eq!(window(&handle), None, "a wrong password opens nothing");
+        let res = door_confirm(
+            &door,
+            ConsolidationProof::Password(SecretString::new(PW.to_owned())),
+        );
+        assert!(matches!(res, Err(CoreError::UnknownDraft)), "{res:?}");
+        let left = window(&handle).expect("the password opened the spending window");
+        assert!(left > 0 && left <= 300, "a fresh 5-minute window: {left}");
+    }
 }

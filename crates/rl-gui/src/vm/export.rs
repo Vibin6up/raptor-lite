@@ -1,0 +1,1662 @@
+//! P6-V46 (Michael 11-24): Tools → "Export transactions" — the wallet's
+//! transactions in a date range, written to a CSV file the user names and
+//! places with the system's Save dialog ([`super::file_dialog`], P6-V48).
+//!
+//! - **The range** ([`ExportVm`], the `ToolsExport` global): "From" is the
+//!   first transaction and "To" is today until the user picks a day with the
+//!   kit's rolling date picker (P6-V45); each side's ✕ goes back to the
+//!   default. A start after the end turns Export off and a line says why.
+//!   The days are whole days in the effective time zone: From = 00:00:00,
+//!   To = 23:59:59, as inclusive Unix seconds for `HistoryQuery`.
+//! - **The count line** asks the source again on every range change; a
+//!   stale answer (an older range) is dropped.
+//! - **Export**: the Save dialog opens on
+//!   `raptor-lite-transactions-<from>-to-<to>.csv` (local dates) with the
+//!   `.csv` filter. Cancel writes nothing and says nothing. A chosen file:
+//!   the source reads the range in full (fee, address, asset), [`csv_text`]
+//!   builds the file and [`write_file_atomic`] writes it off the UI thread
+//!   (a temporary file in the target folder, owner-only on Unix, then one
+//!   rename). The toast names the file and the row count, never the folder;
+//!   an error is a typed toast and a log line without a path.
+//! - **Locked**: the card's button is off while the wallet is locked, a lock
+//!   closes the sheet, and a dialog answer that lands after the lock writes
+//!   nothing.
+//!
+//! **The zone seam** ([`ExportZone`]): everything that depends on the time
+//! zone — a local day to Unix seconds, the `date_local` cell with its
+//! abbreviation, today's local day — goes through one trait object on the
+//! app VM. [`effective_zone`] is UTC until P6-V44's effective zone (manual
+//! or detected, jiff) and its 12/24-hour setting are wired into it; the tests
+//! inject fixed zones and a scripted daylight-saving zone.
+//!
+//! **The source seam** ([`ExportSource`]): Core's `history` + `tx_detail`
+//! through the [`CoreHandle`] (off the UI thread, the way Activity reads
+//! it — never the wallet DB) in the app; made-up rows in the tests
+//! ([`FixedSource`]).
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rl_core::Chain;
+use rl_core::api::{Core, CoreError, HistoryQuery, TxDetail, TxStatus, TxSummary};
+use slint::ComponentHandle;
+use tokio::runtime::Runtime;
+
+use super::date_pick::{GENESIS_DAY, Ymd};
+use super::file_dialog::FileFilter;
+use super::format;
+use super::router::Screen;
+use super::tx_detail::params_for;
+use super::{AppVm, Toast, ToastKind, VmResult, with_vm};
+use crate::core_handle::CoreHandle;
+use crate::{App, KitToday, ToolsExport as ExportGlobal};
+
+/// The Save dialog's file type.
+pub const CSV_FILTER: FileFilter = FileFilter {
+    name: "CSV file",
+    extensions: &["csv"],
+};
+
+/// The CSV's columns, in order (the brief's list).
+pub const CSV_HEADER: [&str; 13] = [
+    "date_local",
+    "date_utc",
+    "txid",
+    "direction",
+    "amount_rtm",
+    "fee_rtm",
+    "status",
+    "confirmations",
+    "block_height",
+    "label",
+    "address",
+    "asset",
+    "asset_amount",
+];
+
+/// "From" before a day is picked.
+pub const FIRST_TRANSACTION: &str = "First transaction";
+/// "To" before a day is picked.
+pub const TODAY: &str = "Today";
+/// The line under the range when the start is after the end.
+pub const START_AFTER_END: &str = "The start date is after the end date.";
+/// The count line while the source answers.
+pub const COUNTING: &str = "Counting…";
+/// The count line for an empty range (Export is off).
+pub const NO_TRANSACTIONS: &str = "No transactions in this range";
+/// The count line when the source failed.
+pub const COUNT_FAILED: &str = "Couldn't count the transactions.";
+/// The sheet's privacy line (the brief's words).
+pub const PRIVACY_LINE: &str = "The file holds your transaction history in plain text.";
+
+/// Seconds in a day.
+const DAY_SECS: i64 = 86_400;
+/// The picker's month names, January first.
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+// ---- the zone seam ----------------------------------------------------------
+
+/// The effective time zone, as the export needs it: the ONE seam for every
+/// zone-dependent value (the range's Unix seconds, the `date_local` cell,
+/// today's local day). Send + Sync: the CSV is built off the UI thread.
+pub trait ExportZone: Send + Sync {
+    /// Unix seconds of 00:00:00 local time on `day` (the From bound).
+    fn day_start(&self, day: Ymd) -> i64;
+    /// Unix seconds of 23:59:59 local time on `day` (the To bound).
+    fn day_end(&self, day: Ymd) -> i64;
+    /// The `date_local` cell of a Unix time: date, time and the zone's
+    /// abbreviation, in the effective format.
+    fn local_text(&self, unix: i64) -> String;
+    /// The local calendar day of a Unix time ("today" for the pickers, the
+    /// file name's dates).
+    fn local_day(&self, unix: i64) -> Ymd;
+}
+
+/// A zone with one fixed offset from UTC and no daylight saving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedZone {
+    /// Seconds east of UTC (UTC−5 = −18 000).
+    pub offset_secs: i32,
+    /// The abbreviation in `date_local` ("UTC", "EST").
+    pub abbrev: &'static str,
+}
+
+impl FixedZone {
+    /// Coordinated Universal Time.
+    pub const UTC: Self = Self {
+        offset_secs: 0,
+        abbrev: "UTC",
+    };
+}
+
+impl ExportZone for FixedZone {
+    fn day_start(&self, day: Ymd) -> i64 {
+        day.unix_start() - i64::from(self.offset_secs)
+    }
+
+    fn day_end(&self, day: Ymd) -> i64 {
+        self.day_start(day) + DAY_SECS - 1
+    }
+
+    fn local_text(&self, unix: i64) -> String {
+        civil_text(unix, self.offset_secs, self.abbrev)
+    }
+
+    fn local_day(&self, unix: i64) -> Ymd {
+        Ymd::from_unix_secs(unix.saturating_add(i64::from(self.offset_secs)))
+    }
+}
+
+/// `YYYY-MM-DD HH:MM:SS <abbrev>` of `unix` shifted by `offset_secs` (the
+/// 24-hour form).
+#[must_use]
+pub fn civil_text(unix: i64, offset_secs: i32, abbrev: &str) -> String {
+    let local = unix.saturating_add(i64::from(offset_secs));
+    format!("{} {abbrev}", civil_parts(local, " "))
+}
+
+/// The `date_utc` cell: ISO 8601 in UTC, `2026-11-24T19:30:00Z`.
+#[must_use]
+pub fn utc_text(unix: i64) -> String {
+    format!("{}Z", civil_parts(unix, "T"))
+}
+
+/// `YYYY-MM-DD<sep>HH:MM:SS` of a (shifted) Unix time.
+fn civil_parts(secs: i64, sep: &str) -> String {
+    let d = Ymd::from_unix_secs(secs);
+    let s = secs.rem_euclid(DAY_SECS);
+    format!(
+        "{:04}-{:02}-{:02}{sep}{:02}:{:02}:{:02}",
+        d.year,
+        d.month,
+        d.day,
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+/// The zone the app exports in. P6-V46 seam: UTC until P6-V44's effective
+/// zone (manual or detected) and its 12/24-hour setting are wired here.
+#[must_use]
+pub fn effective_zone() -> Arc<dyn ExportZone> {
+    Arc::new(FixedZone::UTC)
+}
+
+/// `YYYY-MM-DD` (the file name's dates).
+#[must_use]
+pub fn iso_day(d: Ymd) -> String {
+    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+}
+
+/// "Feb 26, 2021" (a side's picked day).
+#[must_use]
+pub fn day_text(d: Ymd) -> String {
+    let m = usize::try_from(d.month - 1).unwrap_or(0).min(11);
+    format!("{} {}, {}", MONTHS[m], d.day, d.year)
+}
+
+// ---- the CSV ----------------------------------------------------------------
+
+/// The asset a transaction moved and this wallet's net change in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportAsset {
+    /// The asset's name (its metadata name; the asset id when unknown;
+    /// `#<id>` follows for a unique asset).
+    pub name: String,
+    /// This wallet's net change in base units (10⁻⁸ of a unit; + in, − out).
+    pub net_units: i64,
+}
+
+/// One transaction of the export: Core's row plus what the file adds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportTx {
+    /// Core's history row (time, txid, status, net RTM, label).
+    pub summary: TxSummary,
+    /// The fee this wallet paid (miner + special), when it funded the
+    /// transaction and the fee is known.
+    pub fee_sats: Option<u64>,
+    /// The address shown for the row: the payee of a send, our receiving
+    /// address of a receive (the tx detail's rule), in display form.
+    pub address: Option<String>,
+    /// The asset it moved, if any.
+    pub asset: Option<ExportAsset>,
+}
+
+impl ExportTx {
+    /// A row with Core's summary only (the count line needs no more).
+    #[must_use]
+    pub fn of(summary: TxSummary) -> Self {
+        Self {
+            summary,
+            fee_sats: None,
+            address: None,
+            asset: None,
+        }
+    }
+}
+
+/// What the source read for a range.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportData {
+    /// The transactions (any order; the file is oldest first).
+    pub txs: Vec<ExportTx>,
+    /// The chain tip height (the confirmations column), when known.
+    pub tip: Option<u32>,
+}
+
+/// A text cell a spreadsheet would run as a formula: it starts with `=`,
+/// `+`, `-`, `@`, a tab or a carriage return.
+#[must_use]
+pub fn needs_guard(value: &str) -> bool {
+    value.starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
+/// One RFC 4180 cell. A `text` cell (label, address, asset) that
+/// [`needs_guard`] gets a leading `'`; the app's own values (dates, amounts,
+/// heights) are never altered. Then a cell with a comma, a quote or a line
+/// break is quoted, its quotes doubled.
+#[must_use]
+pub fn csv_cell(value: &str, text: bool) -> String {
+    let guarded = if text && needs_guard(value) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+/// A signed amount with 8 decimals and no grouping: `-12.50000000`,
+/// `0.00000001` (a minus sign only: a leading `+` reads as a formula).
+#[must_use]
+pub fn signed_amount(units: i64) -> String {
+    let sign = if units < 0 { "-" } else { "" };
+    format!(
+        "{sign}{}",
+        rl_core::amount::format_fixed(units.unsigned_abs(), rl_core::amount::DECIMALS)
+    )
+}
+
+/// The direction word: by the RTM net, else by the asset's net.
+fn direction_word(tx: &ExportTx) -> &'static str {
+    let net = if tx.summary.net_sats != 0 {
+        tx.summary.net_sats
+    } else {
+        tx.asset.as_ref().map_or(0, |a| a.net_units)
+    };
+    match net.signum() {
+        1 => "Received",
+        -1 => "Sent",
+        _ => "Internal",
+    }
+}
+
+/// The status word (Activity's words without the n/6 count, which has its
+/// own column).
+fn status_word(s: &TxSummary, tip: Option<u32>) -> &'static str {
+    match s.status {
+        TxStatus::Unverified => "Unverified",
+        TxStatus::Conflicted => "Conflicted",
+        TxStatus::Dropped => "Dropped",
+        _ => {
+            if format::status_badge(s.status, s.height, tip, s.instant_locked).label == "Confirmed"
+            {
+                "Confirmed"
+            } else {
+                "Unconfirmed"
+            }
+        }
+    }
+}
+
+/// Confirmations: 0 while unmined, tip − height + 1 once mined, "" when the
+/// tip is not known.
+fn confirmations(s: &TxSummary, tip: Option<u32>) -> String {
+    match (s.height, tip) {
+        (None, _) => "0".to_owned(),
+        (Some(h), Some(t)) if t >= h => (u64::from(t - h) + 1).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// One row's cells, in [`CSV_HEADER`] order (`true` = a text cell).
+fn row_cells(tx: &ExportTx, tip: Option<u32>, zone: &dyn ExportZone) -> [(String, bool); 13] {
+    let s = &tx.summary;
+    [
+        (zone.local_text(s.timestamp), false),
+        (utc_text(s.timestamp), false),
+        (s.txid.to_display_hex(), false),
+        (direction_word(tx).to_owned(), false),
+        (signed_amount(s.net_sats), false),
+        (
+            tx.fee_sats
+                .map(|f| signed_amount(i64::try_from(f).unwrap_or(i64::MAX)))
+                .unwrap_or_default(),
+            false,
+        ),
+        (status_word(s, tip).to_owned(), false),
+        (confirmations(s, tip), false),
+        (s.height.map(|h| h.to_string()).unwrap_or_default(), false),
+        (s.label.clone().unwrap_or_default(), true),
+        (tx.address.clone().unwrap_or_default(), true),
+        (
+            tx.asset
+                .as_ref()
+                .map(|a| a.name.clone())
+                .unwrap_or_default(),
+            true,
+        ),
+        (
+            tx.asset
+                .as_ref()
+                .map(|a| signed_amount(a.net_units))
+                .unwrap_or_default(),
+            false,
+        ),
+    ]
+}
+
+/// One CRLF-ended line of cells.
+fn push_line<'a>(out: &mut String, cells: impl Iterator<Item = (&'a str, bool)>) {
+    for (i, (v, text)) in cells.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&csv_cell(v, text));
+    }
+    out.push_str("\r\n");
+}
+
+/// The whole file (RFC 4180, UTF-8, CRLF): the header row, then one row per
+/// transaction, oldest first (time, then txid).
+#[must_use]
+pub fn csv_text(data: &ExportData, zone: &dyn ExportZone) -> String {
+    let mut rows: Vec<&ExportTx> = data.txs.iter().collect();
+    rows.sort_by(|a, b| {
+        (a.summary.timestamp, a.summary.txid).cmp(&(b.summary.timestamp, b.summary.txid))
+    });
+    let mut out = String::with_capacity(160 * (rows.len() + 1));
+    push_line(&mut out, CSV_HEADER.iter().map(|h| (*h, false)));
+    for tx in rows {
+        let cells = row_cells(tx, data.tip, zone);
+        push_line(&mut out, cells.iter().map(|(v, t)| (v.as_str(), *t)));
+    }
+    out
+}
+
+// ---- the file -----------------------------------------------------------------
+
+/// Why the export failed (the toast's words; no path anywhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportError {
+    /// The wallet's transactions could not be read.
+    Read,
+    /// The chosen path has no file name.
+    NoName,
+    /// A file is at a name the dialog never asked about (the `.csv` the app
+    /// added).
+    Exists,
+    /// The file could not be written (no folder, no permission, disk full).
+    Write(std::io::ErrorKind),
+}
+
+impl ExportError {
+    /// The toast's text.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Read => "Couldn't read the wallet's transactions. Try again.",
+            Self::NoName => "Enter a file name for the export.",
+            Self::Exists => "A file with that name is already there. Pick another name.",
+            Self::Write(_) => "Couldn't save the file there. Check the folder and try again.",
+        }
+    }
+}
+
+/// Where the CSV of a chosen file goes, and whether a file there may be
+/// replaced (`backup_target`'s rule): the dialog's own path may — the Save
+/// dialog asked about it; a name without an extension gets `.csv`, which
+/// was never asked about, so it is written only when free.
+#[must_use]
+pub fn csv_target(chosen: PathBuf) -> (PathBuf, bool) {
+    if chosen.extension().is_some() {
+        (chosen, true)
+    } else {
+        let mut p = chosen.into_os_string();
+        p.push(".csv");
+        (PathBuf::from(p), false)
+    }
+}
+
+/// A temporary name beside the target, never reused in this process.
+fn temp_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    format!(".rl-export-{}-{nanos:x}-{n}.tmp", std::process::id())
+}
+
+/// A new file only the owner may read (0600 on Unix from creation).
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
+}
+
+/// Write `bytes` to `dest`: a new owner-only temporary file in the same
+/// folder, flushed, then one rename puts it at `dest`. `replace = false`
+/// keeps a file already at `dest`. On any error nothing stays behind and a
+/// file at `dest` is as it was. The error carries no path.
+///
+/// # Errors
+/// [`ExportError::NoName`], [`ExportError::Exists`] or
+/// [`ExportError::Write`].
+pub fn write_file_atomic(dest: &Path, replace: bool, bytes: &[u8]) -> Result<(), ExportError> {
+    if dest.file_name().is_none() {
+        return Err(ExportError::NoName);
+    }
+    let dir = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let temp = dir.join(temp_name());
+    let mut f = create_private(&temp).map_err(|e| ExportError::Write(e.kind()))?;
+    let written = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    let placed = written
+        .map_err(|e| ExportError::Write(e.kind()))
+        .and_then(|()| {
+            if !replace && dest.exists() {
+                return Err(ExportError::Exists);
+            }
+            std::fs::rename(&temp, dest).map_err(|e| ExportError::Write(e.kind()))
+        });
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return placed;
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        // The rename itself reaches the disk (best effort, as the backup's).
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// A path's file name for the toast (never its folder).
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+// ---- the source seam ------------------------------------------------------------
+
+/// An inclusive range of Unix seconds (`None` = open on that side).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TsRange {
+    /// The first second (From's 00:00:00).
+    pub from: Option<i64>,
+    /// The last second (To's 23:59:59).
+    pub to: Option<i64>,
+}
+
+impl TsRange {
+    /// `t` is inside the range.
+    #[must_use]
+    pub fn contains(self, t: i64) -> bool {
+        self.from.is_none_or(|f| t >= f) && self.to.is_none_or(|e| t <= e)
+    }
+}
+
+/// The source's answer, delivered once (maybe on another thread).
+pub type ExportDone = Box<dyn FnOnce(Result<ExportData, CoreError>) + Send + 'static>;
+
+/// Where the export's transactions come from.
+pub trait ExportSource {
+    /// Read the wallet's transactions with times in `range`; `full` adds
+    /// each one's fee, address and asset (the file) — without it only the
+    /// summaries (the count line). Addresses display for `network`.
+    fn fetch(
+        &self,
+        handle: Option<&CoreHandle>,
+        range: TsRange,
+        network: Chain,
+        full: bool,
+        done: ExportDone,
+    );
+}
+
+/// The app's source: Core's `history` (the base RTM view, plus one view per
+/// held asset so an RTM-neutral asset receive is not left out) and, for the
+/// file, `tx_detail` per row — on the Core command thread.
+pub struct CoreSource;
+
+impl ExportSource for CoreSource {
+    fn fetch(
+        &self,
+        handle: Option<&CoreHandle>,
+        range: TsRange,
+        network: Chain,
+        full: bool,
+        done: ExportDone,
+    ) {
+        let Some(h) = handle else {
+            done(Err(CoreError::NotStarted));
+            return;
+        };
+        h.call(
+            move |core, rt| collect(core, rt, range, network, full),
+            done,
+        );
+    }
+}
+
+/// Read the range from Core (see [`CoreSource`]).
+fn collect(core: &Core, rt: &Runtime, range: TsRange, network: Chain, full: bool) -> ExportData {
+    let query = |asset_id: Option<String>| HistoryQuery {
+        from: range.from,
+        to: range.to,
+        asset_id,
+        ..HistoryQuery::default()
+    };
+    let held = rt.block_on(core.assets());
+    let mut seen = HashSet::new();
+    let mut summaries = Vec::new();
+    let views = std::iter::once(None).chain(held.iter().map(|b| Some(b.asset_id.clone())));
+    for view in views {
+        for s in rt.block_on(core.history(query(view))) {
+            if seen.insert(s.txid) {
+                summaries.push(s);
+            }
+        }
+    }
+    let tip = Some(core.snapshot().tip_height).filter(|h| *h > 0);
+    let names: HashMap<String, String> = held
+        .iter()
+        .filter_map(|b| {
+            let name = b.meta.as_ref().map(|m| m.name.clone())?;
+            (!name.is_empty()).then(|| (b.asset_id.to_ascii_lowercase(), name))
+        })
+        .collect();
+    let txs = summaries
+        .into_iter()
+        .map(|s| {
+            if full {
+                let d = rt.block_on(core.tx_detail(s.txid));
+                detail_row(s, d.as_ref(), network, &names)
+            } else {
+                ExportTx::of(s)
+            }
+        })
+        .collect();
+    ExportData { txs, tip }
+}
+
+/// A file row from Core's summary and detail: the fee when this wallet
+/// funded the transaction; the address by the tx detail's rule (a send's
+/// payee, a receive's own output); the asset with a non-zero net for this
+/// wallet (else the first one seen), named from `names` (lowercase id →
+/// name) or by its id.
+#[must_use]
+pub fn detail_row(
+    summary: TxSummary,
+    detail: Option<&TxDetail>,
+    network: Chain,
+    names: &HashMap<String, String>,
+) -> ExportTx {
+    let Some(d) = detail else {
+        return ExportTx::of(summary);
+    };
+    let funded = d.inputs.iter().any(|i| i.is_ours);
+    let fee_sats = match (funded, d.miner_fee_sats, d.special_fee_sats) {
+        (false, _, _) | (true, None, None) => None,
+        (true, m, s) => Some(m.unwrap_or(0).saturating_add(s.unwrap_or(0))),
+    };
+    let params = params_for(network);
+    let payee = d
+        .outputs
+        .iter()
+        .filter(|v| !v.is_ours)
+        .find_map(|v| v.address.as_ref());
+    let ours = d
+        .outputs
+        .iter()
+        .filter(|v| v.is_ours)
+        .find_map(|v| v.address.as_ref());
+    let address = if summary.net_sats < 0 {
+        payee.or(ours)
+    } else {
+        ours.or(payee)
+    }
+    .map(|a| a.display(params));
+    // Each asset's net for this wallet, in order of first appearance.
+    let mut nets: Vec<(String, Option<u64>, i64)> = Vec::new();
+    let sides = d
+        .outputs
+        .iter()
+        .map(|v| (v, 1i64))
+        .chain(d.inputs.iter().map(|v| (v, -1i64)));
+    for (v, sign) in sides {
+        let Some(t) = &v.asset else { continue };
+        let id = t.asset_id.to_ascii_lowercase();
+        let i = match nets.iter().position(|(n, _, _)| *n == id) {
+            Some(i) => i,
+            None => {
+                nets.push((id, t.unique_id, 0));
+                nets.len() - 1
+            }
+        };
+        if v.is_ours {
+            nets[i].2 = nets[i].2.saturating_add(sign.saturating_mul(t.amount));
+        }
+    }
+    let pick = nets
+        .iter()
+        .find(|(_, _, n)| *n != 0)
+        .or_else(|| nets.first());
+    let asset = pick.map(|(id, unique, net)| {
+        let base = names.get(id).cloned().unwrap_or_else(|| id.clone());
+        ExportAsset {
+            name: match unique {
+                Some(u) => format!("{base} #{u}"),
+                None => base,
+            },
+            net_units: *net,
+        }
+    });
+    ExportTx {
+        summary,
+        fee_sats,
+        address,
+        asset,
+    }
+}
+
+/// Made-up rows (the tests' and the shots' source): `fetch` answers at once
+/// with the rows inside the range. The app never uses it.
+#[derive(Clone, Debug, Default)]
+pub struct FixedSource {
+    /// Every transaction of the made-up wallet.
+    pub txs: Vec<ExportTx>,
+    /// The tip height it reports.
+    pub tip: Option<u32>,
+}
+
+impl ExportSource for FixedSource {
+    fn fetch(
+        &self,
+        _: Option<&CoreHandle>,
+        range: TsRange,
+        _: Chain,
+        full: bool,
+        done: ExportDone,
+    ) {
+        let txs = self
+            .txs
+            .iter()
+            .filter(|t| range.contains(t.summary.timestamp))
+            .map(|t| {
+                if full {
+                    t.clone()
+                } else {
+                    ExportTx::of(t.summary.clone())
+                }
+            })
+            .collect();
+        done(Ok(ExportData { txs, tip: self.tip }));
+    }
+}
+
+// ---- the sheet's state -------------------------------------------------------------
+
+/// A side of the range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// "From".
+    From,
+    /// "To".
+    To,
+}
+
+impl Side {
+    /// The screen's number (1 = From, 2 = To).
+    #[must_use]
+    pub const fn ui(self) -> i32 {
+        match self {
+            Self::From => 1,
+            Self::To => 2,
+        }
+    }
+
+    /// The side a screen number names.
+    #[must_use]
+    pub const fn from_ui(n: i32) -> Option<Self> {
+        match n {
+            1 => Some(Self::From),
+            2 => Some(Self::To),
+            _ => None,
+        }
+    }
+}
+
+/// The count line's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
+    /// No range to count (the start is after the end).
+    Idle,
+    /// The source is answering.
+    Counting,
+    /// The range holds this many transactions.
+    Done(usize),
+    /// The source failed.
+    Failed,
+}
+
+/// The Tools export section's state.
+pub struct ExportVm {
+    open: bool,
+    from: Option<Ymd>,
+    to: Option<Ymd>,
+    picking: Option<Side>,
+    count: Count,
+    /// The oldest time in the counted range (the file name's default From).
+    first_ts: Option<i64>,
+    /// Bumped by every count request: an older answer is dropped.
+    generation: u64,
+    /// The Save dialog is open.
+    dialog_open: bool,
+    /// The sheet closed (or the wallet locked) while the dialog was open:
+    /// its answer is dropped.
+    dialog_dropped: bool,
+    /// The file is being read and written.
+    writing: bool,
+    /// The file being written (its name only, for the toast).
+    saving_name: String,
+    /// The day `KitToday` holds (the tick rolls it at midnight).
+    today: Option<Ymd>,
+    network: Chain,
+}
+
+impl Default for ExportVm {
+    fn default() -> Self {
+        Self {
+            open: false,
+            from: None,
+            to: None,
+            picking: None,
+            count: Count::Idle,
+            first_ts: None,
+            generation: 0,
+            dialog_open: false,
+            dialog_dropped: false,
+            writing: false,
+            saving_name: String::new(),
+            today: None,
+            network: Chain::Mainnet,
+        }
+    }
+}
+
+impl ExportVm {
+    /// The sheet is open.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The picked start and end days (`None` = the default).
+    #[must_use]
+    pub fn range_days(&self) -> (Option<Ymd>, Option<Ymd>) {
+        (self.from, self.to)
+    }
+
+    /// The count line's state.
+    #[must_use]
+    pub fn count(&self) -> Count {
+        self.count
+    }
+
+    /// The Save dialog is open or the file is being written.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.dialog_open || self.writing
+    }
+
+    /// The start is not after the end.
+    #[must_use]
+    pub fn range_ok(&self) -> bool {
+        !matches!((self.from, self.to), (Some(f), Some(t)) if f > t)
+    }
+
+    /// Export is on: unlocked, the sheet open on its range view, a valid
+    /// range that is not known to be empty, nothing in flight.
+    #[must_use]
+    pub fn export_enabled(&self, unlocked: bool) -> bool {
+        unlocked
+            && self.open
+            && self.picking.is_none()
+            && self.range_ok()
+            && self.count != Count::Done(0)
+            && !self.busy()
+    }
+
+    /// The count line.
+    #[must_use]
+    pub fn count_text(&self) -> String {
+        match self.count {
+            Count::Idle => String::new(),
+            Count::Counting => COUNTING.to_owned(),
+            Count::Done(0) => NO_TRANSACTIONS.to_owned(),
+            Count::Done(1) => "1 transaction".to_owned(),
+            Count::Done(n) => format!(
+                "{} transactions",
+                format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
+            ),
+            Count::Failed => COUNT_FAILED.to_owned(),
+        }
+    }
+
+    /// The line that says why Export is off ("" = none).
+    #[must_use]
+    pub fn reason_text(&self) -> &'static str {
+        if self.range_ok() { "" } else { START_AFTER_END }
+    }
+
+    /// A side's text: its day, or its default.
+    #[must_use]
+    pub fn side_text(&self, side: Side) -> String {
+        match side {
+            Side::From => self
+                .from
+                .map_or_else(|| FIRST_TRANSACTION.to_owned(), day_text),
+            Side::To => self.to.map_or_else(|| TODAY.to_owned(), day_text),
+        }
+    }
+
+    /// The range as inclusive Unix seconds in `zone`.
+    #[must_use]
+    pub fn ts_range(&self, zone: &dyn ExportZone) -> TsRange {
+        TsRange {
+            from: self.from.map(|d| zone.day_start(d)),
+            to: self.to.map(|d| zone.day_end(d)),
+        }
+    }
+
+    /// The Save dialog's name: `raptor-lite-transactions-<from>-to-<to>.csv`
+    /// in local dates (the default From is the first transaction's day,
+    /// the default To today).
+    #[must_use]
+    pub fn suggested_name(&self, zone: &dyn ExportZone, now: i64) -> String {
+        let today = zone.local_day(now);
+        let from = self
+            .from
+            .or_else(|| self.first_ts.map(|t| zone.local_day(t)))
+            .unwrap_or(today);
+        let to = self.to.unwrap_or(today);
+        format!(
+            "raptor-lite-transactions-{}-to-{}.csv",
+            iso_day(from),
+            iso_day(to)
+        )
+    }
+
+    /// The day the picker opens on for `side`: its day, or its default (the
+    /// first transaction's day, else genesis; today).
+    fn pick_start(&self, side: Side, zone: &dyn ExportZone, today: Ymd) -> Ymd {
+        let day = match side {
+            Side::From => self
+                .from
+                .or_else(|| self.first_ts.map(|t| zone.local_day(t)))
+                .unwrap_or(GENESIS_DAY),
+            Side::To => self.to.unwrap_or(today),
+        };
+        day.clamp_to(GENESIS_DAY, today.max(GENESIS_DAY))
+    }
+
+    /// Close the sheet (Cancel, Escape, leaving Tools, the lock): an open
+    /// dialog's answer will be dropped.
+    fn close(&mut self) {
+        self.open = false;
+        self.picking = None;
+        self.dialog_dropped = self.dialog_open;
+    }
+}
+
+/// A Core or dialog answer for the export (through [`VmResult::Export`]).
+pub enum ExportResult {
+    /// The count line's answer: how many, and the oldest time.
+    Counted {
+        /// The request it answers.
+        generation: u64,
+        /// `(count, oldest time)`, or the source's error.
+        result: Result<(usize, Option<i64>), CoreError>,
+    },
+    /// The Save dialog's answer: the file, or `None` (cancelled).
+    SaveChosen(Option<PathBuf>),
+    /// The file was written (its row count), or why not.
+    Written(Result<usize, ExportError>),
+}
+
+impl std::fmt::Debug for ExportResult {
+    // Redacted: a result never prints a path.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Counted { generation, result } => {
+                write!(f, "Counted(gen {generation}, ok: {})", result.is_ok())
+            }
+            Self::SaveChosen(p) => write!(f, "SaveChosen(chosen: {})", p.is_some()),
+            Self::Written(r) => write!(f, "Written({r:?})"),
+        }
+    }
+}
+
+/// Seconds since the Unix epoch of a clock reading.
+fn unix_of(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl AppVm {
+    /// The export section's state (a read-only test hook).
+    #[must_use]
+    pub fn export(&self) -> &ExportVm {
+        &self.export
+    }
+
+    /// Install the export's transaction source ([`CoreSource`] by default;
+    /// the tests a [`FixedSource`]).
+    pub fn set_export_source(&mut self, source: Box<dyn ExportSource>) {
+        self.export_source = source;
+    }
+
+    /// Install the export's time zone ([`effective_zone`] by default; the
+    /// tests a fixed or scripted zone).
+    pub fn set_export_zone(&mut self, zone: Arc<dyn ExportZone>) {
+        self.export_zone = zone;
+        self.export.today = None;
+        self.export_tick(SystemTime::now());
+    }
+
+    /// The chain the addresses display for (from `set_gui_settings`).
+    pub(super) fn set_export_network(&mut self, network: Chain) {
+        self.export.network = network;
+    }
+
+    /// Push the export's state into the `ToolsExport` global.
+    pub(super) fn sync_export(&self) {
+        let g = self.app.global::<ExportGlobal>();
+        let e = &self.export;
+        let unlocked = self.lock.is_unlocked();
+        g.set_unlocked(unlocked);
+        g.set_open(e.open);
+        g.set_from_text(e.side_text(Side::From).into());
+        g.set_to_text(e.side_text(Side::To).into());
+        g.set_from_set(e.from.is_some());
+        g.set_to_set(e.to.is_some());
+        g.set_count_text(e.count_text().into());
+        g.set_reason(e.reason_text().into());
+        g.set_export_enabled(e.export_enabled(unlocked));
+        g.set_busy(e.busy());
+        g.set_picking(e.picking.map_or(0, Side::ui));
+    }
+
+    /// The 200 ms tick: `KitToday` follows the local day (it rolls at
+    /// midnight; the pickers' default upper bound).
+    pub(super) fn export_tick(&mut self, now: SystemTime) {
+        let today = self.export_zone.local_day(unix_of(now));
+        if self.export.today != Some(today) {
+            self.export.today = Some(today);
+            let k = self.app.global::<KitToday>();
+            k.set_year(today.year);
+            k.set_month(today.month);
+            k.set_day(today.day);
+        }
+    }
+
+    /// Today's local day (as `KitToday` holds it).
+    fn export_today(&mut self) -> Ymd {
+        self.export_tick(SystemTime::now());
+        self.export
+            .today
+            .unwrap_or_else(|| self.export_zone.local_day(unix_of(SystemTime::now())))
+    }
+
+    /// Leaving Tools or the lock: the sheet closes; an open Save dialog's
+    /// answer will be dropped. A file being written finishes.
+    pub(super) fn export_on_leave(&mut self) {
+        self.export.close();
+        self.sync_export();
+    }
+
+    /// Escape: the picker view goes back to the range, the range view
+    /// closes the sheet (not while the dialog or the write runs). `true` =
+    /// handled.
+    pub(super) fn export_escape(&mut self) -> bool {
+        if self.router.current() != Screen::Tools || !self.export.open {
+            return false;
+        }
+        if self.export.picking.is_some() {
+            self.export.picking = None;
+        } else if !self.export.busy() {
+            self.export.close();
+        }
+        self.sync_export();
+        true
+    }
+
+    /// Ask the source how many transactions the range holds.
+    fn request_export_count(&mut self) {
+        self.export.generation += 1;
+        if !self.export.range_ok() {
+            self.export.count = Count::Idle;
+            return;
+        }
+        self.export.count = Count::Counting;
+        let generation = self.export.generation;
+        let range = self.export.ts_range(&*self.export_zone);
+        let tx = self.results_tx.clone();
+        self.export_source.fetch(
+            self.handle.as_ref(),
+            range,
+            self.export.network,
+            false,
+            Box::new(move |res| {
+                let result = res.map(|d| {
+                    let oldest = d.txs.iter().map(|t| t.summary.timestamp).min();
+                    (d.txs.len(), oldest)
+                });
+                let _ = tx.send(VmResult::Export(ExportResult::Counted {
+                    generation,
+                    result,
+                }));
+            }),
+        );
+    }
+
+    /// "Export transactions…": the sheet opens on the default range (all
+    /// time) and counts it. Off while locked.
+    fn export_open_pressed(&mut self) {
+        self.note_activity();
+        if !self.lock.is_unlocked() || self.export.open {
+            return;
+        }
+        let network = self.export.network;
+        let today = self.export.today;
+        self.export = ExportVm {
+            open: true,
+            network,
+            today,
+            generation: self.export.generation,
+            ..ExportVm::default()
+        };
+        let _ = self.export_today();
+        self.request_export_count();
+        self.sync_export();
+    }
+
+    /// Cancel on the range view.
+    fn export_cancel_pressed(&mut self) {
+        self.note_activity();
+        if self.export.busy() {
+            return;
+        }
+        self.export.close();
+        self.sync_export();
+    }
+
+    /// A side's day button: the picker view opens on its day (or default).
+    fn export_pick_pressed(&mut self, side: i32) {
+        self.note_activity();
+        let Some(side) = Side::from_ui(side) else {
+            return;
+        };
+        if !self.export.open || self.export.busy() {
+            return;
+        }
+        let today = self.export_today();
+        let start = self.export.pick_start(side, &*self.export_zone, today);
+        let g = self.app.global::<ExportGlobal>();
+        g.set_pick_year(start.year);
+        g.set_pick_month(start.month);
+        g.set_pick_day(start.day);
+        self.export.picking = Some(side);
+        self.sync_export();
+    }
+
+    /// Done on the picker view: the wheels' day becomes the side's day
+    /// (clamped by the picker's own rule) and the range is counted again.
+    fn export_pick_done(&mut self) {
+        self.note_activity();
+        let Some(side) = self.export.picking.take() else {
+            return;
+        };
+        let g = self.app.global::<ExportGlobal>();
+        let picked = Ymd::new(g.get_pick_year(), g.get_pick_month(), g.get_pick_day());
+        let today = self.export_today();
+        let day = picked.clamp_to(GENESIS_DAY, today.max(GENESIS_DAY));
+        match side {
+            Side::From => self.export.from = Some(day),
+            Side::To => self.export.to = Some(day),
+        }
+        self.request_export_count();
+        self.sync_export();
+    }
+
+    /// Cancel on the picker view: back to the range, nothing changed.
+    fn export_pick_cancelled(&mut self) {
+        self.note_activity();
+        self.export.picking = None;
+        self.sync_export();
+    }
+
+    /// A side's ✕: back to its default; the range is counted again.
+    fn export_clear_pressed(&mut self, side: i32) {
+        self.note_activity();
+        if self.export.busy() {
+            return;
+        }
+        match Side::from_ui(side) {
+            Some(Side::From) => self.export.from = None,
+            Some(Side::To) => self.export.to = None,
+            None => return,
+        }
+        self.request_export_count();
+        self.sync_export();
+    }
+
+    /// Export: the system's Save dialog opens on the suggested name.
+    fn export_pressed(&mut self) {
+        self.note_activity();
+        if !self.export.export_enabled(self.lock.is_unlocked()) {
+            return;
+        }
+        let now = unix_of(SystemTime::now());
+        let name = self.export.suggested_name(&*self.export_zone, now);
+        self.export.dialog_open = true;
+        self.sync_export();
+        let tx = self.results_tx.clone();
+        self.file_dialog.save_file(
+            self.app.window(),
+            &name,
+            CSV_FILTER,
+            Box::new(move |chosen| {
+                let _ = tx.send(VmResult::Export(ExportResult::SaveChosen(chosen)));
+            }),
+        );
+    }
+
+    /// The Save dialog answered. Cancel (or an answer after the sheet
+    /// closed or the wallet locked) writes nothing and says nothing; a file:
+    /// read the range in full, build the CSV and write it off the UI thread.
+    fn export_file_chosen(&mut self, chosen: Option<PathBuf>) {
+        self.export.dialog_open = false;
+        let dropped = std::mem::take(&mut self.export.dialog_dropped);
+        let go = !dropped && self.export.open && self.lock.is_unlocked() && self.export.range_ok();
+        let Some(chosen) = chosen.filter(|_| go) else {
+            self.sync_export();
+            return;
+        };
+        let (dest, replace) = csv_target(chosen);
+        self.export.saving_name = file_name_of(&dest);
+        self.export.writing = true;
+        self.sync_export();
+        let zone = Arc::clone(&self.export_zone);
+        let range = self.export.ts_range(&*zone);
+        let tx = self.results_tx.clone();
+        self.export_source.fetch(
+            self.handle.as_ref(),
+            range,
+            self.export.network,
+            true,
+            Box::new(move |res| {
+                let out = res.map_err(|_| ExportError::Read).and_then(|data| {
+                    let csv = csv_text(&data, &*zone);
+                    write_file_atomic(&dest, replace, csv.as_bytes()).map(|()| data.txs.len())
+                });
+                let _ = tx.send(VmResult::Export(ExportResult::Written(out)));
+            }),
+        );
+    }
+
+    /// A source or dialog answer (from `pump_results`).
+    pub(super) fn apply_export_result(&mut self, r: ExportResult) {
+        match r {
+            ExportResult::Counted { generation, result } => {
+                if generation != self.export.generation {
+                    return; // an older range's answer
+                }
+                match result {
+                    Ok((n, oldest)) => {
+                        self.export.count = Count::Done(n);
+                        self.export.first_ts = oldest.or(self.export.first_ts);
+                    }
+                    Err(_) => self.export.count = Count::Failed,
+                }
+                self.sync_export();
+            }
+            ExportResult::SaveChosen(chosen) => self.export_file_chosen(chosen),
+            ExportResult::Written(res) => {
+                self.export.writing = false;
+                let name = std::mem::take(&mut self.export.saving_name);
+                match res {
+                    Ok(n) => {
+                        self.export.close();
+                        let rows = if n == 1 {
+                            "1 transaction".to_owned()
+                        } else {
+                            format!(
+                                "{} transactions",
+                                format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
+                            )
+                        };
+                        self.push_toast(Toast {
+                            kind: ToastKind::Success,
+                            message: format!("Exported {rows} to {name}"),
+                            sticky: false,
+                        });
+                    }
+                    Err(e) => {
+                        // No path in the log: the error kind only.
+                        tracing::warn!("transaction export failed: {e:?}");
+                        self.push_toast(Toast {
+                            kind: ToastKind::Error,
+                            message: e.message().to_owned(),
+                            sticky: false,
+                        });
+                    }
+                }
+                self.sync_export();
+            }
+        }
+    }
+}
+
+/// Wire the Tools export section and its sheet to the app VM.
+pub fn wire_export(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
+    let g = app.global::<ExportGlobal>();
+    let v = vm.clone();
+    g.on_open_pressed(move || with_vm(&v, AppVm::export_open_pressed));
+    let v = vm.clone();
+    g.on_cancel_pressed(move || with_vm(&v, AppVm::export_cancel_pressed));
+    let v = vm.clone();
+    g.on_pick_pressed(move |side| with_vm(&v, |vm| vm.export_pick_pressed(side)));
+    let v = vm.clone();
+    g.on_clear_pressed(move |side| with_vm(&v, |vm| vm.export_clear_pressed(side)));
+    let v = vm.clone();
+    g.on_pick_done(move || with_vm(&v, AppVm::export_pick_done));
+    let v = vm.clone();
+    g.on_pick_cancelled(move || with_vm(&v, AppVm::export_pick_cancelled));
+    let v = vm.clone();
+    g.on_export_pressed(move || with_vm(&v, AppVm::export_pressed));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rl_core::Txid;
+
+    /// UTC−5 without daylight saving.
+    const EST: FixedZone = FixedZone {
+        offset_secs: -5 * 3600,
+        abbrev: "EST",
+    };
+    /// UTC+5:30 (India).
+    const IST: FixedZone = FixedZone {
+        offset_secs: 5 * 3600 + 1800,
+        abbrev: "IST",
+    };
+
+    /// New York in 2026 around the spring change (2026-03-08 07:00:00 UTC:
+    /// 02:00 EST becomes 03:00 EDT) — a scripted zone with two offsets.
+    struct NewYork2026;
+    const SPRING_2026: i64 = 1_772_953_200;
+    impl NewYork2026 {
+        fn zone_at(unix: i64) -> FixedZone {
+            if unix < SPRING_2026 {
+                FixedZone {
+                    offset_secs: -5 * 3600,
+                    abbrev: "EST",
+                }
+            } else {
+                FixedZone {
+                    offset_secs: -4 * 3600,
+                    abbrev: "EDT",
+                }
+            }
+        }
+    }
+    impl ExportZone for NewYork2026 {
+        fn day_start(&self, day: Ymd) -> i64 {
+            Self::zone_at(day.unix_start()).day_start(day)
+        }
+        fn day_end(&self, day: Ymd) -> i64 {
+            Self::zone_at(day.unix_start() + DAY_SECS).day_end(day)
+        }
+        fn local_text(&self, unix: i64) -> String {
+            Self::zone_at(unix).local_text(unix)
+        }
+        fn local_day(&self, unix: i64) -> Ymd {
+            Self::zone_at(unix).local_day(unix)
+        }
+    }
+
+    fn txid(n: u8) -> Txid {
+        let mut b = [0u8; 32];
+        b[0] = n;
+        Txid::from_stored(b)
+    }
+
+    fn summary(n: u8, timestamp: i64, net_sats: i64) -> TxSummary {
+        TxSummary {
+            txid: txid(n),
+            height: Some(100),
+            timestamp,
+            status: TxStatus::Confirmed,
+            net_sats,
+            label: None,
+            instant_locked: false,
+            consolidation: false,
+        }
+    }
+
+    /// Lines of a file (CRLF ends).
+    fn lines(csv: &str) -> Vec<&str> {
+        assert!(csv.ends_with("\r\n"), "the last line ends with CRLF");
+        csv.trim_end_matches("\r\n").split("\r\n").collect()
+    }
+
+    #[test]
+    fn cells_are_quoted_when_they_hold_a_comma_a_quote_or_a_line_break() {
+        assert_eq!(csv_cell("plain", true), "plain");
+        assert_eq!(csv_cell("rent, May", true), "\"rent, May\"");
+        assert_eq!(csv_cell("the \"big\" one", true), "\"the \"\"big\"\" one\"");
+        assert_eq!(csv_cell("two\nlines", true), "\"two\nlines\"");
+        assert_eq!(csv_cell("cr\rhere", true), "\"cr\rhere\"");
+        assert_eq!(csv_cell("", true), "");
+        assert_eq!(csv_cell("Zoë · 東京", true), "Zoë · 東京", "UTF-8 as is");
+    }
+
+    #[test]
+    fn a_text_cell_that_starts_like_a_formula_gets_a_quote_mark() {
+        assert_eq!(
+            csv_cell("=HYPERLINK(\"x\")", true),
+            "\"'=HYPERLINK(\"\"x\"\")\""
+        );
+        assert_eq!(csv_cell("+1 555", true), "'+1 555");
+        assert_eq!(csv_cell("-2+3", true), "'-2+3");
+        assert_eq!(csv_cell("@SUM(A1)", true), "'@SUM(A1)");
+        assert_eq!(csv_cell("\tcmd", true), "'\tcmd");
+        assert_eq!(csv_cell("\rcmd", true), "\"'\rcmd\"");
+        assert_eq!(csv_cell("a=b", true), "a=b", "only a leading sign counts");
+        // The app's own values are never altered.
+        assert_eq!(csv_cell("-12.50000000", false), "-12.50000000");
+        // Through a whole row: the label, address and asset are guarded,
+        // the amount column is not.
+        let mut tx = ExportTx::of(TxSummary {
+            label: Some("=cmd|' /C calc'!A0".to_owned()),
+            ..summary(1, 1_795_478_400, -1_250_000_000)
+        });
+        tx.address = Some("@evil".to_owned());
+        tx.asset = Some(ExportAsset {
+            name: "+ASSET".to_owned(),
+            net_units: -5,
+        });
+        let cells = row_cells(&tx, Some(100), &FixedZone::UTC);
+        let line: Vec<String> = cells.iter().map(|(v, t)| csv_cell(v, *t)).collect();
+        assert_eq!(line[4], "-12.50000000");
+        assert_eq!(line[9], "'=cmd|' /C calc'!A0");
+        assert_eq!(line[10], "'@evil");
+        assert_eq!(line[11], "'+ASSET");
+        assert_eq!(line[12], "-0.00000005");
+    }
+
+    #[test]
+    fn amounts_have_eight_places_a_minus_sign_and_no_grouping() {
+        assert_eq!(signed_amount(-1_250_000_000), "-12.50000000");
+        assert_eq!(signed_amount(1), "0.00000001");
+        assert_eq!(signed_amount(0), "0.00000000");
+        assert_eq!(signed_amount(2_100_000_000_000_000), "21000000.00000000");
+        assert_eq!(signed_amount(i64::MIN), "-92233720368.54775808");
+    }
+
+    #[test]
+    fn the_utc_and_local_columns_follow_the_zone_across_a_dst_change() {
+        let data = ExportData {
+            txs: vec![
+                ExportTx::of(summary(2, SPRING_2026, 100)),
+                ExportTx::of(summary(1, SPRING_2026 - 1, 100)),
+            ],
+            tip: Some(100),
+        };
+        let csv = csv_text(&data, &NewYork2026);
+        let l = lines(&csv);
+        assert!(
+            l[1].starts_with("2026-03-08 01:59:59 EST,2026-03-08T06:59:59Z,"),
+            "{}",
+            l[1]
+        );
+        assert!(
+            l[2].starts_with("2026-03-08 03:00:00 EDT,2026-03-08T07:00:00Z,"),
+            "{}",
+            l[2]
+        );
+        // The range of the change day: 00:00 EST to 23:59:59 EDT (23 hours).
+        let day = Ymd::new(2026, 3, 8);
+        assert_eq!(NewYork2026.day_start(day), 1_772_946_000); // 05:00Z
+        assert_eq!(NewYork2026.day_end(day), 1_773_028_799); // 03:59:59Z on the 9th
+    }
+
+    #[test]
+    fn the_range_is_local_midnight_to_one_second_before_the_next() {
+        let day = Ymd::new(2026, 11, 24);
+        // 2026-11-24T00:00:00Z = 1_795_478_400.
+        assert_eq!(FixedZone::UTC.day_start(day), 1_795_478_400);
+        assert_eq!(FixedZone::UTC.day_end(day), 1_795_564_799);
+        // EST: 05:00:00Z to 04:59:59Z the next day.
+        assert_eq!(EST.day_start(day), 1_795_478_400 + 5 * 3600);
+        assert_eq!(EST.day_end(day), 1_795_564_799 + 5 * 3600);
+        // IST: 18:30:00Z the day before.
+        assert_eq!(IST.day_start(day), 1_795_478_400 - 5 * 3600 - 1800);
+        // Through the sheet's state: From and To are whole local days.
+        let vm = ExportVm {
+            from: Some(Ymd::new(2026, 1, 10)),
+            to: Some(day),
+            ..ExportVm::default()
+        };
+        let r = vm.ts_range(&EST);
+        assert_eq!(r.from, Some(Ymd::new(2026, 1, 10).unix_start() + 5 * 3600));
+        assert_eq!(r.to, Some(1_795_564_799 + 5 * 3600));
+        assert_eq!(
+            EST.local_text(r.from.unwrap_or(0)),
+            "2026-01-10 00:00:00 EST"
+        );
+        assert_eq!(EST.local_text(r.to.unwrap_or(0)), "2026-11-24 23:59:59 EST");
+        assert_eq!(
+            ExportVm::default().ts_range(&EST),
+            TsRange::default(),
+            "all time"
+        );
+    }
+
+    #[test]
+    fn a_start_after_the_end_turns_export_off_with_a_reason() {
+        let mut vm = ExportVm {
+            open: true,
+            count: Count::Done(3),
+            from: Some(Ymd::new(2026, 5, 2)),
+            to: Some(Ymd::new(2026, 5, 1)),
+            ..ExportVm::default()
+        };
+        assert!(!vm.range_ok());
+        assert!(!vm.export_enabled(true));
+        assert_eq!(vm.reason_text(), START_AFTER_END);
+        vm.to = Some(Ymd::new(2026, 5, 2));
+        assert!(vm.export_enabled(true), "the same day is a valid range");
+        assert_eq!(vm.reason_text(), "");
+        assert!(!vm.export_enabled(false), "locked");
+        vm.count = Count::Done(0);
+        assert!(!vm.export_enabled(true), "an empty range");
+    }
+
+    /// The sample in the card's report: a header and three made-up rows.
+    #[test]
+    fn the_file_is_a_header_and_rows_oldest_first() {
+        let mut received = ExportTx::of(TxSummary {
+            label: Some("Pay, May \"rent\"".to_owned()),
+            ..summary(1, 1_795_478_400, 1_250_000_000)
+        });
+        received.address = Some("RAddrReceive1".to_owned());
+        let mut sent = ExportTx::of(TxSummary {
+            height: None,
+            status: TxStatus::Unconfirmed,
+            ..summary(2, 1_795_564_800, -50_022_600)
+        });
+        sent.fee_sats = Some(22_600);
+        sent.address = Some("RAddrPayee2".to_owned());
+        let mut asset = ExportTx::of(TxSummary {
+            height: None,
+            status: TxStatus::Conflicted,
+            ..summary(3, 1_795_500_000, 0)
+        });
+        asset.asset = Some(ExportAsset {
+            name: "=GOLD".to_owned(),
+            net_units: 300_000_000,
+        });
+        // Given out of order: the file is oldest first.
+        let data = ExportData {
+            txs: vec![sent, received, asset],
+            tip: Some(105),
+        };
+        let csv = csv_text(&data, &EST);
+        let l = lines(&csv);
+        assert_eq!(l.len(), 4);
+        assert_eq!(l[0], CSV_HEADER.join(","));
+        assert_eq!(
+            l[1],
+            format!(
+                "2026-11-23 19:00:00 EST,2026-11-24T00:00:00Z,{},Received,12.50000000,,Confirmed,6,100,\"Pay, May \"\"rent\"\"\",RAddrReceive1,,",
+                txid(1).to_display_hex()
+            )
+        );
+        assert_eq!(
+            l[2],
+            format!(
+                "2026-11-24 01:00:00 EST,2026-11-24T06:00:00Z,{},Received,0.00000000,,Conflicted,0,,,,'=GOLD,3.00000000",
+                txid(3).to_display_hex()
+            )
+        );
+        assert_eq!(
+            l[3],
+            format!(
+                "2026-11-24 19:00:00 EST,2026-11-25T00:00:00Z,{},Sent,-0.50022600,0.00022600,Unconfirmed,0,,,RAddrPayee2,,",
+                txid(2).to_display_hex()
+            )
+        );
+    }
+
+    #[test]
+    fn the_suggested_name_uses_local_dates() {
+        let vm = ExportVm {
+            from: Some(Ymd::new(2026, 1, 10)),
+            to: Some(Ymd::new(2026, 6, 30)),
+            ..ExportVm::default()
+        };
+        assert_eq!(
+            vm.suggested_name(&EST, 0),
+            "raptor-lite-transactions-2026-01-10-to-2026-06-30.csv"
+        );
+        // Defaults: the first transaction's local day, today's local day.
+        let vm = ExportVm {
+            first_ts: Some(1_795_478_400), // 2026-11-23 19:00 EST
+            ..ExportVm::default()
+        };
+        assert_eq!(
+            vm.suggested_name(&EST, 1_795_478_400 + DAY_SECS),
+            "raptor-lite-transactions-2026-11-23-to-2026-11-24.csv"
+        );
+    }
+
+    #[test]
+    fn a_chosen_name_without_an_extension_gets_csv_and_keeps_a_file_there() {
+        assert_eq!(
+            csv_target(PathBuf::from("/x/out.csv")),
+            (PathBuf::from("/x/out.csv"), true)
+        );
+        assert_eq!(
+            csv_target(PathBuf::from("/x/out")),
+            (PathBuf::from("/x/out.csv"), false)
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "rl-export-unit-{}-{}",
+            std::process::id(),
+            temp_name()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("out.csv");
+        write_file_atomic(&dest, true, b"one").expect("first write");
+        assert_eq!(std::fs::read(&dest).expect("read"), b"one");
+        write_file_atomic(&dest, true, b"two").expect("the dialog asked: replace");
+        assert_eq!(std::fs::read(&dest).expect("read"), b"two");
+        assert_eq!(
+            write_file_atomic(&dest, false, b"three"),
+            Err(ExportError::Exists)
+        );
+        assert_eq!(std::fs::read(&dest).expect("read"), b"two", "kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dest).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "owner-only");
+        }
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["out.csv".to_owned()], "no temporary file stays");
+        assert!(matches!(
+            write_file_atomic(&dir.join("no-such-dir").join("x.csv"), true, b"x"),
+            Err(ExportError::Write(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_count_line_and_the_side_texts() {
+        let mut vm = ExportVm::default();
+        assert_eq!(vm.side_text(Side::From), FIRST_TRANSACTION);
+        assert_eq!(vm.side_text(Side::To), TODAY);
+        vm.from = Some(Ymd::new(2021, 2, 26));
+        assert_eq!(vm.side_text(Side::From), "Feb 26, 2021");
+        for (c, t) in [
+            (Count::Idle, ""),
+            (Count::Counting, COUNTING),
+            (Count::Done(0), NO_TRANSACTIONS),
+            (Count::Done(1), "1 transaction"),
+            (Count::Done(1214), "1,214 transactions"),
+            (Count::Failed, COUNT_FAILED),
+        ] {
+            vm.count = c;
+            assert_eq!(vm.count_text(), t);
+        }
+    }
+}

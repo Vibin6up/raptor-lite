@@ -1,0 +1,30 @@
+# P6-V46 (Tools → Export transactions: a date range to a CSV file through the Save dialog; Michael 11-24)
+.cards/P6-V46.owns
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/ui/screens/tools-export.slint
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/main.rs
+# stacked on P6-V45 (the kit date picker)
+.cards/P6-V45.*
+crates/rl-gui/ui/components/date-picker.slint
+crates/rl-gui/ui/components/kit.slint
+crates/rl-gui/src/vm/date_pick.rs
+crates/rl-gui/tests/it/ui_date_picker.rs
+xtask/src/checks.rs
+# stacked on P6-V48 (the Save/Open dialog seam, rfd)
+.cards/P6-V48.owns
+Cargo.toml
+Cargo.lock
+deps-allowlist.toml
+crates/rl-gui/Cargo.toml
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/bootstrap.rs
+crates/rl-gui/ui/screens/tools-backup.slint
+crates/rl-gui/ui/screens/onboarding-restore-backup.slint
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/docs_labels.rs

@@ -8,19 +8,31 @@
 //!   one in flight at a time; a result for an older request is dropped. The
 //!   summary line is built from the plan's own numbers only (no GUI math).
 //!   While the review sheet is open, or a run is on, nothing re-plans.
-//! - **Confirm.** The password once for the whole run
-//!   (`Core::confirm_consolidation` signs every round). A wrong password (or a
-//!   closed spending window) keeps the sheet and the plan; any other refusal
-//!   (a stale coin, a changed destination, an expired plan) closes the sheet,
-//!   says so in plain words and re-plans. Confirm's refusal is the guard: no
-//!   per-plan address proof (V24a's open item, decided).
+//! - **Confirm.** Once for the whole run (every round is signed at confirm).
+//!   P6-V47: the sheet asks for exactly what the Send review sheet asks for
+//!   (P6-V19b — [`SheetAuth`], from Core's lock status through the app VM's
+//!   spending-window state, never a flag of the GUI's own): the window open
+//!   (or "Ask again before sending" off) — no box, the row "Unlocked m:ss ·
+//!   Lock now"; the window shut — the code box (two-step unlock on) or the
+//!   password box (off). Every mode goes through the same Core path:
+//!   `Core::open_spending_window` with the code or the password (so a
+//!   success opens the 5-minute window), then
+//!   `Core::confirm_consolidation_unlocked` — the legacy
+//!   `confirm_consolidation(plan, password)` is no longer called. A wrong
+//!   password or code, a code wait, a wrong clock or a closed window keeps
+//!   the sheet and the plan with the Send sheet's own words
+//!   ([`send::confirm_error_message`]); any other refusal (a stale coin, a
+//!   changed destination, an expired plan) closes the sheet, says so in
+//!   plain words and re-plans. Confirm's refusal is the guard: no per-plan
+//!   address proof (V24a's open item, decided).
 //! - **Progress.** `Core::consolidation_status` every [`POLL_TICKS`] ticks
 //!   until the run ends: "Sending 3 of 5…", each txid, the next-block
 //!   countdown from `next_block_eta_unix` (read against the door's clock —
 //!   tests set it), the runner's last reason (one line, capped), the one-peer
 //!   warnings folded into one line with a count.
 //! - **Lock and close.** A lock closes the review sheet and wipes its
-//!   password; the progress view stays (every round was signed at confirm).
+//!   password and code boxes; the progress view stays (every round was
+//!   signed at confirm).
 //!   Closing the window while a transaction is still `Queued` asks first.
 //!
 //! Error texts follow P6-V29a's plain-words pattern (sentence case, no
@@ -33,7 +45,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{
     ConsolidationEnd, ConsolidationPlan, ConsolidationStatus, ConsolidationTxState, CoreError,
-    CoreWarning, PlanId, ReceiveAddress, RunId, SecretString,
+    CoreWarning, PlanId, ReceiveAddress, RunId, SecretString, SpendProof,
 };
 use rl_core::broadcast::ONE_PEER_WARNING;
 use rl_core::{Address, Chain};
@@ -41,7 +53,8 @@ use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, VecMod
 
 use super::format::{amount_string, group_digits};
 use super::router::Screen;
-use super::send::{FeePreset, parse_rtm_to_sats, rtm_display};
+use super::send::{self, FeePreset, parse_rtm_to_sats, rtm_display};
+use super::spend_window::SheetAuth;
 use super::tx_detail::{params_for, short_id};
 use super::{AppVm, VmResult, flatten_result, with_vm};
 use crate::core_handle::CoreHandle;
@@ -69,6 +82,40 @@ pub const CUSTOM_ERROR: &str = "Fee must be 1–1000 sat/vB";
 /// A door callback: the Core result, delivered on the command thread.
 pub type ToolsDone<T> = Box<dyn FnOnce(Result<T, CoreError>) + Send + 'static>;
 
+/// P6-V47: what the review sheet's "Confirm and send" hands Core — the box
+/// the sheet showed ([`SheetAuth`]), read at the press.
+pub enum ConsolidationProof {
+    /// The row: the window is open (or "Ask again before sending" is off).
+    Unlocked,
+    /// The code box: two-step unlock on and the window shut.
+    Code(SecretString),
+    /// The password box: two-step unlock off and the window shut (or no
+    /// lock status read yet).
+    Password(SecretString),
+}
+
+impl ConsolidationProof {
+    /// A box mode with an empty box (the row needs nothing).
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Self::Unlocked => false,
+            Self::Code(s) | Self::Password(s) => s.is_empty(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ConsolidationProof {
+    /// Names the kind only — never the password or the code (rule 8).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unlocked => "Unlocked",
+            Self::Code(_) => "Code",
+            Self::Password(_) => "Password",
+        })
+    }
+}
+
 /// The Core calls the Tools card makes (the Send review's door pattern): the
 /// production door goes through [`CoreHandle`]; tests hand in a fake.
 pub trait ToolsDoor: Send + Sync {
@@ -80,9 +127,13 @@ pub trait ToolsDoor: Send + Sync {
         fee_rate: Option<u32>,
         done: ToolsDone<ConsolidationPlan>,
     );
-    /// `Core::confirm_consolidation` (signs every round, then the runner
-    /// starts).
-    fn confirm(&self, plan: PlanId, password: SecretString, done: ToolsDone<RunId>);
+    /// Confirm the plan (signs every round, then the runner starts) — P6-V47:
+    /// the Send sheet's path for every proof. The code or the password goes
+    /// to `Core::open_spending_window` first (a success opens the 5-minute
+    /// window; a refusal comes back as is and nothing is signed), then
+    /// `Core::confirm_consolidation_unlocked`, in one command; the row
+    /// (`Unlocked`) goes straight to `confirm_consolidation_unlocked`.
+    fn confirm(&self, plan: PlanId, proof: ConsolidationProof, done: ToolsDone<RunId>);
     /// `Core::consolidation_status`.
     fn status(&self, done: Box<dyn FnOnce(Option<ConsolidationStatus>) + Send + 'static>);
     /// `Core::stop_consolidation`.
@@ -134,9 +185,21 @@ impl ToolsDoor for CoreToolsDoor {
         );
     }
 
-    fn confirm(&self, plan: PlanId, password: SecretString, done: ToolsDone<RunId>) {
+    fn confirm(&self, plan: PlanId, proof: ConsolidationProof, done: ToolsDone<RunId>) {
         self.handle.call(
-            move |core, rt| rt.block_on(core.confirm_consolidation(plan, password)),
+            move |core, rt| {
+                rt.block_on(async {
+                    let spend = match proof {
+                        ConsolidationProof::Unlocked => None,
+                        ConsolidationProof::Code(code) => Some(SpendProof::Code(code)),
+                        ConsolidationProof::Password(pw) => Some(SpendProof::Password(pw)),
+                    };
+                    if let Some(spend) = spend {
+                        core.open_spending_window(spend).await?;
+                    }
+                    core.confirm_consolidation_unlocked(plan).await
+                })
+            },
             move |res| done(flatten_result(res)),
         );
     }
@@ -275,8 +338,16 @@ pub struct ToolsVm {
     review_open: bool,
     confirming: bool,
     confirm_error: String,
-    /// The password field must be wiped on the next sync.
-    wipe_password: bool,
+    /// The password and code boxes must be wiped on the next sync.
+    wipe_boxes: bool,
+    /// P6-V47: what Confirm needs (the row, the code box or the password
+    /// box) — set by the app VM from Core's lock status only, like the Send
+    /// sheet's ([`super::send::ReviewVm::set_auth`]).
+    auth: SheetAuth,
+    /// Core's two-step flag (a window refusal brings the right box back).
+    second_factor: bool,
+    /// The row's text ("Unlocked 3:10") while the row shows.
+    unlocked_text: String,
     run: Option<RunState>,
     close_warning: bool,
     close_confirmed: bool,
@@ -317,7 +388,10 @@ impl ToolsVm {
             review_open: false,
             confirming: false,
             confirm_error: String::new(),
-            wipe_password: false,
+            wipe_boxes: false,
+            auth: SheetAuth::Password,
+            second_factor: false,
+            unlocked_text: String::new(),
             run: None,
             close_warning: false,
             close_confirmed: false,
@@ -583,16 +657,67 @@ impl ToolsVm {
         self.review_open
     }
 
-    /// Cancel (or Escape): the sheet closes, the password wipes, and the
-    /// card plans afresh.
+    /// Cancel (or Escape): the sheet closes, the password and code boxes
+    /// wipe, and the card plans afresh.
     pub fn cancel_review(&mut self) {
         if !self.review_open || self.confirming {
             return;
         }
         self.review_open = false;
         self.confirm_error.clear();
-        self.wipe_password = true;
+        self.wipe_boxes = true;
         self.schedule_now();
+    }
+
+    /// A confirm is in flight (its mode stays until it lands).
+    #[must_use]
+    pub fn confirming(&self) -> bool {
+        self.confirming
+    }
+
+    /// P6-V47: what Confirm needs now (the Send sheet's [`SheetAuth`]).
+    #[must_use]
+    pub fn auth(&self) -> SheetAuth {
+        self.auth
+    }
+
+    /// P6-V47: the mode Core's lock status gives (through the app VM), with
+    /// Core's two-step flag. A changed mode empties both boxes, so nothing
+    /// typed for one shows in the other (the code box is not masked) — the
+    /// Send sheet's rule. `true` = the mode changed.
+    pub fn set_auth(&mut self, auth: SheetAuth, second_factor: bool) -> bool {
+        self.second_factor = second_factor;
+        if self.auth == auth {
+            return false;
+        }
+        self.auth = auth;
+        self.wipe_boxes = true;
+        true
+    }
+
+    /// P6-V47: the row's text ("Unlocked 3:10"); `true` = it changed.
+    pub fn set_unlocked_text(&mut self, text: String) -> bool {
+        if self.unlocked_text == text {
+            return false;
+        }
+        self.unlocked_text = text;
+        true
+    }
+
+    /// P6-V47: Core refused the confirm for the window
+    /// (`SpendingWindowClosed`) or wants the code (`SecondFactorRequired`):
+    /// the box comes back at once — the code box with two-step unlock on —
+    /// and the plan stays for the retry (the Send sheet's `window_shut`).
+    fn window_shut(&mut self, code_required: bool) {
+        if code_required {
+            self.second_factor = true;
+        }
+        let auth = if self.second_factor {
+            SheetAuth::Code
+        } else {
+            SheetAuth::Password
+        };
+        self.set_auth(auth, self.second_factor);
     }
 
     /// "Confirm and send": the plan to confirm (`None` while one is in
@@ -618,7 +743,7 @@ impl ToolsVm {
                     .map_or(0, |p| p.rounds.iter().map(|r| r.txs).sum());
                 self.review_open = false;
                 self.confirm_error.clear();
-                self.wipe_password = true;
+                self.wipe_boxes = true;
                 self.run = Some(RunState {
                     status: None,
                     planned_txs,
@@ -629,24 +754,29 @@ impl ToolsVm {
                     one_peer: 0,
                 });
             }
-            // A wrong password keeps the sheet and the plan (V24a: Core
-            // keeps the plan); the field is already empty.
-            Err(CoreError::WrongPassword) => {
-                if self.review_open {
-                    self.confirm_error = "Wrong password".to_owned();
+            // P6-V47: a refusal the user answers on the sheet itself — a
+            // wrong password or code, a code wait, a wrong clock, the window
+            // closed or a code wanted (the Send sheet's set,
+            // `send::keeps_sheet_open`) — keeps the sheet and the plan (V24a:
+            // Core keeps the plan), in the Send sheet's words (never the raw
+            // error); the boxes are already empty. A window refusal brings
+            // the right box back at once (the app VM re-reads the status).
+            Err(e) if send::keeps_sheet_open(&e) => {
+                match e {
+                    CoreError::SpendingWindowClosed => self.window_shut(false),
+                    CoreError::SecondFactorRequired => self.window_shut(true),
+                    _ => {}
                 }
-            }
-            // A closed spending window keeps the plan too (V17a).
-            Err(CoreError::SpendingWindowClosed) => {
                 if self.review_open {
-                    self.confirm_error = "Sending needs your code (or password)".to_owned();
+                    self.confirm_error = send::confirm_error_message(&e);
                 }
+                self.wipe_boxes = true;
             }
             Err(e) => {
-                tracing::warn!("tools: confirm_consolidation refused: {e}");
+                tracing::warn!("tools: confirm refused: {e}");
                 self.review_open = false;
                 self.confirm_error.clear();
-                self.wipe_password = true;
+                self.wipe_boxes = true;
                 self.plan = None;
                 self.refusal = confirm_refusal_text(&e);
                 self.schedule_now();
@@ -656,15 +786,18 @@ impl ToolsVm {
 
     // ---- lock -------------------------------------------------------------
 
-    /// The wallet locked: the review sheet closes and its password wipes;
-    /// the progress view stays (every round was signed at confirm). Core
-    /// may drop the plan on a lock, so the card plans afresh once the page
-    /// shows again.
+    /// The wallet locked: the review sheet closes and its password and code
+    /// boxes wipe; the progress view stays (every round was signed at
+    /// confirm). Core may drop the plan on a lock, so the card plans afresh
+    /// once the page shows again. Core closed the window: the next sheet
+    /// takes its mode from a fresh status read.
     pub fn on_lock(&mut self) {
         self.review_open = false;
         self.confirm_error.clear();
         self.dest_open = false;
-        self.wipe_password = true;
+        self.wipe_boxes = true;
+        self.auth = SheetAuth::Password;
+        self.unlocked_text.clear();
         if self.run.is_none() {
             self.plan = None;
             self.schedule_now();
@@ -1255,10 +1388,15 @@ pub fn sync_to_global(app: &App, vm: &mut ToolsVm, now: i64) {
         g.set_review_round_rows(ModelRc::new(VecModel::from(model)));
         vm.pushed_rounds = rounds_rows;
     }
-    if vm.wipe_password {
+    if vm.wipe_boxes {
         g.set_password(SharedString::new());
-        vm.wipe_password = false;
+        g.set_code(SharedString::new());
+        vm.wipe_boxes = false;
     }
+    // P6-V47: what Confirm needs (the Send sheet's modes).
+    g.set_unlocked(vm.auth == SheetAuth::Unlocked);
+    g.set_code_shown(vm.auth == SheetAuth::Code);
+    g.set_unlocked_text(vm.unlocked_text.as_str().into());
     g.set_confirm_error(vm.confirm_error.as_str().into());
     g.set_confirming(vm.confirming);
 
@@ -1385,7 +1523,20 @@ impl AppVm {
     pub(super) fn apply_tools_result(&mut self, r: ToolsResult) {
         match r {
             ToolsResult::Plan { seq, res } => self.tools.apply_plan(seq, res),
-            ToolsResult::Confirm(res) => self.tools.apply_confirm(res),
+            ToolsResult::Confirm(res) => {
+                // P6-V47: the window shut under the sheet — the box shows
+                // now (the VM's own `window_shut`), and the status is read
+                // again (the Send sheet's `SpendWindowShut`).
+                let window_shut = match &res {
+                    Err(CoreError::SpendingWindowClosed) => Some(false),
+                    Err(CoreError::SecondFactorRequired) => Some(true),
+                    _ => None,
+                };
+                self.tools.apply_confirm(res);
+                if let Some(code_required) = window_shut {
+                    self.spend_window_shut(code_required);
+                }
+            }
             ToolsResult::Status(st) => self.tools.apply_status(st),
             ToolsResult::Stop(res) => self.tools.apply_stop(res),
             ToolsResult::Addresses(res) => self.tools.apply_addresses(res),
@@ -1438,9 +1589,14 @@ impl AppVm {
         self.sync_tools();
     }
 
+    /// "Input Consolidation": the sheet opens in the mode Core last
+    /// reported, and a fresh lock-status read goes out (P6-V47: the Send
+    /// sheet's `spend_sheet_opened`).
     fn tools_start_pressed(&mut self) {
         self.note_activity();
-        self.tools.open_review();
+        if self.tools.open_review() {
+            self.spend_sheet_opened();
+        }
         self.sync_tools();
     }
 
@@ -1450,18 +1606,28 @@ impl AppVm {
         self.sync_tools();
     }
 
-    /// "Confirm and send": the password is read from the field, the field
-    /// is wiped at once (the secret is never held twice), and Core signs
-    /// every round.
+    /// "Confirm and send": the box the sheet shows (P6-V47: the code box,
+    /// the password box, or none with the row) is read straight into a
+    /// `SecretString`, both boxes are wiped at once (the secret is never
+    /// held twice), and Core signs every round — through
+    /// `open_spending_window` first for a code or a password.
     fn tools_confirm_pressed(&mut self) {
         self.note_activity();
         let g = self.app.global::<ToolsGlobal>();
-        let pw_text = g.get_password().to_string();
+        let proof = match self.tools.auth() {
+            SheetAuth::Unlocked => ConsolidationProof::Unlocked,
+            SheetAuth::Code => {
+                ConsolidationProof::Code(SecretString::new(g.get_code().to_string()))
+            }
+            SheetAuth::Password => {
+                ConsolidationProof::Password(SecretString::new(g.get_password().to_string()))
+            }
+        };
         g.set_password(SharedString::new());
-        if pw_text.is_empty() {
+        g.set_code(SharedString::new());
+        if proof.is_blank() {
             return;
         }
-        let pw = SecretString::new(pw_text);
         let Some(id) = self.tools.begin_confirm() else {
             return;
         };
@@ -1470,7 +1636,7 @@ impl AppVm {
                 let tx = self.results_tx.clone();
                 door.confirm(
                     id,
-                    pw,
+                    proof,
                     Box::new(move |res| {
                         let _ = tx.send(VmResult::Tools(ToolsResult::Confirm(res)));
                     }),
@@ -1532,14 +1698,52 @@ impl AppVm {
         self.navigate(Screen::Tools);
     }
 
-    /// The lock covers the app: the review sheet closes and its password
-    /// wipes; the progress view stays.
+    /// The lock covers the app: the review sheet closes and its password and
+    /// code boxes wipe; the progress view stays.
     pub(super) fn tools_on_lock(&mut self) {
         self.tools.on_lock();
-        self.app
-            .global::<ToolsGlobal>()
-            .set_password(SharedString::new());
+        let g = self.app.global::<ToolsGlobal>();
+        g.set_password(SharedString::new());
+        g.set_code(SharedString::new());
         self.sync_tools();
+    }
+
+    /// P6-V47: the sheet's "Lock now" (the row, the Send sheet's button):
+    /// the wallet locks through the lock button's path, which closes the
+    /// sheet and wipes its boxes ([`Self::tools_on_lock`]).
+    fn tools_lock_now_pressed(&mut self) {
+        if self.tools.confirming {
+            return;
+        }
+        self.lock_pressed();
+    }
+
+    /// P6-V47: the Tools review sheet follows Core's lock status (from
+    /// `push_spend`, while the sheet is open on the Tools page): the mode —
+    /// kept while a confirm is in flight (Core checks the window once,
+    /// before signing) — and the row's countdown text.
+    pub(super) fn tools_follow_spend(&mut self, auth: SheetAuth, second_factor: bool, row: String) {
+        if self.router.current() != Screen::Tools || !self.tools.review_open {
+            return;
+        }
+        let mut changed = false;
+        if !self.tools.confirming {
+            changed |= self.tools.set_auth(auth, second_factor);
+        }
+        if self.tools.auth == SheetAuth::Unlocked {
+            changed |= self.tools.set_unlocked_text(row);
+        }
+        if changed {
+            self.sync_tools();
+        }
+    }
+
+    /// P6-V47: the Tools review sheet shows its "Unlocked" row (the 200 ms
+    /// tick then keeps its countdown and re-reads a window that ran out).
+    pub(super) fn tools_row_shown(&self) -> bool {
+        self.router.current() == Screen::Tools
+            && self.tools.review_open
+            && self.tools.auth == SheetAuth::Unlocked
     }
 
     /// Escape on the Tools card: the close warning, the review sheet and
@@ -1612,6 +1816,8 @@ pub fn wire_tools(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_review_cancelled(move || with_vm(&v, AppVm::tools_review_cancelled));
     let v = vm.clone();
     g.on_confirm_pressed(move || with_vm(&v, AppVm::tools_confirm_pressed));
+    let v = vm.clone();
+    g.on_lock_now_pressed(move || with_vm(&v, AppVm::tools_lock_now_pressed));
     let v = vm.clone();
     g.on_stop_pressed(move || with_vm(&v, AppVm::tools_stop_pressed));
     let v = vm.clone();
