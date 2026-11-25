@@ -63,7 +63,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// Only the debug-build open-height check times itself (open_heights_now): a
+// release build would warn about an unused import (P6-W32, seen in dist).
+#[cfg(debug_assertions)]
+use std::time::Instant;
 
 use thiserror::Error;
 
