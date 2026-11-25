@@ -110,6 +110,8 @@ pub fn derive_key_with(
     salt: &[u8],
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
     params.validate()?;
+    #[cfg(feature = "test-support")]
+    count_kdf_run(params);
     let argon2 = argon2::Argon2::new(
         argon2::Algorithm::Argon2id,
         argon2::Version::V0x13,
@@ -118,6 +120,44 @@ pub fn derive_key_with(
     let mut key = Zeroizing::new([0_u8; KEY_LEN]);
     argon2.hash_password_into(password, salt, &mut *key)?;
     Ok(key)
+}
+
+/// Test-support seam (P6-W34; feature `test-support`, which release builds
+/// never compile in): the KDF runs [`derive_key_with`] started, per cost
+/// profile `(m_kib, t, p)`. Keyed by profile so a test that stores its
+/// vault under a profile of its own counts only its own runs, even while
+/// other tests in the same binary derive keys in parallel.
+#[cfg(feature = "test-support")]
+static KDF_RUNS: std::sync::Mutex<Vec<(ProfileKey, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// A cost profile as the run counter keys it: `(m_kib, t, p)`.
+#[cfg(feature = "test-support")]
+type ProfileKey = (u32, u32, u32);
+
+#[cfg(feature = "test-support")]
+fn count_kdf_run(params: &KdfParams) {
+    let key = (params.m_kib, params.t, params.p);
+    let mut runs = KDF_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match runs.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, n)) => *n += 1,
+        None => runs.push((key, 1)),
+    }
+}
+
+/// How many KDF runs [`derive_key_with`] has started with exactly these
+/// parameters in this process (test support, P6-W34; feature
+/// `test-support` only).
+#[cfg(feature = "test-support")]
+pub fn kdf_runs_with(params: &KdfParams) -> u64 {
+    let key = (params.m_kib, params.t, params.p);
+    KDF_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(0, |(_, n)| *n)
 }
 
 /// Measure a full KDF run (current constants, `runs` times) and return

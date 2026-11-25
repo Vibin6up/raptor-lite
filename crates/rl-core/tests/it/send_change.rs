@@ -27,7 +27,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use rl_core::api::{
     Core, CoreConfig, CoreError, CreateWallet, RestoreSource, RestoreWallet, SecretString,
@@ -762,13 +761,14 @@ async fn two_drafts_get_different_change_indexes() {
     release(&mut guard).await;
 }
 
-/// Test-only KDF cost profile (the memory ceiling, one pass): the
-/// production profile (t = 3) would make every KDF run in this test take
-/// several seconds, blowing the counting window. The production constants
-/// stay untouched; B1's decode path uses the parameters recorded in the
-/// blob.
+/// Test-only KDF cost profile, used by no other test in this binary:
+/// rl-store's run counter (`test-support`) keys runs by profile, so the
+/// count below sees only this test's runs even with other tests deriving
+/// keys in parallel. Cheap on purpose: the test counts runs, it no longer
+/// times them (P6-W34). The production constants stay untouched; B1's
+/// decode path uses the parameters recorded in the blob.
 const TEST_KDF: rl_store::vault::KdfParams = rl_store::vault::KdfParams {
-    m_kib: 262_144,
+    m_kib: 8_200,
     t: 1,
     p: 1,
 };
@@ -776,15 +776,17 @@ const TEST_KDF: rl_store::vault::KdfParams = rl_store::vault::KdfParams {
 /// F13 (the counting test): one KDF run per send. `Core::confirm` unlocks
 /// once and `prepare_confirm` reuses the loaded keychain — pre-F13 the same
 /// send ran Argon2id three times (the CLI unlock, `confirm`'s unlock,
-/// `prepare_confirm`'s redundant unlock). The confirm's wall time is
-/// checked against a measured baseline for exactly one vault load.
+/// `prepare_confirm`'s redundant unlock). rl-store's KDF run counter
+/// checks the confirm starts exactly one run (P6-W34: it used to compare
+/// the confirm's wall time with a measured baseline, which failed under
+/// gate load).
 #[tokio::test]
 async fn one_kdf_run_per_send() {
     let (mut guard, dir, words) = start_wallet("kdf-count").await;
     let core = guard.as_ref().unwrap();
 
-    // Re-store the vault under the test cost profile so the counting
-    // window stays under a minute.
+    // Re-store the vault under the test cost profile, so its runs are
+    // counted apart from every other test's.
     {
         let db =
             rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
@@ -793,25 +795,11 @@ async fn one_kdf_run_per_send() {
             .unwrap_or_else(|e| panic!("re-store vault: {e}"));
     }
 
-    // Baseline: the median cost of one vault load (one KDF run) under
-    // this profile.
-    let mut runs = Vec::new();
-    for _ in 0..3 {
-        let db =
-            rl_store::WalletDb::open(ledger_path(&dir)).unwrap_or_else(|e| panic!("open db: {e}"));
-        let t0 = Instant::now();
-        db.load_vault(b"Kp4!zW9#mQ2x")
-            .unwrap_or_else(|e| panic!("load_vault: {e}"));
-        runs.push(t0.elapsed().as_secs_f64());
-    }
-    runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let mu = runs[1];
-
     // One send: unlock + draft, then a confirm. (Before P6-V17a this test
     // locked the vault first. A lock now drops every draft — finding 011:
     // a draft made before a lock is never confirmable after it — and
     // `confirm` opens the vault with the password whether or not the
-    // wallet is unlocked, so the one KDF run measured below is the same.)
+    // wallet is unlocked, so the one KDF run counted below is the same.)
     core.unlock(pw()).await.unwrap();
     let addr = core.receive_address(None).await;
     let funding = synthetic_funding(&addr, 3 * RTM);
@@ -822,12 +810,12 @@ async fn one_kdf_run_per_send() {
         .draft_send(send_req(foreign_addr(), RTM))
         .await
         .unwrap_or_else(|e| panic!("draft_send: {e}"));
-    let t0 = Instant::now();
+    let runs_before = rl_store::vault::kdf_runs_with(&TEST_KDF);
     let txid = core
         .confirm(draft.id, pw())
         .await
         .unwrap_or_else(|e| panic!("confirm: {e}"));
-    let elapsed = t0.elapsed().as_secs_f64();
+    let runs = rl_store::vault::kdf_runs_with(&TEST_KDF) - runs_before;
     let signed = cap
         .last
         .lock()
@@ -836,15 +824,11 @@ async fn one_kdf_run_per_send() {
         .expect("broadcaster captured the signed tx");
     assert_eq!(signed.txid(), txid, "confirm returned the signed tx's id");
 
-    // Exactly one KDF run: between half the baseline and 1.5× the baseline.
-    // A re-added unlock inside prepare_confirm roughly doubles the cost.
-    assert!(
-        elapsed > mu * 0.5,
-        "confirm ran fewer than one KDF run ({elapsed:.0} ms vs baseline {mu:.0} ms)"
-    );
-    assert!(
-        elapsed < mu * 1.5,
-        "confirm ran more than one KDF run ({elapsed:.0} ms >= 1.5× baseline {mu:.0} ms)"
+    // Exactly one KDF run: a re-added unlock inside prepare_confirm makes
+    // it two; none would mean the password was never checked.
+    assert_eq!(
+        runs, 1,
+        "confirm ran {runs} KDF runs; a send runs exactly one"
     );
 
     // The vault key stays unlocked across the call, as before: a further
