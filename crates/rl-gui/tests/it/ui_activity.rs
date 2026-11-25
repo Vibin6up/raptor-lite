@@ -1416,6 +1416,16 @@ fn assert_amount_whole(app: &rl_gui::App, amount: &str, window_w: f32, at: &str)
 #[test]
 fn the_longest_amount_shows_whole_on_home_and_activity() {
     let (app, vm) = app_on_activity();
+    // P6-W27: the peers pill (on by default) stacks under the sync pill
+    // (finding 024), so at 480x360 Home's first row starts below the fold
+    // and the testing API finds only items in view. This test pins the
+    // amount's width, so it runs with the pill off (a gui.toml that says
+    // false); the next test scrolls to the row with the pill on.
+    let mut off = rl_gui::config::GuiConfig::defaults(
+        std::env::temp_dir().join(format!("rl-gui-longest-{}", std::process::id())),
+    );
+    off.show_peers_on_home = false;
+    vm.lock().expect("vm lock").apply_gui_config(off);
     let long = "Transfer to the long-named cold-storage vault account";
     let big = tx_label(9, 5_000, TxStatus::Final, -i64::MAX, long);
     let small = tx(8, 4_000, TxStatus::Final, 1);
@@ -1441,6 +1451,53 @@ fn the_longest_amount_shows_whole_on_home_and_activity() {
             assert_amount_whole(&app, &amount, w, &format!("{label} at {w}x{h}"));
         }
     }
+}
+
+/// P6-W27: with the peers pill on (the default) Home's header is one pill
+/// taller, so at 480x360 the longest-amount row starts below the fold. The page
+/// scrolls (P6-MT1b): a wheel step on the page, the user's gesture, brings the
+/// amount into view, whole.
+#[test]
+fn the_longest_amount_shows_whole_after_a_scroll_with_the_peers_pill() {
+    let (app, vm) = app_on_activity();
+    let long = "Transfer to the long-named cold-storage vault account";
+    let big = tx_label(9, 5_000, TxStatus::Final, -i64::MAX, long);
+    let small = tx(8, 4_000, TxStatus::Final, 1);
+    let amount = rl_gui::vm::format::net_amount(-i64::MAX);
+    vm.lock().expect("vm lock").handle_flush(&tip_flush(2_000));
+    vm.lock().expect("vm lock").handle_flush(&UiFlush {
+        txs: vec![big.clone(), small.clone()],
+        ..Default::default()
+    });
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &[big, small]);
+    app.window()
+        .set_size(slint::WindowSize::Logical(slint::LogicalSize {
+            width: 480.0,
+            height: 360.0,
+        }));
+    settle();
+    go_to(&app, "Home", Screen::Home, true);
+    assert!(
+        app.global::<rl_gui::Home>().get_peers_visible(),
+        "the peers pill is on by default (P6-W27)"
+    );
+    for _ in 0..6 {
+        if ElementHandle::find_by_accessible_label(app.as_ref(), &amount)
+            .next()
+            .is_some()
+        {
+            break;
+        }
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(240.0, 200.0),
+            delta_x: 0.0,
+            delta_y: -120.0,
+        });
+        settle();
+    }
+    assert_amount_whole(&app, &amount, 480.0, "Home at 480x360, pill on, scrolled");
 }
 
 /// Fable 036's property: random amounts up to 21 billion RTM with eight

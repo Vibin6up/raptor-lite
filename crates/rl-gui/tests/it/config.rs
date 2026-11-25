@@ -108,6 +108,10 @@ fn missing_keys_fall_back_to_defaults() {
     assert_eq!(cfg.theme, Theme::Light);
     assert_eq!(cfg.auto_lock_minutes, 10);
     assert!(cfg.explorer_links, "finding 019: explorer links default on");
+    assert!(
+        cfg.show_peers_on_home,
+        "P6-W27: the peers pill is on when the key is absent"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -205,6 +209,7 @@ fn save_keeps_connect_and_unknown_keys() {
          theme = \"system\"\n\
          auto_lock_minutes = 25\n\
          explorer_links = true\n\
+         show_peers_on_home = false\n\
          connect = [\"127.0.0.1:19899\"]\n\
          some_future_key = 42\n",
     )
@@ -225,6 +230,7 @@ fn save_keeps_connect_and_unknown_keys() {
     cfg.theme = Theme::Dark;
     cfg.auto_lock_minutes = 45;
     cfg.explorer_links = false;
+    cfg.show_peers_on_home = true;
     cfg.save().expect("save onto the existing file");
 
     let loaded = GuiConfig::load(&dir).expect("reload after save");
@@ -238,6 +244,7 @@ fn save_keeps_connect_and_unknown_keys() {
     assert_eq!(loaded.theme, Theme::Dark);
     assert_eq!(loaded.auto_lock_minutes, 45);
     assert!(!loaded.explorer_links);
+    assert!(loaded.show_peers_on_home);
 
     // The unknown key is still literally present in the file (GuiConfig does
     // not model it, so check the raw text).
@@ -263,6 +270,7 @@ fn cfg_with(dir: PathBuf) -> GuiConfig {
     c.theme = Theme::System;
     c.auto_lock_minutes = 25;
     c.explorer_links = true;
+    c.show_peers_on_home = false;
     c.connect = vec![("127.0.0.1".to_string(), 19899)];
     c
 }

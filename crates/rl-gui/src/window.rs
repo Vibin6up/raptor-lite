@@ -105,6 +105,9 @@ impl WindowMover for WinitMover {
 /// force it), and the bar's requests are wired to the window and to `mover`.
 pub fn setup(app: &App, own_title_bar: bool, mover: Rc<dyn WindowMover>) {
     app.set_own_title_bar(own_title_bar);
+    if own_title_bar {
+        round_corners(app.window());
+    }
 
     let weak = app.as_weak();
     app.on_minimize_window(move || {
@@ -146,6 +149,32 @@ pub fn setup(app: &App, own_title_bar: bool, mover: Rc<dyn WindowMover>) {
             mover.resize(app.window(), edge);
         }
     });
+}
+
+/// Ask Windows 11 to round the frameless window's corners (P6-W27, Michael 11-24).
+/// DWM rounds every framed window on its own; a frameless one must ask
+/// (`DWMWA_WINDOW_CORNER_PREFERENCE`, through winit). Windows 10 ignores the
+/// request, and a maximized or snapped window stays square, as the OS draws it.
+/// The winit window exists only once the event loop runs, so the request rides
+/// the window's first winit event. A no-op off Windows and on a backend without
+/// winit (the tests).
+pub fn round_corners(window: &slint::Window) {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
+        use slint::winit_030::{EventResult, WinitWindowAccessor};
+        let mut asked = false;
+        window.on_winit_window_event(move |w, _event| {
+            if !asked {
+                asked = w
+                    .with_winit_window(|ww| ww.set_corner_preference(CornerPreference::Round))
+                    .is_some();
+            }
+            EventResult::Propagate
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// Close `window` the way the system close button does: dispatch

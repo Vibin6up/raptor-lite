@@ -85,6 +85,9 @@ const SEND_BACK: &str = "5";
 /// How long a live balance may take to converge (header sync + the
 /// IS-locked funding tx).
 const BALANCE_WAIT: Duration = Duration::from_secs(240);
+/// P6-W29: the parent's bound on the phase child (a green run takes a few
+/// minutes; one child hung 45 minutes with no output).
+const CHILD_DEADLINE: Duration = Duration::from_secs(600);
 
 // ---------------------------------------------------------------------------
 // harness plumbing (the ui_send_live.rs shape)
@@ -694,6 +697,14 @@ fn asset_phase(dir: &Path) {
         Err(e) => panic!("asset confirm failed: {e}"),
     };
     apply_confirm_res(&app, &appvm, &send_vm, &review, res);
+    // P6-W29: read the toast the moment the confirm applies, before any
+    // pump pass. `finish_confirm` (via_channel false, the test's stand-in
+    // for the closure) writes the "Sent" toast directly and synchronously,
+    // outside the VM's queue, so the next pass can overwrite it with a
+    // queued Core warning: under load the broadcast comes back Unconfirmed
+    // and Core flushes "Sent — waiting for the network to confirm it"
+    // (P6-V40b). That once failed the wait below with that text as "last".
+    let sent_at_confirm = app.get_toast_message();
     pump.pass(&app, &appvm, None); // the ReviewSheetClosed marker lands
     assert_eq!(
         app.get_route_mirror(),
@@ -702,26 +713,32 @@ fn asset_phase(dir: &Path) {
     );
     // The confirm's "Sent <txid>" toast is shown directly by the send flow
     // (send.rs `finish_confirm`), outside the VM's toast queue — so a stray
-    // queued toast landing while it is on screen overwrites it. The scan's
-    // one-shot catch-up warning (drained above) is the only such source in
-    // this flow; if one still appears, dismiss it (Escape, priority 1) and
-    // keep pumping until the "Sent" one is on screen. P5-FX-010: it shows
-    // the txid as first 8…last 8.
+    // queued toast landing while it is on screen overwrites it (the scan's
+    // one-shot catch-up warning, drained above, or the Unconfirmed send
+    // note, see `sent_at_confirm`). P5-FX-010: it shows the txid as first
+    // 8…last 8. The toast read at the confirm settles it; else (the direct
+    // write did not carry the txid) dismiss any other toast (Escape,
+    // priority 1) and keep pumping until the "Sent" one is on screen.
     let want = format!("Sent {}…{}", &txid[..8], &txid[txid.len() - 8..]);
-    let end = Instant::now() + Duration::from_secs(10);
-    loop {
-        pump.pass(&app, &appvm, None);
-        let msg = app.get_toast_message();
-        if msg == want {
-            break;
+    if sent_at_confirm != want {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            pump.pass(&app, &appvm, None);
+            let msg = app.get_toast_message();
+            if msg == want {
+                break;
+            }
+            if app.get_toast_visible() && !msg.is_empty() {
+                appvm.lock().expect("vm lock").escape();
+            }
+            if Instant::now() >= end {
+                panic!(
+                    "the toast never showed {want:?} (at the confirm: {sent_at_confirm:?}; \
+                     last: {msg:?})"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        if app.get_toast_visible() && !msg.is_empty() {
-            appvm.lock().expect("vm lock").escape();
-        }
-        if Instant::now() >= end {
-            panic!("the toast never showed {want:?} (last: {msg:?})");
-        }
-        std::thread::sleep(Duration::from_millis(100));
     }
     mark(&format!("asset send-back confirmed: {txid}"));
 
@@ -762,30 +779,80 @@ fn asset_live() {
 
     let dir = temp_dir("asset", "asset-phase");
     let exe = std::env::current_exe().unwrap_or_else(|e| panic!("current exe: {e}"));
-    let out = Command::new(exe)
+    // Full child logs go to files (the trace runs long); a failure names
+    // the paths so the operator reads them directly. P6-W29: the paths
+    // carry this run's pid — concurrent G0s from other trees wrote the same
+    // two files — and the child writes straight into them, so a hung
+    // child's trace is on disk too.
+    let run = std::process::id();
+    let tmp = std::env::temp_dir();
+    let so = tmp.join(format!("rl-gui-asset-live-child-{run}.stdout.log"));
+    let se = tmp.join(format!("rl-gui-asset-live-child-{run}.stderr.log"));
+    let create = |p: &Path| {
+        std::fs::File::create(p).unwrap_or_else(|e| panic!("create {}: {e}", p.display()))
+    };
+    let mut child = Command::new(exe)
         .arg("asset_live")
         .arg("--exact")
         .arg("--nocapture")
         .env("RL_ASSET_PHASE", "1")
         .env("RL_ASSET_DIR", &dir)
-        .output()
+        .stdout(create(&so))
+        .stderr(create(&se))
+        .spawn()
         .unwrap_or_else(|e| panic!("spawn the phase child: {e}"));
-    if !out.status.success() {
-        // Full child logs to files (the trace runs long); the panic names
-        // the paths so the operator reads them directly.
-        let so = std::env::temp_dir().join("rl-gui-asset-live-child.stdout.log");
-        let se = std::env::temp_dir().join("rl-gui-asset-live-child.stderr.log");
-        let _ = std::fs::write(&so, &out.stdout);
-        let _ = std::fs::write(&se, &out.stderr);
-        panic!(
-            "asset phase failed (exit {:?}); FULL child logs: {} and {}\n--- child stdout (tail) ---\n{}\n--- child stderr (tail) ---\n{}",
-            out.status.code(),
+    mark(&format!(
+        "asset phase child {} running; logs: {} and {}",
+        child.id(),
+        so.display(),
+        se.display()
+    ));
+    let logs_tail = || {
+        let read = |p: &Path| std::fs::read(p).unwrap_or_default();
+        format!(
+            "FULL child logs: {} and {}\n--- child stdout (tail) ---\n{}\n--- child stderr (tail) ---\n{}",
             so.display(),
             se.display(),
-            tail(&out.stdout, 60),
-            tail(&out.stderr, 60)
+            tail(&read(&so), 60),
+            tail(&read(&se), 60)
+        )
+    };
+    // P6-W29: a deadline on the wait (a child once hung 45 minutes with no
+    // output). On timeout the child is killed and the panic unwinds through
+    // `_guard`, which takes the harness down.
+    let deadline = Instant::now() + CHILD_DEADLINE;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("waiting on the asset phase child: {e}; {}", logs_tail());
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "asset phase child timed out: no exit within {} s, killed (the harness \
+                 comes down by the guard); {}",
+                CHILD_DEADLINE.as_secs(),
+                logs_tail()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    if !status.success() {
+        panic!(
+            "asset phase failed (exit {:?}); {}",
+            status.code(),
+            logs_tail()
         );
     }
+    // Green: the logs were written only on a failure before; drop them.
+    let _ = std::fs::remove_file(&so);
+    let _ = std::fs::remove_file(&se);
     let _ = connect;
     mark("asset live: green (harness down by the guard)");
 }

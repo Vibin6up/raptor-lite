@@ -1,0 +1,10 @@
+# P6-W27 (Claude 11-24): rounded corners (Windows 11) + peers pill on by default
+.cards/P6-W27.*
+crates/rl-gui/src/window.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/tests/it/ui_activity.rs
