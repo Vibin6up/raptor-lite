@@ -24,10 +24,20 @@
 //!
 //! **The zone seam** ([`ExportZone`]): everything that depends on the time
 //! zone — a local day to Unix seconds, the `date_local` cell with its
-//! abbreviation, today's local day — goes through one trait object on the
-//! app VM. [`effective_zone`] is UTC until P6-V44's effective zone (manual
-//! or detected, jiff) and its 12/24-hour setting are wired into it; the tests
-//! inject fixed zones and a scripted daylight-saving zone.
+//! abbreviation, today's local day, the sheet's zone line — goes through one
+//! trait object. P6-V46b: the app reads [`effective_zone`] at each use, P6-V44's
+//! effective zone ([`format::time_settings`]: the manual zone while Settings →
+//! Time's switch is on, else the detected one) as a [`TzdbZone`], so the
+//! range, the rows, the file name, `KitToday` and the zone line follow a
+//! setting change at once (the 200 ms tick re-reads it while the sheet is
+//! open). The CSV keeps 24-hour `YYYY-MM-DD HH:MM:SS` local times whatever
+//! the 12/24-hour setting: the file is for machines (Michael told 11-25).
+//! The tests pin fixed zones and a scripted daylight-saving zone
+//! ([`AppVm::set_export_zone`]).
+//!
+//! **The zone line** (Michael 11-24): "Time zone: <the zone as Settings →
+//! Time's drop-down names it>" with an info button whose note
+//! ([`ZONE_NOTE`]) says how to change it.
 //!
 //! **The source seam** ([`ExportSource`]): Core's `history` + `tx_detail`
 //! through the [`CoreHandle`] (off the UI thread, the way Activity reads
@@ -93,6 +103,13 @@ pub const NO_TRANSACTIONS: &str = "No transactions in this range";
 pub const COUNT_FAILED: &str = "Couldn't count the transactions.";
 /// The sheet's privacy line (the brief's words).
 pub const PRIVACY_LINE: &str = "The file holds your transaction history in plain text.";
+/// The zone line's start (P6-V46b): "Time zone: America/New_York (EST,
+/// UTC-5)".
+pub const ZONE_PREFIX: &str = "Time zone: ";
+/// The zone line's info note (P6-V46b, Michael 11-24): Settings → Time's
+/// own section and control names.
+pub const ZONE_NOTE: &str = "Dates in the file use this time zone. To change it, open \
+     Settings → Time, turn on Manually adjust time zone, and pick a zone.";
 
 /// Seconds in a day.
 const DAY_SECS: i64 = 86_400;
@@ -117,6 +134,10 @@ pub trait ExportZone: Send + Sync {
     /// The local calendar day of a Unix time ("today" for the pickers, the
     /// file name's dates).
     fn local_day(&self, unix: i64) -> Ymd;
+    /// The zone as the sheet's zone line names it at `now` (P6-V46b): the
+    /// line Settings → Time's drop-down shows (`"America/New_York (EST,
+    /// UTC-5)"`).
+    fn describe(&self, now: i64) -> String;
 }
 
 /// A zone with one fixed offset from UTC and no daylight saving.
@@ -152,6 +173,72 @@ impl ExportZone for FixedZone {
     fn local_day(&self, unix: i64) -> Ymd {
         Ymd::from_unix_secs(unix.saturating_add(i64::from(self.offset_secs)))
     }
+
+    fn describe(&self, _now: i64) -> String {
+        let off = format::utc_offset_label(self.offset_secs);
+        if self.abbrev == off {
+            off
+        } else {
+            format!("{} ({off})", self.abbrev)
+        }
+    }
+}
+
+/// A tzdb zone (P6-V46b): each instant gets the zone's own offset and
+/// abbreviation then (EST in January, EDT in July), through
+/// [`mod@format`]'s zone functions (P6-V30c/d) — so a `date_local` cell
+/// carries the label every other time text in the app shows.
+#[derive(Clone, Debug)]
+pub struct TzdbZone(pub format::TimeZone);
+
+impl TzdbZone {
+    /// The first instant of `day` on this zone's wall clock: its midnight,
+    /// or the end of a gap that skips midnight (jiff's compatible rule);
+    /// `None` outside jiff's range (the years −9999 to 9999).
+    fn first_instant(&self, day: Ymd) -> Option<i64> {
+        let date = jiff::civil::Date::new(
+            i16::try_from(day.year).ok()?,
+            i8::try_from(day.month).ok()?,
+            i8::try_from(day.day).ok()?,
+        )
+        .ok()?;
+        let at = date.to_zoned_datetime(self.0.clone()).ok()?;
+        Some(at.timestamp().as_second())
+    }
+
+    /// The UTC offset (seconds east) at `unix`; UTC outside jiff's range.
+    fn offset(&self, unix: i64) -> i32 {
+        format::offset_at(unix, &self.0).unwrap_or(0)
+    }
+}
+
+impl ExportZone for TzdbZone {
+    fn day_start(&self, day: Ymd) -> i64 {
+        self.first_instant(day).unwrap_or_else(|| {
+            let utc = day.unix_start();
+            utc - i64::from(self.offset(utc))
+        })
+    }
+
+    /// The second before the next day's first instant: a 23- or 25-hour
+    /// day (a daylight-saving change) is whole.
+    fn day_end(&self, day: Ymd) -> i64 {
+        let next = Ymd::from_unix_secs(day.unix_start() + DAY_SECS);
+        self.day_start(next) - 1
+    }
+
+    fn local_text(&self, unix: i64) -> String {
+        let offset = self.offset(unix);
+        civil_text(unix, offset, &format::zone_label(unix, offset, &self.0))
+    }
+
+    fn local_day(&self, unix: i64) -> Ymd {
+        Ymd::from_unix_secs(unix.saturating_add(i64::from(self.offset(unix))))
+    }
+
+    fn describe(&self, now: i64) -> String {
+        format::describe_zone(&self.0, now)
+    }
 }
 
 /// `YYYY-MM-DD HH:MM:SS <abbrev>` of `unix` shifted by `offset_secs` (the
@@ -183,11 +270,13 @@ fn civil_parts(secs: i64, sep: &str) -> String {
     )
 }
 
-/// The zone the app exports in. P6-V46 seam: UTC until P6-V44's effective
-/// zone (manual or detected) and its 12/24-hour setting are wired here.
+/// The zone the app exports in now (P6-V46b): P6-V44's effective zone —
+/// the manual zone while Settings → Time's switch is on, else the detected
+/// one ([`format::display_zone`]). The 12/24-hour setting does not apply:
+/// `date_local` is always 24-hour.
 #[must_use]
 pub fn effective_zone() -> Arc<dyn ExportZone> {
-    Arc::new(FixedZone::UTC)
+    Arc::new(TzdbZone(format::display_zone()))
 }
 
 /// `YYYY-MM-DD` (the file name's dates).
@@ -798,6 +887,10 @@ pub struct ExportVm {
     /// The day `KitToday` holds (the tick rolls it at midnight).
     today: Option<Ymd>,
     network: Chain,
+    /// P6-V46b: the zone line ("Time zone: …"), as last shown.
+    zone_line: String,
+    /// P6-V46b: the zone line's info note is open.
+    note_open: bool,
 }
 
 impl Default for ExportVm {
@@ -816,6 +909,8 @@ impl Default for ExportVm {
             saving_name: String::new(),
             today: None,
             network: Chain::Mainnet,
+            zone_line: String::new(),
+            note_open: false,
         }
     }
 }
@@ -885,6 +980,19 @@ impl ExportVm {
         }
     }
 
+    /// The zone line ("Time zone: Asia/Tokyo (JST, UTC+9)"; "" before the
+    /// sheet opens).
+    #[must_use]
+    pub fn zone_line(&self) -> &str {
+        &self.zone_line
+    }
+
+    /// The zone line's info note is open.
+    #[must_use]
+    pub fn note_open(&self) -> bool {
+        self.note_open
+    }
+
     /// The line that says why Export is off ("" = none).
     #[must_use]
     pub fn reason_text(&self) -> &'static str {
@@ -947,6 +1055,7 @@ impl ExportVm {
     fn close(&mut self) {
         self.open = false;
         self.picking = None;
+        self.note_open = false;
         self.dialog_dropped = self.dialog_open;
     }
 }
@@ -998,10 +1107,23 @@ impl AppVm {
         self.export_source = source;
     }
 
-    /// Install the export's time zone ([`effective_zone`] by default; the
-    /// tests a fixed or scripted zone).
+    /// Pin the export's time zone (the tests: a fixed or scripted zone).
+    /// Unpinned — the app — it is [`effective_zone`], read at each use.
     pub fn set_export_zone(&mut self, zone: Arc<dyn ExportZone>) {
-        self.export_zone = zone;
+        self.export_zone = Some(zone);
+        self.export_zone_changed();
+    }
+
+    /// The zone the export uses now: the pinned one, else the effective
+    /// zone (P6-V46b: Settings → Time's, read again at each call).
+    fn export_zone(&self) -> Arc<dyn ExportZone> {
+        self.export_zone.clone().unwrap_or_else(effective_zone)
+    }
+
+    /// The time settings changed (P6-V46b: `after_time_setting`, a pin):
+    /// `KitToday` and an open sheet's zone line follow at once, not at the
+    /// next tick.
+    pub(super) fn export_zone_changed(&mut self) {
         self.export.today = None;
         self.export_tick(SystemTime::now());
     }
@@ -1027,12 +1149,18 @@ impl AppVm {
         g.set_export_enabled(e.export_enabled(unlocked));
         g.set_busy(e.busy());
         g.set_picking(e.picking.map_or(0, Side::ui));
+        g.set_zone_text(e.zone_line.as_str().into());
+        g.set_zone_note(ZONE_NOTE.into());
+        g.set_zone_note_open(e.note_open);
     }
 
     /// The 200 ms tick: `KitToday` follows the local day (it rolls at
-    /// midnight; the pickers' default upper bound).
+    /// midnight; the pickers' default upper bound) in the zone in force
+    /// now, and so does an open sheet's zone line (P6-V46b).
     pub(super) fn export_tick(&mut self, now: SystemTime) {
-        let today = self.export_zone.local_day(unix_of(now));
+        let zone = self.export_zone();
+        let unix = unix_of(now);
+        let today = zone.local_day(unix);
         if self.export.today != Some(today) {
             self.export.today = Some(today);
             let k = self.app.global::<KitToday>();
@@ -1040,6 +1168,27 @@ impl AppVm {
             k.set_month(today.month);
             k.set_day(today.day);
         }
+        if self.export.open {
+            self.export_zone_line(&*zone, unix);
+        }
+    }
+
+    /// The zone line in `zone` at `now` (P6-V46b). When it moved (the
+    /// setting, the machine's zone, a daylight-saving change) the sheet
+    /// shows the new line, and a picked day's bounds may have moved, so the
+    /// range is counted again.
+    fn export_zone_line(&mut self, zone: &dyn ExportZone, now: i64) {
+        let line = format!("{ZONE_PREFIX}{}", zone.describe(now));
+        if line == self.export.zone_line {
+            return;
+        }
+        let first = self.export.zone_line.is_empty();
+        self.export.zone_line = line;
+        let picked = self.export.from.is_some() || self.export.to.is_some();
+        if !first && picked {
+            self.request_export_count();
+        }
+        self.sync_export();
     }
 
     /// Today's local day (as `KitToday` holds it).
@@ -1047,7 +1196,7 @@ impl AppVm {
         self.export_tick(SystemTime::now());
         self.export
             .today
-            .unwrap_or_else(|| self.export_zone.local_day(unix_of(SystemTime::now())))
+            .unwrap_or_else(|| self.export_zone().local_day(unix_of(SystemTime::now())))
     }
 
     /// Leaving Tools or the lock: the sheet closes; an open Save dialog's
@@ -1057,15 +1206,18 @@ impl AppVm {
         self.sync_export();
     }
 
-    /// Escape: the picker view goes back to the range, the range view
-    /// closes the sheet (not while the dialog or the write runs). `true` =
-    /// handled.
+    /// Escape: the picker view goes back to the range, an open zone note
+    /// closes (P6-V46b; the screen gives the focus back to its info
+    /// button), the range view closes the sheet (not while the dialog or the
+    /// write runs). `true` = handled.
     pub(super) fn export_escape(&mut self) -> bool {
         if self.router.current() != Screen::Tools || !self.export.open {
             return false;
         }
         if self.export.picking.is_some() {
             self.export.picking = None;
+        } else if self.export.note_open {
+            self.export.note_open = false;
         } else if !self.export.busy() {
             self.export.close();
         }
@@ -1082,7 +1234,7 @@ impl AppVm {
         }
         self.export.count = Count::Counting;
         let generation = self.export.generation;
-        let range = self.export.ts_range(&*self.export_zone);
+        let range = self.export.ts_range(&*self.export_zone());
         let tx = self.results_tx.clone();
         self.export_source.fetch(
             self.handle.as_ref(),
@@ -1123,6 +1275,16 @@ impl AppVm {
         self.sync_export();
     }
 
+    /// The zone line's info button (P6-V46b): its note opens or closes.
+    fn export_zone_info_pressed(&mut self) {
+        self.note_activity();
+        if !self.export.open {
+            return;
+        }
+        self.export.note_open = !self.export.note_open;
+        self.sync_export();
+    }
+
     /// Cancel on the range view.
     fn export_cancel_pressed(&mut self) {
         self.note_activity();
@@ -1143,7 +1305,7 @@ impl AppVm {
             return;
         }
         let today = self.export_today();
-        let start = self.export.pick_start(side, &*self.export_zone, today);
+        let start = self.export.pick_start(side, &*self.export_zone(), today);
         let g = self.app.global::<ExportGlobal>();
         g.set_pick_year(start.year);
         g.set_pick_month(start.month);
@@ -1200,7 +1362,7 @@ impl AppVm {
             return;
         }
         let now = unix_of(SystemTime::now());
-        let name = self.export.suggested_name(&*self.export_zone, now);
+        let name = self.export.suggested_name(&*self.export_zone(), now);
         self.export.dialog_open = true;
         self.sync_export();
         let tx = self.results_tx.clone();
@@ -1238,7 +1400,7 @@ impl AppVm {
         self.export.saving_name = file_name_of(&dest);
         self.export.writing = true;
         self.sync_export();
-        let zone = Arc::clone(&self.export_zone);
+        let zone = self.export_zone();
         let range = self.export.ts_range(&*zone);
         let tx = self.results_tx.clone();
         let data_dir = self.save_guard_dir();
@@ -1331,6 +1493,8 @@ pub fn wire_export(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     g.on_pick_cancelled(move || with_vm(&v, AppVm::export_pick_cancelled));
     let v = vm.clone();
     g.on_export_pressed(move || with_vm(&v, AppVm::export_pressed));
+    let v = vm.clone();
+    g.on_zone_info_pressed(move || with_vm(&v, AppVm::export_zone_info_pressed));
 }
 
 #[cfg(test)]
@@ -1380,6 +1544,9 @@ mod tests {
         }
         fn local_day(&self, unix: i64) -> Ymd {
             Self::zone_at(unix).local_day(unix)
+        }
+        fn describe(&self, now: i64) -> String {
+            Self::zone_at(now).describe(now)
         }
     }
 
@@ -1682,5 +1849,126 @@ mod tests {
             vm.count = c;
             assert_eq!(vm.count_text(), t);
         }
+    }
+
+    // ---- P6-V46b: the tzdb zone ----
+
+    /// A POSIX rule zone (no tzdb needed: the test holds on any machine).
+    fn posix(rule: &str) -> TzdbZone {
+        TzdbZone(format::TimeZone::posix(rule).expect("a POSIX rule"))
+    }
+
+    /// The day after `d`.
+    fn next(d: Ymd) -> Ymd {
+        Ymd::from_unix_secs(d.unix_start() + DAY_SECS)
+    }
+
+    /// P6-V46b: New York's rule (EST5EDT since 2007) gives each day its own
+    /// bounds — 24 hours in January, 23 on the spring change (Mar 8, 2026),
+    /// 25 on the fall change (Nov 1, 2026) — and each instant its own
+    /// offset and label in `date_local` (24-hour). Red before P6-V46b: no
+    /// tzdb zone; a fixed-length day (`day_start + 86 399`) fails the
+    /// change days.
+    #[test]
+    fn a_tzdb_zone_gives_each_day_its_own_bounds_and_each_instant_its_label() {
+        let ny = posix("EST5EDT,M3.2.0,M11.1.0");
+        let jan5 = Ymd::new(2026, 1, 5);
+        assert_eq!(ny.day_start(jan5), jan5.unix_start() + 5 * 3600);
+        assert_eq!(ny.day_end(jan5), next(jan5).unix_start() + 5 * 3600 - 1);
+        let spring = Ymd::new(2026, 3, 8);
+        assert_eq!(ny.day_start(spring), spring.unix_start() + 5 * 3600);
+        assert_eq!(
+            ny.day_end(spring) + 1 - ny.day_start(spring),
+            23 * 3600,
+            "the spring day has 23 hours"
+        );
+        let fall = Ymd::new(2026, 11, 1);
+        assert_eq!(ny.day_start(fall), fall.unix_start() + 4 * 3600);
+        assert_eq!(
+            ny.day_end(fall) + 1 - ny.day_start(fall),
+            25 * 3600,
+            "the fall day has 25 hours"
+        );
+        assert_eq!(ny.local_text(SPRING_2026 - 1), "2026-03-08 01:59:59 EST");
+        assert_eq!(ny.local_text(SPRING_2026), "2026-03-08 03:00:00 EDT");
+        // 2026-01-06 02:00 UTC is still Jan 5 in New York.
+        let late = Ymd::new(2026, 1, 6).unix_start() + 2 * 3600;
+        assert_eq!(ny.local_day(late), jan5);
+        assert_eq!(ny.local_text(late), "2026-01-05 21:00:00 EST");
+    }
+
+    /// P6-V46b: in every zone, a day's From bound is its first local second
+    /// and its To bound its last — including a zone whose clocks skip
+    /// midnight (spring) and one whose clocks repeat the hour before it
+    /// (fall), and a half-hour offset.
+    #[test]
+    fn day_bounds_are_the_first_and_last_local_second_in_every_zone() {
+        let zones = [
+            posix("EST5EDT,M3.2.0,M11.1.0"),
+            // Spring: 00:00 XST → 01:00 XDT (no midnight on Mar 8, 2026).
+            posix("XST5XDT,M3.2.0/0,M11.1.0/1"),
+            // Fall: 00:00 XDT → 23:00 XST (Oct 31 repeats its last hour).
+            posix("XST5XDT,M3.2.0,M11.1.0/0"),
+            posix("<+0530>-5:30"),
+            posix("<+14>-14"),
+        ];
+        let days = [
+            Ymd::new(2026, 1, 5),
+            Ymd::new(2026, 3, 7),
+            Ymd::new(2026, 3, 8),
+            Ymd::new(2026, 10, 31),
+            Ymd::new(2026, 11, 1),
+            Ymd::new(2026, 12, 31),
+        ];
+        for (i, z) in zones.iter().enumerate() {
+            for d in days {
+                let (s, e) = (z.day_start(d), z.day_end(d));
+                assert_eq!(
+                    z.local_day(s),
+                    d,
+                    "zone {i} {d:?}: the From bound is on the day"
+                );
+                assert_ne!(
+                    z.local_day(s - 1),
+                    d,
+                    "zone {i} {d:?}: a second earlier is not"
+                );
+                assert_eq!(
+                    z.local_day(e),
+                    d,
+                    "zone {i} {d:?}: the To bound is on the day"
+                );
+                assert_eq!(
+                    z.local_day(e + 1),
+                    next(d),
+                    "zone {i} {d:?}: a second later is the next"
+                );
+            }
+        }
+        let gap = &zones[1];
+        let mar8 = Ymd::new(2026, 3, 8);
+        assert_eq!(
+            gap.local_text(gap.day_start(mar8)),
+            "2026-03-08 01:00:00 XDT",
+            "a day without a midnight starts after the gap"
+        );
+    }
+
+    /// P6-V46b: the zone line names the zone as Settings → Time's drop-down
+    /// does; a fixed zone (the tests') says its label and offset.
+    #[test]
+    fn the_zone_line_names_the_zone_as_the_settings_drop_down_does() {
+        let phoenix = format::zone_by_id("America/Phoenix").expect("tzdb");
+        assert_eq!(
+            TzdbZone(phoenix.clone()).describe(SPRING_2026),
+            format::describe_zone(&phoenix, SPRING_2026)
+        );
+        assert_eq!(
+            TzdbZone(phoenix).describe(SPRING_2026),
+            "America/Phoenix (MST, UTC-7)"
+        );
+        assert_eq!(EST.describe(0), "EST (UTC-5)");
+        assert_eq!(IST.describe(0), "IST (UTC+5:30)");
+        assert_eq!(FixedZone::UTC.describe(0), "UTC");
     }
 }
