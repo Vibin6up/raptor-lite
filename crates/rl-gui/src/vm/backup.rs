@@ -15,7 +15,9 @@
 //!   lock screen.
 //!
 //! Overwriting (P6-V48): the Save dialog asks before it returns an existing
-//! file, so that file is the user's to replace. Core's `backup_wallet`
+//! file, so that file is the user's to replace — unless it is inside the
+//! app's data folder (P6-X13: [`in_data_folder`], refused before Core is
+//! asked, so Core's live wallet file is never the target). Core's `backup_wallet`
 //! never replaces anything, so the backup goes to a new owner-only file
 //! beside it and one rename puts it in place ([`replace_with_backup`]): the
 //! old file stays whole until the new one is complete.
@@ -39,7 +41,7 @@ use rl_core::api::{BackupInfo, CoreError, SecretString, WalletInfo};
 use slint::{ComponentHandle, SharedString};
 use zeroize::Zeroizing;
 
-use super::file_dialog::FileFilter;
+use super::file_dialog::{FileFilter, IN_DATA_FOLDER, NO_DIALOG, in_data_folder};
 use super::format::{TimeZone, civil_from_days, display_zone, local_days};
 use super::lock::unlock_error_message;
 use super::router::Screen;
@@ -279,6 +281,12 @@ impl BackupVm {
         self.hint_code || self.core_asked_code
     }
 
+    /// The Save dialog is open (its answer has not come back yet).
+    #[must_use]
+    pub fn save_dialog_open(&self) -> bool {
+        self.dialog_open
+    }
+
     /// The Save dialog is open, a backup is being written or a code wait
     /// runs.
     #[must_use]
@@ -307,10 +315,12 @@ impl BackupVm {
     }
 
     /// The Save dialog's name: `<wallet>-<date>.rlbackup` (the default stem
-    /// until a finished backup told the wallet's name).
-    fn suggested_name(&self, unix_secs: i64) -> String {
+    /// until a finished backup told the wallet's name); the date is the
+    /// local day in `zone` (`format::display_zone` in production, V44 — P6-X13
+    /// item 4 pins it with an injected zone).
+    fn suggested_name(&self, unix_secs: i64, zone: &TimeZone) -> String {
         let stem = self.wallet_name.as_deref().unwrap_or(DEFAULT_STEM);
-        suggested_path(None, stem, unix_secs, &display_zone())
+        suggested_path(None, stem, unix_secs, zone)
             .to_string_lossy()
             .into_owned()
     }
@@ -347,6 +357,10 @@ impl BackupVm {
             }
             CoreError::Other(m) if m.starts_with("Choose a file name") => {
                 self.file_error = ENTER_FILE_NAME.to_owned();
+            }
+            // P6-X13: the guard refused a target in the data folder.
+            CoreError::Other(m) if m == IN_DATA_FOLDER => {
+                self.file_error = IN_DATA_FOLDER.to_owned();
             }
             CoreError::Io(_) => self.file_error = WRITE_FAILED.to_owned(),
             CoreError::NoWallet | CoreError::NotStarted | CoreError::WalletFileChanged => {
@@ -527,7 +541,7 @@ impl AppVm {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-        let name = self.backup.suggested_name(now);
+        let name = self.backup.suggested_name(now, &display_zone());
         self.backup.dialog_open = true;
         self.sync_backup();
         let tx = self.results_tx.clone();
@@ -541,8 +555,9 @@ impl AppVm {
         );
     }
 
-    /// The Save dialog answered. Cancel writes nothing and says nothing; a
-    /// file: read the boxes into secrets, clear them at once, call Core.
+    /// The Save dialog answered. Cancel writes nothing and says nothing
+    /// (P6-X13: unless no dialog could open — then [`NO_DIALOG`]); a file:
+    /// read the boxes into secrets, clear them at once, call Core.
     fn backup_file_chosen(&mut self, chosen: Option<PathBuf>) {
         self.backup.dialog_open = false;
         if std::mem::take(&mut self.backup.dialog_dropped) {
@@ -550,6 +565,9 @@ impl AppVm {
             return;
         }
         let Some(chosen) = chosen else {
+            if !self.file_dialog.available() {
+                self.backup.file_error = NO_DIALOG.to_owned();
+            }
             self.sync_backup();
             return;
         };
@@ -579,8 +597,15 @@ impl AppVm {
             ))));
             return;
         };
+        let data_dir = self.save_guard_dir();
         h.clone().call(
             move |core, rt| {
+                // P6-X13 item 1: never into the data folder (Core's live
+                // wallet file is there), checked off the UI thread right
+                // before the write; Core is not asked at all.
+                if in_data_folder(&dest, data_dir.as_deref()) {
+                    return Err(CoreError::Other(IN_DATA_FOLDER.to_owned()));
+                }
                 if replace {
                     replace_with_backup(&dest, |temp| {
                         rt.block_on(core.backup_wallet(temp, password, code))
@@ -626,17 +651,23 @@ impl AppVm {
     }
 
     /// The Open dialog answered: a file becomes the chosen one (its lines
-    /// clear, as an edit did); Cancel leaves the screen as it was.
+    /// clear, as an edit did); Cancel leaves the screen as it was (P6-X13:
+    /// no dialog could open → [`NO_DIALOG`] on the file line).
     fn restore_file_chosen(&mut self, chosen: Option<PathBuf>) {
+        let available = self.file_dialog.available();
         let r = &mut self.restore_backup;
         r.dialog_open = false;
-        if !std::mem::take(&mut r.dialog_dropped)
-            && let Some(p) = chosen
-        {
-            r.chosen = Some(p);
-            r.file_error.clear();
-            r.name_error.clear();
-            r.form_error.clear();
+        if !std::mem::take(&mut r.dialog_dropped) {
+            match chosen {
+                Some(p) => {
+                    r.chosen = Some(p);
+                    r.file_error.clear();
+                    r.name_error.clear();
+                    r.form_error.clear();
+                }
+                None if !available => r.file_error = NO_DIALOG.to_owned(),
+                None => {}
+            }
         }
         self.sync_restore_backup();
     }
@@ -804,6 +835,29 @@ mod tests {
         assert_eq!(
             bare,
             PathBuf::from("raptor-lite-wallet-1970-01-01.rlbackup")
+        );
+    }
+
+    /// P6-X13 item 4: the Save dialog's name carries the LOCAL date of the
+    /// zone it is given — at 00:00 UTC on Nov 24 it is still the 23rd in
+    /// New York. Red: `suggested_name` passing `TimeZone::UTC` on (M1's
+    /// `-2026-11-25` at 21:16 local on 11-24).
+    #[test]
+    fn the_save_dialogs_name_uses_the_local_date() {
+        let new_york = super::super::format::zone_by_id("America/New_York").expect("tzdb");
+        let mut b = BackupVm::default();
+        assert_eq!(
+            b.suggested_name(1_795_478_400, &new_york),
+            "raptor-lite-wallet-2026-11-23.rlbackup"
+        );
+        assert_eq!(
+            b.suggested_name(1_795_478_400, &TimeZone::UTC),
+            "raptor-lite-wallet-2026-11-24.rlbackup"
+        );
+        b.wallet_name = Some("alpha".to_owned());
+        assert_eq!(
+            b.suggested_name(1_795_478_400, &new_york),
+            "alpha-2026-11-23.rlbackup"
         );
     }
 
