@@ -8,8 +8,10 @@
 //     button "Input Consolidation";
 //   - the review sheet (the Send review sheet's style): coins, total in,
 //     transactions, total fee, the destination in full and its label, the
-//     privacy line, "Total leaving your wallet: … (fees only)", the password
-//     once for the whole run;
+//     privacy line, "Total leaving your wallet: … (fees only)", and once for
+//     the whole run what the Send review sheet asks for (P6-V47): the row
+//     "Unlocked m:ss · Lock now" with the window open, else the code box
+//     (two-step unlock on) or the password box;
 //   - the progress view: "Sending 3 of 5…" with each txid, the next-block
 //     countdown for later rounds, Stop, the runner's last reason, the
 //     one-peer warnings folded into one line with a count, the end text.
@@ -70,6 +72,18 @@ export global Tools {
     in property<[string]> review-round-rows: [];
     in property<string> review-total: "";
     in-out property<string> password: "";
+    // P6-V47: the Send review sheet's modes, from Core's lock status (never
+    // a flag of the GUI's own). `unlocked`: the window is open or the switch
+    // is off — the row replaces the box and Confirm needs nothing.
+    // `code-shown`: two-step unlock is on and the window is shut — the code
+    // box replaces the password box.
+    in property<bool> unlocked: false;
+    // The row's text ("Unlocked 3:10").
+    in property<string> unlocked-text: "Unlocked";
+    in property<bool> code-shown: false;
+    // The code DATA (the code box two-way binds it); read into a
+    // SecretString at the press and emptied on every exit path.
+    in-out property<string> code: "";
     in property<string> confirm-error: "";
     in property<bool> confirming: false;
 
@@ -96,6 +110,8 @@ export global Tools {
     callback start-pressed();
     callback review-cancelled();
     callback confirm-pressed();
+    // P6-V47: the row's "Lock now".
+    callback lock-now-pressed();
     callback stop-pressed();
     callback done-pressed();
     callback priority-pressed();
@@ -620,9 +636,44 @@ export component ToolsScreen inherits Rectangle {
                     accessible-label: Tools.review-total;
                 }
 
-                // The password, once for the whole run (every round is
-                // signed at confirm).
-                password-field := KitField {
+                // Once for the whole run (every round is signed at
+                // confirm), what the Send review sheet asks for (P6-V47):
+                // the window open (or the switch off) — no box; the row
+                // counts down and offers "Lock now".
+                if Tools.unlocked : unlocked-row := HorizontalLayout {
+                    height: Theme.control-h;
+                    cross-axis-alignment: center;
+                    spacing: Theme.s2;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        accessible-role: AccessibleRole.text;
+                        accessible-label: Tools.unlocked-text;
+                        text: Tools.unlocked-text;
+                        color: Theme.text;
+                        font-size: Theme.t-body;
+                    }
+
+                    Text {
+                        accessible-role: none;
+                        text: "·";
+                        color: Theme.muted;
+                        font-size: Theme.t-body;
+                    }
+
+                    lock-now := KitButton {
+                        text: "Lock now";
+                        secondary: true;
+                        disabled: Tools.confirming;
+                        clicked => {
+                            Tools.lock-now-pressed();
+                        }
+                    }
+                }
+
+                // The window shut, two-step unlock off: the password.
+                if !Tools.unlocked && !Tools.code-shown : password-field := KitField {
                     label: "Password";
                     password: true;
                     value <=> Tools.password;
@@ -630,6 +681,22 @@ export component ToolsScreen inherits Rectangle {
                     show-error-line: false;
                     submitted => {
                         if Tools.password != "" && !Tools.confirming {
+                            Tools.confirm-pressed();
+                        }
+                    }
+                }
+
+                // The window shut, two-step unlock on: the code opens the
+                // window and the rounds are signed inside it (the Send
+                // sheet's box and words).
+                if !Tools.unlocked && Tools.code-shown : code-field := KitField {
+                    label: "Code";
+                    value <=> Tools.code;
+                    error: Tools.confirm-error;
+                    placeholder: "6-digit code";
+                    show-error-line: false;
+                    submitted => {
+                        if Tools.code != "" && !Tools.confirming {
                             Tools.confirm-pressed();
                         }
                     }
@@ -660,7 +727,10 @@ export component ToolsScreen inherits Rectangle {
 
                     KitButton {
                         text: Tools.confirming ? "Signing…" : "Confirm and send";
-                        disabled: Tools.password == "" || Tools.confirming;
+                        // The shown box must hold text; the row needs none
+                        // (P6-V47, the Send sheet's rule).
+                        disabled: (!Tools.unlocked && (Tools.code-shown ? Tools.code == "" : Tools.password == ""))
+                            || Tools.confirming;
                         clicked => {
                             Tools.confirm-pressed();
                         }
