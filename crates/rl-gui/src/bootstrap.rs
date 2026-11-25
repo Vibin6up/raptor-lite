@@ -368,6 +368,9 @@ pub fn bootstrap_with_send_door(
         // The loaded gui.toml itself (P5-B3-1): the settings screens seed
         // their fields from it and write it back on save.
         v.apply_gui_config(cfg.clone());
+        // P6-V48: the system's Save/Open dialogs (the wallet backup and
+        // its restore). The VM's default opens none (the tests' safety).
+        v.set_file_dialog(Box::new(vm::file_dialog::RfdDialog));
     }
     vm::wire(&app, &app_vm);
 
