@@ -600,8 +600,10 @@ export component SettingsSecurityScreen inherits Rectangle {
                 words-warn := Text {
                     // P6-V14: one line at 1024 wide (the stacked password
                     // fields took the room of the second), and it names the
-                    // 5:00 auto-hide.
-                    text: "The words show on this screen only and hide after 5 minutes — keep them private. They ARE the backup: no file export.";
+                    // 5:00 auto-hide. P6-V22: since P6-V26b there is a file
+                    // backup, so the line points at it (no longer "no file
+                    // export"), and stays shorter than the old one.
+                    text: "Shown here only, for 5 minutes. Keep them private: they ARE the backup. Tools also saves an encrypted wallet file.";
                     color: Theme.muted;
                     font-size: Theme.t-caption;
                     wrap: TextWrap.word-wrap;

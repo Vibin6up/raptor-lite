@@ -1048,7 +1048,8 @@ Residual leaks the observer model accepts (documented, not mitigated):
   unlocked, receive addresses are derived from the keychain, and a stored address is derived again before it is
   handed out. A watch-only vault written before the binding binds its row at its first unlock.
 - Secrets in memory: `Zeroizing<…>`/`SecretString`; no `Debug`/`Display` on secret types; auto-lock after
-  10 min idle (configurable); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
+  10 min idle (configurable 1–60; a hand-edited `gui.toml` value is clamped at load; a resume after a gap over
+  60 s locks at once; P6-V19a); clipboard cleared 60 s after copying a seed or WIF. v1 never copies a seed or WIF (there's no copy button for them);
   Receive's Copy (addresses only) goes through `arboard`.
 - While unlocked, sending still needs the 5-minute spending window (§4.7, P6-V17a): the idle auto-lock ends the
   unlocked session, the window bounds how long money can move without a fresh password or code. Both are
@@ -1216,16 +1217,17 @@ book, Tools and Settings. Tools sits above Settings (P6-V26, finding 039).
 
 | Screen | Contents |
 |---|---|
-| Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Services toggles |
-| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8 peers · 5 groups", a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", off by default, P6-V15), Send / Receive buttons, recent activity |
+| Onboarding | Create (words shown once, verify 3 words, password) · Restore (words/passphrase, birthday month, Private vs Fast; v0 has one path) · Import (`dumpwallet`, WIF, watch-only xpub) · Restore from a backup file (P6-V26b) · Services toggles |
+| Home | Balance (Available large; Pending/Locked small; fiat), sync pill ("Synced · #1,458,817" / "Syncing 62 %"), optional peers pill under it ("8 peers · 5 groups", a dot green/yellow/red by share of the peer limit, grey "No peers"/"Connecting…"; Network → "Show peers on Home", on by default since P6-W27, P6-V15), Send / Receive buttons, recent activity; after onboarding, once, the two-step unlock card ("Set up now" / "Later"), and after "Later" one dismissible line (P6-V21) |
+| Lock | The padlock in the top strip on every wallet route (click = lock now; hover or keyboard focus shows "Locks in 12:40 · Sending open for 3:10"); the lock screen: password, plus a code box with two-step unlock on, and "Lost your authenticator?" (reset with the words, or with the reset code for an imported-keys wallet; P6-V10, V19a, V21) |
 | Activity | Filterable list; status badges Unconfirmed n/6 · Confirmed (a lock icon for InstantSend-locked) · Unverified/Conflicted/Dropped, legend behind an info icon (P6-BADGE-2); futures countdowns; asset rows |
 | Tx detail | Amounts, fee breakdown, confirmations toward Final ("3 of 6"), Instant/Final badge (no proof row in v1), inputs/outputs (repeated amount-less input addresses grouped "×N inputs"), label, explorer links (on by default, mainnet only; open only on a click, with a one-time notice at the first click; Settings switch turns them off) |
-| Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown, password confirm |
+| Send | Address (paste, `raptoreum:` URI), amount (RTM/fiat toggle, Max), fee preset, "Make this a Future" expander (durations after confirmation; no date picker), review sheet with full fee breakdown; a code (two-step unlock on) or the password opens a 5-minute sending window, inside which the sheet shows "Unlocked 3:10 · Lock now" instead of a box (P6-V19b, §4.7) |
 | Receive | QR, address, copy, new address, label (saved), amount request → URI, address list |
 | Futures | Incoming/outgoing locks with unlock rules and countdowns |
 | Assets | Balances, NFT IDs, IPFS preview, Send asset |
-| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (password, auto-lock, show words = the backup, auto-hide after 5 minutes), About (includes `AboutSlint`) |
-| Tools | Input consolidation (P6-V26, finding 039): "Combine coins smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary from Core's plan, a review sheet in the Send style with one password for every round, then progress (each txid, Stop, the next-block countdown); closing the window while a round is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
+| Settings | Network & peers, SOCKS5, Electrum, services toggles, currency, theme, security (auto-lock 1–60 minutes with "Lock now"; password; "Ask again before sending", which keeps the sending window and asks the password, plus the code to turn it off with two-step unlock on; show words = the backup, auto-hide after 5 minutes; two-step unlock (2FA): the honest sentence always, a one-page setup with QR, key, code and password, turn off with password and code; P6-V19c, V21), About (includes `AboutSlint`) |
+| Tools | Back up the wallet file (encrypted) (P6-V26b) · Input consolidation (P6-V26, finding 039): "Combine coins smaller than" (200 RTM), the destination (your first address, an own used or labelled address, or "Unused address"), the Send form's fee chips, a live summary from Core's plan, a review sheet in the Send style with one password for every round, then progress (each txid, Stop, the next-block countdown); closing the window while a round is still queued asks first. Send all refused as too large offers "Open Input Consolidation" |
 
 ### 7.3 Design system
 
