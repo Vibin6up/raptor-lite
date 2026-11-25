@@ -269,7 +269,7 @@ fn test_key_id(pubkey: &Path) -> String {
         .next()
         .and_then(|l| l.strip_prefix("untrusted comment: minisign public key "))
     {
-        Some(id) => id.trim().to_string(),
+        Some(id) => format!("{:0>16}", id.trim()),
         None => panic!(
             "test fixture setup failed: no key id in {}",
             pubkey.display()
