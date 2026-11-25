@@ -1,0 +1,9 @@
+# P6-X14b — delta review v1, a6-packaging Gemini F1 + F2 (both Low).
+# F1: the invoke rule (global_invokes) drops its `accessible_*` name exemption: a screen global is no
+# ElementHandle, so `invoke_accessible_save()` on one is a callback call; element accessible actions stay allowed.
+# F2: both running-app MessageBoxes in installer.nsi carry `/SD IDCANCEL`, so a silent (/S) install or
+# uninstall with the app open aborts (error level 2) instead of waiting on a dialog; pinned in installer_script_is_exact.
+xtask/src/checks.rs
+xtask/src/dist.rs
+packaging/windows/installer.nsi
+.cards/P6-X14b.*
