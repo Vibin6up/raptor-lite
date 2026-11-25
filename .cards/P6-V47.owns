@@ -1,0 +1,35 @@
+# P6-V47 (the consolidation sheet takes the two-step code the way the Send sheet does)
+
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/spend_window.rs
+.cards/P6-V47.*
+.cards/P6-V47.owns
+# Carried from the stack (P6-V21 base: V21 + V19c + V19b); not in main yet
+crates/rl-gui/ui/screens/second-factor-setup.slint
+crates/rl-gui/ui/screens/lock-reset.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/lock.slint
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/hosts.slint
+crates/rl-gui/src/vm/second_factor.rs
+crates/rl-gui/src/vm/settings_security.rs
+crates/rl-gui/src/vm/router.rs
+crates/rl-gui/src/config.rs
+crates/rl-gui/tests/it/ui_second_factor.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_lock.rs
+.cards/P6-V21.*
+.cards/P6-V21.owns
+.cards/P6-V19b.owns
+.cards/P6-V19c.owns
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_security_window.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/ui/components/lock-button.slint
+crates/rl-gui/ui/components/top-strip.slint
+crates/rl-gui/ui/screens/send-review.slint

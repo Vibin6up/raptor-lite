@@ -1630,7 +1630,9 @@ impl AppVm {
     /// 9. the lock-reset form (P6-V21): the recovery words, the passphrase,
     ///    the reset code and the password;
     /// 10. the Tools backup section's password and code boxes (P6-V26b);
-    /// 11. the restore-from-backup screen's password box (P6-V26b).
+    /// 11. the restore-from-backup screen's password box (P6-V26b);
+    /// 12. the Tools review sheet's code box (P6-V47: the consolidation
+    ///     sheet takes the two-step code the way the Send sheet does).
     ///
     /// The VM mirrors wipe with their fields (zeroized), so nothing behind
     /// the lock screen can ride on hidden word material. P6-V01 (Fable
@@ -1691,6 +1693,10 @@ impl AppVm {
         self.app
             .global::<crate::OnboardingRestoreBackup>()
             .set_password(SharedString::new());
+        // 12 — the Tools review sheet's code box (P6-V47).
+        self.app
+            .global::<ToolsGlobal>()
+            .set_code(SharedString::new());
     }
 
     /// P6-V19c (008/009): every password and code box of the Security page,
@@ -1735,9 +1741,12 @@ impl AppVm {
                 g.set_password(clear());
                 g.set_code(clear()); // P6-V19b (008/009)
             }
-            // P6-V26: the Tools review sheet's password box.
+            // P6-V26: the Tools review sheet's password box (P6-V47: and its
+            // code box).
             Screen::Tools => {
-                self.app.global::<ToolsGlobal>().set_password(clear());
+                let tg = self.app.global::<ToolsGlobal>();
+                tg.set_password(clear());
+                tg.set_code(clear());
                 // P6-V26b: the backup section's password and code boxes.
                 self.backup_on_leave();
             }
