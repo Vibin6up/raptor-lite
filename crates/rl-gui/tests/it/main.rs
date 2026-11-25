@@ -36,6 +36,7 @@ mod ui_backup;
 mod ui_brand;
 mod ui_components;
 mod ui_cookbook;
+mod ui_date_picker;
 mod ui_dirty_flags;
 mod ui_focus;
 mod ui_futures;
