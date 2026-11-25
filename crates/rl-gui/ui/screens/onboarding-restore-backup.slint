@@ -10,6 +10,7 @@
 // the global empties the box (008/009).
 import { Theme } from "../theme.slint";
 import { KitButton, KitField, KitScrollbar } from "../components/kit.slint";
+import { AutoLock } from "../components/auto-lock.slint";
 
 /// The restore-from-backup screen's view state (the VM writes; the form reads).
 export global OnboardingRestoreBackup {
@@ -62,6 +63,7 @@ export component OnboardingRestoreBackupScreen inherits FocusScope {
         // viewport is the space left below the title (onboarding-import's
         // steps-scroll shape).
         form-scroll := Flickable {
+            flicked => { AutoLock.activity(); } // P6-V34b: a user scroll is input
             width: parent.width;
             vertical-stretch: 1;
 
