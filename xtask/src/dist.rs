@@ -4508,6 +4508,22 @@ mod tests {
                 "the installer lacks {line:?}:\n{text}"
             );
         }
+        // P6-X14b (Gemini a6 F2): a silent run (`/S`) answers a MessageBox
+        // with its `/SD` button; one without `/SD` still shows and waits.
+        // Both running-app prompts (install and uninstall) answer Cancel, so
+        // a silent run with the app open aborts; Retry/Cancel are unchanged.
+        let prompt = r#"MessageBox MB_RETRYCANCEL "Raptor Lite is running. Close it, then press Retry." /SD IDCANCEL IDRETRY RL_LOOP IDCANCEL RL_ABORT"#;
+        assert_eq!(
+            text.lines().filter(|l| l.trim() == prompt).count(),
+            2,
+            "both running-app prompts need {prompt:?}:\n{text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.trim_start().starts_with("MessageBox") && !l.contains(" /SD ")),
+            "a MessageBox without /SD blocks a silent (/S) run:\n{text}"
+        );
         // The wallet-data notice on the uninstaller's finish page.
         assert!(
             text.contains("Your wallet data in %APPDATA%\\RaptorLite was not removed."),
