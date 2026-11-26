@@ -143,6 +143,9 @@ On first launch the welcome screen offers **Create a new wallet**, **Restore fro
    A password on the built-in common list (`Password123!`) or one that contains the wallet's
    name is refused even with five green lines: "This password is too common. Choose
    another." Paste works, **Show** reveals what you typed, and the limit is 256 characters.
+   **Show** (then **Hide**) is a Tab stop after the box: Space or Enter switches it, here and
+   beside the password box on restore, import and **Change password**. On a greyed-out box it
+   does nothing.
    Tip: a few random words with a capital, a number and a symbol are strong and easy to type.
    The same rule and checklist apply to restore, import and **Change password**, and
    `rl-cli` enforces it too. A wallet made from imported keys or a dump file has no recovery
@@ -217,6 +220,9 @@ in **Repeat the password**), **Your 12 or 24 words** (pick **12 words** or **24 
 - **Fast** (Electrum, verified). A curated Electrum server supplies history quickly, and every
   answer is proven against the wallet's own headers before it is used. The trade-off is
   privacy: *the Electrum server learns this wallet's addresses.*
+
+From the keyboard, Tab reaches the **Private** and **Fast** cards: Space or Enter picks one, and
+the arrow keys switch between them (Left or Up for Private, Right or Down for Fast).
 
 Press **Restore wallet** to start. The restore shows its progress; you can close the window,
 and it picks up where it left off when you open the wallet again. If the app closes or fails
@@ -317,7 +323,9 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
   The **Fee included** switch beside it makes the amount you type the *total* that leaves
   your wallet: the fee comes out of it, so the recipient gets the amount minus the fee and
   your history shows a round number. The review shows **Recipient gets**, **Fee** and
-  **Total sent**. It is off for every new send, and it is on, and locked, while Send all is
+  **Total sent**. It is off for every new send, and a pasted payment link (`raptoreum:` URI)
+  that names an amount turns it off (the link's amount is what the recipient gets). It is on,
+  and locked, while Send all is
   on (Send all already takes the fee out of the amount); a Future can't be made from a
   fee-included send. A **Fiat** toggle
   lets you type an amount in the selected currency and shows the RTM equivalent.
@@ -332,7 +340,10 @@ The **Send** screen drafts a spend, shows it for review, then broadcasts.
 Press **Next** and the review sheet (**Review send**) shows each output (the **Recipient** and
 your change), the **Miner fee** and the **Total leaving your wallet**. Press **Confirm and send**
 to broadcast, or **Cancel** to go back. What the sheet asks before Confirm depends on the
-sending window (below): nothing, a code, or your password.
+sending window (below): nothing, a code, or your password. When it asks for one, the sheet
+opens with the keyboard focus in its **Password** (or **Code**) box, also for a future send. If
+the box changes while the sheet is open (the sending window opens or closes), the focus follows:
+into the new box, or back to the sheet when no box is needed, so Escape still goes back.
 
 **The sending window.** An unlocked wallet does not send on its own say-so: sending needs an
 open *sending window* of 5 minutes.
@@ -360,16 +371,30 @@ open *sending window* of 5 minutes.
 A code works only once. If you just used one, the sheet says "Wait 20 seconds, then enter a new
 code." and you type the next code your app shows.
 
-When you confirm, the transaction is written to two peers and a third — left unwritten —
-must relay it back as an echo. Until the network confirms it, the payment appears in
-**Activity** (below). A send that no peer echoes within 30 s is still recorded as unconfirmed,
-and the app warns: "Sent — waiting for the network to confirm it". If one of the two peers
-rejected it, the warning gives that peer's reason and adds "This payment may still go through;
-check Activity before sending again". The send fails only when *every* peer it was written to
-rejects it: the app says "The network rejected the send" with the reason, and the same "may
-still go through" line, because another peer may already have passed it on. Either way, check
-Activity before you send again. If only one of the two peers took the transaction, the app
-also says "Sent to one peer only — the second peer did not take it".
+When you confirm, the payment is saved in the wallet first, then sent. If it can't be saved,
+nothing is sent. If the app closes or crashes while sending, the payment is still there after a
+restart, as Unconfirmed, and its coins stay held until it confirms, or until it is dropped after
+48 hours without a sign of it on the network.
+
+The transaction is written to two peers and a third — left unwritten — must relay it back as an
+echo. Until the network confirms it, the payment appears in **Activity** (below). A send that
+no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
+for the network to confirm it". If a peer rejected it, the warning gives that peer's reason and
+adds "This payment may still go through; check Activity before sending again". Once a peer has
+taken it, the send fails only when *every* peer it was written to rejects it, and that is always
+at least two peers: the app says "The network rejected the send" with the reason, and the same
+"may still go through" line, because another peer may already have passed it on. The payment is
+then taken out of the wallet and its coins are free again (unless the network has already shown
+it). Either way, check Activity before you send again. If only one of the two peers took the
+transaction and no extra peer took it later (below), the app also says "Sent to one peer only —
+the second peer did not take it".
+
+*One peer never decides alone.* If only one peer took the payment and it rejects it, Raptor
+Lite asks one more peer, in a different part of the network. If that peer rejects it too, the
+send fails as above. If no such peer can be reached, the payment shows as Unconfirmed with the
+first peer's reason and "Sent to one peer only". If that peer takes it but gives no answer within
+the 30 s, the payment shows as Unconfirmed with the first peer's reason, without "Sent to one peer
+only" (two peers took it); it may still go through, so check Activity before sending again.
 
 If the network refuses the send because its fee was too low, the app says so ("The network
 refused the send: its fee was too low") and the Send form offers one button,
@@ -414,7 +439,9 @@ on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time 
 over one year asks you to tick **I understand — locked over one year** (over ten years, also
 **I understand — locked over ten years**). Press **Build future send**: the sheet becomes
 **Review future send** and shows the **Special (future) fee**, taken from spork 22 (currently
-100 RTM on mainnet), on top of the miner fee *before* you confirm. A **Fee included** send
+100 RTM on mainnet), on top of the miner fee *before* you confirm. While the button reads
+**Building…**, **Confirm and send** is off; it comes back once the sheet shows the future's
+terms (or the build fails). A **Fee included** send
 can't be made a future, and an asset send has no **Make this a Future** switch.
 
 From the command line, set the unlock with `--after-blocks <N>` and/or
@@ -432,6 +459,10 @@ rl-cli future list
 filterable and paged. A row is titled by its label, or by its direction (**Received** or
 **Sent**); the transactions of an input consolidation read **Input consolidation** (see
 [Tools](#tools)).
+
+Home lists the newest transactions under **Recent activity** (**See all** opens Activity). From
+the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
+chosen row in view, also in a small window; Enter or Space opens it.
 
 Each row carries a status word:
 
@@ -488,7 +519,8 @@ To send an asset, fill in the form under the detail: **Address**, then **Amount*
 units, or for a unique asset the **Unique IDs** to send (for example `5, 7-9`). Press **Send**;
 the same review sheet as an RTM send opens (**Review asset send**), and you confirm it the same
 way: inside the sending window with no box, else with your code or password (see *The sending
-window* under [Send](#send)).
+window* under [Send](#send)). A wrong password or code, or a sending window that closed, keeps
+the sheet open with the message: try again without filling in the form again.
 
 From the command line, `rl-cli asset send` moves an asset:
 
@@ -526,8 +558,15 @@ You can also tag an address inline with `--label` on `send`, `receive` or `addre
 
 **Export transactions…** saves your transactions for a date range as a CSV file, for a
 spreadsheet or your records. **From** is **First transaction** and **To** is **Today** until
-you pick a day; the ✕ beside a day goes back. From and To are whole days in UTC for now, and the
-file's dates are in UTC too. The sheet shows how many transactions the range holds, and a start
+you pick a day; the ✕ beside a day goes back. The sheet names the time zone the file's dates
+use, for example "Time zone: America/New_York (EST, UTC-5)", the same name Settings → Time's
+**Time zone** drop-down shows: the zone you picked while **Manually adjust time zone** is on,
+otherwise your computer's zone. The From and To days, the dates in the file and in the
+suggested file name, and the date picker's today all use it. The *i* button beside it opens a
+short note on how to change the zone; press it again, or press Escape, to close the note. The
+file's `date_local` column always uses 24-hour times (`2026-01-05 19:00:00 MST`), whatever you
+chose under **Time format**, so spreadsheets read it the same way; `date_utc` is in UTC
+(`2026-01-06T02:00:00Z`). The sheet shows how many transactions the range holds, and a start
 after the end turns **Export** off with a line that says why. **Export** opens the system's
 Save dialog on a suggested name (`raptor-lite-transactions-<from>-to-<to>.csv`); **Cancel** in
 the dialog writes nothing. The file holds your transaction history in plain text, so keep it
@@ -561,8 +600,9 @@ asks once for the whole run, exactly what the Send review sheet asks (see *The s
 under [Send](#send)): inside an open sending window it shows **Unlocked** with the time left
 and **Lock now**, and needs nothing more; when the window is closed it shows a **Code** box
 (two-step unlock on) or a **Password** box (off), and the code or password opens a new 5-minute
-window. Press **Confirm and send**: every transaction of every round is signed now. **Cancel**
-goes back, and nothing is signed or sent. A wrong password or code keeps the sheet and the plan;
+window; the sheet opens with the keyboard focus in that box. Press **Confirm and send**: every
+transaction of every round is signed now. **Cancel** goes back, and nothing is signed or sent. A
+wrong password or code keeps the sheet and the plan;
 **Lock now** locks the wallet and closes the sheet.
 
 *Rounds.* One transaction combines at most 600 coins, so many coins need several
@@ -716,7 +756,8 @@ instead of "That code is not right. Try again."
 
 *Turn it on.* Press **Turn on two-step unlock**. One page, **Two-step unlock**, shows a QR code
 and the setup key: "Open your authenticator app and scan this, or type the key." Then type
-the code your app shows in **Code from your app**, your **Wallet password**, and press
+the code your app shows in **Code from your app** (the keyboard focus starts there), your
+**Wallet password**, and press
 **Turn on**. **Cancel** leaves without turning anything on.
 
 - A wallet made from recovery words: the page reminds you that *your recovery words still open
@@ -732,7 +773,8 @@ the code your app shows in **Code from your app**, your **Wallet password**, and
 *Turn it off.* Press **Turn off two-step unlock**, enter your **Wallet password** and the
 **Code from your app**, and press **Turn off two-step unlock** again (**Keep it on** cancels).
 
-*Lost your phone?* On the lock screen, press **Lost your authenticator?**.
+*Lost your phone?* On the lock screen, press **Lost your authenticator?**. The page opens with
+the keyboard focus in its first box.
 
 - A wallet made from recovery words asks for your **Recovery words**, the **Passphrase
   (optional)** if the wallet has one, and your **Wallet password**.
@@ -811,7 +853,8 @@ backup and when the restored wallet unlocks in Raptor Lite, but that protects th
 file.
 
 To restore it, choose **Restore from a backup file** on the welcome screen. Under **Backup
-file**, press **Choose wallet file…**: the system's Open dialog lists backup files. Then enter a
+file**, press **Choose wallet file…** (the keyboard focus starts on it): the system's Open
+dialog lists backup files. Then enter a
 **Wallet name** and the **Backup password** (the wallet password the backup was made with) and
 press **Restore**. The wallet opens locked: unlock it with the backup's password (and code, if
 two-step unlock was on). It then catches up from where the backup was made. A file that is not

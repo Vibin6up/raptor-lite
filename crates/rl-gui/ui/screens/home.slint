@@ -54,7 +54,8 @@ export global Home {
     in property<bool> syncing: true;
     // P6-V15 (finding 024): the optional peers pill under the sync pill —
     // shown only while Network's "Show peers on Home" is on (gui.toml
-    // `show_peers_on_home`, default off). The VM formats the text
+    // `show_peers_on_home`, default on since P6-W27; the VM sets this from
+    // it, so the `false` below is only the value before that). The VM formats the text
     // ("8 peers · 5 groups", "No peers", "Connecting…"), the tone and the
     // accessible sentence (format::peers_pill).
     in property<bool> peers-visible: false;
