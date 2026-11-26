@@ -138,6 +138,59 @@ pub struct LiveSide {
     /// steady round's mempool step runs only when the current watch set
     /// differs from it (a grown watch set must settle again).
     startup_mempool_watch: Mutex<WatchSet>,
+    /// P6-X34: the pacing of the steady round's header passes that run
+    /// only because a downward extension is pending
+    /// ([`LiveNet::extension_pending`]).
+    extension_pacing: Mutex<ExtensionPacing>,
+}
+
+/// P6-X34: the least time between two steady-round header passes that run
+/// only for a pending downward extension, measured from the END of the
+/// last one. A pass that makes progress keeps its temp file, so the next
+/// one resumes; a pass that fails (no peers) must not redial on every
+/// 5-second round.
+const EXTENSION_PASS_GAP: Duration = Duration::from_secs(20);
+
+/// The longest wait between two such passes while they keep failing.
+const EXTENSION_PASS_GAP_MAX: Duration = Duration::from_secs(300);
+
+/// P6-X34 (review C4): when the next extension-only header pass may run.
+/// The wait counts from the moment the last pass RETURNED (a pass can run
+/// for minutes; counted from its start, a long extension ran passes back
+/// to back), and doubles after each failed pass up to
+/// [`EXTENSION_PASS_GAP_MAX`]; a pass that returns without an error sets
+/// it back to [`EXTENSION_PASS_GAP`].
+#[derive(Clone, Copy, Debug)]
+struct ExtensionPacing {
+    /// When the last extension-only pass returned.
+    ended: Option<Instant>,
+    /// The wait after `ended`.
+    gap: Duration,
+}
+
+impl ExtensionPacing {
+    const fn new() -> Self {
+        Self {
+            ended: None,
+            gap: EXTENSION_PASS_GAP,
+        }
+    }
+
+    /// Whether a pass may start at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.ended
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.gap)
+    }
+
+    /// A pass returned at `now`; `ok` is whether it ran without an error.
+    fn finished(&mut self, now: Instant, ok: bool) {
+        self.gap = if ok {
+            EXTENSION_PASS_GAP
+        } else {
+            (self.gap * 2).min(EXTENSION_PASS_GAP_MAX)
+        };
+        self.ended = Some(now);
+    }
 }
 
 impl LiveSide {
@@ -151,6 +204,7 @@ impl LiveSide {
             startup_headers_at: Mutex::new(None),
             startup_mempool_at: Mutex::new(None),
             startup_mempool_watch: Mutex::new(WatchSet::default()),
+            extension_pacing: Mutex::new(ExtensionPacing::new()),
         }
     }
 
@@ -568,8 +622,29 @@ impl SpvSide for LiveSide {
             stored,
             watch_changed,
         );
-        if plan.header_pass {
-            match self.net.headers() {
+        // P6-X34: a pending downward extension (a wallet restored or
+        // imported while the app runs asked for headers below the store's
+        // base) is header work too — run the pass without waiting for the
+        // next block announcement. Paced: an extension that keeps failing
+        // (no peers, refused) retries every `EXTENSION_PASS_GAP`, not
+        // every round. Review C4: the gap counts from the end of the
+        // last such pass and grows while they fail (`ExtensionPacing`).
+        let extension_pass = !plan.header_pass
+            && self.net.extension_pending()
+            && self
+                .extension_pacing
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .due(Instant::now());
+        if plan.header_pass || extension_pass {
+            let pass = self.net.headers();
+            if extension_pass {
+                self.extension_pacing
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .finished(Instant::now(), pass.is_ok());
+            }
+            match pass {
                 Ok(t) => {
                     // P5-FX-011: a pump re-sync is a header pass too —
                     // its handshake count refreshes the peer fact.
@@ -623,9 +698,15 @@ impl SpvSide for LiveSide {
         // same scanner, the same partition: the session resumes at the
         // persisted resume point, and a fresh session reconnects with
         // the wallet's stable bloom partition key (P3-H5/F24).
+        // P6-X34 (review C3): a resume point below the store's base is
+        // not scanned (the scan would refuse it) and not even asked: the
+        // runtime's gate holds the wallet and says so once, and the header
+        // pass above is fetching the older headers. Asking every round
+        // printed two refusal lines per round for as long as that took.
         let watch = self.last_watch();
         if !watch.is_empty()
             && let Some(scanned) = self.scanned_height()
+            && !self.net.below_base(scanned + 1)
         {
             let mut cursor = scanned + 1;
             let mut lowest_withheld: Option<u64> = None;
@@ -956,6 +1037,36 @@ mod tests {
         "10.1.0.1", "10.1.0.2", "10.2.0.1", "10.2.0.2", "10.3.0.1", "10.3.0.2", "10.4.0.1",
         "10.5.0.1",
     ];
+
+    /// P6-X34 (review C4): the extension-only pass waits from the END of
+    /// the last one, longer after each failure, and a good pass resets it.
+    #[test]
+    fn extension_pacing_counts_from_the_pass_end_and_backs_off() {
+        let t0 = Instant::now();
+        let mut p = ExtensionPacing::new();
+        assert!(p.due(t0), "the first pass runs at once");
+        // A pass that ran 300 s and returned without an error: the next
+        // one waits a full gap after its END (not its start).
+        let end = t0 + Duration::from_secs(300);
+        p.finished(end, true);
+        assert!(!p.due(end), "no pass right behind a long one");
+        assert!(!p.due(end + EXTENSION_PASS_GAP - Duration::from_secs(1)));
+        assert!(p.due(end + EXTENSION_PASS_GAP));
+        // Failures double the wait, up to the cap.
+        let mut at = end;
+        let mut want = EXTENSION_PASS_GAP;
+        for _ in 0..8 {
+            want = (want * 2).min(EXTENSION_PASS_GAP_MAX);
+            at += Duration::from_secs(1);
+            p.finished(at, false);
+            assert!(!p.due(at + want - Duration::from_secs(1)), "gap {want:?}");
+            assert!(p.due(at + want), "gap {want:?}");
+        }
+        assert_eq!(want, EXTENSION_PASS_GAP_MAX, "the wait is capped");
+        // A pass that works again: back to the short gap.
+        p.finished(at, true);
+        assert!(p.due(at + EXTENSION_PASS_GAP));
+    }
 
     #[test]
     fn peer_facts_zero_before_first_pass() {

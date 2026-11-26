@@ -82,6 +82,7 @@ pub mod settings_busy; // P6-W6b
 pub mod settings_network;
 pub mod settings_security;
 pub mod settings_security_words; // P6-W6b
+pub mod tools; // P6-X35
 pub mod tx_detail;
 
 use rl_core::Chain;
@@ -314,6 +315,28 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Mainnet,
         render: about::render,
+    },
+    Shot {
+        // P6-X35: Tools → Input consolidation, the form and the review sheet
+        // (a stand-in door plans: the scripted wallet holds no coins).
+        name: "tools",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render,
+    },
+    Shot {
+        name: "tools-review",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_review,
+    },
+    Shot {
+        // P6-X44: the "run again" notice after a one-round run of a plan
+        // that had more rounds.
+        name: "tools-run-notice",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_run_notice,
     },
     Shot {
         // P6-W6b empty states (the offline world: the list screens with a fresh
@@ -1067,6 +1090,19 @@ impl ShotCtx {
     /// The current route without pumping.
     pub fn route_now(&self) -> Result<Screen, ShotError> {
         self.active_world().route_now()
+    }
+
+    /// P6-X35: hand the app VM a Tools door (the consolidation scenes' fixed
+    /// plans: the scripted wallet holds no coins to plan with).
+    pub fn set_tools_door(
+        &self,
+        door: std::sync::Arc<dyn rl_gui::vm::tools::ToolsDoor>,
+    ) -> Result<(), ShotError> {
+        let vm = self.active_world().vm()?;
+        vm.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_tools_door(door);
+        Ok(())
     }
 
     /// Switches the active world's fiat-price toggle OFF through the product's own

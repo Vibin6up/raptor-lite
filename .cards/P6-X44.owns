@@ -1,0 +1,22 @@
+# P6-X44 (input consolidation: one round per run)
+.cards/P6-X44.owns
+CHANGELOG.md
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_consolidate.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/consolidate/mod.rs
+crates/rl-core/src/consolidate/plan.rs
+crates/rl-core/src/consolidate/run.rs
+crates/rl-core/tests/consolidate.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/tools.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/screens/tools.slint
+docs/USER-GUIDE.md
+# P6-X35 stack files (X35 and X44 land together as this branch)
+.cards/P6-X35.owns
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/ui/screens/tools-backup.slint
