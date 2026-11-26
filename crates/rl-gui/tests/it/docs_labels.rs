@@ -58,14 +58,13 @@ const SECURITY_LABELS: &[&str] = &[
     "Turn on",
     "Authenticator code",
     "Your code",
-    "Two-step unlock (2FA)",
-    "Turn on two-step unlock",
-    "Turn off two-step unlock",
+    "Two-Factor Authentication (2FA)",
+    "Turn 2FA ON",
+    "Turn 2FA OFF",
     "Keep it on",
     "Code from your app",
     "Wallet password",
-    // The setup page and the onboarding nudge.
-    "Two-step unlock",
+    // The setup page (titled like the section above) and the onboarding nudge.
     "Reset code",
     "I have saved this",
     "Set up now",
@@ -76,7 +75,7 @@ const SECURITY_LABELS: &[&str] = &[
     "Recovery words",
     "Passphrase (optional)",
     // The encrypted backup file (P6-V26b; P6-V48's Save and Open dialog buttons, P6-X12a).
-    "Two-step code",
+    "2FA code",
     "Restore from a backup file",
     "Save wallet file…",
     "Choose wallet file…",

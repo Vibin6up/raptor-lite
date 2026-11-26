@@ -659,7 +659,11 @@ async fn history_all_keeps_an_asset_receive_after_the_asset_is_gone() {
     );
 
     // P6-X23-N1: the spent asset coin's transfer rides its input.
-    let d = core.tx_detail(spend.txid()).await.expect("spend detail");
+    let d = core
+        .tx_detail(spend.txid())
+        .await
+        .expect("reads")
+        .expect("spend detail");
     assert!(d.inputs[0].is_ours && d.inputs[1].is_ours);
     assert_eq!(
         d.inputs[0].asset.as_ref(),
@@ -914,6 +918,7 @@ async fn tx_detail_fee_math_from_known_inputs() {
     let d = core
         .tx_detail(spend.txid())
         .await
+        .expect("reads")
         .unwrap_or_else(|| panic!("spend {} unknown", spend.txid()));
     assert_eq!(d.summary.status, TxStatus::Unconfirmed);
     assert_eq!(d.summary.height, None, "unconfirmed spend has no height");
@@ -943,7 +948,7 @@ async fn tx_detail_fee_math_from_known_inputs() {
 
     // A tx the ledger never saw.
     let ghost_id = Hash256::of(b"never-seen-by-the-ledger");
-    assert!(core.tx_detail(ghost_id).await.is_none());
+    assert!(core.tx_detail(ghost_id).await.expect("reads").is_none());
 
     // An unknown input ⇒ `miner_fee_sats` None, and the input carries no
     // value. P6-M9: it carries its own scriptSig; a standard P2PKH spend
@@ -1000,6 +1005,7 @@ async fn tx_detail_fee_math_from_known_inputs() {
     let g = core
         .tx_detail(ghost.txid())
         .await
+        .expect("reads")
         .unwrap_or_else(|| panic!("ghost {} unknown", ghost.txid()));
     assert_eq!(g.summary.status, TxStatus::Unverified, "one relay only");
     assert_eq!(g.summary.net_sats, 10_000, "received, spend untracked");
@@ -1199,6 +1205,44 @@ async fn set_settings_round_trips_the_shared_table() {
     core.stop();
 }
 
+/// P6-X24 (X23 review): a ledger read that fails (here a stored tx body
+/// that no longer decodes) is a typed error from `tx_detail`, never a
+/// panic (AGENTS rule 5: no panic on disk data); the GUI's export fails
+/// with it. Red before: the API panicked ("tx_detail failed (ledger
+/// data)").
+#[tokio::test]
+async fn tx_detail_on_a_damaged_ledger_row_is_a_typed_error() {
+    let _lock = lock().await;
+    let (core, dir) = start_wallet("detail-damaged").await;
+    let a = core.receive_address(None).await;
+    let funding = synthetic_funding(&a, 100_000);
+    feed_ledger(&dir, &funding, 10, Hash256::of(b"block-10"));
+    assert!(
+        core.tx_detail(funding.txid())
+            .await
+            .expect("reads")
+            .is_some()
+    );
+
+    let db = WalletDb::open(ledger_path(&dir)).expect("open wallet db");
+    let changed = db
+        .conn()
+        .execute(
+            "UPDATE transactions SET raw = x'00' WHERE txid = ?1",
+            [funding.txid().as_bytes().to_vec()],
+        )
+        .expect("damage the stored body");
+    assert_eq!(changed, 1);
+    drop(db);
+
+    let res = core.tx_detail(funding.txid()).await;
+    assert!(
+        matches!(&res, Err(rl_core::api::CoreError::Other(m)) if m.contains("undecodable")),
+        "a typed error, got {res:?}"
+    );
+    core.stop();
+}
+
 // ---------------------------------------------------------------------------
 // no wallet
 
@@ -1207,9 +1251,13 @@ async fn queries_without_a_wallet_read_empty_and_write_typed() {
     let _lock = lock().await;
     let core = start_no_wallet("nowallet").await;
 
-    // The four read rows have no error channel: no wallet reads as empty.
+    // No wallet reads as empty (three read rows have no error channel;
+    // tx_detail's ledger errors are typed since P6-X24).
     assert!(core.history(HistoryQuery::default()).await.is_empty());
-    assert!(core.tx_detail(Hash256::of(b"anything")).await.is_none());
+    assert!(matches!(
+        core.tx_detail(Hash256::of(b"anything")).await,
+        Ok(None)
+    ));
     assert!(core.assets().await.is_empty());
     assert!(core.futures().await.is_empty());
 

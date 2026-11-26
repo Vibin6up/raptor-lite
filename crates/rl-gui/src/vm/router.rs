@@ -138,7 +138,7 @@ impl Screen {
             Screen::OnboardingWelcome => "Welcome",
             Screen::Tools => "Tools",
             Screen::OnboardingRestoreBackup => "Restore from a backup file",
-            Screen::SecondFactorSetup => "Two-step unlock setup",
+            Screen::SecondFactorSetup => "Two-Factor Authentication (2FA) setup",
             Screen::LockReset => "Lost your authenticator",
         }
     }
