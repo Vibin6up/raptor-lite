@@ -104,6 +104,10 @@ ASSET_CHAIN_HEIGHT = 830
 # dkgInterval blocks, and the quorum commitment is mined inside the window
 # (dkgMiningWindowStart/End = stages 10..18).
 LLMQ_TEST_DKG_INTERVAL = 30
+# generatetoaddress returns only after every block is mined, and on a loaded build box a block can take
+# 2+ s (P6-X42: the 30-block asset-activation batches hit the 60 s RPC default while other gates ran), so
+# mining RPCs get a timeout that grows with the block count (mine_timeout).
+MINE_RPC_SECS_PER_BLOCK = 10
 # `spork` verb: the two sporks the harness may toggle, by name and by SporkId
 # (src/spork.h). Node0 (the controller) holds the regtest spork key, so only
 # it can sign spork updates (CSporkManager::UpdateSpork signs + relays).
@@ -256,6 +260,11 @@ def rpc(port, user, pw, method, *params, timeout=60):
 def faucet_rpc(envj, method, *params, **kw):
     f = envj["faucet"]
     return rpc(f["rpc_port"], f["rpc_user"], f["rpc_password"], method, *params, **kw)
+
+
+def mine_timeout(n):
+    """RPC timeout in seconds for mining n blocks in one generatetoaddress call."""
+    return max(60, MINE_RPC_SECS_PER_BLOCK * n)
 
 
 def kill_pid_tree(pid, sig=signal.SIGTERM, timeout=15):
@@ -878,7 +887,7 @@ def cmd_mine(args):
         die("N must be >= 1")
     envj = require_env_json()
     addr = faucet_rpc(envj, "getnewaddress")
-    hashes = faucet_rpc(envj, "generatetoaddress", n, addr)
+    hashes = faucet_rpc(envj, "generatetoaddress", n, addr, timeout=mine_timeout(n))
     # generatetoaddress returns when node0 has the block; the rest of the mesh
     # takes a couple of seconds to relay it, and a wallet sync racing that
     # window stops at the old tip (P3-B4-10). Wait for whole-mesh convergence,
@@ -1038,7 +1047,7 @@ def cmd_settle(_args):
     log("settle: tip %s, best chainlock %s (gap %s) -- settling" % (tip, clh, gap))
     for i in range(SETTLE_MAX_CYCLES):
         mock_bump(envj, SETTLE_CLOCK_PER_CYCLE)
-        faucet_rpc(envj, "generatetoaddress", SETTLE_MINE_PER_CYCLE, addr)
+        faucet_rpc(envj, "generatetoaddress", SETTLE_MINE_PER_CYCLE, addr, timeout=mine_timeout(SETTLE_MINE_PER_CYCLE))
         all_nodes_agree(envj, "getbestblockhash", label="settle cycle %d" % i)
         tip, clh, gap = _tip_chainlocked(envj)
         if clh is not None and clh >= tip:
@@ -1322,7 +1331,7 @@ def ensure_assets_ready(envj):
         while h < ASSET_CHAIN_HEIGHT:
             batch = min(LLMQ_TEST_DKG_INTERVAL, ASSET_CHAIN_HEIGHT - h)
             mock_bump(envj, 3)
-            faucet_rpc(envj, "generatetoaddress", batch, addr)
+            faucet_rpc(envj, "generatetoaddress", batch, addr, timeout=mine_timeout(batch))
             h += batch
             time.sleep(0.5)  # let the DKG phase handler process the window
         status = ((faucet_rpc(envj, "getblockchaininfo", timeout=60).get("rip1_softforks") or {}).get("Round Voting") or {}).get("status")

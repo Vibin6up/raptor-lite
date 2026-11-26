@@ -3,7 +3,9 @@
 //! export (P6-V46) reuses it. Nothing else here: no file is read or written.
 //!
 //! - [`FileDialog`]: `save_file(window, suggested_name, filter, done)` and
-//!   `open_file(window, filter, done)`. Both return at once; `done` gets the
+//!   `open_file(window, filters, done)` (the first filter is the one shown
+//!   at first; P6-X29: the restore adds [`ALL_FILES`] after the backup
+//!   filter, since a backup may carry any name). Both return at once; `done` gets the
 //!   user's choice later, exactly once: `Some(path)`, or `None` when the
 //!   user cancelled (or no dialog could open).
 //! - [`RfdDialog`]: production. The native dialog (Windows' common item
@@ -26,7 +28,9 @@
 //! - [`in_data_folder`]: a Save target inside the app's data folder (Core's
 //!   live wallet file, its -wal/-shm, gui.toml, logs) is refused before
 //!   anything is written — [`IN_DATA_FOLDER`]. Fail closed: a data folder
-//!   (or target) that can't be resolved refuses too.
+//!   (or target) that can't be resolved refuses too. The rule itself is
+//!   Core's (`rl_core::in_data_folder`, P6-X29), and Core's
+//!   `backup_wallet` refuses such a target again (`BackupInDataFolder`).
 //! - [`FileDialog::available`]: an ask that answered `None` because no
 //!   dialog could open (Linux with neither the desktop portal nor zenity)
 //!   says [`NO_DIALOG`] instead of nothing.
@@ -57,6 +61,16 @@ pub struct FileFilter {
     pub extensions: &'static [&'static str],
 }
 
+/// P6-X29 (delta review a3 F2): every file, whatever its name. The Open
+/// dialog of the restore lists it after the backup filter: a backup saved
+/// as `wallet.bak` (or by `rl-cli backup --out` under any name) must stay
+/// choosable. Core's envelope check, never the name, decides what a backup
+/// is. rfd turns `*` into the match-all pattern on every backend.
+pub const ALL_FILES: FileFilter = FileFilter {
+    name: "All files",
+    extensions: &["*"],
+};
+
 /// The user's choice, delivered once: `Some(path)` or `None` (cancelled).
 /// It may run on another thread, so it only sends the answer on.
 pub type DialogDone = Box<dyn FnOnce(Option<PathBuf>) + Send + 'static>;
@@ -74,8 +88,9 @@ pub trait FileDialog {
         done: DialogDone,
     );
 
-    /// Ask which existing file to open, with `filter` on.
-    fn open_file(&self, window: &slint::Window, filter: FileFilter, done: DialogDone);
+    /// Ask which existing file to open. The dialog offers `filters` in this
+    /// order; the first is on when it opens.
+    fn open_file(&self, window: &slint::Window, filters: &[FileFilter], done: DialogDone);
 
     /// Whether a dialog can open at all (P6-X13 item 3). The VM asks only
     /// after an ask answered `None`: `false` turns that silent cancel into
@@ -85,72 +100,16 @@ pub trait FileDialog {
     }
 }
 
-/// Resolve `p` to a canonical absolute path when it may not exist yet: the
-/// longest existing ancestor canonicalized (symlinks resolved), the rest
-/// appended; a dangling symlink is followed by hand. `None` when a part
-/// can't be read (permission, a loop) — the caller then refuses.
-fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
-    if depth > 40 {
-        return None;
-    }
-    match std::fs::canonicalize(p) {
-        Ok(c) => Some(c),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let parent = match p.parent() {
-                Some(q) if !q.as_os_str().is_empty() => q,
-                _ => Path::new("."),
-            };
-            // A dangling symlink: where it points may be created inside.
-            if let Ok(to) = std::fs::read_link(p) {
-                return resolve(&parent.join(to), depth + 1);
-            }
-            let name = p.file_name()?;
-            Some(resolve(parent, depth + 1)?.join(name))
-        }
-        Err(_) => None,
-    }
-}
-
-/// `child` is `parent` or inside it, component by component. `windows`:
-/// case-insensitive, `/` and `\` alike, tolerant of the `\\?\` and
-/// `\\?\UNC\` prefixes `canonicalize` adds there.
-fn within(child: &Path, parent: &Path, windows: bool) -> bool {
-    if !windows {
-        return child.starts_with(parent);
-    }
-    let parts = |p: &Path| -> Vec<String> {
-        let s = p.to_string_lossy().replace('/', "\\");
-        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{rest}")
-        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-            rest.to_owned()
-        } else {
-            s
-        };
-        s.split('\\')
-            .filter(|c| !c.is_empty() && *c != ".")
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let (c, p) = (parts(child), parts(parent));
-    !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
-}
-
 /// P6-X13 item 1: whether a Save to `target` (it may not exist yet) would
 /// write inside the app's data folder `data_dir` — Core's live
-/// `<wallet>.sqlite` and its -wal/-shm, gui.toml, the logs. Both sides are
+/// `<wallet>.sqlite` and its -wal/-shm, gui.toml, the logs. Core's rule
+/// (`rl_core::in_data_folder`, one definition since P6-X29): both sides
 /// compared canonical (symlinks resolved; on Windows case-insensitive and
 /// `\\?\`-tolerant). Fail closed: no data folder, or a side that can't be
 /// resolved, counts as inside.
 #[must_use]
 pub fn in_data_folder(target: &Path, data_dir: Option<&Path>) -> bool {
-    let Some(data) = data_dir.and_then(|d| resolve(d, 0)) else {
-        return true;
-    };
-    let Some(t) = resolve(target, 0) else {
-        return true;
-    };
-    within(&t, &data, cfg!(windows))
+    data_dir.is_none_or(|d| rl_core::in_data_folder(target, d))
 }
 
 /// P6-X13 item 3: whether rfd can show a dialog on this Linux desktop. rfd
@@ -261,11 +220,14 @@ impl Drop for AnswerOnce {
 pub struct RfdDialog;
 
 impl RfdDialog {
-    /// A dialog with `filter`, parented to the app's winit window (none in a
-    /// window-less backend; the dialog then opens on its own).
-    fn dialog(window: &slint::Window, filter: FileFilter) -> rfd::FileDialog {
+    /// A dialog with `filters` (in order: the first is on), parented to the
+    /// app's winit window (none in a window-less backend; the dialog then
+    /// opens on its own).
+    fn dialog(window: &slint::Window, filters: &[FileFilter]) -> rfd::FileDialog {
         use slint::winit_030::WinitWindowAccessor;
-        let d = rfd::FileDialog::new().add_filter(filter.name, filter.extensions);
+        let d = filters.iter().fold(rfd::FileDialog::new(), |d, f| {
+            d.add_filter(f.name, f.extensions)
+        });
         match window.with_winit_window(|w| d.clone().set_parent(w)) {
             Some(parented) => parented,
             None => d,
@@ -290,12 +252,12 @@ impl FileDialog for RfdDialog {
         filter: FileFilter,
         done: DialogDone,
     ) {
-        let d = Self::dialog(window, filter).set_file_name(suggested_name);
+        let d = Self::dialog(window, &[filter]).set_file_name(suggested_name);
         Self::run(move || d.save_file(), done);
     }
 
-    fn open_file(&self, window: &slint::Window, filter: FileFilter, done: DialogDone) {
-        let d = Self::dialog(window, filter);
+    fn open_file(&self, window: &slint::Window, filters: &[FileFilter], done: DialogDone) {
+        let d = Self::dialog(window, filters);
         Self::run(move || d.pick_file(), done);
     }
 
@@ -313,7 +275,7 @@ impl FileDialog for NoDialog {
         done(None);
     }
 
-    fn open_file(&self, _: &slint::Window, _: FileFilter, done: DialogDone) {
+    fn open_file(&self, _: &slint::Window, _: &[FileFilter], done: DialogDone) {
         done(None);
     }
 }
@@ -328,10 +290,10 @@ pub enum DialogAsk {
         /// The filter that was on.
         filter: FileFilter,
     },
-    /// An Open dialog with this filter.
+    /// An Open dialog with these filters (the first one on).
     Open {
-        /// The filter that was on.
-        filter: FileFilter,
+        /// The filters it offered, in order.
+        filters: Vec<FileFilter>,
     },
 }
 
@@ -442,8 +404,13 @@ impl FileDialog for ScriptedDialog {
         );
     }
 
-    fn open_file(&self, _: &slint::Window, filter: FileFilter, done: DialogDone) {
-        self.ask(DialogAsk::Open { filter }, done);
+    fn open_file(&self, _: &slint::Window, filters: &[FileFilter], done: DialogDone) {
+        self.ask(
+            DialogAsk::Open {
+                filters: filters.to_vec(),
+            },
+            done,
+        );
     }
 
     fn available(&self) -> bool {
@@ -501,36 +468,6 @@ mod tests {
         }
         assert!(in_data_folder(&out.join("x.rlbackup"), None), "fail closed");
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// P6-X13 item 1, Windows paths (checked on any host): case-insensitive,
-    /// either slash, with or without `\\?\` / `\\?\UNC\`.
-    #[test]
-    fn windows_paths_compare_without_case_or_verbatim_prefix() {
-        let data = Path::new(r"C:\Users\Me\AppData\Roaming\Raptor Lite");
-        let yes = [
-            r"\\?\C:\Users\Me\AppData\Roaming\Raptor Lite\wallets\a.sqlite",
-            r"c:\users\me\appdata\roaming\raptor lite\x.csv",
-            r"C:/Users/Me/AppData/Roaming/RAPTOR LITE",
-        ];
-        for p in yes {
-            assert!(within(Path::new(p), data, true), "{p}");
-        }
-        let no = [
-            r"C:\Users\Me\AppData\Roaming\Raptor Lite Backups\x.csv",
-            r"C:\Users\Me\Documents\x.csv",
-            r"D:\Users\Me\AppData\Roaming\Raptor Lite\x.csv",
-        ];
-        for p in no {
-            assert!(!within(Path::new(p), data, true), "{p}");
-        }
-        let unc = Path::new(r"\\srv\share\RL");
-        assert!(within(Path::new(r"\\?\UNC\srv\share\rl\x.csv"), unc, true));
-        assert!(!within(Path::new(r"\\?\UNC\srv\other\rl\x.csv"), unc, true));
-        assert!(
-            !within(Path::new(r"C:\x"), Path::new(""), true),
-            "no parent"
-        );
     }
 
     /// P6-X13 item 3: the Linux probe. Nothing → no backend; an executable
@@ -593,10 +530,10 @@ mod tests {
         let tx2 = tx.clone();
         d.ask(
             DialogAsk::Open {
-                filter: FileFilter {
+                filters: vec![FileFilter {
                     name: "x",
                     extensions: &["x"],
-                },
+                }],
             },
             Box::new(move |p| {
                 let _ = tx2.send(p);
@@ -611,10 +548,10 @@ mod tests {
         d.answer(Some(PathBuf::from("/b")));
         d.ask(
             DialogAsk::Open {
-                filter: FileFilter {
+                filters: vec![FileFilter {
                     name: "x",
                     extensions: &["x"],
-                },
+                }],
             },
             Box::new(move |p| {
                 let _ = tx.send(p);

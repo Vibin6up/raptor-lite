@@ -82,9 +82,9 @@ impl Theme {
 /// Michael 11-19). Light and dark stay a separate choice ([`Theme`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {
-    /// Raptoreum Classic: the raptoreum.com palette (the default).
+    /// Raptoreum Classic: the raptoreum.com palette.
     Classic,
-    /// Blue (Fable P6 palette A).
+    /// Blue (Fable P6 palette A; the default since P6-X40, Michael 11-26).
     Blue,
     /// Ink and Paper (Fable P6 palette B).
     Ink,
@@ -130,7 +130,7 @@ impl Scheme {
         Self::ALL.into_iter().find(|x| x.as_str() == s)
     }
 
-    /// A `Theme.scheme` index back to a scheme (out of range → Classic, the default).
+    /// A `Theme.scheme` index back to a scheme (out of range → Classic, the Slint fallback).
     #[must_use]
     pub fn from_index(i: i32) -> Self {
         Self::ALL
@@ -193,7 +193,7 @@ pub struct GuiConfig {
     pub electrum_servers: Vec<String>,
     /// Window theme (default: light).
     pub theme: Theme,
-    /// Colour scheme (default: Raptoreum Classic; P6-THEMES).
+    /// Colour scheme (default: Blue since P6-X40, Michael 11-26; P6-THEMES).
     pub scheme: Scheme,
     /// Minutes of inactivity before the wallet auto-locks (PLAN §6.2;
     /// default 10).
@@ -314,7 +314,7 @@ impl GuiConfig {
             electrum_enabled: false,
             electrum_servers: curated_electrum_servers(),
             theme: Theme::Light,
-            scheme: Scheme::Classic,
+            scheme: Scheme::Blue,
             auto_lock_minutes: 10,
             explorer_links: true,
             explorer_notice_seen: false,
