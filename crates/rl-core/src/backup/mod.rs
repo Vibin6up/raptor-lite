@@ -2,9 +2,12 @@
 //! part A; Michael 11-22 and 11-24. Format version 2, authenticated with
 //! the wallet password: P6-X02, closing-review finding 201, Michael 11-24).
 //!
-//! - [`CoreRuntime::backup_wallet`] asks the password, and the code when
-//!   two-step unlock is on, every time through [`CoreRuntime::authorize`]
-//!   (also while unlocked), then writes the store's backup envelope
+//! - [`CoreRuntime::backup_wallet`] refuses a target inside the data
+//!   folder ([`in_data_folder`], `BackupInDataFolder`; P6-X29) and one that
+//!   exists, before any secret is judged; then it asks the password, and
+//!   the code when two-step unlock is on, every time through
+//!   [`CoreRuntime::authorize`] (also while unlocked), then writes the
+//!   store's backup envelope
 //!   ([`rl_store::backup::backup`]: a snapshot of the database inside the
 //!   version 2 envelope, whose HMAC-SHA-256 is keyed from that password
 //!   and covers the whole file) to a **new** file: a temporary file in the
@@ -72,6 +75,12 @@ impl CoreRuntime {
             return Err(CoreError::Other(
                 "Choose a file name for the backup.".into(),
             ));
+        }
+        // P6-X29 (delta a3 F1): never into the data folder. A `*.sqlite`
+        // there is a second wallet file, and every later start refuses the
+        // folder. Fail closed: a folder that can't be resolved refuses too.
+        if in_data_folder(dest, &self.cfg.data_dir) {
+            return Err(CoreError::BackupInDataFolder);
         }
         if taken(dest) {
             return Err(CoreError::BackupFileExists);
@@ -238,6 +247,78 @@ fn place_new(mut temp: Leftover, dest: &Path) -> Result<(), CoreError> {
     }
 }
 
+/// Resolve `p` to a canonical absolute path when it may not exist yet: the
+/// longest existing ancestor canonicalized (symlinks resolved), the rest
+/// appended; a dangling symlink is followed by hand. `None` when a part
+/// can't be read (permission, a loop): the caller then refuses.
+fn resolve(p: &Path, depth: u8) -> Option<PathBuf> {
+    if depth > 40 {
+        return None;
+    }
+    match std::fs::canonicalize(p) {
+        Ok(c) => Some(c),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let parent = match p.parent() {
+                Some(q) if !q.as_os_str().is_empty() => q,
+                _ => Path::new("."),
+            };
+            // A dangling symlink: where it points may be created inside.
+            if let Ok(to) = std::fs::read_link(p) {
+                return resolve(&parent.join(to), depth + 1);
+            }
+            let name = p.file_name()?;
+            Some(resolve(parent, depth + 1)?.join(name))
+        }
+        Err(_) => None,
+    }
+}
+
+/// `child` is `parent` or inside it, component by component. `windows`:
+/// case-insensitive, `/` and `\` alike, tolerant of the `\\?\` and
+/// `\\?\UNC\` prefixes `canonicalize` adds there.
+fn within(child: &Path, parent: &Path, windows: bool) -> bool {
+    if !windows {
+        return child.starts_with(parent);
+    }
+    let parts = |p: &Path| -> Vec<String> {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_owned()
+        } else {
+            s
+        };
+        s.split('\\')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (c, p) = (parts(child), parts(parent));
+    !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
+}
+
+/// Whether a file written to `target` (it may not exist yet) would land
+/// inside the data folder `data_dir`: the live `<wallet>.sqlite` and its
+/// -wal/-shm, a second `*.sqlite` that stops every later start, gui.toml,
+/// the logs. Both sides are compared canonical (symlinks resolved, a
+/// dangling one followed; on Windows case-insensitive and
+/// `\\?\`-tolerant). Fail closed: a side that can't be resolved counts as
+/// inside. [`Core::backup_wallet`](crate::api::Core::backup_wallet)
+/// refuses such a target (`BackupInDataFolder`); the app's Save dialogs
+/// check it too, before
+/// Core is asked (P6-X13; one rule, kept here since P6-X29).
+#[must_use]
+pub fn in_data_folder(target: &Path, data_dir: &Path) -> bool {
+    let Some(data) = resolve(data_dir, 0) else {
+        return true;
+    };
+    let Some(t) = resolve(target, 0) else {
+        return true;
+    };
+    within(&t, &data, cfg!(windows))
+}
+
 /// Whether anything (a file, a folder, even a dangling link) has this name.
 fn taken(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
@@ -325,6 +406,10 @@ struct Scratch(Leftover);
 
 impl Scratch {
     fn write(dir: &Path, payload: &[u8]) -> Result<Self, CoreError> {
+        // The scratch copy is the first thing SQLite opens (`check_schema`),
+        // so the tests count it: a refused file never gets this far.
+        #[cfg(test)]
+        test_seam::count_scratch();
         let (guard, mut file) =
             Leftover::create(dir, SCRATCH_PREFIX).map_err(|e| restore_io_error(&e))?;
         let scratch = Self(guard);
@@ -460,11 +545,28 @@ fn restore_io_error(e: &io::Error) -> CoreError {
 /// Test seam: a failure injected between the write and the move.
 #[cfg(test)]
 pub(crate) mod test_seam {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use crate::api::CoreError;
 
     static FAIL: AtomicBool = AtomicBool::new(false);
+    /// Restore scratch copies made (the step before SQLite sees the image).
+    static SCRATCH: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn count_scratch() {
+        SCRATCH.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// P6-X29 (delta a3 GPT F9): restore scratch copies made since the last
+    /// [`reset_scratch_copies`]. The Core tests run one at a time
+    /// (`core::test_guard`), so the count is the test's own.
+    pub(crate) fn scratch_copies() -> u64 {
+        SCRATCH.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn reset_scratch_copies() {
+        SCRATCH.store(0, Ordering::SeqCst);
+    }
 
     /// Make the next backups fail after the file is written, before it is
     /// moved into place (`false` turns it off again).

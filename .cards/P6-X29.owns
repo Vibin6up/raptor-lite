@@ -1,0 +1,14 @@
+# P6-X29 (backup / restore robustness: Core refuses a data-folder target; replace only a file the dialog asked about; Cancel clears the boxes; All files in the restore Open dialog; wrong-password-or-damaged text; non-blocking read_file)
+.cards/P6-X29.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/backup/tests.rs
+crates/rl-core/src/lib.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/src/vm/messages.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-store/src/backup/mod.rs
