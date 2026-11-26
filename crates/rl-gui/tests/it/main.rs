@@ -38,6 +38,7 @@ mod ui_brand;
 mod ui_components;
 mod ui_cookbook;
 mod ui_date_picker;
+mod ui_decimals;
 mod ui_dirty_flags;
 mod ui_export;
 mod ui_focus;

@@ -197,7 +197,7 @@ export component App inherits Window {
 
     // Non-sticky toasts dwell 20 ticks × Theme.m-normal (200 ms) = 4 s
     // (decision 2); a sticky toast runs on i32::MAX ticks (never self-dismisses
-    // — only Escape or a newer toast clears it).
+    // — only Escape clears it; P6-X24: a newer toast waits behind it).
     in property<int> toast-ticks: 20;
 
     // Public functions: the Rust entry points into the UI (pattern 13's note —

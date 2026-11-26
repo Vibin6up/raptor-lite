@@ -79,7 +79,15 @@ impl CoreRuntime {
         // P6-X29 (delta a3 F1): never into the data folder. A `*.sqlite`
         // there is a second wallet file, and every later start refuses the
         // folder. Fail closed: a folder that can't be resolved refuses too.
-        if in_data_folder(dest, &self.cfg.data_dir) {
+        // P6-X43 (fix-check a3 F1): the wallets folder and the chain folder
+        // are compared on their own as well. Either may be a link to a
+        // place outside the data folder (a wallet folder moved to another
+        // disk), and a target there is beside the live wallet all the same.
+        let wallets = self.wallets_dir();
+        if in_data_folder(dest, &self.cfg.data_dir)
+            || in_data_folder(dest, wallets)
+            || wallets.parent().is_none_or(|c| in_data_folder(dest, c))
+        {
             return Err(CoreError::BackupInDataFolder);
         }
         if taken(dest) {
@@ -542,9 +550,12 @@ fn restore_io_error(e: &io::Error) -> CoreError {
     CoreError::Io(format!("could not restore the backup: {e}"))
 }
 
-/// Test seam: a failure injected between the write and the move.
+/// Test seam: a failure injected, or a file made to appear, between the
+/// write and the move.
 #[cfg(test)]
 pub(crate) mod test_seam {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use crate::api::CoreError;
@@ -552,6 +563,10 @@ pub(crate) mod test_seam {
     static FAIL: AtomicBool = AtomicBool::new(false);
     /// Restore scratch copies made (the step before SQLite sees the image).
     static SCRATCH: AtomicU64 = AtomicU64::new(0);
+    /// Where [`appear_midway`]'s file goes.
+    static APPEAR: Mutex<Option<PathBuf>> = Mutex::new(None);
+    /// What [`appear_midway`]'s file holds.
+    pub(crate) const LATE_FILE: &[u8] = b"made while the backup was written";
 
     pub(super) fn count_scratch() {
         SCRATCH.fetch_add(1, Ordering::SeqCst);
@@ -574,7 +589,24 @@ pub(crate) mod test_seam {
         FAIL.store(on, Ordering::SeqCst);
     }
 
+    /// P6-X43 (fix-check a3 F3): the next backup finds a file at `at`
+    /// that was not there when it started: it is created after the backup
+    /// is written and before it is moved into place (once; `None` turns
+    /// it off).
+    pub(crate) fn appear_midway(at: Option<PathBuf>) {
+        *APPEAR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+    }
+
     pub(super) fn fail_point() -> Result<(), CoreError> {
+        let late = APPEAR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(at) = late {
+            std::fs::write(at, LATE_FILE).map_err(|e| CoreError::Io(e.to_string()))?;
+        }
         if FAIL.load(Ordering::SeqCst) {
             return Err(CoreError::Io("injected failure (test)".into()));
         }

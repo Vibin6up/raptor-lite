@@ -41,6 +41,7 @@ async fn guard() -> std::sync::MutexGuard<'static, ()> {
     test_clock::freeze();
     crate::second_factor::test_seam::set_clock_reference(None);
     test_seam::fail_midway(false);
+    test_seam::appear_midway(None);
     test_seam::reset_scratch_copies();
     g
 }
@@ -452,6 +453,37 @@ async fn the_backup_never_writes_over_a_file() {
     done(core, &[&dir, &out]).await;
 }
 
+/// P6-X43 (fix-check a3 F3): a file that appears at the target while the
+/// backup is being written (free at the first check, there at the move)
+/// is never replaced: `BackupFileExists`, that file's bytes kept, no
+/// temporary file left, and the next free name still works. Red: `rename`
+/// in place of the hard link in `place_new` (the late file is replaced).
+#[tokio::test]
+async fn a_file_that_appears_while_the_backup_is_written_is_kept() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("late", "alpha", WORDS).await;
+    let out = fresh_dir("late-out");
+    let dest = out.join("alpha.rlbackup");
+
+    test_seam::appear_midway(Some(dest.clone()));
+    let err = core
+        .backup_wallet(dest.clone(), pw(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, CoreError::BackupFileExists);
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        test_seam::LATE_FILE,
+        "the late file was replaced"
+    );
+    assert_eq!(entries(&out), vec!["alpha.rlbackup"], "a temporary file");
+
+    let other = out.join("beta.rlbackup");
+    core.backup_wallet(other.clone(), pw(), None).await.unwrap();
+    assert_ne!(std::fs::read(&other).unwrap(), test_seam::LATE_FILE);
+    done(core, &[&dir, &out]).await;
+}
+
 /// An error midway (after the file is written, before it is moved into
 /// place) and an error at the start (a folder that does not exist) leave
 /// nothing behind, and the error names no path.
@@ -547,6 +579,142 @@ async fn a_backup_into_the_data_folder_is_refused_before_the_password() {
     core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
     assert!(dest.is_file(), "a target outside is written");
     done(core, &[&dir, &out]).await;
+}
+
+/// KDF runs started with the wallet's cost profile (rl-store's test
+/// counter). The Core tests run one at a time, so a difference is this
+/// test's own.
+fn kdf_runs() -> u64 {
+    rl_store::vault::kdf_runs_with(&rl_store::vault::KdfParams::current())
+}
+
+/// P6-X43 (fix-check a3 Fable F5 = GPT F5): the refusal comes before the
+/// gate, observed and not inferred. With two-step unlock on, a right
+/// password and a valid code for a target in the data folder start no KDF
+/// run, and the code is not used up: the same code then makes a backup
+/// outside (a code Core accepted once is refused the second time). Red:
+/// the data-folder check moved below `authorize` (a KDF run is counted,
+/// and the second call answers `SecondFactorWait`).
+#[tokio::test]
+async fn a_refused_target_runs_no_kdf_and_uses_no_code() {
+    let _g = guard().await;
+    let (core, dir) = words_wallet("nokdf", "alpha", WORDS).await;
+    let secret = enable(&core).await;
+    let out = fresh_dir("nokdf-out");
+    let inside = wallets_dir(&dir).join("alpha-copy.sqlite");
+
+    // Up to three tries: a test outside the Core guard may derive a key
+    // with the same profile at that moment. A refusal that runs the KDF
+    // counts one on every try.
+    let mut before = kdf_runs();
+    for attempt in 1..=3 {
+        before = kdf_runs();
+        assert_eq!(
+            core.backup_wallet(inside.clone(), pw(), Some(code_now(&secret)))
+                .await
+                .unwrap_err(),
+            CoreError::BackupInDataFolder
+        );
+        if kdf_runs() == before {
+            break;
+        }
+        assert!(attempt < 3, "a KDF run for a refused target");
+    }
+    assert!(!inside.exists());
+
+    // The clock stands still: this is the same code again.
+    let dest = out.join("alpha.rlbackup");
+    core.backup_wallet(dest.clone(), pw(), Some(code_now(&secret)))
+        .await
+        .unwrap_or_else(|e| panic!("the code was used up by the refusal: {e}"));
+    assert!(dest.is_file());
+    // The counter sees this wallet's runs, and the code is used now.
+    assert!(
+        kdf_runs() > before,
+        "the counter missed the backup's KDF run"
+    );
+    assert!(matches!(
+        core.backup_wallet(out.join("again.rlbackup"), pw(), Some(code_now(&secret)))
+            .await
+            .unwrap_err(),
+        CoreError::SecondFactorWait { .. }
+    ));
+    done(core, &[&dir, &out]).await;
+}
+
+/// P6-X43 (fix-check a3 F1): the wallets folder, or the whole chain
+/// folder, may be a link to a place outside the data folder (moved to
+/// another disk). A target there is beside the live wallet whichever name
+/// reaches it: through the link or by the real folder. Each is
+/// `BackupInDataFolder` before the password is judged, nothing is written,
+/// and the folder starts again with its one wallet. Red: the target
+/// compared with the data folder's root only (both names resolve outside
+/// it: the copy is written and the next start refuses two wallet files).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_beside_a_linked_wallets_or_chain_folder_is_refused() {
+    let _g = guard().await;
+    for linked in ["wallets", "chain"] {
+        let (core, dir) = words_wallet(&format!("link-{linked}"), "alpha", WORDS).await;
+        core.shutdown().await;
+        let disk = fresh_dir(&format!("link-{linked}-disk"));
+        let chain = dir.join("regtest");
+        // Move the folder to the "other disk" and link it back.
+        let (from, real) = if linked == "wallets" {
+            (wallets_dir(&dir), disk.join("wallets"))
+        } else {
+            (chain.clone(), disk.join("regtest"))
+        };
+        std::fs::rename(&from, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &from).unwrap();
+        let real_wallets = if linked == "wallets" {
+            real.clone()
+        } else {
+            real.join("wallets")
+        };
+        let core = Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("start ({linked}): {e}"));
+        let before = entries(&real_wallets);
+
+        let mut targets = vec![
+            wallets_dir(&dir).join("alpha-copy.sqlite"),
+            real_wallets.join("alpha-copy.sqlite"),
+            real_wallets.join("not-yet").join("alpha.rlbackup"),
+        ];
+        if linked == "chain" {
+            targets.push(real.join("alpha.rlbackup"));
+        }
+        for t in &targets {
+            for (which, password) in [("right", pw()), ("wrong", wrong_pw())] {
+                let err = core
+                    .backup_wallet(t.clone(), password, None)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    err,
+                    CoreError::BackupInDataFolder,
+                    "{linked}, {which} password: {}",
+                    t.display()
+                );
+                let text = err.to_string();
+                assert!(
+                    !text.contains(&*dir.to_string_lossy())
+                        && !text.contains(&*disk.to_string_lossy()),
+                    "the error names a path: {text}"
+                );
+            }
+        }
+        assert_eq!(entries(&real_wallets), before, "nothing written ({linked})");
+        assert_eq!(wallet_files(&dir), vec!["alpha.sqlite"], "{linked}");
+        core.shutdown().await;
+
+        let core =
+            Core::start(cfg(&dir)).unwrap_or_else(|e| panic!("starts again ({linked}): {e}"));
+        // A folder beside the moved one, on the same "disk", is fine.
+        let dest = disk.join("alpha.rlbackup");
+        core.backup_wallet(dest.clone(), pw(), None).await.unwrap();
+        assert!(dest.is_file(), "a target outside is written");
+        done(core, &[&dir, &disk]).await;
+    }
 }
 
 /// P6-X13 item 1 (moved from rl-gui with the guard, P6-X29): Windows

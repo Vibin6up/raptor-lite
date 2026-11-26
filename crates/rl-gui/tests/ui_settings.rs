@@ -239,10 +239,7 @@ fn peers_line_shows_count_and_groups() {
         }),
         ..Default::default()
     });
-    assert_eq!(
-        network().get_peers_text().as_str(),
-        "5/8 peers · 4 network groups"
-    );
+    assert_eq!(network().get_peers_text().as_str(), "5/8 Peers - 4 Subnets");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -725,11 +722,12 @@ fn services_toggles_round_trip_and_match_onboarding() {
     // chip row, the loading/error lines, the Save button) — give the
     // window room so the whole form stays reachable without scrolling
     // (the test backend skips clipped elements when searching). P6-V44:
-    // the Time section above the services adds ~0.2k px.
+    // the Time section above the services adds ~0.2k px. P6-X37: the
+    // Decimal places block adds ~0.2k px more.
     app.window()
         .set_size(slint::WindowSize::Logical(slint::LogicalSize {
             width: 1024.0,
-            height: 1700.0,
+            height: 1900.0,
         }));
     for _ in 0..10 {
         pump();

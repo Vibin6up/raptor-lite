@@ -1139,7 +1139,7 @@ pub fn wait_text(round: u32, rounds: u32, next: u32, eta: i64, now: i64) -> Stri
     }
 }
 
-/// The summary line from Core's plan (039): "2,431 coins · 1,234.5 RTM → 5
+/// The summary line from Core's plan (039): "2,431 coins · 1,234.50 RTM → 5
 /// transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to
 /// move"; an empty plan says "Nothing to consolidate under 200 RTM.".
 #[must_use]
@@ -1154,7 +1154,7 @@ pub fn summary_line(p: &ConsolidationPlan) -> String {
     let mut s = format!(
         "{} · {} → {} · about {} · fee {}",
         count(p.coins, "coin", "coins"),
-        amount_string(p.total_in_sats),
+        super::format::browse_amount(p.total_in_sats),
         count(txs, "transaction", "transactions"),
         count(p.result_coins, "coin", "coins"),
         amount_string(p.total_fee_sats),
@@ -1930,7 +1930,9 @@ mod tests {
     fn the_summary_line_is_finding_039s_example() {
         assert_eq!(
             summary_line(&plan(&[(5, 360_000)])),
-            "2,431 coins · 1,234.5 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move"
+            // P6-X37: the RTM amount is browsed (2 decimals by default);
+            // the fee stays exact.
+            "2,431 coins · 1,234.50 RTM → 5 transactions · about 5 coins · fee 0.0036 RTM · 12 coins too small to move"
         );
         let mut empty = plan(&[]);
         empty.id = None;

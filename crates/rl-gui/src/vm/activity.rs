@@ -882,8 +882,8 @@ impl ActivityVm {
         let futures_by_txid: HashMap<&Txid, &FutureLock> =
             self.futures.iter().map(|l| (&l.txid, l)).collect();
         // P6-V30d: the zone once per refresh, not per row — the effective
-        // display zone (P6-V44).
-        let zone = format::display_zone();
+        // display zone and hour format (P6-V44).
+        let times = format::time_settings();
         self.view_rows()
             .into_iter()
             .map(|r| {
@@ -908,9 +908,12 @@ impl ActivityVm {
                     badge_label: sb.label,
                     instant_locked: sb.instant_locked,
                     title,
-                    subtitle: format::relative_time_in(s.timestamp, now, &zone),
+                    // P6-X37 item 7: "Today - 3:42 PM" (an unconfirmed
+                    // row's timestamp is its first-seen time).
+                    subtitle: times.row_time(s.timestamp, now),
                     countdown,
-                    trailing: format::net_amount(s.net_sats),
+                    // P6-X37: the browsed amount, at the decimals in force.
+                    trailing: format::browse_net(s.net_sats),
                     txid: s.txid.to_display_hex(),
                 }
             })
@@ -1177,7 +1180,10 @@ mod tests {
         run_first(&mut vm, &core);
         let v = vm.visible(500);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].trailing, "-0.0000001 RTM");
+        assert_eq!(
+            v[0].trailing, "-< 0.01 RTM",
+            "P6-X37: browsed at 2 decimals"
+        );
         // Label search: case-insensitive SUBSTRING (Core queries::history
         // semantics — Fable 020 item 2). The first commit is immediate.
         assert!(vm.set_label("alice"));

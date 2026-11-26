@@ -214,7 +214,7 @@ fn height_lock_renders_rule_and_countdown() {
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
-    assert_eq!(incoming[0].0, "1.5 RTM", "the amount renders");
+    assert_eq!(incoming[0].0, "1.50 RTM", "the amount renders");
     assert_eq!(
         incoming[0].3, "Unlocks 10 blocks after confirmation",
         "the height rule in words"
@@ -248,7 +248,7 @@ fn time_lock_renders_rule_and_countdown() {
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
-    assert_eq!(incoming[0].0, "2 RTM", "the amount renders");
+    assert_eq!(incoming[0].0, "2.00 RTM", "the amount renders");
     assert_eq!(
         incoming[0].3, "Unlocks 1 d after confirmation",
         "the time rule in words"
@@ -344,7 +344,7 @@ fn both_sections_happy_path() {
 
     let outgoing = section(&app, true);
     assert_eq!(outgoing.len(), 1, "one outgoing row");
-    assert_eq!(outgoing[0].0, "2 RTM");
+    assert_eq!(outgoing[0].0, "2.00 RTM");
     assert_eq!(
         outgoing[0].1, "RM8DtK…Qg5UFh",
         "the recipient in short form"
@@ -364,7 +364,7 @@ fn both_sections_happy_path() {
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
-    assert_eq!(incoming[0].0, "1.5 RTM");
+    assert_eq!(incoming[0].0, "1.50 RTM");
     assert_eq!(incoming[0].1, "", "incoming names no recipient");
     assert_eq!(incoming[0].3, "Unlocks 1 d after confirmation");
     assert_eq!(incoming[0].4, "in 23 h");
@@ -413,7 +413,7 @@ fn matured_incoming_lock_is_spendable() {
 
     let incoming = section(&app, false);
     assert_eq!(incoming.len(), 1, "one incoming row");
-    assert_eq!(incoming[0].0, "1.5 RTM");
+    assert_eq!(incoming[0].0, "1.50 RTM");
     assert_eq!(
         incoming[0].4, "Spendable",
         "the matured lock takes Core's flag, whatever the tip"
