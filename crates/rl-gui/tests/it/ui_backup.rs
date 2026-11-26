@@ -266,7 +266,7 @@ fn back_up(
 ) {
     type_into(app.as_ref(), &field(app, "Wallet password"), password);
     if let Some(c) = code {
-        type_into(app.as_ref(), &field(app, "Two-step code"), c);
+        type_into(app.as_ref(), &field(app, "2FA code"), c);
     }
     dialog.answer(Some(dest.to_path_buf()));
     press(app, SAVE);
@@ -746,7 +746,7 @@ fn a_two_step_wallet_needs_the_code() {
     open_tools(&app, &vm);
     pump_until(&vm, "the code box", |v| v.backup().code_shown());
     tick(2);
-    assert!(shown(&app, "Two-step code", AccessibleRole::TextInput).is_some());
+    assert!(shown(&app, "2FA code", AccessibleRole::TextInput).is_some());
 
     back_up(&app, &vm, &dialog, &file, PW, None);
     let code_error = app.global::<ToolsBackup>().get_code_error().to_string();
@@ -890,7 +890,7 @@ fn fill_tools_boxes(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
     pump_until(vm, "the code box", |v| v.backup().code_shown());
     tick(2);
     type_into(app.as_ref(), &field(app, "Wallet password"), PW);
-    type_into(app.as_ref(), &field(app, "Two-step code"), "123456");
+    type_into(app.as_ref(), &field(app, "2FA code"), "123456");
     assert!(
         !app.global::<ToolsBackup>().get_password().is_empty(),
         "typed"

@@ -36,7 +36,7 @@ use crate::ui_second_factor::{
 
 /// The passphrase of the passphrase test (a test value).
 const PASSPHRASE: &str = "Mz3#qL8!vB";
-const RESET: &str = "Turn off two-step unlock";
+const RESET: &str = "Turn 2FA OFF";
 const LOST: &str = "Lost your authenticator?";
 
 fn lr(app: &rl_gui::App) -> rl_gui::LockReset<'_> {
@@ -114,7 +114,7 @@ fn assert_note_after_unlock(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, way: &str)
     pump_until(vm, |v| !v.security().two_step_reset_note().is_empty());
     let note = sec(app).get_two_step_reset_note().to_string();
     assert!(
-        note.starts_with(&format!("Two-step unlock was turned off with {way} on ")),
+        note.starts_with(&format!("2FA was turned off with {way} on ")),
         "the Security page says how: {note:?}"
     );
     assert!(shows(app, &note), "the note renders");

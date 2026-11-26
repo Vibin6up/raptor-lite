@@ -75,8 +75,8 @@ export component LockResetScreen inherits Rectangle {
 
                 intro-t := Text {
                     text: LockReset.code-kind
-                        ? "Enter the reset code you saved when you turned on two-step unlock, and your password. This turns two-step unlock off; the wallet stays locked."
-                        : "Enter your recovery words and your password. This turns two-step unlock off; the wallet stays locked.";
+                        ? "Enter the reset code you saved when you turned on Two-Factor Authentication (2FA), and your password. This turns 2FA off; the wallet stays locked."
+                        : "Enter your recovery words and your password. This turns Two-Factor Authentication (2FA) off; the wallet stays locked.";
                     color: Theme.text;
                     font-size: Theme.t-body;
                     wrap: TextWrap.word-wrap;
@@ -164,7 +164,7 @@ export component LockResetScreen inherits Rectangle {
                     spacing: Theme.s3;
 
                     reset-btn := KitButton {
-                        text: "Turn off two-step unlock";
+                        text: "Turn 2FA OFF";
                         disabled: LockReset.in-flight || LockReset.waiting;
                         clicked => {
                             LockReset.reset-requested();

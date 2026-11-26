@@ -68,22 +68,22 @@ pub const RESET_IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 pub const RESET_FAILED: &str = "That did not match this wallet.";
 
 /// The lock screen's line after a reset (D5: it asks only the password).
-pub const LOCK_LINE: &str = "Two-step unlock is off. Unlock with your password.";
+pub const LOCK_LINE: &str = "Two-Factor Authentication (2FA) is off. Unlock with your password.";
 
 /// The toast after Turn on succeeds.
-pub const TURNED_ON: &str = "Two-step unlock is on. Every unlock now asks for a code.";
+pub const TURNED_ON: &str =
+    "Two-Factor Authentication (2FA) is on. Every unlock now asks for a code.";
 
 /// The toast after the setup page timed out.
-pub const TIMED_OUT: &str =
-    "The two-step setup closed after 5 minutes. Start it again in Settings, Security.";
+pub const TIMED_OUT: &str = "The Two-Factor Authentication (2FA) setup closed after 5 minutes. \
+     Start it again in Settings, Security.";
 
 /// The setup page's line when Core could not start the setup.
 pub const BEGIN_FAILED: &str = "The setup could not start. Go back and try again.";
 
 /// The setup page's line for a refusal that belongs to neither box (the
 /// pending setup expired or is gone).
-pub const NOT_TURNED_ON: &str =
-    "Two-step unlock was not turned on. Go back and start the setup again.";
+pub const NOT_TURNED_ON: &str = "2FA was not turned on. Go back and start the setup again.";
 
 /// An empty password box.
 const PASSWORD_EMPTY: &str = "Enter your password first";

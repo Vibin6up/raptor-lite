@@ -92,7 +92,7 @@ export component ToolsBackupCard inherits VerticalLayout {
             }
 
             if ToolsBackup.code-shown: KitField {
-                label: "Two-step code";
+                label: "2FA code";
                 password: true;
                 value <=> ToolsBackup.code;
                 error: ToolsBackup.code-error;

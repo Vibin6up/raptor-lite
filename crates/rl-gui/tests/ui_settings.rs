@@ -239,10 +239,7 @@ fn peers_line_shows_count_and_groups() {
         }),
         ..Default::default()
     });
-    assert_eq!(
-        network().get_peers_text().as_str(),
-        "5/8 peers · 4 network groups"
-    );
+    assert_eq!(network().get_peers_text().as_str(), "5/8 Peers - 4 Subnets");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

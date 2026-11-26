@@ -935,13 +935,13 @@ fn home_peers_pill_on_by_default_then_under_the_sync_pill() {
     });
     assert_eq!(
         app.global::<rl_gui::Home>().get_peers_text().as_str(),
-        "8 peers · 5 groups"
+        "8/8 Peers - 5 Subnets"
     );
     assert_eq!(
         app.global::<rl_gui::Home>().get_peers_tone(),
         rl_gui::StatusTone::Good
     );
-    let label = "8 of 8 peers connected, 5 network groups";
+    let label = "8 of 8 peers connected, 5 subnets";
     for (w, h) in [(1024.0_f32, 700.0_f32), (480.0, 360.0)] {
         app.window()
             .set_size(slint::WindowSize::Logical(slint::LogicalSize {
