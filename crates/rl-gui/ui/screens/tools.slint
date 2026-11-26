@@ -160,6 +160,28 @@ component ToolsReviewRow inherits Rectangle {
 export component ToolsScreen inherits Rectangle {
     background: Theme.bg;
 
+    // P6-W36 (the focus join for route 21, as send review's): app.slint asks again
+    // whenever a sheet's state changes (the review sheet's box, or the export sheet's
+    // view). The review sheet's password / code box takes the focus when there is one
+    // (with the window open there is none: the root keeps it); the export sheet's
+    // views take it after a keyboard move (ExportFocus), and the card's button gets
+    // it back when the sheet closes from the keyboard. The boxes sit in `if`s, so
+    // the ask is a counter they watch.
+    property<int> review-ask: 0;
+    property<int> export-ask: 0;
+    // What app.slint watches: 0 no sheet; the review sheet 1 window open (no box),
+    // 2 password, 3 code; the export sheet 10 its range, 11 / 12 a side's picker.
+    out property<int> sheet-seen: Tools.review-open
+        ? (Tools.unlocked ? 1 : (Tools.code-shown ? 3 : 2))
+        : (ToolsExport.open ? 10 + ToolsExport.picking : 0);
+    public function focus-sheet() {
+        if (Tools.review-open) {
+            root.review-ask += 1;
+        } else {
+            root.export-ask += 1;
+        }
+    }
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
@@ -176,6 +198,9 @@ export component ToolsScreen inherits Rectangle {
 
         tools-flick := Flickable {
             flicked => { AutoLock.activity(); }
+            // P6-W36 (delta review a5 F5): the page under the export sheet leaves the
+            // Tab order while the sheet covers it (the sheet is opaque).
+            visible: !ToolsExport.open;
             vertical-stretch: 1;
             width: parent.width - 2 * Theme.s4;
 
@@ -190,7 +215,10 @@ export component ToolsScreen inherits Rectangle {
                 // listed first among the Tools sections.
                 backup-section := ToolsBackupCard { }
                 // P6-V46: "Export transactions" (a CSV of a date range).
-                export-section := ToolsExportCard { }
+                export-section := ToolsExportCard {
+                    ask: root.export-ask;
+                    shown: root.visible;
+                }
 
                 card := Rectangle {
                     background: Theme.surface;
@@ -712,6 +740,13 @@ export component ToolsScreen inherits Rectangle {
                             self.focus();
                         }
                     }
+                    // P6-W36: asked again by the route 21 join (focus-sheet).
+                    property<int> asked: root.review-ask;
+                    changed asked => {
+                        if (!Tools.unlocked && !Tools.code-shown) {
+                            self.focus();
+                        }
+                    }
                     label: "Password";
                     password: true;
                     value <=> Tools.password;
@@ -731,6 +766,13 @@ export component ToolsScreen inherits Rectangle {
                     // P6-W31: the sheet's box takes the focus (password-field above).
                     init => {
                         if (root.visible) {
+                            self.focus();
+                        }
+                    }
+                    // P6-W36: asked again by the route 21 join (focus-sheet).
+                    property<int> asked: root.review-ask;
+                    changed asked => {
+                        if (!Tools.unlocked && Tools.code-shown) {
                             self.focus();
                         }
                     }
@@ -788,6 +830,7 @@ export component ToolsScreen inherits Rectangle {
     if ToolsExport.open: ToolsExportSheet {
         width: parent.width;
         height: parent.height;
+        ask: root.export-ask;
     }
 }
 

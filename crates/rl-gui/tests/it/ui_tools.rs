@@ -898,9 +898,6 @@ fn the_review_shows_the_plan_and_freezes_replanning() {
     assert_eq!(fake.plans().len(), planned + 1, "Cancel plans afresh");
 }
 
-/// A wrong password keeps the sheet and the plan: the same PlanId goes to
-/// Core again, nothing re-plans, the box is empty. Red: treating
-/// WrongPassword like other refusals (closing the sheet) fails here.
 /// P6-W31 (the focus join, V47's sheet): "Input Consolidation" (a real
 /// click) opens the review sheet with the focus in its Password box, the
 /// box Confirm needs (the focus stayed on the opener hidden under the
@@ -920,6 +917,9 @@ fn the_review_sheet_opens_with_the_focus_in_its_password_box() {
     );
 }
 
+/// A wrong password keeps the sheet and the plan: the same PlanId goes to
+/// Core again, nothing re-plans, the box is empty. Red: treating
+/// WrongPassword like other refusals (closing the sheet) fails here.
 #[test]
 fn a_wrong_password_keeps_the_plan() {
     let (app, _vm, fake) = setup();
@@ -1075,6 +1075,53 @@ fn the_end_texts_say_how_many_went_out() {
         press(&app, "Done");
         tick(3);
     }
+}
+
+/// P6-W36 (X06 notes, spec §2.4): a run that ended on Core's fee refusal
+/// (`fee_too_low`) offers "Plan again at Priority", which plans afresh at
+/// 2 sat/vB; the same end without the refusal offers only Done. Red: a
+/// `priority_offered` that does not read `fee_too_low` offers it after
+/// both ends (or after neither).
+#[test]
+fn a_fee_refusal_offers_plan_again_at_priority() {
+    let (app, _vm, fake) = setup();
+    use ConsolidationTxState as S;
+    let failed = || {
+        status(
+            1,
+            &[(1, S::Sent), (1, S::NotSent), (1, S::NotSent)],
+            Some(ConsolidationEnd::Failed),
+            None,
+        )
+    };
+    open_tools(&app);
+    fake.set_status(failed());
+    confirm_with(&app, "pw-test");
+    assert!(
+        shown(&app, "Done", AccessibleRole::Button).is_some(),
+        "the run ended"
+    );
+    assert!(
+        shown(&app, "Plan again at Priority", AccessibleRole::Button).is_none(),
+        "no fee refusal: no Priority offer"
+    );
+    press(&app, "Done");
+    tick(3);
+
+    let mut refused = failed();
+    refused.progress.fee_too_low = true;
+    fake.set_status(refused);
+    confirm_with(&app, "pw-test");
+    let planned = fake.plans().len();
+    press(&app, "Plan again at Priority");
+    tick(3);
+    assert!(says(&app, "Input Consolidation"), "back to the form");
+    assert_eq!(fake.plans().len(), planned + 1, "a fresh plan");
+    assert_eq!(
+        fake.plans().last().map(|p| p.2),
+        Some(Some(2)),
+        "at Priority (2 sat/vB)"
+    );
 }
 
 /// The countdown runs from Core's `next_block_eta_unix` against the
@@ -1713,6 +1760,66 @@ mod two_step_sheet {
         let confirms = fake.confirms.lock().unwrap().clone();
         assert_eq!(confirms[0].0, confirms[1].0, "the same plan");
         assert!(!says(&app, SHEET));
+    }
+
+    /// The root scope holds the focus with no ring, and Escape closes the
+    /// sheet.
+    fn root_holds_the_focus_and_escape_closes(app: &Rc<App>, at: &str) {
+        assert!(
+            app.get_root_focused(),
+            "{at}: the root scope holds the focus"
+        );
+        let r = crate::ui_focus::rings(app.as_ref());
+        assert!(r.is_empty(), "{at}: no ring (rings {r:?})");
+        press_key(app.as_ref(), Key::Escape);
+        tick(1);
+        assert!(!says(app, SHEET), "{at}: Escape closes the sheet");
+    }
+
+    /// P6-W36 (W31-R): the sheet opened with the sending window open has no
+    /// box; the root scope takes the focus, as on the Send sheet. Red: the
+    /// focus stayed on "Input Consolidation", hidden under the sheet.
+    #[test]
+    fn an_open_window_gives_the_root_the_focus() {
+        let (app, _vm, _fake, _door, _w) = window_setup(lock_st(false, true, Some(190)));
+        open_sheet(&app);
+        assert_eq!(boxes(&app), (false, false, true), "no box, the row");
+        root_holds_the_focus_and_escape_closes(&app, "the window open on opening");
+    }
+
+    /// P6-W36 (delta review a1 F6): the window opens while the sheet shows
+    /// its focused password box (Core's status lands): the box goes and the
+    /// root scope takes the focus, so Escape still closes the sheet. Red:
+    /// the focus went with the box, and Escape went nowhere.
+    #[test]
+    fn the_window_opening_under_the_box_gives_the_root_the_focus() {
+        let (app, vm, _fake, door, _w) = window_setup(lock_st(false, true, None));
+        open_sheet(&app);
+        assert_eq!(boxes(&app), (true, false, false), "the password box");
+        let ring = crate::ui_focus::one_ring(&app, "the sheet on opening");
+        assert!(
+            ring.marks(&crate::ui_focus::Bx::of(&get(
+                &app,
+                "Password",
+                AccessibleRole::TextInput
+            ))),
+            "the password box holds the focus (ring {ring:?})"
+        );
+        door.set(lock_st(false, true, Some(190)));
+        {
+            let mut v = vm.lock().unwrap();
+            let _ =
+                v.results_sender()
+                    .send(VmResult::SpendStatus(Ok(lock_st(false, true, Some(190)))));
+            let _ = v.pump_results();
+        }
+        tick(1);
+        assert_eq!(
+            boxes(&app),
+            (false, false, true),
+            "the window opened: the row"
+        );
+        root_holds_the_focus_and_escape_closes(&app, "the box went");
     }
 
     /// The secret boxes never outlive the sheet: a lock while it is open
