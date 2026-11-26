@@ -1,0 +1,4 @@
+# P6-X18 (SML snapshot served only when its block hash matches our header: reorg check; state_at doc; isdlock_pool.rs mode)
+.cards/P6-X18.owns
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/tests/it/isdlock_pool.rs

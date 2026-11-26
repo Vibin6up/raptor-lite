@@ -402,3 +402,80 @@ async fn quorums_at_never_reports_a_mined_height_above_the_asked_height() {
         "active at 855 means mined at or before 855: {back:?}"
     );
 }
+
+// P6-X18: the cap above holds only if the state at a height is the state of
+// OUR block at that height. A snapshot saved on a block that a reorg then
+// replaced is the other fork's list, so the SML store must never serve it.
+
+fn hashes(pool: &[rl_bls::Quorum]) -> Vec<[u8; 32]> {
+    pool.iter().map(|q| q.quorum_hash).collect()
+}
+
+/// The wallet saved the list at block A (885); a reorg made block B our
+/// header at 885, and B's list holds a different quorum. The pool at 885 is
+/// B's (fetched and verified against B's header), never A's stored one.
+#[tokio::test]
+async fn a_snapshot_on_a_reorged_out_block_is_not_served() {
+    let (a, b) = (quorum(21), quorum(22));
+    let fork = chain(&[(TIP, &[&a])]);
+    let ours = chain(&[(TIP, &[&b])]);
+    let db = migrated_db();
+    let p = peers();
+    let (saved, _) = SmlSync::with_fetcher(fork.fetcher.clone())
+        .state_at(&db, &SliceHeaders::new(&fork.pairs), TIP, &p)
+        .await
+        .expect("snapshot at block A");
+    assert_eq!(saved.block_hash(), fork.pairs[0].1.hash());
+
+    let headers = SliceHeaders::new(&ours.pairs);
+    let sml = SmlSync::with_fetcher(ours.fetcher.clone());
+    let pool = sml
+        .quorums_at(&db, &headers, IS_TYPE, TIP, &p)
+        .await
+        .expect("pool at 885 on our chain");
+    assert_eq!(
+        hashes(&pool),
+        vec![*b.hash.as_bytes()],
+        "block B's pool, not the reorged-out block A's"
+    );
+}
+
+/// The same reorged-out snapshot one block below the asked height: Core
+/// refuses a diff from a block off its active chain (the stub serves full
+/// lists only), so the wallet starts from the full list, and that state
+/// replaces the stale latest row.
+#[tokio::test]
+async fn a_reorged_out_snapshot_is_not_a_diff_base() {
+    let (a, b, c) = (quorum(23), quorum(24), quorum(25));
+    let fork = chain(&[(TIP - 1, &[&a])]);
+    let ours = chain(&[(TIP - 1, &[&b]), (TIP, &[&b, &c])]);
+    let db = migrated_db();
+    let p = peers();
+    SmlSync::with_fetcher(fork.fetcher.clone())
+        .state_at(&db, &SliceHeaders::new(&fork.pairs), TIP - 1, &p)
+        .await
+        .expect("snapshot at block A (884)");
+
+    let headers = SliceHeaders::new(&ours.pairs);
+    let sml = SmlSync::with_fetcher(ours.fetcher.clone());
+    let pool = sml
+        .quorums_at(&db, &headers, IS_TYPE, TIP, &p)
+        .await
+        .expect("pool at 885 on our chain");
+    let mut want = vec![*b.hash.as_bytes(), *c.hash.as_bytes()];
+    want.sort_unstable();
+    let mut got = hashes(&pool);
+    got.sort_unstable();
+    assert_eq!(got, want);
+    let (latest, fetched) = sml
+        .state_at(&db, &headers, TIP, &p)
+        .await
+        .expect("state at 885");
+    assert!(!fetched, "the 885 state was saved as the latest row");
+    assert_eq!(latest.block_hash(), ours.pairs[1].1.hash());
+    let back = sml
+        .quorums_at(&db, &headers, IS_TYPE, TIP - 1, &p)
+        .await
+        .expect("pool at 884 on our chain");
+    assert_eq!(hashes(&back), vec![*b.hash.as_bytes()]);
+}

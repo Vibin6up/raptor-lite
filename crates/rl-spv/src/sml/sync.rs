@@ -283,12 +283,16 @@ impl<F: MnListFetcher> SmlSync<F> {
         Err(last_err.unwrap_or(SmlError::NoPeers))
     }
 
-    /// Resolve the SML state at `height` (PLAN §5.6 — A2/A5 call this):
+    /// Resolve the SML state at `height` (PLAN §5.6 — A2/A5 call this).
+    /// Our stored header at `height` is required on every path
+    /// ([`SmlError::MissingHeader`] otherwise).
     ///
-    /// - If a stored snapshot covers `height` (the latest row, or the newest
-    ///   periodic row at or below it when the latest row is beyond it), the
-    ///   nearest at-or-below state is returned as-is; no fetch, no
-    ///   verification (`verified == false`, no wire bytes).
+    /// - If a stored snapshot sits at EXACTLY `height` (the latest row, or
+    ///   the newest periodic row at or below it when the latest row is
+    ///   beyond it) and its block hash equals our header's hash, it is
+    ///   returned as-is: no fetch, no re-verification (`verified == false`,
+    ///   no wire bytes). It was verified against that same block when it
+    ///   was saved.
     /// - Otherwise exactly one jump diff
     ///   `getmnlistd(nearest stored base, block(height))` is fetched
     ///   (round-robin over `peers`), verified against the stored header at
@@ -299,9 +303,20 @@ impl<F: MnListFetcher> SmlSync<F> {
     ///   sliding latest row and the periodic cadence behave as in
     ///   [`SmlSync::run`]) so a later run resumes from it.
     ///
-    /// The resolved state is never moved backwards: a target below the
-    /// latest stored height is served from the nearest at-or-below
-    /// snapshot, never re-fetched.
+    /// The returned state is always the state of OUR block at `height`,
+    /// never a nearby height's: [`SmlSync::quorums_at`] caps each quorum's
+    /// mined height at `height` (P6-X16), which is Core's pool only because
+    /// the state holds exactly the quorums mined on our chain by `height`.
+    /// So a covering snapshot below `height` is only ever a diff base, and
+    /// a stored snapshot whose block hash differs from our header at its
+    /// height (saved on a block a reorg replaced — P6-X18) is skipped as if
+    /// it were absent: the fetch then starts from an older snapshot that
+    /// is on our chain, or from the full list (zero base). Skipped rows are
+    /// left in the store, not deleted: the sliding latest row is replaced
+    /// by the next forward save.
+    ///
+    /// The latest row is never moved backwards: a state fetched for a
+    /// target below the latest stored height is returned, not saved.
     pub async fn state_at<H: SmlHeaderSource>(
         &self,
         db: &Connection,
@@ -312,13 +327,14 @@ impl<F: MnListFetcher> SmlSync<F> {
         if peers.is_empty() {
             return Err(SmlError::NoPeers);
         }
-        let base = Self::base_at(db, height)?;
-        if base.height() as u64 == height {
-            return Ok((base, false));
-        }
         let header = headers
             .header_at(height)
             .ok_or_else(|| SmlError::MissingHeader(height))?;
+        let base = Self::base_at(db, headers, height)?;
+        if base.height() as u64 == height {
+            // `base_at` matched its block hash against `header` (P6-X18).
+            return Ok((base, false));
+        }
         let mut cursors = SmlCursors::load(db)?;
         let new_state = match self
             .try_peers(peers, &mut cursors, &base, &header, height as u32)
@@ -378,8 +394,9 @@ impl<F: MnListFetcher> SmlSync<F> {
         peers: &[Endpoint],
     ) -> Result<Vec<Quorum>, SmlError> {
         let (state, _) = self.state_at(db, headers, height, peers).await?;
-        // `state_at` returns the state AT `height` (or fails), so membership
-        // proves "mined at or before `height`".
+        // `state_at` returns the state of our block AT `height` (or fails;
+        // P6-X18 checks a stored one's hash), so membership proves "mined at
+        // or before `height`".
         let cap = u32::try_from(height).unwrap_or(u32::MAX);
         let mut out = Vec::with_capacity(state.quorums(llmq_type).len());
         for q in state.quorums(llmq_type) {
@@ -454,21 +471,45 @@ impl<F: MnListFetcher> SmlSync<F> {
         Err(last_err.unwrap_or(SmlError::NoPeers))
     }
 
-    /// The base [`SmlState::state_at`] starts from: the latest stored
+    /// The base [`SmlSync::state_at`] starts from: the latest stored
     /// snapshot when it is at or below `height` (its true height lives in
     /// the blob, not the row label), else the newest periodic row at or
-    /// below `height`, else a fresh state (a zero-base full list).
-    fn base_at(db: &Connection, height: u64) -> Result<SmlState, SmlError> {
+    /// below `height`, else a fresh state (a zero-base full list). A row
+    /// that is not on our chain ([`on_our_chain`]) is skipped (P6-X18).
+    fn base_at<H: SmlHeaderSource>(
+        db: &Connection,
+        headers: &H,
+        height: u64,
+    ) -> Result<SmlState, SmlError> {
         if let Some(latest) = SmlStore::load_latest(db)?
             && latest.height() as u64 <= height
+            && on_our_chain(&latest, headers)
         {
             return Ok(latest);
         }
         match SmlStore::load_newest_at_or_below(db, height as i64)? {
-            Some(s) => Ok(s),
-            None => Ok(SmlState::empty()),
+            Some(s) if on_our_chain(&s, headers) => Ok(s),
+            _ => Ok(SmlState::empty()),
         }
     }
+}
+
+/// P6-X18: whether a stored snapshot is the state of OUR block at its
+/// height — its block hash equals our header's there. After a reorg, a
+/// snapshot saved on the replaced block holds the other fork's quorums.
+///
+/// A header the source does not hold (a sparse source such as the live
+/// SML phase's single `(target, header)` pair, or a height below a
+/// checkpoint-seeded chain) cannot disprove it, so the row stays usable as
+/// a diff base: [`apply_diff`] verifies the result against our header at
+/// the target height whatever the base, and Core refuses a base off its
+/// active chain. [`SmlSync::state_at`] holds the header at the asked
+/// height, so a snapshot it serves without a fetch is always checked.
+fn on_our_chain<H: SmlHeaderSource>(state: &SmlState, headers: &H) -> bool {
+    state.height() == 0
+        || headers
+            .header_at(u64::from(state.height()))
+            .is_none_or(|h| h.hash() == state.block_hash())
 }
 
 /// P5-FX-017a items 1–2: the sync cursors that make one *attempt* cheap
