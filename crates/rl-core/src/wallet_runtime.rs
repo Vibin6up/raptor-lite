@@ -152,6 +152,15 @@ pub(crate) struct CoreRuntime {
     /// stored runtime (gap window + watch set) and `extend_watch`ed when it
     /// is back. FIFO: drained in the order they queued.
     pub(crate) pending_used: Vec<(bool, u32)>,
+    /// P6-X26: own sends undone while `spv_out`, or whose undo write failed.
+    /// The put-back settles them on the stored runtime before the round's
+    /// rebroadcast: an undone send leaves its rebroadcast registry, a failed
+    /// write is tried again. The rebroadcast skips every id queued here.
+    pub(crate) pending_undone: Vec<rl_primitives::tx::Txid>,
+    /// P6-X26 (a4G F3): own sends whose first broadcast has not returned. The
+    /// steady rebroadcast skips them, so that attempt alone decides whether
+    /// the record stands or is undone.
+    pub(crate) own_in_flight: Vec<rl_primitives::tx::Txid>,
     /// P6-V41a (finding 057 item 1): bumped by [`Self::watch_changed`]
     /// wherever the watch set's inputs change in memory — a new or dropped
     /// watch-only xpub, the imported keys, the wallet db. The sync driver's
@@ -238,6 +247,8 @@ impl CoreRuntime {
             spv_out: false,
             pending_own: Vec::new(),
             pending_used: Vec::new(),
+            pending_undone: Vec::new(),
+            own_in_flight: Vec::new(),
             watch_rev: 0,
             watch_cache: None,
         };
