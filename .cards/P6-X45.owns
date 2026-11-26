@@ -1,7 +1,4 @@
-# P6-X45 (a restore's coinbase coins are booked against the header tip; stacked on P6-X34)
+# P6-X45 (a wallet that appears mid-run gets the header tip before its scan is booked)
 crates/rl-core/src/spv.rs
 crates/rl-core/tests/it/restore_coverage.rs
-crates/rl-spv/src/live/mod.rs
-crates/rl-core/src/live.rs
-.cards/P6-X34.owns
 .cards/P6-X45.owns
