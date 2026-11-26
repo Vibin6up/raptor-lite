@@ -1064,7 +1064,11 @@ fn plain_next_pressed_for(
     click(app.as_ref(), &button);
     flush();
     let tx = vm.lock().expect("vm lock").results_sender();
-    tx.send(vm::VmResult::FiatPrice(None)).expect("queues");
+    tx.send(vm::VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply::off(),
+    })
+    .expect("queues");
     assert!(vm.lock().expect("vm lock").pump_results());
     flush();
     assert_eq!(
