@@ -652,3 +652,26 @@ async fn a_sparse_caller_skips_a_stale_latest_row_below_its_target() {
         .expect("the next round at 885");
     assert!(!fetched, "the verified state was saved as the latest row");
 }
+
+/// P6-X25-R: the held-header comparison leaves height 0 alone. The fresh
+/// state has no block hash, so comparing it with the genesis header would
+/// turn "nothing to fetch" into a fetch no peer can answer with a list; the
+/// live SML phase asks for height 0 while the tip is below FINALITY_DELAY.
+#[tokio::test]
+async fn height_zero_is_the_fresh_state_without_a_fetch() {
+    let db = migrated_db();
+    let genesis = BlockHeader {
+        version: 2,
+        prev_block: Hash256::ZERO,
+        merkle_root: Hash256::ZERO,
+        time: 1,
+        bits: 0x207f_ffff,
+        nonce: 0,
+    };
+    let (state, fetched) = SmlSync::with_fetcher(ByBlock(Arc::new(vec![])))
+        .state_at(&db, &SliceHeaders::new(&[(0, genesis)]), 0, &peers())
+        .await
+        .expect("the fresh state at height 0");
+    assert!(!fetched, "height 0 needs no fetch");
+    assert_eq!(state.height(), 0);
+}
