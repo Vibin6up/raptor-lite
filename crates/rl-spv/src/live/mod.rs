@@ -132,6 +132,11 @@ use crate::sync::{
 /// submodule; mirroring it here keeps the live module self-contained.)
 const FORK_WALK_MAX: u64 = 2000;
 
+/// P6-X27 (a4F F5, a4G F2): the wallet-db settings key that notes "the
+/// header store followed a fork at F" until the runtime has booked it
+/// (`Reorg{F}`, scan marker rewound). Empty is "none pending".
+pub const FORK_FOLLOWED_SETTING: &str = "fork_followed_at";
+
 /// P4F-11: the most branch headers the fork probe will FETCH for the
 /// work comparison (Core serves ≤ 2000 records per reply; the cap is the
 /// probe phase's resource bound — a longer branch is refused, PLAN
@@ -4789,6 +4794,8 @@ impl LiveNet {
         fork: u64,
         reason: &str,
     ) -> Result<(), LiveError> {
+        // P6-X27: the note goes to disk before any header is dropped.
+        Self::record_fork_followed(&self.store_dir, fork)?;
         let policy = self.policy()?;
         // 021: cancel the orphaned audits of the branch we are
         // abandoning BEFORE truncating (decision 3).
@@ -4802,6 +4809,32 @@ impl LiveNet {
         policy.arm_fork_floor(fork);
         eprintln!("live: header store truncated {tip} → {new_tip} — {reason}");
         Ok(())
+    }
+
+    /// P6-X27 (a4F F5, a4G F2): note [`FORK_FOLLOWED_SETTING`] = `fork` in
+    /// the wallet db (a lower pending fork stays). The runtime books it and
+    /// clears it, so a process that ends after the truncation still rolls
+    /// the ledger back on its next start. No wallet db: nothing to roll
+    /// back. A failed write is an error and nothing is truncated (the next
+    /// pass follows the fork again).
+    fn record_fork_followed(store_dir: &Path, fork: u64) -> Result<(), LiveError> {
+        let Some(path) = Self::wallet_db_path(store_dir) else {
+            return Ok(());
+        };
+        Connection::open(&path)
+            .and_then(|c| {
+                c.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
+                     ON CONFLICT(key) DO UPDATE SET\n\
+                         value      = excluded.value,\n\
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')\n\
+                     WHERE settings.value = ''\n\
+                        OR CAST(settings.value AS INTEGER) > CAST(excluded.value AS INTEGER)",
+                    params![FORK_FOLLOWED_SETTING, fork.to_string()],
+                )
+            })
+            .map(|_| ())
+            .map_err(|e| LiveError::Store(format!("noting the followed fork: {e}")))
     }
 
     /// P4F-11 (Fable F016, decision 1): fetch the winning fork branch
@@ -7915,6 +7948,67 @@ mod tests {
             stored_at, "2000-01-01T00:00:00Z",
             "the old stamp is replaced"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X27 (a4F F5, a4G F2): the followed-fork note keeps the lowest
+    /// pending fork, replaces a cleared one, and is skipped without a
+    /// wallet db. A note that cannot be written stops the truncation: the
+    /// store keeps every header (the note always comes first).
+    #[test]
+    fn x27_fork_note_keeps_the_lowest_and_comes_before_the_truncation() {
+        let dir = headers_store("x27-note", 5);
+        LiveNet::record_fork_followed(&dir, 7).expect("no wallet db: nothing to note");
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let conn = Connection::open(dir.join("wallets").join("w.sqlite")).unwrap();
+        // The `settings` table exactly as rl-store's v1_initial.rs.
+        conn.execute_batch(
+            "CREATE TABLE settings (\n\
+             key        TEXT PRIMARY KEY,\n\
+             value      TEXT NOT NULL,\n\
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n\
+             );",
+        )
+        .unwrap();
+        let note = || -> String {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![FORK_FOLLOWED_SETTING],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        LiveNet::record_fork_followed(&dir, 40).unwrap();
+        assert_eq!(note(), "40");
+        LiveNet::record_fork_followed(&dir, 43).unwrap();
+        assert_eq!(note(), "40", "a higher fork keeps the pending lower one");
+        LiveNet::record_fork_followed(&dir, 38).unwrap();
+        assert_eq!(note(), "38", "a lower fork lowers the note");
+        conn.execute(
+            "UPDATE settings SET value = '' WHERE key = ?1",
+            params![FORK_FOLLOWED_SETTING],
+        )
+        .unwrap();
+        LiveNet::record_fork_followed(&dir, 45).unwrap();
+        assert_eq!(note(), "45", "a cleared note is replaced");
+
+        conn.execute_batch(
+            "CREATE TRIGGER nonote BEFORE INSERT ON settings
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
+        let mut store = Store::open(&dir).unwrap();
+        let base = MAINNET.newest_checkpoint_height;
+        assert!(
+            net.truncate_follow(&mut store, base + 4, base + 1, "test")
+                .is_err(),
+            "an unwritable note fails the follow"
+        );
+        assert_eq!(store.dat.len(), 5, "no header was dropped");
+        assert_eq!(note(), "45");
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
