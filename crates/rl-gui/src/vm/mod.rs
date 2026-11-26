@@ -3702,8 +3702,13 @@ impl AppVm {
     /// issue the next page for every view whose last page was full, each
     /// carrying its keyset `before` cursor (Fable 020 item 3) — the server
     /// skips exactly what is already shown.
+    ///
+    /// P6-X46: not a user action by itself. The list also asks when it comes
+    /// to rest near its end with no input (a page landed, the window grew),
+    /// so the idle clock is NOT reset here: a wheel or drag scroll stamps it
+    /// in the list's `scrolled()` handler and a key press in the window's
+    /// key hook.
     pub fn on_activity_load_more(&mut self) {
-        self.note_activity();
         let plan = self.activity.next_page_plan();
         for (ctx, before) in plan {
             self.issue_history(ctx, before);

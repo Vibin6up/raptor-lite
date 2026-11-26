@@ -21,7 +21,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -138,6 +138,10 @@ struct BatchSide {
     calls: BatchLog,
     last_watch: Arc<Mutex<Vec<Hash160>>>,
     step2_starts: Arc<Mutex<Vec<u64>>>,
+    /// P6-X27: the header store's base — `covers` refuses below it.
+    store_base: Arc<AtomicU64>,
+    /// P6-X27: `pump()` reports the tip first (a running runtime knows it).
+    tip_in_head: bool,
 }
 
 impl BatchSide {
@@ -151,6 +155,8 @@ impl BatchSide {
             calls: Arc::new(Mutex::new(Vec::new())),
             last_watch: Arc::new(Mutex::new(Vec::new())),
             step2_starts: Arc::new(Mutex::new(Vec::new())),
+            store_base: Arc::new(AtomicU64::new(0)),
+            tip_in_head: false,
         }
     }
 
@@ -307,7 +313,22 @@ impl SpvSide for BatchSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
-        self.step2()
+        let mut events = Vec::new();
+        if self.tip_in_head {
+            events.push(SpvEvent::Tip {
+                height: TIP,
+                hash: Hash256::of(&[TIP as u8; 32]),
+                pow_verified_through: TIP,
+                chainlocked_height: Some(TIP),
+                agreed: true,
+            });
+        }
+        events.extend(self.step2());
+        events
+    }
+
+    fn covers(&self, height: u64) -> bool {
+        height >= self.store_base.load(Ordering::SeqCst)
     }
 
     fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
@@ -568,4 +589,59 @@ fn p6_x15_startup_paused_before_its_first_batch_keeps_the_floor() {
         Some(TIP.to_string().as_str()),
         "the resumed scan reached the tip in this run"
     );
+}
+
+/// P6-X27 (a4F F4): a wallet appears mid-run with a start (42) below the
+/// header store's base (44). The round does not scan it (the live side
+/// would clamp the start up to its base and the marker would pass the
+/// blocks below unscanned): it reports `uncovered_below` and waits, with no
+/// marker written. Once the store covers the start, the next round scans
+/// the wallet from 42. Before X27 the first round scanned from the
+/// uncovered start at once.
+#[test]
+fn x27_appeared_wallet_below_the_stored_headers_waits_for_coverage() {
+    let (db_path, ledger) = unset_fixture("x27-uncovered");
+    let pause = Arc::new(AtomicBool::new(false));
+    let _guard = publish_pause(Arc::clone(&pause));
+    let mut side = BatchSide::new(db_path.clone(), pause, None);
+    side.tip_in_head = true;
+    side.store_base.store(FLOOR + 3, Ordering::SeqCst);
+    let (ev_tx, mut ev_rx) = tokio::sync::broadcast::channel::<Event>(256);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side.clone()),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()))
+    .with_watch(WatchSet::default());
+    let wallet = AppearWallet {
+        hash: Hash160::from_stored([0xAB; 20]),
+    };
+
+    rt.pump(&wallet).expect("the uncovered round completes");
+    assert!(
+        side.calls.lock().unwrap().is_empty(),
+        "nothing below the stored headers was scanned"
+    );
+    assert_eq!(marker(&db_path), None, "no marker over unscanned blocks");
+    let mut uncovered = None;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if let Event::Sync(p) = ev {
+            uncovered = uncovered.or(p.uncovered_below);
+        }
+    }
+    // The base comes from the chain dir's store (none here: 0).
+    assert!(uncovered.is_some(), "the gap is reported");
+
+    side.store_base.store(0, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the covered round completes");
+    assert_eq!(
+        side.calls.lock().unwrap().first().map(|c| c.0),
+        Some(FLOOR + 1),
+        "the wallet is scanned from its own start"
+    );
+    assert_eq!(marker(&db_path).as_deref(), Some(TIP.to_string().as_str()));
 }

@@ -38,6 +38,9 @@ const BIG: u64 = 123_456_789_012;
 const DUST: u64 = 900_000;
 /// 456,400.00623425 RTM (Michael's round-down edge).
 const LOCKED: u64 = 45_640_000_623_425;
+/// 10,032.99999999 RTM maturing (P6-X36's line): "10,032.99 RTM" at 2 places,
+/// never rounded up to 10,033.
+const MATURING: u64 = 1_003_299_999_999;
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -125,6 +128,7 @@ fn feed(vm: &Rc<Mutex<AppVm>>) {
             confirmed_sats: BIG,
             unconfirmed_sats: DUST,
             future_locked_sats: LOCKED,
+            maturing_sats: MATURING,
         }),
         txs: txs(),
         ..Default::default()
@@ -163,13 +167,15 @@ fn pick(app: &rl_gui::App, places: u8) {
     );
 }
 
-/// Home's three balance lines, as the Home global holds them.
-fn balances(app: &rl_gui::App) -> [String; 3] {
+/// Home's four balance lines, as the Home global holds them: Available,
+/// Pending, Locked and (P6-X36) Maturing.
+fn balances(app: &rl_gui::App) -> [String; 4] {
     let h = app.global::<rl_gui::Home>();
     [
         h.get_available_text().to_string(),
         h.get_pending_text().to_string(),
         h.get_locked_text().to_string(),
+        h.get_maturing_text().to_string(),
     ]
 }
 
@@ -230,7 +236,12 @@ fn the_chip_changes_home_and_activity_at_once() {
     feed(&vm);
     assert_eq!(
         balances(&app),
-        ["1,234.56 RTM", "< 0.01 RTM", "456,400.00 RTM"],
+        [
+            "1,234.56 RTM",
+            "< 0.01 RTM",
+            "456,400.00 RTM",
+            "10,032.99 RTM"
+        ],
         "two places, cut — never rounded up"
     );
     assert_eq!(home_amounts(&app), ["-< 0.01 RTM", "+1,234.56 RTM"]);
@@ -269,7 +280,12 @@ fn the_chip_changes_home_and_activity_at_once() {
     rail(&app, "Home", Screen::Home);
     assert_eq!(
         balances(&app),
-        ["1,234.5678 RTM", "0.0090 RTM", "456,400.0062 RTM"]
+        [
+            "1,234.5678 RTM",
+            "0.0090 RTM",
+            "456,400.0062 RTM",
+            "10,032.9999 RTM"
+        ]
     );
     assert_eq!(home_amounts(&app), ["-0.0090 RTM", "+1,234.5678 RTM"]);
     // Activity, without a new page.
@@ -302,7 +318,8 @@ fn the_chip_changes_home_and_activity_at_once() {
         [
             "1,234.56789012 RTM",
             "0.00900000 RTM",
-            "456,400.00623425 RTM"
+            "456,400.00623425 RTM",
+            "10,032.99999999 RTM"
         ]
     );
     rail(&app, "Settings", Screen::Settings);
@@ -312,7 +329,10 @@ fn the_chip_changes_home_and_activity_at_once() {
         "Amounts round down: 1,234.56789012 RTM shows as 1,234 RTM."
     );
     rail(&app, "Home", Screen::Home);
-    assert_eq!(balances(&app), ["1,234 RTM", "< 1 RTM", "456,400 RTM"]);
+    assert_eq!(
+        balances(&app),
+        ["1,234 RTM", "< 1 RTM", "456,400 RTM", "10,032 RTM"]
+    );
     assert_eq!(home_amounts(&app), ["-< 1 RTM", "+1,234 RTM"]);
     rail(&app, "Activity", Screen::Activity);
     assert_eq!(activity_amounts(&app), ["-< 1 RTM", "+1,234 RTM"]);
@@ -334,7 +354,12 @@ fn the_pick_persists_across_a_restart() {
     feed(&vm2);
     assert_eq!(
         balances(&app2),
-        ["1,234.56789 RTM", "0.00900 RTM", "456,400.00623 RTM"]
+        [
+            "1,234.56789 RTM",
+            "0.00900 RTM",
+            "456,400.00623 RTM",
+            "10,032.99999 RTM"
+        ]
     );
     rail(&app2, "Settings", Screen::Settings);
     assert_eq!(
