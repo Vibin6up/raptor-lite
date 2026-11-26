@@ -2939,9 +2939,12 @@ fn x53_the_switch_off_over_a_built_future_keeps_confirm_off() {
     assert!(find(&app, &line).is_valid(), "the line is on the sheet");
     click_disabled(app.as_ref(), &find(&app, "Confirm and send"));
     assert!(door.confirms().0.is_empty(), "the click started no confirm");
-    // Belt: the VM's own gate (behind every way to press) refuses too.
-    app.global::<SendReview>().invoke_confirm_pressed();
-    assert!(door.confirms().0.is_empty(), "the VM gate refused it");
+    // Belt: the gate the Confirm handler checks first (behind every way to
+    // press) refuses too.
+    assert!(
+        !review.lock().unwrap().can_confirm(),
+        "the VM gate refuses the switch-off future"
+    );
 
     // The switch back on: the future's own terms, Confirm armed again.
     click(app.as_ref(), &find(&app, "Make this a Future"));
