@@ -360,8 +360,11 @@ impl<F: MnListFetcher> SmlSync<F> {
         let mut base = Self::base_at(db, headers, height)?;
         if base.height() as u64 == height {
             // P6-X25 (X18-R note 4): served only against the header THIS
-            // call holds, not a second `header_at` answer.
-            if base.block_hash() == header.hash() {
+            // call holds, not a second `header_at` answer. Height 0 is the
+            // fresh state (no block hash to compare, nothing to fetch: the
+            // genesis block carries no list), served as before — the live
+            // SML phase asks for it while the tip is below FINALITY_DELAY.
+            if height == 0 || base.block_hash() == header.hash() {
                 return Ok((base, false));
             }
             // Only a source that answered two ways for one height gets
