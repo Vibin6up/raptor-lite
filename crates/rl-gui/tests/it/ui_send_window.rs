@@ -249,6 +249,14 @@ fn draft() -> Draft {
 /// posts `SendSheetOpen` and applies the draft (the event-loop body the
 /// testing backend never fires); the pump pushes the sheet route.
 fn open_sheet(s: &Setup) {
+    // P6-X54 (T6b): a plain sheet opens only over its form (route 9), as in
+    // production; a test that starts at Home goes to the form first.
+    if s.route() != 9 {
+        s.vm.lock().unwrap().navigate(Screen::Send);
+        s.pump();
+        flush();
+        assert_eq!(s.route(), 9, "the Send form");
+    }
     let _ = s.tx().send(VmResult::SendSheetOpen { future: false });
     {
         let mut sg = s.send.lock().unwrap();
@@ -716,6 +724,53 @@ fn home_while_the_send_broadcasts_keeps_next_off_until_it_fails() {
         send::confirm_error_message(&refused),
         "the failure's own message"
     );
+}
+
+/// P6-X54 (a5 Gemini F1): Confirm, leave the sheet, reveal the recovery
+/// words on Settings > Security, then the broadcast succeeds. The jump to
+/// Home stays (P5-FX-010), and the words go with the page: the VM copy and
+/// the Security global's model are wiped by the route change itself. Red
+/// before: the reset to Home skipped the words (only navigate, escape and
+/// the lock cleared them), so the hidden page kept all of them.
+#[test]
+fn a_send_that_lands_on_the_security_page_wipes_the_shown_words() {
+    use slint::Model;
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    s.vm.lock().unwrap().home_pressed();
+    s.pump();
+    assert_eq!(s.route(), 5, "Home");
+    s.vm.lock().unwrap().navigate(Screen::SettingsSecurity);
+    s.pump();
+    // The words land (public BIP39 vector words, the export's result arm).
+    let words: Vec<String> = ["abandon"; 11]
+        .iter()
+        .map(|w| (*w).to_owned())
+        .chain(std::iter::once("about".to_owned()))
+        .collect();
+    let _ = s
+        .tx()
+        .send(VmResult::WordsExport(Ok(zeroize::Zeroizing::new(words))));
+    s.pump();
+    let sec = || s.app.global::<rl_gui::Security>();
+    assert!(sec().get_has_words(), "the words are shown");
+    assert_eq!(sec().get_words().row_count(), 12);
+
+    let txid = Txid::of(&[9]);
+    land(&s, Ok(txid));
+    assert_eq!(s.route(), 5, "the send lands on Home (P5-FX-010)");
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::sent_toast_message(txid),
+        "the \"Sent …\" toast"
+    );
+    assert!(
+        !s.vm.lock().unwrap().security().has_words(),
+        "the VM copy is wiped"
+    );
+    assert!(!sec().get_has_words(), "has-words is false");
+    assert_eq!(sec().get_words().row_count(), 0, "the words model is empty");
 }
 
 /// P6-X21-R (money): while the send broadcasts, "Build future send" stays
@@ -1309,6 +1364,78 @@ fn a_future_rebuild_that_lands_after_home_opens_nothing() {
     );
 }
 
+/// P6-X54 (a5 Fable F2, T6b): a plain Next draft that lands after the user
+/// left the Send form opens no sheet over the new screen: by the strip's
+/// Home, by Escape, and with the draft landed (its open queued) just before
+/// Home. The draft drops like a stale one: Home stays, the review is empty,
+/// and Next works when the user comes back. Red before: route 10 over Home.
+#[test]
+fn a_plain_draft_that_lands_after_the_form_is_left_opens_nothing() {
+    for exit in ["Home", "Escape", "landed, then Home"] {
+        let s = setup(status(false, true, Some(190)));
+        go_to_send(&s);
+        {
+            let mut sg = s.send.lock().unwrap();
+            sg.set_spendable(1_000_000_000);
+            send::sync(&s.app, &mut sg);
+        }
+        type_in(&s.app, "Address", REGTEST_ADDR);
+        type_in(&s.app, "Amount (RTM)", "1");
+        click(&s.app, "Next");
+        assert!(
+            s.send.lock().unwrap().draft_in_flight(),
+            "{exit}: the draft started"
+        );
+        let done = s
+            .door
+            .draft_done
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the door got the draft");
+        let epoch = s.send.lock().unwrap().send_epoch();
+        // The draft lands the way production delivers it: the door's
+        // callback, then the body of its event-loop hop.
+        let land = |s: &Setup| {
+            done(Ok(draft()));
+            let tx = s.tx();
+            let _ =
+                send::land_plain_draft(&s.app, &s.send, &s.review, Some(&tx), epoch, Ok(draft()));
+        };
+        let home = || {
+            let button = ElementHandle::find_by_accessible_label(s.app.as_ref(), "Home")
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .expect("the strip's Home button");
+            input::click(s.app.as_ref(), &button);
+            flush();
+        };
+        if exit == "landed, then Home" {
+            land(&s);
+            home();
+        } else {
+            if exit == "Home" {
+                home();
+            } else {
+                input::press_key(s.app.as_ref(), Key::Escape);
+                flush();
+            }
+            s.pump();
+            assert_eq!(s.route(), 5, "{exit}: Home");
+            land(&s);
+        }
+        s.pump();
+        flush();
+        assert_eq!(s.route(), 5, "{exit}: the late draft opens no sheet");
+        assert_eq!(s.vm.lock().unwrap().route_depth(), 1, "{exit}: [Home]");
+        assert!(
+            !s.review.lock().unwrap().has_draft(),
+            "{exit}: the review holds no draft"
+        );
+        go_to_send(&s);
+        assert!(next_enabled(&s), "{exit}: Next works again");
+    }
+}
+
 /// P6-X21-R (X21-N2): the onboarding services save lands after a lock. The
 /// lock screen stays (Home must not replace it over a locked wallet); the
 /// unlock returns to the services screen, whose button then goes Home. Red
@@ -1498,6 +1625,18 @@ fn a_wallet_without_2fa_follows_the_v17a_rules() {
         shown(&s.app, "Unlocked 5:00"),
         "the row with the window time"
     );
+    // P6-X54 (T8a): the first send's "Sent …" toast floats over the sheet's
+    // footer, and a click on it now closes it (the click goes no further):
+    // close it (and any toast queued behind it) the way a user would.
+    assert!(s.app.get_toast_visible(), "the \"Sent …\" toast");
+    for _ in 0..5 {
+        if !s.app.get_toast_visible() {
+            break;
+        }
+        let msg = s.app.get_toast_message().to_string();
+        click(&s.app, &msg);
+    }
+    assert!(!s.app.get_toast_visible(), "the clicks closed the toasts");
     click(&s.app, "Confirm and send");
     assert_eq!(s.door.calls().unlocked, [DraftId(7)]);
     // The window shut first: the password box comes back, the draft stays.

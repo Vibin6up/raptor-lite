@@ -912,6 +912,79 @@ fn a_newer_toast_waits_behind_a_sticky_toast_until_escape() {
     );
 }
 
+/// P6-X54 (a5 Fable F3 / Gemini F4): one click on the chip closes any
+/// toast, a sticky one included, and the next toast shows. Escape still
+/// works (the test above). Red before: the chip had no TouchArea, the click
+/// went through to the screen and the sticky toast stayed.
+#[test]
+fn a_click_on_a_sticky_toast_closes_it_and_the_next_one_shows() {
+    use i_slint_backend_testing::{AccessibleRole, ElementRoot};
+    init_no_event_loop();
+
+    let app = Rc::new(rl_gui::App::new().expect("app builds"));
+    app.show().expect("app shows");
+    let vm = Rc::new(Mutex::new(AppVm::new(
+        app.clone(),
+        None,
+        Duration::ZERO, // auto-lock out of scope: this test drives toasts
+        Screen::Home,
+    )));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.start();
+    }
+    vm::wire(&app, &vm);
+    steady_autolock(&app, &vm);
+
+    let changed = vm::wallet_file_changed_toast();
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.push_toast(changed.clone());
+        v.push_toast(Toast {
+            kind: ToastKind::Info,
+            message: "Copied".to_owned(),
+            sticky: false,
+        });
+    }
+    slint::platform::update_timers_and_animations();
+    assert_eq!(app.get_toast_message().as_str(), changed.message);
+    assert_eq!(app.get_toast_ticks(), i32::MAX, "the sticky toast holds");
+
+    let chip = |message: &str| {
+        let m = message.to_owned();
+        app.root_element()
+            .query_descendants()
+            .match_predicate(move |e| {
+                e.accessible_role() == Some(AccessibleRole::ContentInfo)
+                    && e.accessible_label().is_some_and(|l| l.as_str() == m)
+            })
+            .find_first()
+    };
+    let sticky_chip = chip(&changed.message).expect("the sticky chip shows");
+    crate::support::input::click(app.as_ref(), &sticky_chip);
+    slint::platform::update_timers_and_animations();
+    assert!(app.get_toast_visible(), "the waiting toast is on screen");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Copied",
+        "the click closed the sticky toast and the next one shows"
+    );
+    assert_eq!(app.get_toast_ticks(), 20, "with its normal dwell");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the click went to the chip, not the screen under it"
+    );
+    assert!(chip(&changed.message).is_none(), "the sticky chip is gone");
+
+    // An ordinary toast closes on a click too; then nothing shows.
+    let plain_chip = chip("Copied").expect("the plain chip shows");
+    crate::support::input::click(app.as_ref(), &plain_chip);
+    slint::platform::update_timers_and_animations();
+    assert!(!app.get_toast_visible(), "no toast left");
+    assert!(chip("Copied").is_none(), "the plain chip is gone");
+}
+
 /// P5-FX-007 (Fable 007): identical consecutive warnings collapse to ONE
 /// toast — before the fix all 10 queued, so dismissing the first still
 /// left nine more on screen.

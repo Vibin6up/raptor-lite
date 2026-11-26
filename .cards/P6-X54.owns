@@ -1,0 +1,15 @@
+# P6-X54 (eight rl-gui fixes from the a1/a5 fix-check: late drafts, First-transaction export range, click-to-close toast, toast cap, Tools page under sheets, G1 words/label, G2 F3 + F11 focus)
+.cards/P6-X54.owns
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-gui/tests/it/ui_lock.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_security.rs
+crates/rl-gui/tests/it/ui_send_window.rs
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/ui/app.slint
+crates/rl-gui/ui/components/toast.slint
+crates/rl-gui/ui/screens/settings-security.slint
+crates/rl-gui/ui/screens/tools.slint

@@ -865,6 +865,52 @@ fn asset_lock_screen(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, why: &str) {
     );
 }
 
+/// P6-X54 (a5 Fable F2, T6b): an asset draft that lands after the user left
+/// the asset detail (Escape: back on the Assets list) opens no review sheet
+/// over the list (router AND shown route stay Assets); the draft is dropped
+/// and the asset form unfreezes. Red before: SendReview over the list.
+#[test]
+fn an_asset_draft_that_lands_after_the_detail_is_left_opens_nothing() {
+    let gam = aid("gam");
+    let (app, vm, fake, review) = setup_asset_send(&gam);
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::AssetDetail);
+    asset_send_pressed(app.as_ref(), &fake);
+    assert!(
+        vm.lock().expect("vm lock").asset_send_in_flight(),
+        "the asset draft is out"
+    );
+    vm.lock().expect("vm lock").escape();
+    flush();
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::Assets,
+        "Escape: back on the Assets list"
+    );
+    let depth = vm.lock().expect("vm lock").route_depth();
+
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert_eq!(
+        vm.lock().expect("vm lock").route(),
+        Screen::Assets,
+        "the late asset draft opens no sheet"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Assets.discriminant(),
+        "the late asset draft opens no sheet (the shown route)"
+    );
+    assert_eq!(vm.lock().expect("vm lock").route_depth(), depth);
+    assert_eq!(
+        review.lock().unwrap().draft_id(),
+        None,
+        "the late draft is dropped"
+    );
+    assert!(
+        !vm.lock().expect("vm lock").asset_send_in_flight(),
+        "the asset form unfroze"
+    );
+}
+
 /// a5 F3 + a2 GPT F2: an asset draft that lands after a lock opens no review
 /// sheet over the lock screen (router AND shown route stay Lock); the draft
 /// is dropped and the form unfreezes, so Send works after the unlock. A

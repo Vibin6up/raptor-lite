@@ -145,6 +145,16 @@ export global Security {
 export component SettingsSecurityScreen inherits Rectangle {
     background: Theme.bg;
 
+    // P6-X54 (a5 Gemini F11): the focus join for route 18 (app.slint watches it, as
+    // Tools' sheet-seen). Show words hides its box and button when the words land, Hide
+    // words goes with the words, and the Turn off / Ask-again prompts take their
+    // opener, boxes and buttons with them: each took the focused control away and
+    // Escape died. Only these user-driven flags count (never the code boxes, which a
+    // status refresh can flip while the user types elsewhere).
+    out property<int> section-seen: (Security.has-words ? 1 : 0)
+        + (Security.off-prompt-open ? 2 : 0)
+        + (Security.ask-prompt-open ? 4 : 0);
+
     VerticalLayout {
         width: parent.width;
         height: parent.height;
