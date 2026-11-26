@@ -554,6 +554,7 @@ mod bus {
             confirmed_sats: 11,
             unconfirmed_sats: 22,
             future_locked_sats: 33,
+            maturing_sats: 0,
         }));
         bus.emit(Event::PeersChanged(PeerSummary {
             connected: 4,

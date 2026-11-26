@@ -625,6 +625,7 @@ fn balance(sats: u64) -> UiFlush {
             confirmed_sats: sats,
             unconfirmed_sats: 0,
             future_locked_sats: 0,
+            maturing_sats: 0,
         }),
         ..Default::default()
     }

@@ -1,5 +1,6 @@
-// Home screen (P5-B1-1, PLAN §7.2): the Available balance large, Pending and
-// Locked (futures) small, the fiat line, the sync pill, Send/Receive and the
+// Home screen (P5-B1-1, PLAN §7.2): the Available balance large, Locked
+// (futures), Maturing and Pending small (P6-X36), the fiat line, the sync
+// pill, Send/Receive and the
 // five newest activity rows. All formatting lives in the view-models (PLAN §7
 // rule 1): src/vm/home.rs feeds the `Home` global below and src/vm/format.rs
 // formats every string this screen binds.
@@ -16,6 +17,7 @@ import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
 import { KitTooltip } from "../components/kit.slint"; // P6-X39
+import { KitIconButton } from "../components/kit.slint"; // P6-X36: Maturing's "i"
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
 /// One recent-activity row (the VM builds and sorts the list — src/vm/home.rs):
@@ -46,9 +48,12 @@ export global Home {
     // The small balances ("0.5 RTM" / "2 RTM").
     in property<string> pending-text: "0 RTM";
     in property<string> locked-text: "0 RTM";
-    // P6-V10 (finding 014, MF-2): a future holds RTM — the VM sets it from the
-    // locked sats (never by comparing strings); false hides the Locked row.
-    in property<bool> has-locked: false;
+    // P6-X36 (Michael 11-26): maturing rewards — mining and smartnode rewards
+    // under 101 confirmations, apart from Locked (futures). The three small
+    // balances always show ("0 RTM" when empty) so the card never jumps.
+    in property<string> maturing-text: "0 RTM";
+    // The Maturing note under the row, opened and closed by its "i" button.
+    in-out property<bool> maturing-note-open: false;
     // The sync pill ("Synced · #1,458,817" / "Syncing 62 %") — format::sync_pill.
     in property<string> sync-text: "Syncing 0 %";
     // The pill's detail line (Fable 020 item 4): the backoff's last_error
@@ -124,10 +129,88 @@ component HomeFiatLine inherits Rectangle {
     }
 }
 
+// P6-X36: one small balance on the card's second row — the muted `t-label`
+// label over the body-600 amount (today's Pending/Locked style), aligned
+// left, centre or right inside its own natural width; or, `stacked` (the
+// narrow card), the label on the left and the amount on the right of one
+// line. The row is as tall as today's label + amount pair: Maturing's "i"
+// button (the kit icon's 24 px) is centred on the label line and may reach a
+// few px past it into the spacing, so the card does not grow.
+component BalanceFigure inherits Rectangle {
+    in property<string> label: "";
+    in property<string> amount: "";
+    // The amount's accessible name, before the amount ("Pending balance ").
+    in property<string> name: "";
+    in property<TextHorizontalAlignment> align: TextHorizontalAlignment.left;
+    in property<bool> stacked: false;
+    // Maturing's "i" button after the label (a press fires `info-clicked`).
+    in property<bool> info: false;
+    in property<string> info-label: "";
+    callback info-clicked;
+
+    property<length> info-w: root.info ? Theme.s5 + Theme.s1 : 0px;
+    property<length> head-w: label-t.preferred-width + root.info-w;
+    // The width one-row placement needs, whatever the mode (the owner's
+    // fit test reads it; it never depends on the owner's width).
+    out property<length> natural-width: max(root.head-w, amount-t.preferred-width);
+    out property<length> row-height: label-t.preferred-height + Theme.s1 + amount-t.preferred-height;
+    // One stacked line: label and amount side by side.
+    out property<length> stack-height: max(label-t.preferred-height, amount-t.preferred-height);
+    property<length> line-h: root.stacked ? root.stack-height : label-t.preferred-height;
+
+    height: root.stacked ? root.stack-height : root.row-height;
+
+    // The label line's left edge inside the figure.
+    property<length> head-x: root.stacked || root.align == TextHorizontalAlignment.left ? 0px
+        : root.align == TextHorizontalAlignment.center ? (root.width - root.head-w) / 2
+        : root.width - root.head-w;
+
+    label-t := Text {
+        x: root.head-x;
+        y: 0px;
+        height: root.line-h;
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.t-label;
+        font-weight: 500;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if root.info : info-btn := KitIconButton {
+        x: root.head-x + label-t.preferred-width + Theme.s1;
+        y: (root.line-h - self.height) / 2;
+        width: Theme.s5;
+        height: Theme.s5;
+        icon: "i";
+        accessible-text: root.info-label;
+        clicked => {
+            root.info-clicked();
+        }
+    }
+
+    amount-t := Text {
+        x: root.stacked ? root.width - self.width : 0px;
+        y: root.stacked ? 0px : root.line-h + Theme.s1;
+        width: root.stacked ? self.preferred-width : root.width;
+        height: root.stacked ? root.line-h : self.preferred-height;
+        accessible-role: AccessibleRole.content-info;
+        // P6-G33 (062 item 1): the name carries the amount — a screen-reader
+        // user hears "Pending balance 0.5 RTM", not just "Pending balance".
+        accessible-label: root.name + self.text;
+        text: root.amount;
+        color: Theme.text;
+        font-size: Theme.t-body;
+        font-weight: 600;
+        horizontal-alignment: root.stacked ? TextHorizontalAlignment.right : root.align;
+        vertical-alignment: center;
+    }
+}
+
 // P6-UI2c: the balance card — the kit card's look (surface, border, radius,
-// 24 px padding tokens) carrying Pending and Locked (futures) as a second
-// row: label on `t-label` muted, value on body 600. It is a COMPONENT, not a
-// bare Rectangle: in 1.18.1 a component's preferred size follows its content
+// 24 px padding tokens) carrying the small balances as a second row: label on
+// `t-label` muted, value on body 600. It is a COMPONENT, not a bare
+// Rectangle: in 1.18.1 a component's preferred size follows its content
 // (KitCard relies on it — see CardHost), while a plain rectangle undersizes
 // by the second row's text and the row clips at the card's bottom.
 component AvailableCard inherits Rectangle {
@@ -145,8 +228,9 @@ component AvailableCard inherits Rectangle {
     }
     in property<string> pending: "";
     in property<string> locked: "";
-    // P6-V10 (finding 014): show the Locked (futures) column.
-    in property<bool> has-locked: false;
+    // P6-X36: maturing rewards, and whether the Maturing note is open.
+    in property<string> maturing: "";
+    in-out property<bool> note-open: false;
 
     min-width: Theme.s8;
     border-radius: Theme.r-lg;
@@ -220,68 +304,78 @@ component AvailableCard inherits Rectangle {
             }
         }
 
-        // Row 2 — the pending/locked pair. P6-V10 (finding 014, MF-2): Locked
-        // sits all the way right, its texts right-aligned under the big amount
-        // (the stretch spacer between the columns), and only while a future
-        // holds RTM (`has-locked`). Pending stays always visible (a user
-        // waiting for a payment looks for it). The card keeps its
-        // `height: self.preferred-height` rule above.
-        balances := HorizontalLayout {
-            spacing: Theme.s4;
-            cross-axis-alignment: center;
+        // Row 2 — P6-X36 (Michael 11-26, his mock-up): left to right by how
+        // long the wait is — Locked (futures) on the left, left-aligned;
+        // Maturing in the middle, centred on the card (it stays centred as
+        // the window resizes); Pending on the right, right-aligned. All three
+        // always show ("0 RTM" when empty), so the card never jumps. When the
+        // three do not fit with Maturing centred and a gap each side, they
+        // stack in the same order, one line each (label left, amount right),
+        // instead of cutting text off. Explicit geometry, not a layout: the
+        // fit test reads the figures' natural widths, which never depend on
+        // this row's width (no binding loop); the row's own width comes from
+        // the card. The card keeps its `height: self.preferred-height` rule.
+        balances := Rectangle {
+            property<length> gap: Theme.s4;
+            property<length> side-w: max(locked-fig.natural-width, pending-fig.natural-width);
+            property<bool> one-row: 2 * self.side-w + maturing-fig.natural-width + 2 * self.gap <= self.width;
+            min-width: 0px;
+            preferred-width: 0px;
+            height: self.one-row
+                ? max(locked-fig.row-height, max(maturing-fig.row-height, pending-fig.row-height))
+                : 3 * locked-fig.stack-height + 2 * Theme.s1;
 
-            pending-col := VerticalLayout {
-                spacing: Theme.s1;
+            locked-fig := BalanceFigure {
+                x: 0px;
+                y: 0px;
+                width: parent.one-row ? self.natural-width : parent.width;
+                stacked: !parent.one-row;
+                label: "Locked (futures)";
+                amount: root.locked;
+                // P6-G33 (062 item 1): the name carries the locked amount.
+                name: "Locked futures balance ";
+                align: TextHorizontalAlignment.left;
+            }
 
-                Text {
-                    text: "Pending";
-                    color: Theme.muted;
-                    font-size: Theme.t-label;
-                    font-weight: 500;
-                    accessible-role: none;
-                }
-
-                Text {
-                    accessible-role: AccessibleRole.content-info;
-                    // P6-G33 (062 item 1): the name carries the amount — a
-                    // screen-reader user hears "Pending balance 0.5 RTM", not
-                    // just "Pending balance".
-                    accessible-label: "Pending balance " + self.text;
-                    text: pending;
-                    color: Theme.text;
-                    font-size: Theme.t-body;
-                    font-weight: 600;
+            maturing-fig := BalanceFigure {
+                x: parent.one-row ? (parent.width - self.width) / 2 : 0px;
+                y: parent.one-row ? 0px : locked-fig.stack-height + Theme.s1;
+                width: parent.one-row ? self.natural-width : parent.width;
+                stacked: !parent.one-row;
+                label: "Maturing";
+                amount: root.maturing;
+                name: "Maturing balance ";
+                align: TextHorizontalAlignment.center;
+                info: true;
+                info-label: "What Maturing means";
+                info-clicked => {
+                    root.note-open = !root.note-open;
                 }
             }
 
-            balances-spacer := Rectangle {
-                horizontal-stretch: 1;
-                height: Theme.s1;
+            pending-fig := BalanceFigure {
+                x: parent.one-row ? parent.width - self.width : 0px;
+                y: parent.one-row ? 0px : 2 * (locked-fig.stack-height + Theme.s1);
+                width: parent.one-row ? self.natural-width : parent.width;
+                stacked: !parent.one-row;
+                label: "Pending";
+                amount: root.pending;
+                name: "Pending balance ";
+                align: TextHorizontalAlignment.right;
             }
+        }
 
-            if root.has-locked : locked-col := VerticalLayout {
-                spacing: Theme.s1;
-
-                Text {
-                    text: "Locked (futures)";
-                    color: Theme.muted;
-                    font-size: Theme.t-label;
-                    font-weight: 500;
-                    horizontal-alignment: right;
-                    accessible-role: none;
-                }
-
-                Text {
-                    accessible-role: AccessibleRole.content-info;
-                    // P6-G33 (062 item 1): the name carries the locked amount.
-                    accessible-label: "Locked futures balance " + self.text;
-                    text: root.locked;
-                    color: Theme.text;
-                    font-size: Theme.t-body;
-                    font-weight: 600;
-                    horizontal-alignment: right;
-                }
-            }
+        // P6-X36: the Maturing note, opened by the "i" button (the app's info
+        // pattern: a press shows it, a second press hides it). Wrapped, so it
+        // fits the 480 px card.
+        if root.note-open : maturing-note := Text {
+            text: "New mining and smartnode rewards. They can be spent once they are 101 blocks old (about 3½ hours).";
+            color: Theme.muted;
+            font-size: Theme.t-caption;
+            font-weight: 400;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.content-info;
+            accessible-label: self.text;
         }
     }
 
@@ -488,8 +582,9 @@ export component HomeScreen inherits Rectangle {
                 // rows Flickable, so the layout gives it its natural height at
                 // every window size (P5-B1-F1 finding 4: the fiat line no longer
                 // clips at 480×360).
-                // P6-UI2c: Pending and Locked (futures) ride INSIDE the balance
-                // card as a second row (label `t-label` muted, value body 600).
+                // P6-UI2c: the small balances (P6-X36: Locked (futures),
+                // Maturing, Pending) ride INSIDE the balance card as a second
+                // row (label `t-label` muted, value body 600).
                 // They used to sit outside, under the card, which read as three
                 // separate blocks. The card itself is the AvailableCard component
                 // above: content-sized at every window size (the fiat line no
@@ -501,7 +596,8 @@ export component HomeScreen inherits Rectangle {
                     fiat-tip: Home.fiat-tip;
                     pending: Home.pending-text;
                     locked: Home.locked-text;
-                    has-locked: Home.has-locked;
+                    maturing: Home.maturing-text;
+                    note-open <=> Home.maturing-note-open;
                 }
 
                 // Send / Receive: forward navigation (the VM pushes the routes).

@@ -371,9 +371,12 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_locked_text(SharedString::from(format::amount_string(
         vm.balances().future_locked_sats,
     )));
-    // P6-V10 (finding 014): the Locked row shows only while a future holds
-    // RTM — decided from the sats, never from the formatted string.
-    g.set_has_locked(vm.balances().future_locked_sats > 0);
+    // P6-X36 (Michael 11-26): maturing rewards on their own line, formatted
+    // as Pending and Locked are. All three lines always show ("0 RTM" when
+    // empty), so the card never jumps.
+    g.set_maturing_text(SharedString::from(format::amount_string(
+        vm.balances().maturing_sats,
+    )));
     // P6-X39: the figure, or the `≈ —` placeholder with its hover tip while
     // no price is available (lookups on); no line while lookups are off.
     match vm.fiat_line() {
@@ -565,6 +568,7 @@ mod tests {
                 confirmed_sats: 1_250_000_000,
                 unconfirmed_sats: 50_000_000,
                 future_locked_sats: 200_000_000,
+                maturing_sats: 0,
             }),
             tip: None,
             peers: None,

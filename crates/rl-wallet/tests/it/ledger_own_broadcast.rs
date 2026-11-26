@@ -202,7 +202,8 @@ fn fund(ledger: &mut Ledger) -> RawTx {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
     a
@@ -247,7 +248,8 @@ fn own_broadcast_holds_its_inputs() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -344,7 +346,8 @@ fn conflict_releases_the_held_inputs() {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -380,7 +383,8 @@ fn drop_releases_the_held_inputs() {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -444,7 +448,8 @@ fn mined_winner_spend_survives_the_loser_release() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         },
         "no spendable coins remain"
     );
@@ -580,7 +585,8 @@ fn reorg_keeps_the_held_inputs() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -634,7 +640,8 @@ fn reorg_then_conflict_releases() {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -679,7 +686,8 @@ fn instant_row_holds_its_inputs_on_own_broadcast() {
             available: 6900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
     assert!(
@@ -720,7 +728,8 @@ fn instant_row_holds_its_inputs_on_own_broadcast() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -750,7 +759,8 @@ fn instant_row_holds_its_inputs_on_own_broadcast() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
