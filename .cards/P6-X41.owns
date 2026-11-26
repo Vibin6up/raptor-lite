@@ -1,0 +1,16 @@
+# P6-X41 (asset_resolve source=raw: a busy creator's history over the cap falls back to the verbose tx height; stacked on P6-X32)
+.cards/P6-X41.owns
+.cards/P6-X41.*
+crates/rl-core/src/asset_meta.rs
+crates/rl-core/tests/it/asset_meta.rs
+.cards/P6-X32.owns
+.cards/P6-X32.*
+crates/rl-spv/src/sml/store.rs
+test-vectors/sml/snapshot-1460256.bin
+test-vectors/sml/README.md
+test-vectors/LOCK.sha256
+tools/suites/mainnet-ro.sh
+tools/suites/mainnet-spend.sh
+crates/rl-p2p/fuzz/Cargo.lock
+crates/rl-primitives/fuzz/Cargo.lock
+crates/rl-wallet/fuzz/Cargo.lock

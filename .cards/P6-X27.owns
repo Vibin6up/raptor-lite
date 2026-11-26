@@ -1,0 +1,13 @@
+# P6-X27 (scan / reorg durability: followed-fork note, fork rescan from the marker, pump coverage gate, quiet rounds; stacked on P6-X19)
+.cards/P6-X27.owns
+.cards/P6-X27.*
+.cards/P6-X19.owns
+.cards/P6-X19.*
+.cards/P6-X15.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/growth_pause.rs
+crates/rl-core/tests/it/fork_rescan_crash.rs
+crates/rl-core/tests/it/mainnet_shape.rs
+crates/rl-core/tests/it/scan_cancel.rs
+crates/rl-core/tests/it/scan_resume.rs
+crates/rl-spv/src/live/mod.rs

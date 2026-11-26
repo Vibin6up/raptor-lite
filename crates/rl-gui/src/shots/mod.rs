@@ -638,6 +638,9 @@ struct World {
     /// collides on the asset name ("already in use") and re-minting an NFT is
     /// refused by the node.
     issued_assets: Vec<(String, u8, String)>,
+    /// The idle auto-lock is off in this world (the live regtest world only,
+    /// see [`World::cfg`]).
+    auto_lock_off: bool,
 }
 
 /// The shared shot world: the offline mainnet world, the live regtest world (only when
@@ -699,7 +702,9 @@ impl ShotCtx {
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| format!("create {}: {e}", dir.display()))?;
-                Some(World::new(WorldKind::Regtest(ports), dir))
+                let mut world = World::new(WorldKind::Regtest(ports), dir);
+                world.auto_lock_off = true;
+                Some(world)
             }
             _ => None,
         };
@@ -1586,6 +1591,7 @@ impl World {
             self_address: String::new(),
             asset_suffix: asset_name_suffix(),
             issued_assets: Vec::new(),
+            auto_lock_off: false,
         }
     }
 
@@ -1655,14 +1661,23 @@ impl World {
     /// mainnet default + one dead endpoint; the regtest world dials the harness).
     fn cfg(&self) -> GuiConfig {
         let mut cfg = GuiConfig::defaults(self.dir.clone());
-        // Auto-lock disabled for every shot world (P6-FSHOTS): the issuance
+        // Auto-lock disabled in the live regtest world (P6-FSHOTS): its issuance
         // scenes pump for up to ASSET_ROW_WAIT_SECS with no user action while
         // the wallet's scan works through the DKG-batch backlog — the product's
         // 10-minute idle auto-lock (AppVm::on_auto_lock_tick) would lock the
         // wallet mid-run and the next scene that spends would die with "The
         // wallet is locked" (run 4's send-review SCENE-FAIL). Zero disables it
         // in the product (auto_lock.is_zero() short-circuits the tick).
-        cfg.auto_lock_minutes = 0;
+        // P6-X30: every other world keeps the product default (10). Those
+        // worlds render the Security page (`settings-security` offline,
+        // `settings-security-words` on the restore world), where a 0 showed
+        // "0" and "Enter between 1 and 60 minutes" in the Idle minutes box: a
+        // value no gui.toml can hold (the load clamps it into 1–60). Their
+        // waits stay far below ten minutes (the longest is the restore's
+        // 180 s), and each scene's rail pick counts as activity.
+        if self.auto_lock_off {
+            cfg.auto_lock_minutes = 0;
+        }
         match &self.kind {
             WorldKind::MainnetDead => {
                 cfg.connect = vec![(DEAD_ENDPOINT.0.to_string(), DEAD_ENDPOINT.1)];
@@ -2950,5 +2965,31 @@ mod asset_wait_tests {
         assert_eq!(asset_wait_from(Some(" 45 ")), 45);
         assert_eq!(asset_wait_from(Some("soon")), ASSET_ROW_WAIT_SECS);
         assert_eq!(asset_wait_from(Some("")), ASSET_ROW_WAIT_SECS);
+    }
+}
+
+#[cfg(test)]
+mod auto_lock_world_tests {
+    use super::{World, WorldKind};
+    use rl_gui::config::AUTO_LOCK_MINUTES;
+
+    /// P6-X30: the worlds that render the Security page (`settings-security`
+    /// on the offline world, `settings-security-words` on the restore world)
+    /// run a value the product can hold. A 0 put "0" and the range error
+    /// "Enter between 1 and 60 minutes" in the shot's Idle minutes box.
+    #[test]
+    fn security_page_worlds_run_a_real_auto_lock_value() {
+        let dir = std::env::temp_dir().join("rl-ui-shots-x30-unit");
+        let offline = World::new(WorldKind::MainnetDead, dir.clone());
+        assert_eq!(offline.cfg().auto_lock_minutes, 10, "the product default");
+        let restore = World::new(
+            WorldKind::Regtest(vec![("127.0.0.1".to_string(), 1)]),
+            dir.clone(),
+        );
+        assert!(AUTO_LOCK_MINUTES.contains(&restore.cfg().auto_lock_minutes));
+        // The live regtest world (issuance scenes) keeps it off (P6-FSHOTS).
+        let mut live = World::new(WorldKind::Regtest(vec![("127.0.0.1".to_string(), 1)]), dir);
+        live.auto_lock_off = true;
+        assert_eq!(live.cfg().auto_lock_minutes, 0);
     }
 }
