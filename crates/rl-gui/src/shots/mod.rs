@@ -2888,7 +2888,8 @@ fn parse_hex_after(out: &str, marker: &str) -> Result<String, ShotError> {
 }
 
 /// The colour scheme this run renders (P6-THEMES): `RL_SHOTS_SCHEME=classic|blue|ink`,
-/// default Raptoreum Classic. A run in another scheme writes to `ui-shots-<scheme>/` so
+/// default Raptoreum Classic (the shot baseline; the app itself starts on Blue since P6-X40).
+/// A run in another scheme writes to `ui-shots-<scheme>/` so
 /// the Classic baseline stays as it was. An unknown name is refused by the binary at start.
 pub fn scheme() -> rl_gui::config::Scheme {
     std::env::var("RL_SHOTS_SCHEME")
