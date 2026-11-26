@@ -698,9 +698,11 @@ pub enum Event { /* … */ Consolidation(ConsolidationProgress) }               
   1-input self-send is not one. Activity and Home title such a row "Input consolidation", over its label.
 
 **Encrypted wallet-file backup and its restore (P6-V23, finding 065 A; Michael 11-22 and 11-24; additive contract
-change).** Two calls, one result type and five `CoreError` variants, each with a plain-words message:
+change).** Two calls, one result type and six `CoreError` variants, each with a plain-words message:
 `BackupFileExists`, `BackupDamaged`, `BackupTooNew`, `WalletAlreadyHere` ("This wallet is already on this
-computer.") and `BackupOldFormat` (P6-X02, below).
+computer."), `BackupOldFormat` (P6-X02, below) and `BackupInDataFolder` (P6-X29: "Choose a folder outside Raptor
+Lite's data folder."; a backup target inside the data folder is refused before the password is checked, and
+`rl-cli backup` exits `1`).
 
 **Backup format version 2 (P6-X02, closing-review finding 201; Michael 11-24: "Fix in v1").** The first format's
 only check was an unkeyed SHA-256, so an edited backup (other contacts, other settings) restored cleanly. The
