@@ -128,8 +128,8 @@ The wallet stores everything under one data directory:
 Both the GUI and `rl-cli` use the same directory, so a wallet you create in one is visible in
 the other. To use a different one, set the environment variable `RL_DATA_DIR` to its path before
 you start either program, on Windows too (PowerShell: `$env:RL_DATA_DIR = 'D:\folder'`, then
-start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`, or `rl-gui.exe`
-in the folder you installed to). The variable lasts only for
+start the app from that window: `& "$env:LOCALAPPDATA\Programs\Raptor Lite\rl-gui.exe"`, or
+`& 'D:\your folder\rl-gui.exe'` if you installed to another folder). The variable lasts only for
 that window: started from the Start menu, the app uses the default folder again. `rl-cli` also takes `--data-dir <PATH>`, which wins over the
 variable; the app has no such option.
 
@@ -311,8 +311,9 @@ Every address in **Your addresses** is checked against your wallet's keys before
 If an address in the wallet file was changed outside Raptor Lite, the wallet refuses the whole
 list (no new rows appear), and a message stays on screen until you close it (Escape): "The
 wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its
-words or a backup." The address at the top of Receive and **New address** do the same. Do not
-use an address from an older screenshot or note of that list.
+words or a backup." Newer messages wait behind it until then. The address at the top of
+Receive and **New address** do the same. Do not use an address from an older screenshot or note
+of that list.
 
 Addresses start with `R` on mainnet. Send RTM to this address from any Raptoreum source.
 
@@ -409,25 +410,31 @@ code, or a sending window that closed, also shows this way, since no sheet is le
 The transaction is written to two peers and a third — left unwritten — must relay it back as an
 echo. Until the network confirms it, the payment appears in **Activity** (below). A send that
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
-for the network to confirm it". If a peer rejected it, the warning gives that peer's reason and
-adds "This payment may still go through; check Activity before sending again". Once a peer has
-taken it, the send fails only when *every* peer it was written to rejects it, and that is always
-at least two peers: the app says "The network rejected the send" with the reason, and the same
-"may still go through" line, because another peer may already have passed it on. The payment is
-then taken out of the wallet and its coins are free again (unless the network has already shown
-it). Either way, check Activity before you send again. If only one of the two peers took the
+for the network to confirm it. The coins stay reserved until it confirms (up to 48 h)". If a
+peer rejected it, the warning also gives that peer's reason and "This payment may still go
+through; check Activity before sending again". If only one of the two peers took the
 transaction and no extra peer took it later (below), the app also says "Sent to one peer only —
-the second peer did not take it".
+the second peer did not take it". The warning with a peer's reason and the one-peer message stay
+on screen until you close them (Escape); newer messages wait behind them.
 
-*One peer never decides alone.* If only one peer took the payment and it rejects it, Raptor
-Lite asks one more peer, in a different part of the network. If that peer rejects it too, the
-send fails as above. If no such peer can be reached, the payment shows as Unconfirmed with the
-first peer's reason and "Sent to one peer only". If that peer takes it but gives no answer within
-the 30 s, the payment shows as Unconfirmed with the first peer's reason, without "Sent to one peer
-only" (two peers took it); it may still go through, so check Activity before sending again.
+Once a peer has taken it, the send fails only when *every* peer it was written to rejects it,
+and those are always at least two peers in different parts of the network. A reject that means
+the network already has this payment, or another spend of the same coins, never counts. When the
+send fails, the app says "Two network peers refused the send" with the reason, then "Nothing was
+recorded; you can send again": the payment is taken out of the wallet and its coins are free
+again (unless the network has already shown it).
 
-If the network refuses the send because its fee was too low, the app says so ("The network
-refused the send: its fee was too low") and the Send form offers one button,
+*One part of the network never decides alone.* If the peers that rejected the payment are all
+in one part of the network (only one peer took it, or both peers sit in the same part), Raptor
+Lite asks one more peer, in a part of the network none of its other peers are in. If that peer
+rejects it too, the send fails as above. If no such peer can be reached, the payment shows as
+Unconfirmed with the reject reason, and with "Sent to one peer only" when only one peer took it.
+If that peer takes it but gives no answer within the 30 s, the payment shows as Unconfirmed with
+the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still go
+through, so check Activity before sending again.
+
+If every peer that refused the send gave its low fee as the reason, the app says so ("Two
+network peers refused the send: its fee was too low") and the Send form offers one button,
 **Send again at Priority (2 sat/vB)**. It opens a new review for the same payment over the
 same coins at the Priority rate — the same recipient and amount; only the fee and your change
 differ — so only one of the two can ever go through. Nothing is sent until you confirm it. The
@@ -615,8 +622,8 @@ private. The button is off while the wallet is locked, and a lock closes the she
 Opened from the keyboard, the sheet starts with the focus on the **From** day, and a day button opens the
 date picker with the focus on its month wheel (the arrow keys roll it). While the sheet is open, the
 page under it is out of the Tab order except its Back arrow, which the sheet covers: Tab still reaches
-it, the top bar and the side menu, and pressing it works like Escape. Closing the sheet from the
-keyboard puts the focus back on **Export transactions…**. A screen reader
+it, the top bar and the side menu, and pressing it works like Escape. If you used the keyboard in
+the sheet last, closing it puts the focus back on **Export transactions…**. A screen reader
 reads the From and To days as buttons ("From: …", "To: …") and can press them.
 
 ### Input consolidation
@@ -701,9 +708,10 @@ The **Settings** screen leads to three pages, **Network and peers**, **Security*
 (**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
 section.
 
-**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** (the
-default on a new install) and **Ink**. Picking one applies at once and is saved in `gui.toml`
-as `scheme`.
+**Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
+**Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
+starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
+`scheme` yet, the scheme is **Blue**.
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.
@@ -714,7 +722,9 @@ times follow your computer's time zone, and the greyed-out **Time zone** drop-do
 zone. Turn the switch on to pick a zone: open the drop-down, type to search, use Up and Down to
 move, Return to pick and Escape to close. Each zone shows its short name and its offset now,
 for example "America/New_York (EST, UTC-5)". Turning the switch off keeps your pick for next
-time but stops using it. Dates and times on Home, in Activity and in a transaction's detail
+time but stops using it. If the saved zone is one this version does not know (it was renamed,
+or a newer version saved it), the app starts with the switch off and uses your computer's zone;
+your other settings are kept. Dates and times on Home, in Activity and in a transaction's detail
 follow this zone, and the detail's time carries the zone's short name for that moment, for
 example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offset, such as
 "UTC+4"). The date in a backup file's suggested name follows it too.
@@ -1143,4 +1153,6 @@ sentence) · `2` vault / wrong password, 2FA code or a closed sending window (at
 error (I/O, no wallet, wallet or
 backup file already exists, runtime) · `4` import parse error (the restore/import source or
 backup file is malformed or damaged, or from an early test build or a newer version) · `5` sync
-timed out before reaching steady state.
+timed out before reaching steady state. A send that exits `3` with "broadcast rejected" was
+refused by two network peers and nothing was recorded: read the reason before you send again,
+and never let a script retry it blindly.
