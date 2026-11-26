@@ -1271,3 +1271,50 @@ fn restore_mode_cards_take_tab_space_and_arrows() {
     pump();
     assert_eq!(checked("Fast"), Some(true), "Right picks Fast again");
 }
+
+/// P6-W36 (delta review a3 F1): a pointer click on the other card leaves no
+/// stale ring (Tab to Fast, then a click on Private: no ring on either card),
+/// and each card's radio (role, label, state) is its keyboard stop, the
+/// element that holds the focus, whose default action picks the card. Red:
+/// `private-click` cleared only Private's flag, so Fast kept its ring; the
+/// radio was the pointer TouchArea, which never holds the focus.
+#[test]
+fn restore_mode_cards_drop_a_stale_ring_and_the_radio_is_the_focused_stop() {
+    let (app, _vm) = app_at(Screen::OnboardingRestore, 1024.0, 900.0);
+    let fast = control(app.as_ref(), "Fast");
+    tab_until(app.as_ref(), &fast, "the Fast card", 60);
+    let private = control(app.as_ref(), "Private");
+    click(app.as_ref(), &private);
+    pump();
+    assert_eq!(
+        control(app.as_ref(), "Private").accessible_checked(),
+        Some(true),
+        "the click picks Private"
+    );
+    let cards = [Bx::of(&fast), Bx::of(&private)];
+    let r = rings(app.as_ref());
+    assert!(
+        !r.iter().any(|b| cards.iter().any(|c| b.marks(c))),
+        "no ring on either card after a pointer click (rings {r:?})"
+    );
+
+    for (label, other) in [("Fast", "Private"), ("Private", "Fast")] {
+        let card = control(app.as_ref(), label);
+        assert_eq!(
+            card.type_name().as_deref(),
+            Some("ModeCardKeys"),
+            "the {label} radio is the card's keyboard stop"
+        );
+        card.invoke_accessible_default_action();
+        pump();
+        assert_eq!(
+            control(app.as_ref(), label).accessible_checked(),
+            Some(true),
+            "the default action picks {label}"
+        );
+        assert_eq!(
+            control(app.as_ref(), other).accessible_checked(),
+            Some(false)
+        );
+    }
+}
