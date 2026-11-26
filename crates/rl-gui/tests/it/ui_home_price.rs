@@ -737,26 +737,22 @@ fn h_a_currency_change_clears_a_typed_fiat_amount() {
 }
 
 /// The next Core call from this thread goes to the lane that the held lookup
-/// does NOT block. The handle deals calls to its two lanes in turn; a probe
-/// that answers ran on the free lane (so a second one is parked behind the
-/// held lookup), one that does not answer is itself parked there.
+/// does NOT block. Since P6-X31 the handle deals each call to the least loaded
+/// lane, so while the lookup holds one lane every call runs on the free one; a
+/// probe that answers proves it (the old round-robin helper expected every
+/// second call to park behind the held lookup).
 fn next_call_misses_the_held_lane(handle: &CoreHandle) {
-    let probe = || {
-        let (tx, rx) = std::sync::mpsc::channel();
-        handle.call(
-            |_, _| (),
-            move |res| {
-                let _ = tx.send(res.is_ok());
-            },
-        );
-        rx
-    };
-    if probe().recv_timeout(Duration::from_secs(5)).is_ok() {
-        assert!(
-            probe().recv_timeout(Duration::from_millis(500)).is_err(),
-            "the second probe waits behind the held lookup"
-        );
-    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    handle.call(
+        |_, _| (),
+        move |res| {
+            let _ = tx.send(res.is_ok());
+        },
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "a call made while the lookup is held runs on the free lane"
+    );
 }
 
 /// A late answer for the old currency (the focus's check-first item 1): a
