@@ -430,8 +430,8 @@ Lite asks one more peer, in a part of the network none of its other peers are in
 rejects it too, the send fails as above. If no such peer can be reached, the payment shows as
 Unconfirmed with the reject reason, and with "Sent to one peer only" when only one peer took it.
 If that peer takes it but gives no answer within the 30 s, the payment shows as Unconfirmed with
-the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still go
-through, so check Activity before sending again.
+the first peer's reason, without "Sent to one peer only" (at least two peers took it); it may still
+go through, so check Activity before sending again.
 
 If every peer that refused the send gave its low fee as the reason, the app says so ("Two
 network peers refused the send: its fee was too low") and the Send form offers one button,
@@ -637,10 +637,10 @@ coins into a few large ones, paid to one of this wallet's own addresses. Only th
 the wallet.
 
 - **Combine coins smaller than** — the threshold in RTM, 200 RTM to start. Every coin under it
-  that is in a block (one confirmation or more) and that a normal send could spend is combined. Coins that are locked in a future,
-  mining and smartnode rewards younger than 101 blocks (Home's **Maturing** amount), coins still
-  unconfirmed, and coins worth less than the fee to move them are left as they are, and the
-  summary counts them.
+  that is in a block (one confirmation or more) and that a normal send could spend is combined.
+  Coins that are locked in a future, and mining and smartnode rewards younger than 101 blocks
+  (Home's **Maturing** amount), are left as they are. Coins still unconfirmed and coins worth
+  less than the fee to move them are left too, and the summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
   wallet's used or labelled addresses. **Unused address** fills in the address the Receive
   screen shows, and the same one again on a second press until it is paid. If the wallet file
@@ -712,6 +712,7 @@ section.
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
 starts with **Light** and **Blue**. An upgrade keeps what you saved; if `gui.toml` holds no
 `scheme` yet, the scheme is **Blue**.
+
 **Explorer links** (on by default) make the transaction id and the addresses in a transaction's
 detail open the block explorer in your browser; turning the switch off removes the links at
 once, no restart.
@@ -905,14 +906,16 @@ another name." The app never writes the file's
 path to its log, and the line that says the backup was saved names the file, not its folder.
 
 *Where it can't go.* A backup can't be saved inside Raptor Lite's data folder (the wallet
-itself lives there, so a copy beside it protects little): the app says
-"Choose a folder outside Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses
-it too, before it reads the password. If the wallet locks while
+itself lives there, so a copy beside it protects little), or inside its wallets or chain
+folder (also when that folder is linked elsewhere): the app says "Choose a folder outside
+Raptor Lite's data folder." and saves nothing. `rl-cli backup` refuses it too; a file inside
+the data folder itself is refused before it reads the password. If the wallet locks while
 the Save dialog is open, nothing is saved; after you unlock, the app says "The wallet locked
 while the Save dialog was open. Nothing was saved." On Linux the dialog comes from the desktop
 portal (`xdg-desktop-portal`) or `zenity`; with neither installed the app says "No file dialog
 is available. Install xdg-desktop-portal or zenity, then try again." The same rules hold for
-**Export transactions** (see [Tools](#tools)).
+**Export transactions** (see [Tools](#tools)), except that it checks only the data folder
+itself, not a wallets or chain folder linked elsewhere.
 
 What the file holds: the wallet's vault, locked with your password — the keys from the words
 *and* any keys you imported — plus, readable to anyone who has the file, your addresses, labels,
@@ -1122,7 +1125,7 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
-| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives: one inside it exits `1` with `the backup can't go in the data directory: choose a folder outside it`, before the password is read. Keep the file private. `--json`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the 2FA code when 2FA is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. FILE must be outside the data directory, where the wallet itself lives, and outside its wallets and chain folders (also when one is linked elsewhere): such a FILE exits `1` with `the backup can't go in the data directory: choose a folder outside it`. One inside the data directory itself exits before the password is read. Keep the file private. `--json`. |
 | `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2` with `wrong password, or the backup file is damaged: enter the wallet password the backup was made with` (a backup damaged in its header fails the same check, so it gets the same message and exit code); another damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
@@ -1147,12 +1150,11 @@ Commands:
 Run `rl-cli <command> --help` for every flag on a command.
 
 **Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, a `backup --out` inside
-the data directory, or a new password the password rule refuses: the message is the rule's
-sentence) · `2` vault / wrong password, 2FA code or a closed sending window (at
-`restore-backup`, a wrong password and a backup damaged in its header look the same) · `3` store
-error (I/O, no wallet, wallet or
-backup file already exists, runtime) · `4` import parse error (the restore/import source or
-backup file is malformed or damaged, or from an early test build or a newer version) · `5` sync
-timed out before reaching steady state. A send that exits `3` with "broadcast rejected" was
-refused by two network peers and nothing was recorded: read the reason before you send again,
-and never let a script retry it blindly.
+the data directory or its wallets or chain folder, or a new password the password rule refuses:
+the message is the rule's sentence) · `2` vault / wrong password, 2FA code or a closed sending
+window (at `restore-backup`, a wrong password and a backup damaged in its header look the same) ·
+`3` store error (I/O, no wallet, wallet or backup file already exists, runtime) · `4` import
+parse error (the restore/import source or backup file is malformed or damaged, or from an early
+test build or a newer version) · `5` sync timed out before reaching steady state. A send that
+exits `3` with "broadcast rejected" was refused by two network peers and nothing was recorded:
+read the reason before you send again, and never let a script retry it blindly.
