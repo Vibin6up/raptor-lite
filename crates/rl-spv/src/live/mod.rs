@@ -138,6 +138,11 @@ const FORK_WALK_MAX: u64 = 2000;
 /// (`Reorg{F}`, scan marker rewound). Empty is "none pending".
 pub const FORK_FOLLOWED_SETTING: &str = "fork_followed_at";
 
+/// How long the followed-fork note waits for another writer of the wallet
+/// db before it refuses (P6-X27's design: "locked for more than 5 s
+/// refuses").
+const FORK_NOTE_BUSY_WAIT: Duration = Duration::from_secs(5);
+
 /// P4F-11: the most branch headers the fork probe will FETCH for the
 /// work comparison (Core serves ≤ 2000 records per reply; the cap is the
 /// probe phase's resource bound — a longer branch is refused, PLAN
@@ -4865,13 +4870,18 @@ impl LiveNet {
     /// clears it, so a process that ends after the truncation still rolls
     /// the ledger back on its next start. No wallet db: nothing to roll
     /// back. A failed write is an error and nothing is truncated (the next
-    /// pass follows the fork again).
+    /// pass follows the fork again). P6-X34 (a4 Gemini p2 F3): the write
+    /// waits up to [`FORK_NOTE_BUSY_WAIT`] for another writer of the wallet
+    /// db (without a busy timeout any concurrent write failed it at once
+    /// and aborted the header pass); a db locked for longer, or read-only,
+    /// still refuses.
     fn record_fork_followed(store_dir: &Path, fork: u64) -> Result<(), LiveError> {
         let Some(path) = Self::wallet_db_path(store_dir) else {
             return Ok(());
         };
         Connection::open(&path)
             .and_then(|c| {
+                c.busy_timeout(FORK_NOTE_BUSY_WAIT)?;
                 c.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)\n\
                      ON CONFLICT(key) DO UPDATE SET\n\
@@ -8079,6 +8089,50 @@ mod tests {
             stored_at, "2000-01-01T00:00:00Z",
             "the old stamp is replaced"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X34 (a4 Gemini p2 F3): the followed-fork note waits for another
+    /// writer of the wallet db. A second connection holds the write lock
+    /// (`BEGIN IMMEDIATE`) for ~150 ms; the note must land once it lets go.
+    /// Without the busy timeout the write failed at once with "database is
+    /// locked" and the fork follow was abandoned.
+    #[test]
+    fn x34_fork_note_waits_for_a_busy_wallet_db() {
+        let dir = headers_store("x34-note-busy", 5);
+        std::fs::create_dir_all(dir.join("wallets")).unwrap();
+        let db = dir.join("wallets").join("w.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (\n\
+             key        TEXT PRIMARY KEY,\n\
+             value      TEXT NOT NULL,\n\
+             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))\n\
+             );",
+        )
+        .unwrap();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let other = Connection::open(&db).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                other.execute_batch("COMMIT").unwrap();
+            })
+        };
+        locked_rx.recv().expect("the other writer holds the lock");
+        LiveNet::record_fork_followed(&dir, 40).expect("the note waits for the other writer");
+        holder.join().unwrap();
+        let note: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![FORK_FOLLOWED_SETTING],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "40");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3094,7 +3094,16 @@ impl SpvRuntime {
     /// nothing reports synced), and the caller must not scan. A start
     /// past the tip reads no chain, so it is never held.
     fn hold_uncovered(&mut self, start: u64) -> bool {
-        if start > self.tip.height || self.side.covers(start) {
+        self.hold_uncovered_under(start, self.tip.height)
+    }
+
+    /// [`Self::hold_uncovered`] against an explicit chain top. The fork
+    /// rescan passes the round's tip from before its `Reorg`: that event
+    /// lowers `self.tip` to the fork (down to 0 for a followed-fork note
+    /// that does not parse), and a start measured against the lowered tip
+    /// would read as "past the tip, nothing to scan" and never be held.
+    fn hold_uncovered_under(&mut self, start: u64, top: u64) -> bool {
+        if start > top || self.side.covers(start) {
             return false;
         }
         // The round's refresh above the header pass (P6-F012) asks the
@@ -3115,12 +3124,7 @@ impl SpvRuntime {
         }
         self.uncovered_below = Some(base);
         self.pump_uncovered = true;
-        self.emit_sync(
-            SyncPhase::Scanning,
-            start.saturating_sub(1),
-            self.tip.height,
-            None,
-        );
+        self.emit_sync(SyncPhase::Scanning, start.saturating_sub(1), top, None);
         true
     }
 
@@ -4664,8 +4668,11 @@ impl SpvRuntime {
             // rewound marker stays, so the next round comes back to it):
             // a side that raised the start to its base would report the
             // tip as scanned and the marker would pass the blocks between.
+            // The gate measures against the tip from before this round's
+            // `Reorg` (see `hold_uncovered_under`).
             let from = (!watch.is_empty()).then(|| self.scan_start().min(f.saturating_add(1)));
-            if let Some(from) = from.filter(|&s| !self.hold_uncovered(s)) {
+            let top = prev_tip.max(self.tip.height);
+            if let Some(from) = from.filter(|&s| !self.hold_uncovered_under(s, top)) {
                 match self.side.scan(&watch, from) {
                     Ok(ph) => {
                         // The same resume persistence as the side's scan
@@ -12737,6 +12744,56 @@ mod v41a_tests {
             "the payment is booked once the headers cover the marker"
         );
         assert_eq!(fx.scanned_height(), Some(160));
+        assert_eq!(spv.uncovered_below, None);
+    }
+
+    /// P6-X34 (a4 Gemini p1 F3): a followed-fork note that does not parse
+    /// reads as 0, a full rollback: the marker is rewound to 0 and the
+    /// fork rescan would start at 1, below the stored headers (base 50).
+    /// The rescan is held: nothing is scanned from 1, the marker stays at
+    /// 0 (never at the tip over `[1..50)`), and the round reports the gap
+    /// until the store covers the start. Then the next round scans from 1.
+    #[test]
+    fn x34_corrupt_fork_note_rescan_waits_for_coverage() {
+        let fx = Fixture::new("x34-corrupt-note");
+        let pay = tx(&[], &[(fx.hash(false, 0), 100_000)], 1);
+        let side = Arc::new(PumpSide::new(&fx.path, 100, BTreeMap::new()));
+        let watch = RtWatch::new(fx.rt.clone(), false);
+        let mut spv = fx.spv(side.clone());
+        spv.startup(&watch).expect("the startup completes");
+        assert_eq!(fx.scanned_height(), Some(100));
+
+        side.txs.lock().expect("txs lock").insert(70, vec![pay]);
+        side.store_base.store(50, Ordering::SeqCst);
+        fx.db()
+            .settings_set(rl_spv::live::FORK_FOLLOWED_SETTING, "corrupt")
+            .expect("the damaged note");
+        for round in 1..=2 {
+            spv.pump(&watch).expect("a held round completes");
+            assert_eq!(
+                fx.count("SELECT COUNT(*) FROM transactions"),
+                0,
+                "round {round}: no scan from 1 below the stored headers"
+            );
+            assert_eq!(
+                fx.scanned_height(),
+                Some(0),
+                "round {round}: the marker stays at the rollback point"
+            );
+            assert!(
+                spv.uncovered_below.is_some(),
+                "round {round}: the gap is reported"
+            );
+        }
+
+        side.store_base.store(0, Ordering::SeqCst);
+        spv.pump(&watch).expect("the covered round completes");
+        assert_eq!(
+            fx.count("SELECT COUNT(*) FROM transactions"),
+            1,
+            "the payment is booked by the scan from 1"
+        );
+        assert_eq!(fx.scanned_height(), Some(100));
         assert_eq!(spv.uncovered_below, None);
     }
 
