@@ -1,0 +1,7 @@
+# P6-X25 (SML liveness follow-ups: replace a known-stale latest row; sparse callers get the latest row's header; state_at checks the held header; islock comment)
+.cards/P6-X25.owns
+crates/rl-spv/src/sml/sync.rs
+crates/rl-spv/src/sml/mod.rs
+crates/rl-spv/src/live/mod.rs
+crates/rl-spv/src/mempool/islock.rs
+crates/rl-spv/tests/it/isdlock_pool.rs
