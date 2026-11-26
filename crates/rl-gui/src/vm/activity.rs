@@ -730,6 +730,10 @@ impl ActivityVm {
         }
         match self.pages.get(&self.key(None)) {
             None => true,
+            // P6-X48 review C1: a failed page holds `more` false, which is not
+            // "every page loaded": take only rows above its cursor (none on a
+            // failed first page), so the next visit still asks page 1.
+            Some(s) if s.failed => s.cursor.is_some_and(|c| (tx.timestamp, tx.txid) > c),
             Some(s) if !s.more => true,
             Some(s) => s.cursor.is_none_or(|c| (tx.timestamp, tx.txid) > c),
         }
@@ -2327,6 +2331,34 @@ mod tests {
         assert!(vm.next_page_plan().is_empty(), "no ask by itself");
         vm.enter();
         assert_eq!(run_first(&mut vm, &core), 1, "the next visit asks again");
+        assert_eq!(shown(&vm).len(), 200, "page 1 landed");
+    }
+
+    /// P6-X48 review C1: a `TxChanged` after a failed first page must not stand
+    /// in for the history. The view takes no new row, so the next visit still
+    /// asks page 1 again.
+    #[test]
+    fn a_new_transaction_after_a_failed_first_page_does_not_block_the_retry() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        let mut t = tx(9_999, 2_000_000_000, TxStatus::Confirmed, 5);
+        t.height = Some(990);
+        vm.apply_tx(&t);
+        assert!(
+            shown(&vm).is_empty(),
+            "a failed first page takes no new rows"
+        );
+        vm.enter();
+        assert_eq!(
+            run_first(&mut vm, &core),
+            1,
+            "the next visit asks page 1 again"
+        );
         assert_eq!(shown(&vm).len(), 200, "page 1 landed");
     }
 
