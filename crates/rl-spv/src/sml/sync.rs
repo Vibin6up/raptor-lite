@@ -29,6 +29,8 @@ use rl_primitives::block::BlockHeader;
 use rl_primitives::hash::Hash256;
 use rusqlite::Connection;
 
+use crate::store::Store;
+
 use super::fetch::{DIFF_DEADLINE, MnListFetcher, TcpMnListFetcher, ZERO_BASE_DEADLINE};
 use super::store::SmlStore;
 use super::{SmlError, SmlState, StoredQuorum, apply_diff};
@@ -67,6 +69,29 @@ impl SmlHeaderSource for SliceHeaders<'_> {
             .find(|(h, _)| *h == height)
             .map(|(_, h)| *h)
     }
+}
+
+/// P6-X25 (X18-R note 2): our stored header at the latest SML row's height,
+/// when that row sits below `below` — the pair a sparse caller adds to its
+/// [`SliceHeaders`] (the live SML phase's single `(target, header)`, the
+/// ChainLock window `nHeight − 8 ..= nHeight`), so that
+/// [`SmlSync::state_at`] can test the row against our chain. Without it
+/// the P6-X18 chain check cannot disprove a row whose header the source
+/// lacks: a latest row left on a replaced block below the target stays the
+/// diff base, Core refuses a base off its chain, and every round fails
+/// (closed) until a caller with full headers saves forward.
+///
+/// `None` when no row is stored, the row is the empty state, it is at or
+/// above `below` (never a diff base for `below`; at `below` the caller's own
+/// pair checks it), or we hold no header there (below the store's base). A
+/// row that cannot be read is also `None`: `state_at` reads it next and
+/// reports that error itself.
+pub fn latest_row_header(store: &mut Store, below: u64) -> Option<(u64, BlockHeader)> {
+    let height = u64::from(SmlStore::load_latest(store.db()).ok()??.height());
+    if height == 0 || height >= below {
+        return None;
+    }
+    store.read_header(height).map(|header| (height, header))
 }
 
 /// SML sync driver (PLAN §5.2 step 4). `F` defaults to
@@ -311,12 +336,14 @@ impl<F: MnListFetcher> SmlSync<F> {
     /// a stored snapshot whose block hash differs from our header at its
     /// height (saved on a block a reorg replaced — P6-X18) is skipped as if
     /// it were absent: the fetch then starts from an older snapshot that
-    /// is on our chain, or from the full list (zero base). Skipped rows are
-    /// left in the store, not deleted: the sliding latest row is replaced
-    /// by the next forward save.
+    /// is on our chain, or from the full list (zero base). Skipped periodic
+    /// rows are left in the store, not deleted; a skipped latest row is
+    /// replaced by the state this call fetches (below).
     ///
-    /// The latest row is never moved backwards: a state fetched for a
-    /// target below the latest stored height is returned, not saved.
+    /// The latest row is never moved backwards past a row on our chain: a
+    /// state fetched for a target below the latest stored height is
+    /// returned, not saved — unless the latest row is known to be off our
+    /// chain (P6-X25), which the fetched state then replaces.
     pub async fn state_at<H: SmlHeaderSource>(
         &self,
         db: &Connection,
@@ -330,10 +357,19 @@ impl<F: MnListFetcher> SmlSync<F> {
         let header = headers
             .header_at(height)
             .ok_or_else(|| SmlError::MissingHeader(height))?;
-        let base = Self::base_at(db, headers, height)?;
+        let mut base = Self::base_at(db, headers, height)?;
         if base.height() as u64 == height {
-            // `base_at` matched its block hash against `header` (P6-X18).
-            return Ok((base, false));
+            // P6-X25 (X18-R note 4): served only against the header THIS
+            // call holds, not a second `header_at` answer. Height 0 is the
+            // fresh state (no block hash to compare, nothing to fetch: the
+            // genesis block carries no list), served as before — the live
+            // SML phase asks for it while the tip is below FINALITY_DELAY.
+            if height == 0 || base.block_hash() == header.hash() {
+                return Ok((base, false));
+            }
+            // Only a source that answered two ways for one height gets
+            // here: the row is neither served nor offered as a diff base.
+            base = SmlState::empty();
         }
         let mut cursors = SmlCursors::load(db)?;
         let new_state = match self
@@ -353,8 +389,11 @@ impl<F: MnListFetcher> SmlSync<F> {
             }
         };
         record_new_quorums(db, &base, &new_state, height as u32)?;
+        // The latest row never moves back past a row on our chain. A row
+        // known to be off it (P6-X25, X18-R note 1) is replaced whatever its
+        // height, so the next call at that height needs no fetch.
         match SmlStore::load_latest(db)? {
-            Some(latest) if latest.height() as u64 >= height => {} // never move back
+            Some(latest) if latest.height() as u64 >= height && on_our_chain(&latest, headers) => {}
             _ => SmlStore::save(db, &new_state)?,
         }
         Ok((new_state, true))
@@ -503,8 +542,10 @@ impl<F: MnListFetcher> SmlSync<F> {
 /// checkpoint-seeded chain) cannot disprove it, so the row stays usable as
 /// a diff base: [`apply_diff`] verifies the result against our header at
 /// the target height whatever the base, and Core refuses a base off its
-/// active chain. [`SmlSync::state_at`] holds the header at the asked
-/// height, so a snapshot it serves without a fetch is always checked.
+/// active chain. The sparse callers therefore add the latest row's own
+/// header ([`latest_row_header`], P6-X25). [`SmlSync::state_at`] serves a
+/// snapshot without a fetch only after comparing it with the header it
+/// holds for the asked height.
 fn on_our_chain<H: SmlHeaderSource>(state: &SmlState, headers: &H) -> bool {
     state.height() == 0
         || headers
