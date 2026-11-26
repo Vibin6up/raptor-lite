@@ -1,0 +1,3 @@
+# P6-X42 (regtest mining RPC timeout grows with the block count)
+.cards/P6-X42.owns
+tools/regtest/rl_env.py
