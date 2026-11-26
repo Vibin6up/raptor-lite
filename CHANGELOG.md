@@ -25,7 +25,11 @@ needed — the wallet keeps working if the Electrum servers disappear.
   restore, or an import from a `dumpwallet` file, a WIF key or an account xpub; a restore
   birthday bounds how far back the scan goes. A scan that stops while it stores a block's
   payments scans that block again, so no payment is skipped. The same holds when the chain
-  reorganises during a scan, even if the app closes before the scan ends.
+  reorganises during a scan, even if the app closes before the scan ends. When a scan finds
+  new addresses and then stops before it is done (the app closes or the scan pauses), it scans
+  those blocks again for them when it goes on. New blocks keep arriving while that
+  re-scan waits for peers, and if the wallet can't read where the re-scan starts, the scan stops
+  instead of skipping it.
 - Receiving: the next unused receive address, with optional labels.
 - Sending: RTM spends with the **Minimum** (1 sat/vB, the default) and **Priority** (2 sat/vB)
   fee presets or a custom sat/vB rate, **Send all**, **Fee included**, a fiat-amount mode, the
@@ -37,22 +41,28 @@ needed — the wallet keeps working if the Electrum servers disappear.
   rejected it share one part, one more peer from another part is asked. A refused send is taken
   back out of the wallet, so you can send again; an unconfirmed one keeps its coins reserved
   until it confirms, or until it is dropped after 48 h without a sign of it on the network.
-- The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
-  password opens; with **Ask again before sending** off (Settings → Security) there is no window.
-- Two-step unlock (2FA): a code from an authenticator app at every unlock and for the
-  sensitive actions, with a reset for a lost phone (the recovery words, or a reset code for a
-  wallet made from imported keys).
+- The sending window: sending needs a 5-minute window that the code (Two-Factor Authentication
+  (2FA) on) or the password opens; with **Ask again before sending** off (Settings → Security)
+  there is no window.
+- 2FA: a code from an authenticator app at every unlock and for the sensitive actions, with a
+  reset for a lost phone (the recovery words, or a reset code for a wallet made from imported
+  keys).
 - Futures (type-7 locks): send RTM now that the receiver can spend only after a set number
   of blocks or a set time, with the spork-22 special fee shown before you confirm; a list of
-  locks with the unlock countdown.
+  locks with the unlock countdown. **Confirm and send** stays off until the future is built; a
+  build that fails never turns into a plain payment, and one still running when you leave the
+  sheet is dropped.
 - Assets: per-asset holdings (fungible and unique), asset transfers behind a verified-metadata
   gate, and optional IPFS asset previews.
 - An address book: named contacts you can add, edit and delete.
-- Balances: available (with an optional fiat value), pending, and locked (futures).
+- Balances: available (with an optional fiat value), locked (futures), maturing and pending, on
+  Home and in `rl-cli balance`. Maturing holds new mining and smartnode rewards: they can be
+  spent at 101 confirmations (about 3½ hours), as Raptoreum Core's wallet spends them.
 - Activity: a searchable, filterable, paged transaction history with plain status words
   (**Unconfirmed n/6**, **Confirmed** and the rest) and a legend behind the *i* button; a
   transaction detail with the fee of your own sends, and explorer links (mainnet only, on by
-  default) with a one-time notice.
+  default) with a one-time notice. Reaching the end of the list loads the next page, also after
+  a fast scroll.
 - **Tools** in the navigation: **Back up the wallet file (encrypted)**, saved with the system's
   Save dialog and restored with **Restore from a backup file** on the welcome screen (also
   `rl-cli backup` and `rl-cli restore-backup`);
@@ -62,12 +72,12 @@ needed — the wallet keeps working if the Electrum servers disappear.
   will still be under the threshold, the review says so before the run, and a run that sent
   anything ends with a warning to wait for its transactions to confirm (usually 1 block) and
   run the tool again.
-- Settings: Network (peers, **Show peers on Home** (on by default), the SOCKS5 proxy, Electrum
-  on/off and servers), Security (auto-lock idle minutes, **Lock now**, change password, **Ask
-  again before sending**, show the backup words, two-step unlock), Services (RTM price, update
-  check, IPFS previews), currency, explorer links, theme, colour scheme, and Time (a 12-hour or
-  24-hour clock and a manual time zone; times are local, and a transaction's time shows the
-  zone's short name).
+- Settings: Network (the peer line, for example "8/8 Peers - 5 Subnets", **Show peers on
+  Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
+  idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup
+  words, Two-Factor Authentication (2FA)), Services (RTM price, update check, IPFS previews),
+  currency, explorer links, theme, colour scheme, and Time (a 12-hour or 24-hour clock and a
+  manual time zone; times are local, and a transaction's time shows the zone's short name).
 - Electrum certificates are pinned on first use (the curated servers ship with theirs), and a
   changed one is refused until you press **Trust the new certificate**.
 - A lock screen and auto-lock after a set number of idle minutes; the padlock in the top bar
@@ -93,9 +103,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
 - The words appear on screen only with your password. The encrypted backup file holds the
   whole vault, imported keys included, and is sealed with the wallet password (format version
   2): a changed file is refused, and backups from early test builds can't be restored. A backup
-  can't be saved inside the wallet's data folder (the app and `rl-cli backup` both refuse it).
-- The **Lost your authenticator?** form on the lock screen closes itself and empties its boxes after 5
-  minutes without input.
+  can't be saved inside the wallet's data folder, or inside its wallets or chain folder, also
+  when that folder is linked elsewhere (the app and `rl-cli backup` both refuse it).
+- The **Lost your authenticator?** form on the lock screen closes itself and empties its boxes
+  after 5 minutes without input.
 - Self-verifying sync: headers are checked against GhostRider proof-of-work, embedded
   checkpoints, the smartnode list and ChainLocks; on mainnet a payment counts as six deep
   (**Confirmed**) only on a tip that peers agree on.

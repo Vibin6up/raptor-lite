@@ -1,0 +1,6 @@
+# P6-X34 (restore/import while running scans from its real start)
+crates/rl-spv/src/live/mod.rs
+crates/rl-core/src/live.rs
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/restore_coverage.rs
+.cards/P6-X34.owns
