@@ -7,20 +7,41 @@
 //!   kit's rolling date picker (P6-V45); each side's ✕ goes back to the
 //!   default. A start after the end turns Export off and a line says why.
 //!   The days are whole days in the effective time zone: From = 00:00:00,
-//!   To = 23:59:59, as inclusive Unix seconds for `HistoryQuery`.
+//!   To = 23:59:59, as inclusive Unix seconds. P6-X23: "Today" is today's
+//!   23:59:59 too (not an open end), so the count, the file's rows and its
+//!   name agree; the range is counted again when the local day rolls over.
 //! - **The count line** asks the source again on every range change; a
-//!   stale answer (an older range) is dropped.
+//!   stale answer (an older range) is dropped. Export waits for it (the
+//!   file name's default From is the first counted transaction's day).
 //! - **Export**: the Save dialog opens on
 //!   `raptor-lite-transactions-<from>-to-<to>.csv` (local dates) with the
-//!   `.csv` filter. Cancel writes nothing and says nothing. A chosen file:
-//!   the source reads the range in full (fee, address, asset), [`csv_text`]
-//!   builds the file and [`write_file_atomic`] writes it off the UI thread
-//!   (a temporary file in the target folder, owner-only on Unix, then one
-//!   rename). The toast names the file and the row count, never the folder;
-//!   an error is a typed toast and a log line without a path.
+//!   `.csv` filter; the zone and the range are captured there, once per
+//!   save (P6-X23), so a zone change or midnight while the dialog is open
+//!   changes neither the rows nor what the name said. Cancel writes nothing
+//!   and says nothing. A chosen file: the source reads the range in full
+//!   (fee, address, asset), [`csv_text`] builds the file and
+//!   [`write_file_atomic`] writes it off the UI thread (a temporary file in
+//!   the target folder, owner-only on Unix, then one rename — or, for the
+//!   `.csv` name the app added, a hard link that never replaces a file).
+//!   The toast names the file and the row count, never the folder; an
+//!   error is a typed toast and a log line without a path.
+//! - **One save at a time** (P6-X23): a dialog or a write outlives its
+//!   sheet (leaving Tools closes the sheet, the write finishes). Opening
+//!   the sheet again keeps that save's state: its dialog answer stays
+//!   dropped, its file name stays for the toast, Export stays off until it
+//!   lands, and its result closes only the sheet that started it.
+//! - **A row** ([`detail_row`]): one row per transaction, 13 cells. The
+//!   asset cells hold each asset whose amount this wallet's coins changed
+//!   (both sides: Core names a spent asset coin's transfer on its input),
+//!   in order of first appearance, joined by `"; "` when there are several;
+//!   a unique asset names the ids that moved (`NAME #5`, `#5-7`). The
+//!   direction and the address follow one sign: the RTM net, else the
+//!   first asset's.
 //! - **Locked**: the card's button is off while the wallet is locked, a lock
 //!   closes the sheet, and a dialog answer that lands after the lock writes
-//!   nothing.
+//!   nothing. A write that lands behind the lock screen has finished, but
+//!   its toast (the row count and the file's name) waits for the unlock
+//!   (P6-X23-R, delta a5 Gemini NW F1).
 //!
 //! **The zone seam** ([`ExportZone`]): everything that depends on the time
 //! zone — a local day to Unix seconds, the `date_local` cell with its
@@ -39,10 +60,10 @@
 //! Time's drop-down names it>" with an info button whose note
 //! ([`ZONE_NOTE`]) says how to change it.
 //!
-//! **The source seam** ([`ExportSource`]): Core's `history` + `tx_detail`
-//! through the [`CoreHandle`] (off the UI thread, the way Activity reads
-//! it — never the wallet DB) in the app; made-up rows in the tests
-//! ([`FixedSource`]).
+//! **The source seam** ([`ExportSource`]): Core's `history_all` +
+//! `tx_detail` through the [`CoreHandle`] (off the UI thread, the way
+//! Activity reads it — never the wallet DB) in the app; made-up rows in the
+//! tests ([`FixedSource`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -52,8 +73,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rl_core::Chain;
-use rl_core::api::{Core, CoreError, HistoryQuery, TxDetail, TxStatus, TxSummary};
+use rl_core::api::{Core, CoreError, TxDetail, TxStatus, TxSummary};
+use rl_core::{AssetTransfer, Chain};
 use slint::ComponentHandle;
 use tokio::runtime::Runtime;
 
@@ -294,11 +315,11 @@ pub fn day_text(d: Ymd) -> String {
 
 // ---- the CSV ----------------------------------------------------------------
 
-/// The asset a transaction moved and this wallet's net change in it.
+/// An asset a transaction moved and this wallet's net change in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportAsset {
     /// The asset's name (its metadata name; the asset id when unknown;
-    /// `#<id>` follows for a unique asset).
+    /// for a unique asset the ids that moved follow: `#5`, `#5-7`).
     pub name: String,
     /// This wallet's net change in base units (10⁻⁸ of a unit; + in, − out).
     pub net_units: i64,
@@ -313,10 +334,11 @@ pub struct ExportTx {
     /// transaction and the fee is known.
     pub fee_sats: Option<u64>,
     /// The address shown for the row: the payee of a send, our receiving
-    /// address of a receive (the tx detail's rule), in display form.
+    /// address of a receive (by [`row_sign`]), in display form.
     pub address: Option<String>,
-    /// The asset it moved, if any.
-    pub asset: Option<ExportAsset>,
+    /// The assets it moved for this wallet, in order of first appearance
+    /// (P6-X23: every one, not the first; empty = none).
+    pub assets: Vec<ExportAsset>,
 }
 
 impl ExportTx {
@@ -327,7 +349,7 @@ impl ExportTx {
             summary,
             fee_sats: None,
             address: None,
-            asset: None,
+            assets: Vec::new(),
         }
     }
 }
@@ -377,14 +399,23 @@ pub fn signed_amount(units: i64) -> String {
     )
 }
 
-/// The direction word: by the RTM net, else by the asset's net.
+/// P6-X23: the row's one sign — the RTM net's, else the first asset's
+/// with a net. The direction word and the address both follow it.
+#[must_use]
+pub fn row_sign(net_sats: i64, assets: &[ExportAsset]) -> i64 {
+    if net_sats != 0 {
+        return net_sats.signum();
+    }
+    assets
+        .iter()
+        .map(|a| a.net_units.signum())
+        .find(|s| *s != 0)
+        .unwrap_or(0)
+}
+
+/// The direction word, by [`row_sign`].
 fn direction_word(tx: &ExportTx) -> &'static str {
-    let net = if tx.summary.net_sats != 0 {
-        tx.summary.net_sats
-    } else {
-        tx.asset.as_ref().map_or(0, |a| a.net_units)
-    };
-    match net.signum() {
+    match row_sign(tx.summary.net_sats, &tx.assets) {
         1 => "Received",
         -1 => "Sent",
         _ => "Internal",
@@ -439,19 +470,23 @@ fn row_cells(tx: &ExportTx, tip: Option<u32>, zone: &dyn ExportZone) -> [(String
         (s.height.map(|h| h.to_string()).unwrap_or_default(), false),
         (s.label.clone().unwrap_or_default(), true),
         (tx.address.clone().unwrap_or_default(), true),
+        // P6-X23: several assets share the two cells, in the same order
+        // (the joined amounts are text then: no number, guarded like one).
         (
-            tx.asset
-                .as_ref()
-                .map(|a| a.name.clone())
-                .unwrap_or_default(),
+            tx.assets
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
             true,
         ),
         (
-            tx.asset
-                .as_ref()
+            tx.assets
+                .iter()
                 .map(|a| signed_amount(a.net_units))
-                .unwrap_or_default(),
-            false,
+                .collect::<Vec<_>>()
+                .join("; "),
+            tx.assets.len() > 1,
         ),
     ]
 }
@@ -555,9 +590,9 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Write `bytes` to `dest`: a new owner-only temporary file in the same
-/// folder, flushed, then one rename puts it at `dest`. `replace = false`
-/// keeps a file already at `dest`. On any error nothing stays behind and a
-/// file at `dest` is as it was. The error carries no path.
+/// folder, flushed, then `place` puts it at `dest`. `replace = false`
+/// keeps anything already at `dest`. On any error nothing stays behind and
+/// a file at `dest` is as it was. The error carries no path.
 ///
 /// # Errors
 /// [`ExportError::NoName`], [`ExportError::Exists`] or
@@ -576,22 +611,42 @@ pub fn write_file_atomic(dest: &Path, replace: bool, bytes: &[u8]) -> Result<(),
     drop(f);
     let placed = written
         .map_err(|e| ExportError::Write(e.kind()))
-        .and_then(|()| {
-            if !replace && dest.exists() {
-                return Err(ExportError::Exists);
-            }
-            std::fs::rename(&temp, dest).map_err(|e| ExportError::Write(e.kind()))
-        });
-    if placed.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return placed;
-    }
+        .and_then(|()| place(&temp, dest, replace));
+    // A hard link leaves the temporary name behind too.
+    let _ = std::fs::remove_file(&temp);
+    placed?;
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(dir) {
         // The rename itself reaches the disk (best effort, as the backup's).
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// Put the finished temporary file `temp` at `dest` (the caller removes
+/// the temporary name afterwards; after a rename it is already gone).
+/// `replace`: one rename over whatever is there (a path the Save dialog
+/// asked about). Otherwise never replace anything (P6-X23, delta a5 GPT
+/// F3): a hard link fails when `dest` exists — a file, a folder, a
+/// dangling link — atomically, with no check-then-rename window (rl-core's
+/// backup `place_new` rule). A folder whose file system has no hard links
+/// (FAT, exFAT, some network shares) gets that check, then a rename.
+fn place(temp: &Path, dest: &Path, replace: bool) -> Result<(), ExportError> {
+    let write = |e: std::io::Error| ExportError::Write(e.kind());
+    if replace {
+        return std::fs::rename(temp, dest).map_err(write);
+    }
+    match std::fs::hard_link(temp, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ExportError::Exists),
+        Err(_) => {
+            // Anything with this name, even a dangling link.
+            if std::fs::symlink_metadata(dest).is_ok() {
+                return Err(ExportError::Exists);
+            }
+            std::fs::rename(temp, dest).map_err(write)
+        }
+    }
 }
 
 /// A path's file name for the toast (never its folder).
@@ -638,9 +693,13 @@ pub trait ExportSource {
     );
 }
 
-/// The app's source: Core's `history` (the base RTM view, plus one view per
-/// held asset so an RTM-neutral asset receive is not left out) and, for the
-/// file, `tx_detail` per row — on the Core command thread.
+/// The app's source: Core's `history_all` (P6-X23, delta a5 Fable F1: every
+/// wallet transaction in the range in one read — the old base view plus
+/// one view per *held* asset lost an RTM-neutral asset receive once the
+/// asset was gone, and read the range once per held asset) and, for the
+/// file, `tx_detail` per row — on a Core lane. A ledger error is the
+/// answer's error (the count line's "Couldn't count", the file's
+/// [`ExportError::Read`]).
 pub struct CoreSource;
 
 impl ExportSource for CoreSource {
@@ -658,32 +717,29 @@ impl ExportSource for CoreSource {
         };
         h.call(
             move |core, rt| collect(core, rt, range, network, full),
-            done,
+            move |res| done(res.and_then(|r| r)),
         );
     }
 }
 
 /// Read the range from Core (see [`CoreSource`]).
-fn collect(core: &Core, rt: &Runtime, range: TsRange, network: Chain, full: bool) -> ExportData {
-    let query = |asset_id: Option<String>| HistoryQuery {
-        from: range.from,
-        to: range.to,
-        asset_id,
-        ..HistoryQuery::default()
-    };
-    let held = rt.block_on(core.assets());
+fn collect(
+    core: &Core,
+    rt: &Runtime,
+    range: TsRange,
+    network: Chain,
+    full: bool,
+) -> Result<ExportData, CoreError> {
+    let mut summaries = rt.block_on(core.history_all(range.from, range.to))?;
     let mut seen = HashSet::new();
-    let mut summaries = Vec::new();
-    let views = std::iter::once(None).chain(held.iter().map(|b| Some(b.asset_id.clone())));
-    for view in views {
-        for s in rt.block_on(core.history(query(view))) {
-            if seen.insert(s.txid) {
-                summaries.push(s);
-            }
-        }
-    }
+    summaries.retain(|s| seen.insert(s.txid));
     let tip = Some(core.snapshot().tip_height).filter(|h| *h > 0);
-    let names: HashMap<String, String> = held
+    if !full {
+        let txs = summaries.into_iter().map(ExportTx::of).collect();
+        return Ok(ExportData { txs, tip });
+    }
+    let names: HashMap<String, String> = rt
+        .block_on(core.assets())
         .iter()
         .filter_map(|b| {
             let name = b.meta.as_ref().map(|m| m.name.clone())?;
@@ -693,22 +749,115 @@ fn collect(core: &Core, rt: &Runtime, range: TsRange, network: Chain, full: bool
     let txs = summaries
         .into_iter()
         .map(|s| {
-            if full {
-                let d = rt.block_on(core.tx_detail(s.txid));
-                detail_row(s, d.as_ref(), network, &names)
+            let d = rt.block_on(core.tx_detail(s.txid));
+            detail_row(s, d.as_ref(), network, &names)
+        })
+        .collect();
+    Ok(ExportData { txs, tip })
+}
+
+/// One asset's movement through this wallet's coins in a transaction.
+struct Leg {
+    /// The asset id, lowercase.
+    id: String,
+    /// The net in base units (+ our new coins, − our spent coins).
+    net: i64,
+    /// Unique ids `[start, end)` on our spent coins.
+    ins: Vec<(u64, u64)>,
+    /// Unique ids `[start, end)` on our new coins.
+    outs: Vec<(u64, u64)>,
+}
+
+/// The unique ids `[start, end)` an asset coin holds: `amount / COIN` ids
+/// from `unique_id` (spec 06, rl-core's `assets` rule); `None` for a
+/// fungible asset.
+fn unique_ids(t: &AssetTransfer) -> Option<(u64, u64)> {
+    let start = t.unique_id?;
+    let len = u64::try_from(t.amount / rl_core::amount::COIN_I64).unwrap_or(0);
+    Some((start, start.saturating_add(len)))
+}
+
+/// `[start, end)` ranges sorted, with overlapping or adjacent ones merged
+/// and empty ones dropped.
+fn merged(rs: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut v: Vec<(u64, u64)> = rs.iter().copied().filter(|(s, e)| s < e).collect();
+    v.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(v.len());
+    for (s, e) in v {
+        match out.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+/// The ids in `a` that are not in `b`, as merged ranges.
+fn ids_minus(a: &[(u64, u64)], b: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let b = merged(b);
+    let mut out = Vec::new();
+    for (s, e) in merged(a) {
+        let mut cur = s;
+        for &(bs, be) in &b {
+            if be <= cur {
+                continue;
+            }
+            if bs >= e {
+                break;
+            }
+            if bs > cur {
+                out.push((cur, bs));
+            }
+            cur = be;
+            if cur >= e {
+                break;
+            }
+        }
+        if cur < e {
+            out.push((cur, e));
+        }
+    }
+    out
+}
+
+/// A leg's name: `names`' name (lowercase id → name) or the id; for a
+/// unique asset, the ids that moved — out for a negative net, in for a
+/// positive one, ours after it for none.
+fn leg_name(leg: &Leg, names: &HashMap<String, String>) -> String {
+    let base = names
+        .get(&leg.id)
+        .cloned()
+        .unwrap_or_else(|| leg.id.clone());
+    let ids = match leg.net.signum() {
+        -1 => ids_minus(&leg.ins, &leg.outs),
+        1 => ids_minus(&leg.outs, &leg.ins),
+        _ if leg.outs.is_empty() => merged(&leg.ins),
+        _ => merged(&leg.outs),
+    };
+    if ids.is_empty() {
+        return base;
+    }
+    let ids: Vec<String> = ids
+        .iter()
+        .map(|&(s, e)| {
+            if e - s == 1 {
+                format!("#{s}")
             } else {
-                ExportTx::of(s)
+                format!("#{s}-{}", e - 1)
             }
         })
         .collect();
-    ExportData { txs, tip }
+    format!("{base} {}", ids.join(", "))
 }
 
 /// A file row from Core's summary and detail: the fee when this wallet
-/// funded the transaction; the address by the tx detail's rule (a send's
-/// payee, a receive's own output); the asset with a non-zero net for this
-/// wallet (else the first one seen), named from `names` (lowercase id →
-/// name) or by its id.
+/// funded the transaction; the assets this wallet's coins moved (P6-X23,
+/// delta a5 GPT F4: grouped by asset id from both sides — our spent coins
+/// out, our new coins in — each with its own net and, for a unique asset,
+/// the ids that moved; every asset with a net, else the first one our
+/// coins carried, else none); the address by [`row_sign`] (a send's payee,
+/// a receive's own output, as the tx detail's), named from `names`
+/// (lowercase id → name) or by its id.
 #[must_use]
 pub fn detail_row(
     summary: TxSummary,
@@ -724,6 +873,50 @@ pub fn detail_row(
         (false, _, _) | (true, None, None) => None,
         (true, m, s) => Some(m.unwrap_or(0).saturating_add(s.unwrap_or(0))),
     };
+    let mut legs: Vec<Leg> = Vec::new();
+    let sides = d
+        .outputs
+        .iter()
+        .map(|v| (v, 1i64))
+        .chain(d.inputs.iter().map(|v| (v, -1i64)));
+    for (v, sign) in sides {
+        let Some(t) = v.asset.as_ref().filter(|_| v.is_ours) else {
+            continue;
+        };
+        let id = t.asset_id.to_ascii_lowercase();
+        let i = if let Some(i) = legs.iter().position(|l| l.id == id) {
+            i
+        } else {
+            legs.push(Leg {
+                id,
+                net: 0,
+                ins: Vec::new(),
+                outs: Vec::new(),
+            });
+            legs.len() - 1
+        };
+        let leg = &mut legs[i];
+        leg.net = leg.net.saturating_add(sign.saturating_mul(t.amount));
+        if let Some(r) = unique_ids(t) {
+            if sign < 0 {
+                leg.ins.push(r);
+            } else {
+                leg.outs.push(r);
+            }
+        }
+    }
+    // Only our coins make a leg, so the first leg is one our coins carried.
+    let mut shown: Vec<&Leg> = legs.iter().filter(|l| l.net != 0).collect();
+    if shown.is_empty() {
+        shown.extend(legs.first());
+    }
+    let assets: Vec<ExportAsset> = shown
+        .into_iter()
+        .map(|l| ExportAsset {
+            name: leg_name(l, names),
+            net_units: l.net,
+        })
+        .collect();
     let params = params_for(network);
     let payee = d
         .outputs
@@ -735,52 +928,17 @@ pub fn detail_row(
         .iter()
         .filter(|v| v.is_ours)
         .find_map(|v| v.address.as_ref());
-    let address = if summary.net_sats < 0 {
+    let address = if row_sign(summary.net_sats, &assets) < 0 {
         payee.or(ours)
     } else {
         ours.or(payee)
     }
     .map(|a| a.display(params));
-    // Each asset's net for this wallet, in order of first appearance.
-    let mut nets: Vec<(String, Option<u64>, i64)> = Vec::new();
-    let sides = d
-        .outputs
-        .iter()
-        .map(|v| (v, 1i64))
-        .chain(d.inputs.iter().map(|v| (v, -1i64)));
-    for (v, sign) in sides {
-        let Some(t) = &v.asset else { continue };
-        let id = t.asset_id.to_ascii_lowercase();
-        let i = match nets.iter().position(|(n, _, _)| *n == id) {
-            Some(i) => i,
-            None => {
-                nets.push((id, t.unique_id, 0));
-                nets.len() - 1
-            }
-        };
-        if v.is_ours {
-            nets[i].2 = nets[i].2.saturating_add(sign.saturating_mul(t.amount));
-        }
-    }
-    let pick = nets
-        .iter()
-        .find(|(_, _, n)| *n != 0)
-        .or_else(|| nets.first());
-    let asset = pick.map(|(id, unique, net)| {
-        let base = names.get(id).cloned().unwrap_or_else(|| id.clone());
-        ExportAsset {
-            name: match unique {
-                Some(u) => format!("{base} #{u}"),
-                None => base,
-            },
-            net_units: *net,
-        }
-    });
     ExportTx {
         summary,
         fee_sats,
         address,
-        asset,
+        assets,
     }
 }
 
@@ -864,6 +1022,24 @@ pub enum Count {
     Failed,
 }
 
+/// P6-X23: what Export captured when it opened the Save dialog.
+struct SaveSpec {
+    /// The sheet that asked.
+    sheet: u64,
+    /// The zone of the rows' local times and of the range.
+    zone: Arc<dyn ExportZone>,
+    /// The range the suggested name described.
+    range: TsRange,
+}
+
+/// P6-X23: the write in flight.
+struct Writing {
+    /// The sheet that started it (only that one closes when it lands).
+    sheet: u64,
+    /// The file's name, for the toast.
+    name: String,
+}
+
 /// The Tools export section's state.
 pub struct ExportVm {
     open: bool,
@@ -875,15 +1051,23 @@ pub struct ExportVm {
     first_ts: Option<i64>,
     /// Bumped by every count request: an older answer is dropped.
     generation: u64,
-    /// The Save dialog is open.
+    /// P6-X23: bumped by every open — which sheet a save belongs to.
+    sheet: u64,
+    /// The Save dialog is open (kept when the sheet opens again).
     dialog_open: bool,
     /// The sheet closed (or the wallet locked) while the dialog was open:
-    /// its answer is dropped.
+    /// its answer is dropped (kept when the sheet opens again).
     dialog_dropped: bool,
-    /// The file is being read and written.
-    writing: bool,
-    /// The file being written (its name only, for the toast).
-    saving_name: String,
+    /// P6-X23: what Export captured for the open dialog — its sheet, the
+    /// zone and the range — so the file is the range the name said.
+    pending: Option<SaveSpec>,
+    /// The write in flight: its sheet and file name (kept when the sheet
+    /// opens again).
+    writing: Option<Writing>,
+    /// P6-X23-R (delta a5 Gemini NW F1): a save's toast that landed while
+    /// the lock screen was up — it names the file and the row count — held
+    /// for the unlock (as a send's "Sent …" is).
+    held_toast: Option<Toast>,
     /// The day `KitToday` holds (the tick rolls it at midnight).
     today: Option<Ymd>,
     network: Chain,
@@ -903,10 +1087,12 @@ impl Default for ExportVm {
             count: Count::Idle,
             first_ts: None,
             generation: 0,
+            sheet: 0,
             dialog_open: false,
             dialog_dropped: false,
-            writing: false,
-            saving_name: String::new(),
+            pending: None,
+            writing: None,
+            held_toast: None,
             today: None,
             network: Chain::Mainnet,
             zone_line: String::new(),
@@ -940,10 +1126,19 @@ impl ExportVm {
         self.dialog_open
     }
 
-    /// The Save dialog is open or the file is being written.
+    /// The Save dialog is open or the file is being written (this sheet's
+    /// save or an earlier one's: one save at a time).
     #[must_use]
     pub fn busy(&self) -> bool {
-        self.dialog_open || self.writing
+        self.dialog_open || self.writing.is_some()
+    }
+
+    /// P6-X23: the save in flight is this sheet's (its controls wait for
+    /// it; an earlier sheet's save only keeps Export off).
+    fn sheet_busy(&self) -> bool {
+        let mine = |sheet: u64| sheet == self.sheet;
+        (self.dialog_open && self.pending.as_ref().is_some_and(|p| mine(p.sheet)))
+            || self.writing.as_ref().is_some_and(|w| mine(w.sheet))
     }
 
     /// The start is not after the end.
@@ -953,14 +1148,15 @@ impl ExportVm {
     }
 
     /// Export is on: unlocked, the sheet open on its range view, a valid
-    /// range that is not known to be empty, nothing in flight.
+    /// range counted and not empty (P6-X23: the count has landed — the
+    /// name's default From is its first transaction), nothing in flight.
     #[must_use]
     pub fn export_enabled(&self, unlocked: bool) -> bool {
         unlocked
             && self.open
             && self.picking.is_none()
             && self.range_ok()
-            && self.count != Count::Done(0)
+            && matches!(self.count, Count::Done(n) if n > 0)
             && !self.busy()
     }
 
@@ -1010,21 +1206,23 @@ impl ExportVm {
         }
     }
 
-    /// The range as inclusive Unix seconds in `zone`.
+    /// The range as inclusive Unix seconds in `zone`: From's 00:00:00 (the
+    /// default: open — nothing is older than the first transaction), To's
+    /// 23:59:59, the default To being `today` (P6-X23, delta a5 GPT F7:
+    /// "Today" is a day, not an open end).
     #[must_use]
-    pub fn ts_range(&self, zone: &dyn ExportZone) -> TsRange {
+    pub fn ts_range(&self, zone: &dyn ExportZone, today: Ymd) -> TsRange {
         TsRange {
             from: self.from.map(|d| zone.day_start(d)),
-            to: self.to.map(|d| zone.day_end(d)),
+            to: Some(zone.day_end(self.to.unwrap_or(today))),
         }
     }
 
     /// The Save dialog's name: `raptor-lite-transactions-<from>-to-<to>.csv`
     /// in local dates (the default From is the first transaction's day,
-    /// the default To today).
+    /// the default To `today`, the day [`Self::ts_range`] ends on).
     #[must_use]
-    pub fn suggested_name(&self, zone: &dyn ExportZone, now: i64) -> String {
-        let today = zone.local_day(now);
+    pub fn suggested_name(&self, zone: &dyn ExportZone, today: Ymd) -> String {
         let from = self
             .from
             .or_else(|| self.first_ts.map(|t| zone.local_day(t)))
@@ -1147,7 +1345,7 @@ impl AppVm {
         g.set_count_text(e.count_text().into());
         g.set_reason(e.reason_text().into());
         g.set_export_enabled(e.export_enabled(unlocked));
-        g.set_busy(e.busy());
+        g.set_busy(e.sheet_busy());
         g.set_picking(e.picking.map_or(0, Side::ui));
         g.set_zone_text(e.zone_line.as_str().into());
         g.set_zone_note(ZONE_NOTE.into());
@@ -1158,10 +1356,18 @@ impl AppVm {
     /// midnight; the pickers' default upper bound) in the zone in force
     /// now, and so does an open sheet's zone line (P6-V46b).
     pub(super) fn export_tick(&mut self, now: SystemTime) {
+        // P6-X23-R: a save's toast held behind the lock screen shows once
+        // the unlock has taken it away.
+        if !self.lock_screen_up()
+            && let Some(t) = self.export.held_toast.take()
+        {
+            self.push_toast(t);
+        }
         let zone = self.export_zone();
         let unix = unix_of(now);
         let today = zone.local_day(unix);
-        if self.export.today != Some(today) {
+        let before = self.export.today;
+        if before != Some(today) {
             self.export.today = Some(today);
             let k = self.app.global::<KitToday>();
             k.set_year(today.year);
@@ -1169,7 +1375,13 @@ impl AppVm {
             k.set_day(today.day);
         }
         if self.export.open {
-            self.export_zone_line(&*zone, unix);
+            let counted = self.export_zone_line(&*zone, unix);
+            // P6-X23: a new local day moves the default end ("Today").
+            let rolled = before.is_some_and(|b| b != today);
+            if rolled && !counted && self.export.to.is_none() {
+                self.request_export_count();
+                self.sync_export();
+            }
         }
     }
 
@@ -1177,18 +1389,20 @@ impl AppVm {
     /// setting, the machine's zone, a daylight-saving change) the sheet
     /// shows the new line, and a picked day's bounds may have moved, so the
     /// range is counted again.
-    fn export_zone_line(&mut self, zone: &dyn ExportZone, now: i64) {
+    fn export_zone_line(&mut self, zone: &dyn ExportZone, now: i64) -> bool {
         let line = format!("{ZONE_PREFIX}{}", zone.describe(now));
         if line == self.export.zone_line {
-            return;
+            return false;
         }
         let first = self.export.zone_line.is_empty();
         self.export.zone_line = line;
-        let picked = self.export.from.is_some() || self.export.to.is_some();
-        if !first && picked {
+        // P6-X23: the default end (today's 23:59:59) is in the zone too, so
+        // every range counts again, not only a picked one.
+        if !first {
             self.request_export_count();
         }
         self.sync_export();
+        !first
     }
 
     /// Today's local day (as `KitToday` holds it).
@@ -1218,7 +1432,7 @@ impl AppVm {
             self.export.picking = None;
         } else if self.export.note_open {
             self.export.note_open = false;
-        } else if !self.export.busy() {
+        } else if !self.export.sheet_busy() {
             self.export.close();
         }
         self.sync_export();
@@ -1234,7 +1448,12 @@ impl AppVm {
         }
         self.export.count = Count::Counting;
         let generation = self.export.generation;
-        let range = self.export.ts_range(&*self.export_zone());
+        let zone = self.export_zone();
+        let today = self
+            .export
+            .today
+            .unwrap_or_else(|| zone.local_day(unix_of(SystemTime::now())));
+        let range = self.export.ts_range(&*zone, today);
         let tx = self.results_tx.clone();
         self.export_source.fetch(
             self.handle.as_ref(),
@@ -1261,13 +1480,22 @@ impl AppVm {
         if !self.lock.is_unlocked() || self.export.open {
             return;
         }
-        let network = self.export.network;
-        let today = self.export.today;
+        // P6-X23 (delta a5 Fable F6 / GPT F1): a save an earlier sheet
+        // started (its dialog, its write) keeps its state: its answer stays
+        // dropped, its name stays for the toast, and Export stays off until
+        // it lands.
+        let e = std::mem::take(&mut self.export);
         self.export = ExportVm {
             open: true,
-            network,
-            today,
-            generation: self.export.generation,
+            network: e.network,
+            today: e.today,
+            generation: e.generation,
+            sheet: e.sheet.wrapping_add(1),
+            dialog_open: e.dialog_open,
+            dialog_dropped: e.dialog_dropped,
+            pending: e.pending,
+            writing: e.writing,
+            held_toast: e.held_toast,
             ..ExportVm::default()
         };
         let _ = self.export_today();
@@ -1288,7 +1516,7 @@ impl AppVm {
     /// Cancel on the range view.
     fn export_cancel_pressed(&mut self) {
         self.note_activity();
-        if self.export.busy() {
+        if self.export.sheet_busy() {
             return;
         }
         self.export.close();
@@ -1301,7 +1529,7 @@ impl AppVm {
         let Some(side) = Side::from_ui(side) else {
             return;
         };
-        if !self.export.open || self.export.busy() {
+        if !self.export.open || self.export.sheet_busy() {
             return;
         }
         let today = self.export_today();
@@ -1343,7 +1571,7 @@ impl AppVm {
     /// A side's ✕: back to its default; the range is counted again.
     fn export_clear_pressed(&mut self, side: i32) {
         self.note_activity();
-        if self.export.busy() {
+        if self.export.sheet_busy() {
             return;
         }
         match Side::from_ui(side) {
@@ -1356,13 +1584,24 @@ impl AppVm {
     }
 
     /// Export: the system's Save dialog opens on the suggested name.
+    /// P6-X23 (delta a5 GPT F7): the zone and the range (its end is today's
+    /// 23:59:59 by default) are captured here, once per save, so the file
+    /// holds the range its name says.
     fn export_pressed(&mut self) {
         self.note_activity();
+        // A new local day counts again first (Export waits for it).
+        let today = self.export_today();
         if !self.export.export_enabled(self.lock.is_unlocked()) {
             return;
         }
-        let now = unix_of(SystemTime::now());
-        let name = self.export.suggested_name(&*self.export_zone(), now);
+        let zone = self.export_zone();
+        let name = self.export.suggested_name(&*zone, today);
+        let range = self.export.ts_range(&*zone, today);
+        self.export.pending = Some(SaveSpec {
+            sheet: self.export.sheet,
+            zone,
+            range,
+        });
         self.export.dialog_open = true;
         self.sync_export();
         let tx = self.results_tx.clone();
@@ -1384,7 +1623,15 @@ impl AppVm {
     fn export_file_chosen(&mut self, chosen: Option<PathBuf>) {
         self.export.dialog_open = false;
         let dropped = std::mem::take(&mut self.export.dialog_dropped);
-        let go = !dropped && self.export.open && self.lock.is_unlocked() && self.export.range_ok();
+        // P6-X23: only the open sheet that asked writes, with what it
+        // captured at Export.
+        let sheet = self.export.sheet;
+        let spec = self.export.pending.take().filter(|p| p.sheet == sheet);
+        let go = !dropped
+            && spec.is_some()
+            && self.export.open
+            && self.lock.is_unlocked()
+            && self.export.range_ok();
         if go && chosen.is_none() && !self.file_dialog.available() {
             self.push_toast(Toast {
                 kind: ToastKind::Error,
@@ -1392,16 +1639,16 @@ impl AppVm {
                 sticky: false,
             });
         }
-        let Some(chosen) = chosen.filter(|_| go) else {
+        let (Some(chosen), Some(SaveSpec { zone, range, .. }), true) = (chosen, spec, go) else {
             self.sync_export();
             return;
         };
         let (dest, replace) = csv_target(chosen);
-        self.export.saving_name = file_name_of(&dest);
-        self.export.writing = true;
+        self.export.writing = Some(Writing {
+            sheet,
+            name: file_name_of(&dest),
+        });
         self.sync_export();
-        let zone = self.export_zone();
-        let range = self.export.ts_range(&*zone);
         let tx = self.results_tx.clone();
         let data_dir = self.save_guard_dir();
         self.export_source.fetch(
@@ -1441,11 +1688,18 @@ impl AppVm {
             }
             ExportResult::SaveChosen(chosen) => self.export_file_chosen(chosen),
             ExportResult::Written(res) => {
-                self.export.writing = false;
-                let name = std::mem::take(&mut self.export.saving_name);
-                match res {
+                let (sheet, name) = self
+                    .export
+                    .writing
+                    .take()
+                    .map_or((None, String::new()), |w| (Some(w.sheet), w.name));
+                let toast = match res {
                     Ok(n) => {
-                        self.export.close();
+                        // P6-X23: only the sheet that started the write
+                        // closes; one opened since stays as it is.
+                        if sheet == Some(self.export.sheet) {
+                            self.export.close();
+                        }
                         let rows = if n == 1 {
                             "1 transaction".to_owned()
                         } else {
@@ -1454,21 +1708,29 @@ impl AppVm {
                                 format::group_digits(u64::try_from(n).unwrap_or(u64::MAX))
                             )
                         };
-                        self.push_toast(Toast {
+                        Toast {
                             kind: ToastKind::Success,
                             message: format!("Exported {rows} to {name}"),
                             sticky: false,
-                        });
+                        }
                     }
                     Err(e) => {
                         // No path in the log: the error kind only.
                         tracing::warn!("transaction export failed: {e:?}");
-                        self.push_toast(Toast {
+                        Toast {
                             kind: ToastKind::Error,
                             message: e.message().to_owned(),
                             sticky: false,
-                        });
+                        }
                     }
+                };
+                // P6-X23-R (delta a5 Gemini NW F1): the file is written, but
+                // a locked wallet shows nothing about it (the count, the
+                // name) until the unlock (`export_tick` shows it then).
+                if self.lock_screen_up() {
+                    self.export.held_toast = Some(toast);
+                } else {
+                    self.push_toast(toast);
                 }
                 self.sync_export();
             }
@@ -1607,10 +1869,10 @@ mod tests {
             ..summary(1, 1_795_478_400, -1_250_000_000)
         });
         tx.address = Some("@evil".to_owned());
-        tx.asset = Some(ExportAsset {
+        tx.assets = vec![ExportAsset {
             name: "+ASSET".to_owned(),
             net_units: -5,
-        });
+        }];
         let cells = row_cells(&tx, Some(100), &FixedZone::UTC);
         let line: Vec<String> = cells.iter().map(|(v, t)| csv_cell(v, *t)).collect();
         assert_eq!(line[4], "-12.50000000");
@@ -1673,7 +1935,7 @@ mod tests {
             to: Some(day),
             ..ExportVm::default()
         };
-        let r = vm.ts_range(&EST);
+        let r = vm.ts_range(&EST, day);
         assert_eq!(r.from, Some(Ymd::new(2026, 1, 10).unix_start() + 5 * 3600));
         assert_eq!(r.to, Some(1_795_564_799 + 5 * 3600));
         assert_eq!(
@@ -1681,10 +1943,14 @@ mod tests {
             "2026-01-10 00:00:00 EST"
         );
         assert_eq!(EST.local_text(r.to.unwrap_or(0)), "2026-11-24 23:59:59 EST");
+        // P6-X23: all time ends at today's last second ("Today").
         assert_eq!(
-            ExportVm::default().ts_range(&EST),
-            TsRange::default(),
-            "all time"
+            ExportVm::default().ts_range(&EST, day),
+            TsRange {
+                from: None,
+                to: Some(1_795_564_799 + 5 * 3600),
+            },
+            "all time, to the end of today"
         );
     }
 
@@ -1728,10 +1994,10 @@ mod tests {
             status: TxStatus::Conflicted,
             ..summary(3, 1_795_500_000, 0)
         });
-        asset.asset = Some(ExportAsset {
+        asset.assets = vec![ExportAsset {
             name: "=GOLD".to_owned(),
             net_units: 300_000_000,
-        });
+        }];
         // Given out of order: the file is oldest first.
         let data = ExportData {
             txs: vec![sent, received, asset],
@@ -1772,7 +2038,7 @@ mod tests {
             ..ExportVm::default()
         };
         assert_eq!(
-            vm.suggested_name(&EST, 0),
+            vm.suggested_name(&EST, Ymd::new(2026, 11, 24)),
             "raptor-lite-transactions-2026-01-10-to-2026-06-30.csv"
         );
         // Defaults: the first transaction's local day, today's local day.
@@ -1781,7 +2047,7 @@ mod tests {
             ..ExportVm::default()
         };
         assert_eq!(
-            vm.suggested_name(&EST, 1_795_478_400 + DAY_SECS),
+            vm.suggested_name(&EST, EST.local_day(1_795_478_400 + DAY_SECS)),
             "raptor-lite-transactions-2026-11-23-to-2026-11-24.csv"
         );
     }
@@ -1849,6 +2115,276 @@ mod tests {
             vm.count = c;
             assert_eq!(vm.count_text(), t);
         }
+    }
+
+    // ---- P6-X23: asset rows, placement, today ----
+
+    const GOLD: &str = "aa00000000000000000000000000000000000000000000000000000000000001";
+    const SILVER: &str = "aa00000000000000000000000000000000000000000000000000000000000002";
+    const BADGE: &str = "aa00000000000000000000000000000000000000000000000000000000000003";
+    const COIN: i64 = rl_core::amount::COIN_I64;
+
+    /// Regtest addresses: one of this wallet's, one of somebody else's.
+    const OURS: &str = "yLxbzpcXn5vgD1rupyVWM2bn5SW39PF4ns";
+    const THEIRS: &str = "yM9DkiJ1tKexyy6rEBjm3jbg4pLbpkRNKe";
+
+    fn view(ours: bool, value: u64, asset: Option<AssetTransfer>) -> rl_core::api::ScriptView {
+        let a = if ours { OURS } else { THEIRS };
+        rl_core::api::ScriptView {
+            script: Vec::new(),
+            address: Some(rl_core::Address::parse(a, params_for(Chain::Regtest)).expect("regtest")),
+            value_sats: Some(value),
+            is_ours: ours,
+            asset,
+        }
+    }
+
+    fn fungible(id: &str, amount: i64) -> Option<AssetTransfer> {
+        Some(AssetTransfer {
+            asset_id: id.to_owned(),
+            is_unique: false,
+            unique_id: None,
+            amount,
+        })
+    }
+
+    /// A unique asset coin holding `n` ids from `first`.
+    fn unique(id: &str, first: u64, n: i64) -> Option<AssetTransfer> {
+        Some(AssetTransfer {
+            asset_id: id.to_owned(),
+            is_unique: true,
+            unique_id: Some(first),
+            amount: n * COIN,
+        })
+    }
+
+    /// The row for a transaction with these sides and RTM net.
+    fn row_of(
+        net_sats: i64,
+        inputs: Vec<rl_core::api::ScriptView>,
+        outputs: Vec<rl_core::api::ScriptView>,
+    ) -> ExportTx {
+        let s = summary(7, 1_795_478_400, net_sats);
+        let d = TxDetail {
+            summary: s.clone(),
+            inputs,
+            outputs,
+            miner_fee_sats: Some(1_000),
+            special_fee_sats: None,
+        };
+        let names = HashMap::from([(GOLD.to_owned(), "GOLD".to_owned())]);
+        detail_row(s, Some(&d), Chain::Regtest, &names)
+    }
+
+    fn asset(name: &str, net_units: i64) -> ExportAsset {
+        ExportAsset {
+            name: name.to_owned(),
+            net_units,
+        }
+    }
+
+    /// P6-X23 (delta a5 GPT F4): an asset row's identity, quantity,
+    /// direction and address follow one rule — this wallet's coins on both
+    /// sides, per asset id. Red (base rule): an asset send that pays no RTM
+    /// of its own showed this wallet's change address; a unique asset was
+    /// named by the first coin seen (#3, the change), not the id that left
+    /// (#5); an asset only foreign coins carried filled the cells with a
+    /// zero.
+    #[test]
+    fn an_asset_row_takes_identity_quantity_direction_and_address_from_one_rule() {
+        // A plain send of 100 GOLD: the fee is the RTM net.
+        let send = row_of(
+            -1_000,
+            vec![
+                view(true, 0, fungible(GOLD, 100 * COIN)),
+                view(true, 100_000, None),
+            ],
+            vec![
+                view(false, 0, fungible(GOLD, 100 * COIN)),
+                view(true, 99_000, None),
+            ],
+        );
+        assert_eq!(send.assets, vec![asset("GOLD", -100 * COIN)]);
+        assert_eq!(direction_word(&send), "Sent");
+        assert_eq!(send.address, Some(THEIRS.to_owned()), "the payee");
+        // 60 GOLD out with 40 back as change, the fee paid by coins this
+        // wallet does not hold: no RTM net, so the asset's sign leads.
+        let neutral = row_of(
+            0,
+            vec![
+                view(true, 0, fungible(GOLD, 100 * COIN)),
+                view(false, 50_000, None),
+            ],
+            vec![
+                view(true, 0, fungible(GOLD, 40 * COIN)),
+                view(false, 0, fungible(GOLD, 60 * COIN)),
+                view(false, 49_000, None),
+            ],
+        );
+        assert_eq!(neutral.assets, vec![asset("GOLD", -60 * COIN)]);
+        assert_eq!(direction_word(&neutral), "Sent");
+        assert_eq!(
+            neutral.address,
+            Some(THEIRS.to_owned()),
+            "the payee, not our change"
+        );
+        // A unique asset: ids 3-5 in, #5 out, 3-4 back as change.
+        let badge = row_of(
+            -1_000,
+            vec![
+                view(true, 0, unique(BADGE, 3, 3)),
+                view(true, 100_000, None),
+            ],
+            vec![
+                view(true, 0, unique(BADGE, 3, 2)),
+                view(false, 0, unique(BADGE, 5, 1)),
+                view(true, 99_000, None),
+            ],
+        );
+        assert_eq!(badge.assets, vec![asset(&format!("{BADGE} #5"), -COIN)]);
+        // Received ids name the ids that came in.
+        let got = row_of(
+            0,
+            vec![view(false, 0, unique(BADGE, 10, 3))],
+            vec![view(true, 0, unique(BADGE, 10, 3))],
+        );
+        assert_eq!(
+            got.assets,
+            vec![asset(&format!("{BADGE} #10-12"), 3 * COIN)]
+        );
+        assert_eq!(direction_word(&got), "Received");
+        assert_eq!(got.address, Some(OURS.to_owned()), "our receiving address");
+        // Assets only foreign coins carry are not this wallet's: no cells.
+        let rtm_only = row_of(
+            5_000,
+            vec![view(false, 60_000, fungible(GOLD, COIN))],
+            vec![
+                view(false, 0, fungible(GOLD, COIN)),
+                view(true, 5_000, None),
+            ],
+        );
+        assert!(rtm_only.assets.is_empty(), "{:?}", rtm_only.assets);
+        let cells = row_cells(&rtm_only, Some(100), &FixedZone::UTC);
+        assert_eq!((cells[11].0.as_str(), cells[12].0.as_str()), ("", ""));
+    }
+
+    /// P6-X23 (delta a5 GPT F4): a transaction moving several assets shows
+    /// each with a net in the same two cells, "; "-joined in the same order;
+    /// the row keeps 13 cells, and the joined amounts are a guarded text
+    /// cell (no single number).
+    #[test]
+    fn a_transaction_moving_two_assets_lists_both_in_the_same_cells() {
+        let two = row_of(
+            -1_000,
+            vec![
+                view(true, 0, fungible(GOLD, 100 * COIN)),
+                view(true, 0, fungible(SILVER, 5 * COIN)),
+                view(true, 100_000, None),
+            ],
+            vec![
+                view(false, 0, fungible(GOLD, 100 * COIN)),
+                view(false, 0, fungible(SILVER, 5 * COIN)),
+                view(true, 99_000, None),
+            ],
+        );
+        assert_eq!(
+            two.assets,
+            vec![asset("GOLD", -100 * COIN), asset(SILVER, -5 * COIN)]
+        );
+        let cells = row_cells(&two, Some(100), &FixedZone::UTC);
+        assert_eq!(cells.len(), CSV_HEADER.len());
+        let line: Vec<String> = cells.iter().map(|(v, t)| csv_cell(v, *t)).collect();
+        assert_eq!(line[11], format!("GOLD; {SILVER}"));
+        assert_eq!(line[12], "'-100.00000000; -5.00000000");
+        // One asset keeps its plain number.
+        let one = row_of(
+            -1_000,
+            vec![view(true, 0, fungible(GOLD, 100 * COIN))],
+            vec![view(false, 0, fungible(GOLD, 100 * COIN))],
+        );
+        let line: Vec<String> = row_cells(&one, Some(100), &FixedZone::UTC)
+            .iter()
+            .map(|(v, t)| csv_cell(v, *t))
+            .collect();
+        assert_eq!(line[12], "-100.00000000");
+    }
+
+    /// P6-X23 (delta a5 GPT F3): a new file is placed without replacing
+    /// anything at its path — a file that appeared there, or a link (even a
+    /// dangling one, which `exists()` reports as absent) — while a path the
+    /// dialog authorized is still replaced. Red (base: `exists()` then
+    /// `rename`): the dangling link was replaced by the file.
+    #[test]
+    fn a_new_file_never_replaces_what_appears_at_its_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "rl-export-place-{}-{}",
+            std::process::id(),
+            temp_name()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("theirs.csv");
+        std::fs::write(&dest, b"theirs").expect("their file");
+        let temp = dir.join("ours.tmp");
+        std::fs::write(&temp, b"ours").expect("temp");
+        assert_eq!(place(&temp, &dest, false), Err(ExportError::Exists));
+        assert_eq!(std::fs::read(&dest).expect("read"), b"theirs", "kept");
+        assert_eq!(place(&temp, &dest, true), Ok(()), "the dialog asked");
+        assert_eq!(std::fs::read(&dest).expect("read"), b"ours");
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.csv");
+            let target = dir.join("nowhere.csv");
+            std::os::unix::fs::symlink(&target, &link).expect("link");
+            assert!(!link.exists(), "a dangling link");
+            assert_eq!(
+                write_file_atomic(&link, false, b"x"),
+                Err(ExportError::Exists)
+            );
+            let meta = std::fs::symlink_metadata(&link).expect("still there");
+            assert!(meta.file_type().is_symlink(), "the link is kept");
+            assert!(!target.exists(), "nothing written through it");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let expect: &[&str] = if cfg!(unix) {
+            &["link.csv", "theirs.csv"]
+        } else {
+            &["theirs.csv"]
+        };
+        assert_eq!(names, expect, "no temporary file stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X23 (delta a5 GPT F7): "Today" is today's last second in the
+    /// zone, for the range and the name alike; Export waits for the count
+    /// (the name's default From is the first row it finds).
+    #[test]
+    fn today_ends_the_default_range_and_the_name_alike() {
+        let today = Ymd::new(2026, 11, 24);
+        let mut vm = ExportVm {
+            open: true,
+            first_ts: Some(1_795_478_400 - 30 * DAY_SECS),
+            ..ExportVm::default()
+        };
+        let r = vm.ts_range(&EST, today);
+        assert_eq!(r.from, None);
+        assert_eq!(EST.local_text(r.to.unwrap_or(0)), "2026-11-24 23:59:59 EST");
+        assert!(r.contains(EST.day_end(today)));
+        assert!(!r.contains(EST.day_end(today) + 1), "tomorrow is out");
+        assert_eq!(
+            vm.suggested_name(&EST, today),
+            "raptor-lite-transactions-2026-10-24-to-2026-11-24.csv"
+        );
+        for c in [Count::Idle, Count::Counting, Count::Failed, Count::Done(0)] {
+            vm.count = c;
+            assert!(!vm.export_enabled(true), "{c:?}");
+        }
+        vm.count = Count::Done(2);
+        assert!(vm.export_enabled(true));
     }
 
     // ---- P6-V46b: the tzdb zone ----

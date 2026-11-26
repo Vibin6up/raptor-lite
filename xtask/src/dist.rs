@@ -2,7 +2,7 @@
 //!
 //! Builds `rl-gui` and `rl-cli` with `[profile.dist]` (inherits release: thin
 //! LTO, one codegen unit, stripped — runtime speed is the goal) and writes,
-//! under the build dir's `dist/`:
+//! under the build dir's `dist/` (a test build: `dist/test/`, see below):
 //!
 //! ```text
 //! linux   (P6-B1a)  raptor-lite-<version>-x86_64.AppImage
@@ -36,9 +36,12 @@
 //! `-dirty` when the tree has changes (`RL_BUILD_COMMIT`), dist prints no
 //! signing commands and ends with "NOT a release build: do not sign or
 //! publish these files", and a test build with signing configured fails
-//! before the build. The tree is checked again right after the build (a
-//! change during it fails the run), and one dist run at a time holds the
-//! build dir's `dist/.dist.lock`.
+//! before the build. A test build writes its files, with the release names,
+//! to `dist/test/` (P6-X14e, Michael 11-26), so it never replaces a release
+//! run's artifacts or checksum file in `dist/`. The tree is checked again
+//! right after the build (a change during it fails the run), and one dist
+//! run at a time, test or release, holds the build dir's `dist.lock` (beside
+//! `dist/`, never inside an output folder).
 //!
 //! Builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
 //! your recommendation."): dist's own `cargo build` maps the workspace root,
@@ -151,6 +154,8 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     let version = workspace_version(&root)?;
     println!("dist linux: version {version}");
     let (commit, build) = release_commit(&root, &version, false, opts)?;
+    // The tag both re-checks want on HEAD (a release build only).
+    let tag = (build == Build::Release).then(|| format!("v{version}"));
     // A release build must run the GUI smoke (P6-X14c): no display fails
     // here, before the build, not after it.
     let display = gui_smoke_display(build, std::env::var("DISPLAY").ok().as_deref())?;
@@ -159,9 +164,9 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
     //    AboutSlint badge is gone.
     let target = crate::target_dir(&root)?;
-    let out = target.join("dist");
+    let out = out_dir(&target, build);
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    let _lock = lock_out_dir(&out)?;
+    let _lock = lock_dist(&target)?;
     check_licenses(&root, &target)?;
     signing_preflight(false)?;
     let builder = builder_paths(&root, &target)?;
@@ -202,7 +207,7 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     if !st.success() {
         return Err("cargo build --profile dist exited non-zero".into());
     }
-    recheck_tree(&root, &commit)?;
+    recheck_tree(&root, &commit, tag.as_deref())?;
 
     // 2. Sizes — printed for information only (no budget, nothing fails).
     let bin_dir = target.join("dist");
@@ -245,7 +250,11 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     // 8. Licences landed inside the produced artifacts (P6-B2c).
     check_appimage_licenses(&appimage)?;
 
-    // 9. SHA256SUMS-linux over every artifact this run produced (P6-B2c).
+    // 9. SHA256SUMS-linux over every artifact this run produced (P6-B2c),
+    //    once the tree is checked again: staging read AppRun, the desktop
+    //    entry, the deb control file and the licences from it (fix-check a6
+    //    F3).
+    recheck_tree(&root, &commit, tag.as_deref())?;
     let sums = write_sha256sums(&out, &[&appimage, &deb], "linux")?;
     println!(
         "dist: wrote {} ({} entries)",
@@ -256,16 +265,44 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     // 10. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums], build)?;
 
-    println!("dist: done (commit {commit})");
-    println!("  {}", appimage.display());
-    println!("  {}", deb.display());
-    println!("  {}", sums.display());
-    println!("  {minisign}");
-    println!("  authenticode: n/a (linux)");
-    if build == Build::Test {
-        println!("dist: {NOT_A_RELEASE}");
-    }
+    print!(
+        "{}",
+        done_summary(
+            build,
+            &commit,
+            &[&appimage, &deb, &sums],
+            &[&minisign, "authenticode: n/a (linux)"]
+        )
+    );
     Ok(())
+}
+
+/// Where a run writes its files (P6-X14e; fix-check a6 Fable F2 / GPT F4,
+/// Michael 11-26 option a): a release build in the build dir's `dist/`, a
+/// test build in `dist/test/` with the same file names, so a test build
+/// never replaces a release run's artifacts or checksum file. Both take one
+/// lock (`lock_dist`): they share cargo's dist-profile binaries.
+fn out_dir(target: &Path, build: Build) -> PathBuf {
+    match build {
+        Build::Release => target.join("dist"),
+        Build::Test => target.join("dist").join("test"),
+    }
+}
+
+/// The run's last lines: the files it wrote (in `out_dir`), the signing
+/// status lines, and for a test build the verdict as the very last line.
+fn done_summary(build: Build, commit: &str, files: &[&Path], status: &[&str]) -> String {
+    let mut t = format!("dist: done (commit {commit})\n");
+    for f in files {
+        t.push_str(&format!("  {}\n", f.display()));
+    }
+    for s in status {
+        t.push_str(&format!("  {s}\n"));
+    }
+    if build == Build::Test {
+        t.push_str(&format!("dist: {NOT_A_RELEASE}\n"));
+    }
+    t
 }
 
 /// Number of lines in a file (for the SHA256SUMS summary line).
@@ -360,15 +397,14 @@ fn check_release_version(version: &str, tags: &[String], tree: TreeState) -> Res
         return Err("dist: refusing a 0.0.0 release (set [workspace.package] version)".into());
     }
     let want = format!("v{version}");
-    let tagged = if tags.contains(&want) {
-        true
-    } else if let Some(t) = tags.iter().find(|t| version_like_tag(t)) {
+    // Any other version-shaped tag fails, also beside `v{version}`
+    // (fix-check a6, GPT F7): HEAD would name two versions.
+    if let Some(t) = tags.iter().find(|t| version_like_tag(t) && **t != want) {
         return Err(format!(
             "dist: tag `{t}` does not match the workspace version `{version}` (expected `{want}`)"
         ));
-    } else {
-        false
-    };
+    }
+    let tagged = tags.contains(&want);
     if tagged && !tree.dirty {
         return Ok(Build::Release);
     }
@@ -495,26 +531,62 @@ fn gui_smoke_display(build: Build, display: Option<&str>) -> Result<Option<Strin
     }
 }
 
+/// The Windows user temp the smoke runs `rl-cli.exe --version` from (WSL
+/// interop), found before the build (fix-check a6 F4): as on linux, a
+/// release build must not skip its smoke, so one with no Windows temp (not
+/// in WSL, or C: not mounted) fails here. Only a test build (`--allow-dirty`)
+/// may skip it (`None`), with its skip line at the smoke step. The Windows
+/// GUI and the installer are never run by dist: they are checked by hand.
+fn windows_smoke_temp(build: Build, temp: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    match (temp, build) {
+        (Some(t), _) => Ok(Some(t)),
+        (None, Build::Test) => Ok(None),
+        (None, Build::Release) => Err(
+            "dist: a release build must pass the Windows smoke (rl-cli.exe --version through WSL \
+             interop), and no Windows user temp dir was found under /mnt/c/Users: run `cargo \
+             xtask dist windows` in WSL with C: mounted"
+                .into(),
+        ),
+    }
+}
+
 /// The tree must still be the one the gate passed (delta a6, GPT F2): an
-/// edit, commit or checkout during the build would ship source that the
-/// commit About shows does not name. Run right after the build.
-fn recheck_tree(root: &Path, commit: &str) -> Result<(), String> {
+/// edit, commit or checkout during the run would ship source that the
+/// commit About shows does not name. A release build's `tag` (`v{version}`)
+/// must also still be on HEAD (fix-check a6, GPT F3): that catches a HEAD
+/// switch between the gate's tag read and its commit read, and a tag
+/// deleted or moved during the run. Run right after the build and again
+/// after the last packaging input is read, before the checksum file
+/// (fix-check a6 F3: AppRun, the installer script, the deb control file and
+/// the licences are read from the tree after the build).
+fn recheck_tree(root: &Path, commit: &str, tag: Option<&str>) -> Result<(), String> {
     let now = build_commit(&head_commit(root)?, tree_dirty(root)?);
-    match now == commit {
-        true => Ok(()),
-        false => Err(format!(
-            "dist: the tree changed during the build (built as {commit}, now {now}): run dist \
+    if now != commit {
+        return Err(format!(
+            "dist: the tree changed during the run (built as {commit}, now {now}): run dist \
              again on an unchanged tree"
+        ));
+    }
+    match tag {
+        Some(t) if !head_tags(root)?.iter().any(|h| h == t) => Err(format!(
+            "dist: HEAD no longer carries `{t}` (the tag moved or was deleted during the run): \
+             run dist again on the tagged tree"
         )),
+        _ => Ok(()),
     }
 }
 
 /// One dist run per build dir at a time (delta a6, GPT F3): two runs would
 /// empty each other's staging folders and could package each other's
 /// files. The lock is held until the returned file is dropped (the end of
-/// the run); a second run fails at once instead of waiting.
-fn lock_out_dir(out: &Path) -> Result<std::fs::File, String> {
-    let p = out.join(".dist.lock");
+/// the run); a second run fails at once instead of waiting. A test build,
+/// which writes to `dist/test/` (P6-X14e), takes the same lock: it rebuilds
+/// the dist-profile binaries a release run packages. The lock file is
+/// `<target>/dist.lock`, beside the output folders and never in one (a file
+/// there is unlisted to `tools/verify-release.sh`); an older dist's
+/// `dist/.dist.lock` is removed once the lock is held.
+fn lock_dist(target: &Path) -> Result<std::fs::File, String> {
+    let p = target.join("dist.lock");
     let f = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -522,10 +594,13 @@ fn lock_out_dir(out: &Path) -> Result<std::fs::File, String> {
         .open(&p)
         .map_err(|e| format!("open {}: {e}", p.display()))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            let _ = std::fs::remove_file(target.join("dist").join(".dist.lock"));
+            Ok(f)
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
             "dist: another dist run is using {} — wait for it to finish",
-            out.display()
+            target.join("dist").display()
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", p.display())),
     }
@@ -1195,7 +1270,9 @@ fn offbox_minisign_text(files: &[&Path]) -> String {
     }
     t.push_str("  3. check that folder (must exit 0), then publish its files:\n");
     t.push_str("       tools/verify-release.sh <that folder> packaging/minisign.pub\n");
-    t.push_str("       (it must print key id ED7C043C2A7A9F70, the committed release key)\n");
+    t.push_str(
+        "       (its last line must end: key id ED7C043C2A7A9F70, the Raptor Lite release key)\n",
+    );
     t
 }
 
@@ -1675,12 +1752,17 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     let publisher = workspace_publisher(&root)?;
     println!("dist windows: version {version}, publisher {publisher}");
     let (commit, build) = release_commit(&root, &version, true, opts)?;
+    // The tag both re-checks want on HEAD (a release build only).
+    let tag = (build == Build::Release).then(|| format!("v{version}"));
+    // A release build must run the Windows smoke (fix-check a6 F4): no
+    // Windows temp fails here, before the build, not after it.
+    let win_temp = windows_smoke_temp(build, find_windows_temp())?;
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build.
     let target = crate::target_dir(&root)?;
-    let out = target.join("dist");
+    let out = out_dir(&target, build);
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    let _lock = lock_out_dir(&out)?;
+    let _lock = lock_dist(&target)?;
     check_licenses(&root, &target)?;
     signing_preflight(true)?;
     let builder = builder_paths(&root, &target)?;
@@ -1726,7 +1808,7 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
             "cargo build --profile dist --target x86_64-pc-windows-gnu exited non-zero".into(),
         );
     }
-    recheck_tree(&root, &commit)?;
+    recheck_tree(&root, &commit, tag.as_deref())?;
 
     // 2. Sizes — printed for information only (no budget, nothing fails).
     let gui_bin = bin_dir.join("rl-gui.exe");
@@ -1787,10 +1869,11 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     authenticode_sign(&[&setup])?;
 
     // 7. Smoke: unpack the zip into a scratch dir under the Windows user
-    //    temp and run rl-cli.exe --version through WSL interop.
-    match find_windows_temp() {
+    //    temp and run rl-cli.exe --version through WSL interop. Only a test
+    //    build gets here with no temp (`windows_smoke_temp`).
+    match &win_temp {
         Some(temp) => {
-            let line = smoke_windows_cli(&zip, &temp)?;
+            let line = smoke_windows_cli(&zip, temp)?;
             println!("dist: smoke ok — Windows rl-cli.exe --version: {line}");
         }
         None => {
@@ -1801,7 +1884,10 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
         }
     }
 
-    // 8. SHA256SUMS-windows over every artifact this run produced (P6-B2c).
+    // 8. SHA256SUMS-windows over every artifact this run produced (P6-B2c),
+    //    once the tree is checked again: staging and makensis read the
+    //    installer script and the licences from it (fix-check a6 F3).
+    recheck_tree(&root, &commit, tag.as_deref())?;
     let sums = write_sha256sums(&out, &[&zip, &setup], "windows")?;
     println!(
         "dist: wrote {} ({} entries)",
@@ -1812,15 +1898,15 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     // 9. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums], build)?;
 
-    println!("dist: done (commit {commit})");
-    println!("  {}", zip.display());
-    println!("  {}", setup.display());
-    println!("  {}", sums.display());
-    println!("  {minisign}");
-    println!("  {authenticode}");
-    if build == Build::Test {
-        println!("dist: {NOT_A_RELEASE}");
-    }
+    print!(
+        "{}",
+        done_summary(
+            build,
+            &commit,
+            &[&zip, &setup, &sums],
+            &[&minisign, &authenticode]
+        )
+    );
     Ok(())
 }
 
@@ -3077,6 +3163,26 @@ fn executable_mode(mode: &str) -> bool {
     m.len() == 10 && m[0] == b'-' && m[3] == b'x' && m[6] == b'x' && m[9] == b'x'
 }
 
+/// One `dpkg-deb --contents` line (tar's verbose listing: mode, owner/group,
+/// size, date, time, member) as (mode, member path with `./` stripped). The
+/// member is everything after the time column, spaces included, and a link
+/// line keeps its ` -> target` / ` link to target` text, so it never reads
+/// as its target.
+fn deb_member(line: &str) -> Option<(&str, &str)> {
+    let mut rest = line;
+    let mut mode = "";
+    for i in 0..5 {
+        rest = rest.trim_start();
+        let end = rest.find(char::is_whitespace)?;
+        if i == 0 {
+            mode = &rest[..end];
+        }
+        rest = &rest[end..];
+    }
+    let path = rest.trim_start();
+    Some((mode, path.strip_prefix("./").unwrap_or(path)))
+}
+
 /// The `dpkg-deb --contents` check, pure (P6-G15): the listing must hold
 /// `usr/bin/rl-gui`, `usr/bin/rl-cli`, the licence list (`DEB_LICENSES`), the
 /// desktop entry (`DEB_DESKTOP`) and the icon (`DEB_ICON`), each at exactly
@@ -3091,14 +3197,13 @@ fn deb_contents_verdict(listing: &str) -> Result<(), String> {
         DEB_DESKTOP,
         DEB_ICON,
     ];
-    // A listing line ends with the member path (`./usr/bin/rl-gui`); none
-    // of the wanted paths holds a space.
+    // A wanted member is a regular file at exactly that path (fix-check a6,
+    // GPT F8: not a link whose target text, or a spaced name whose last
+    // word, is the path).
     let line_for = |w: &str| {
-        listing.lines().find(|l| {
-            l.split_whitespace()
-                .last()
-                .is_some_and(|p| p.strip_prefix("./").unwrap_or(p) == w)
-        })
+        listing
+            .lines()
+            .find(|l| deb_member(l).is_some_and(|(mode, path)| mode.starts_with('-') && path == w))
     };
     let missing: Vec<&str> = wanted
         .into_iter()
@@ -3450,6 +3555,101 @@ mod tests {
         assert!(check_release_version(v, &tags(&["v0.9.0"]), test).is_err());
     }
 
+    /// Fix-check a6, GPT F7 (P6-X14d): a version-shaped tag that is not
+    /// `v{version}` fails even with the release tag beside it, in either
+    /// order, with or without `--allow-dirty`; the phase tag still does not.
+    #[test]
+    fn a_conflicting_version_tag_fails_beside_the_release_tag() {
+        let v = "1.0.0-rc.1";
+        let flag = TreeState {
+            allow_dirty: true,
+            ..PLAIN
+        };
+        for tree in [PLAIN, flag] {
+            for order in [["v1.0.0-rc.1", "v0.9.0"], ["v0.9.0", "v1.0.0-rc.1"]] {
+                let e = check_release_version(v, &tags(&order), tree).unwrap_err();
+                assert!(
+                    e.contains("tag `v0.9.0`") && e.contains("expected `v1.0.0-rc.1`"),
+                    "{order:?}: {e}"
+                );
+            }
+            assert_eq!(
+                check_release_version(v, &tags(&["v1.0.0-rc.1", "phase-6"]), tree),
+                Ok(Build::Release)
+            );
+        }
+    }
+
+    /// Fix-check a6 F5 (Fable, P6-X14d): every release gate is wired into
+    /// both entry points, in order. The gates are unit-tested as functions;
+    /// this fails when a call is dropped, moved or loosened (`let _ =`
+    /// drops the lock at once). Each needle is searched after the previous.
+    /// P6-X14e: files go to `out_dir` (a test build's `dist/test/`), both
+    /// builds take `lock_dist`, and the summary prints the files written there.
+    #[test]
+    fn linux_and_windows_wire_every_release_gate_in_order() {
+        let src = include_str!("dist.rs");
+        let body = |name: &str| -> &str {
+            let head = format!("\nfn {name}(opts: &DistOpts) -> Result<(), String> {{\n");
+            let start = src.find(&head).unwrap_or_else(|| panic!("no fn {name}"));
+            let rest = &src[start + head.len()..];
+            &rest[..rest
+                .find("\n}\n")
+                .unwrap_or_else(|| panic!("fn {name} has no end"))]
+        };
+        let in_order = |name: &str, needles: &[&str]| {
+            let mut text = body(name);
+            for n in needles {
+                match text.find(n) {
+                    Some(i) => text = &text[i + n.len()..],
+                    None => panic!("fn {name}: `{n}` missing or out of order"),
+                }
+            }
+        };
+        in_order(
+            "linux",
+            &[
+                "release_commit(&root, &version, false, opts)?",
+                "gui_smoke_display(build, std::env::var(\"DISPLAY\").ok().as_deref())?",
+                "let out = out_dir(&target, build);",
+                "let _lock = lock_dist(&target)?;",
+                "\"--locked\"",
+                "recheck_tree(&root, &commit, tag.as_deref())?",
+                "build_appimage(&root, &out,",
+                "build_deb(&root, &out,",
+                "smoke_cli(&appimage)?",
+                "Some(d) => smoke_gui(&appimage, d)?",
+                "smoke_deb(&deb)?",
+                "check_appimage_licenses(&appimage)?",
+                "recheck_tree(&root, &commit, tag.as_deref())?",
+                "write_sha256sums(&out,",
+                "minisign_release(&root, &target, \"linux\", &[&appimage, &deb, &sums], build)?",
+                "done_summary(",
+                "&[&appimage, &deb, &sums]",
+            ],
+        );
+        in_order(
+            "windows",
+            &[
+                "release_commit(&root, &version, true, opts)?",
+                "windows_smoke_temp(build, find_windows_temp())?",
+                "let out = out_dir(&target, build);",
+                "let _lock = lock_dist(&target)?;",
+                "\"--locked\"",
+                "recheck_tree(&root, &commit, tag.as_deref())?",
+                "stage_windows(&root, &out,",
+                "build_zip(",
+                "build_setup(",
+                "smoke_windows_cli(&zip, temp)?",
+                "recheck_tree(&root, &commit, tag.as_deref())?",
+                "write_sha256sums(&out,",
+                "minisign_release(&root, &target, \"windows\", &[&zip, &setup, &sums], build)?",
+                "done_summary(",
+                "&[&zip, &setup, &sums]",
+            ],
+        );
+    }
+
     /// Delta a6 F1: a test build prints no signing commands, only that it is
     /// not a release; a release build without the key prints the off-box
     /// commands.
@@ -3507,6 +3707,26 @@ mod tests {
             assert_eq!(
                 gui_smoke_display(build, Some(":99")),
                 Ok(Some(":99".into()))
+            );
+        }
+    }
+
+    /// Fix-check a6 F4 (P6-X14d): a Windows release build with no Windows
+    /// temp (so no rl-cli.exe smoke) fails before the build; a test build
+    /// skips the smoke; with a temp both run it.
+    #[test]
+    fn a_windows_release_build_needs_the_windows_smoke() {
+        let e = windows_smoke_temp(Build::Release, None).unwrap_err();
+        assert!(
+            e.contains("release build must pass the Windows smoke") && e.contains("WSL"),
+            "{e}"
+        );
+        assert_eq!(windows_smoke_temp(Build::Test, None), Ok(None));
+        let temp = PathBuf::from("/mnt/c/Users/u/AppData/Local/Temp");
+        for build in [Build::Release, Build::Test] {
+            assert_eq!(
+                windows_smoke_temp(build, Some(temp.clone())),
+                Ok(Some(temp.clone()))
             );
         }
     }
@@ -3569,23 +3789,39 @@ mod tests {
         // The gate's commit, then the post-build re-check (delta a6, GPT
         // F2): an unchanged tree passes...
         let commit = build_commit(&head_commit(&dir).unwrap(), false);
-        assert_eq!(recheck_tree(&dir, &commit), Ok(()));
+        let tag = Some("v1.0.0-rc.1");
+        assert_eq!(recheck_tree(&dir, &commit, tag), Ok(()));
+        // Fix-check a6, GPT F3: the release tag deleted (or moved) during
+        // the run fails the re-check although HEAD and the tree did not
+        // change; a test build's re-check (no tag) does not look.
+        git(&["tag", "-d", "v1.0.0-rc.1"]);
+        let e = recheck_tree(&dir, &commit, tag).unwrap_err();
+        assert!(e.contains("no longer carries `v1.0.0-rc.1`"), "{e}");
+        assert_eq!(recheck_tree(&dir, &commit, None), Ok(()));
+        git(&["tag", "-a", "-m", "rc", "v1.0.0-rc.1"]);
+        assert_eq!(recheck_tree(&dir, &commit, tag), Ok(()));
         // ...and a builder config that hides untracked files from `git
         // status` (delta a6 F1, GPT F2) does not hide them from dist.
         git(&["config", "status.showUntrackedFiles", "no"]);
         std::fs::write(dir.join("new.rs"), b"x").unwrap();
         assert_eq!(tree_dirty(&dir), Ok(true));
         // A file that appeared during the build fails the re-check...
-        let e = recheck_tree(&dir, &commit).unwrap_err();
+        let e = recheck_tree(&dir, &commit, tag).unwrap_err();
         assert!(
-            e.contains("changed during the build") && e.contains("-dirty"),
+            e.contains("changed during the run") && e.contains("-dirty"),
             "{e}"
         );
         // ...and so does a commit made during it.
         std::fs::remove_file(dir.join("new.rs")).unwrap();
         git(&["commit", "-q", "--allow-empty", "-m", "c2"]);
-        let e = recheck_tree(&dir, &commit).unwrap_err();
-        assert!(e.contains("changed during the build"), "{e}");
+        let e = recheck_tree(&dir, &commit, tag).unwrap_err();
+        assert!(e.contains("changed during the run"), "{e}");
+        // GPT F3: HEAD moved to the untagged c2 between the gate's tag read
+        // (which saw the tag) and its commit read, so the gate's commit is
+        // c2's: the re-check finds no release tag on it.
+        let switched = build_commit(&head_commit(&dir).unwrap(), false);
+        let e = recheck_tree(&dir, &switched, tag).unwrap_err();
+        assert!(e.contains("no longer carries `v1.0.0-rc.1`"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3594,12 +3830,89 @@ mod tests {
     #[test]
     fn one_dist_run_per_build_dir() {
         let dir = scratch("lock");
-        let first = lock_out_dir(&dir).unwrap();
-        let e = lock_out_dir(&dir).unwrap_err();
+        let first = lock_dist(&dir).unwrap();
+        let e = lock_dist(&dir).unwrap_err();
         assert!(e.contains("another dist run is using"), "{e}");
         drop(first);
-        assert!(lock_out_dir(&dir).is_ok());
+        assert!(lock_dist(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X14e (fix-check a6 Fable F2 / GPT F4, Michael 11-26 option a): a
+    /// test build writes to `<target>/dist/test`, a release build to
+    /// `<target>/dist`, so a test build never replaces a release run's files.
+    #[test]
+    fn a_test_build_writes_to_dist_test() {
+        let t = Path::new("/b/target");
+        assert_eq!(out_dir(t, Build::Release), Path::new("/b/target/dist"));
+        assert_eq!(out_dir(t, Build::Test), Path::new("/b/target/dist/test"));
+    }
+
+    /// P6-X14e (release-day runbook check): the lock file sits beside the
+    /// output folders, never in one, so `tools/verify-release.sh` on an
+    /// output folder finds no unlisted lock file; an older dist's
+    /// `dist/.dist.lock` is removed once the lock is held.
+    #[test]
+    fn the_dist_lock_stays_out_of_the_output_folders() {
+        let target = scratch("lock-outside");
+        let (rel, test) = (
+            out_dir(&target, Build::Release),
+            out_dir(&target, Build::Test),
+        );
+        std::fs::create_dir_all(&test).unwrap();
+        std::fs::write(rel.join(".dist.lock"), "").unwrap();
+        let lock = lock_dist(&target).unwrap();
+        assert!(target.join("dist.lock").is_file());
+        for d in [&rel, &test] {
+            let names: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !names.iter().any(|n| n.contains("lock")),
+                "{}: {names:?}",
+                d.display()
+            );
+        }
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// P6-X14e: the printed paths name the folder the run used. A test
+    /// build's summary lists its `dist/test/` files and ends with the
+    /// verdict; a release build's summary and off-box signing text list
+    /// `dist/` files only.
+    #[test]
+    fn printed_paths_follow_the_output_dir() {
+        let files = |b: Build| {
+            let out = out_dir(Path::new("/b/target"), b);
+            [out.join(zip_name("1.0.0")), out.join("SHA256SUMS-windows")]
+        };
+        let [zip, sums] = files(Build::Test);
+        let status = ["minisign: not signed (test build)"];
+        let text = done_summary(Build::Test, "0eac4c78-dirty", &[&zip, &sums], &status);
+        assert!(
+            text.contains("\n  /b/target/dist/test/raptor-lite-1.0.0-windows-x86_64.zip\n")
+                && text.contains("\n  /b/target/dist/test/SHA256SUMS-windows\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!("\ndist: {NOT_A_RELEASE}\n")),
+            "{text}"
+        );
+
+        let [zip, sums] = files(Build::Release);
+        let text = done_summary(Build::Release, "0eac4c78", &[&zip, &sums], &["minisign: x"]);
+        assert!(!text.contains("NOT a release"), "{text}");
+        let (_, offbox) = unsigned_report(Build::Release, &[&zip, &sums]);
+        for s in [&text, &offbox] {
+            assert!(
+                s.contains(" /b/target/dist/raptor-lite-1.0.0-windows-x86_64.zip\n")
+                    && s.contains(" /b/target/dist/SHA256SUMS-windows\n")
+                    && !s.contains("dist/test"),
+                "{s}"
+            );
+        }
     }
 
     #[test]
@@ -3984,6 +4297,53 @@ mod tests {
             deb_contents_verdict(&deb_listing(&all).replace(" ./", " ")),
             Ok(())
         );
+    }
+
+    /// Fix-check a6, GPT F8 (P6-X14d): the member path is everything after
+    /// the time column, and a wanted member must be a regular file. A
+    /// symlink whose target text is the wanted path, a hard link to it, or a
+    /// file whose name has a space and only ends in the wanted path does not
+    /// count.
+    #[test]
+    fn deb_contents_read_the_member_path_not_the_last_word() {
+        let all = [
+            "usr/bin/rl-gui",
+            "usr/bin/rl-cli",
+            DEB_LICENSES,
+            DEB_DESKTOP,
+            DEB_ICON,
+        ];
+        let good = deb_listing(&all);
+        assert_eq!(deb_contents_verdict(&good), Ok(()));
+        let desktop = format!("-rw-r--r-- root/root      1234 2026-11-23 10:00 ./{DEB_DESKTOP}\n");
+        assert!(good.contains(&desktop));
+        for fake in [
+            format!(
+                "lrwxrwxrwx root/root         0 2026-11-23 10:00 ./usr/share/x.desktop -> \
+                 ./{DEB_DESKTOP}\n"
+            ),
+            format!(
+                "hrw-r--r-- root/root         0 2026-11-23 10:00 ./usr/share/x.desktop link to \
+                 ./{DEB_DESKTOP}\n"
+            ),
+            format!("lrwxrwxrwx root/root         0 2026-11-23 10:00 ./{DEB_DESKTOP} -> x\n"),
+            format!("-rw-r--r-- root/root      1234 2026-11-23 10:00 ./my file ./{DEB_DESKTOP}\n"),
+        ] {
+            let listing = good.replace(&desktop, &fake);
+            let e = deb_contents_verdict(&listing).unwrap_err();
+            assert!(
+                e.contains(&format!("missing: {DEB_DESKTOP}")),
+                "{fake}: {e}"
+            );
+        }
+        // An executable whose spaced name ends in the binary's path is not it.
+        let gui = "-rwxr-xr-x root/root      1234 2026-11-23 10:00 ./usr/bin/rl-gui\n";
+        let spaced = good.replace(
+            gui,
+            "-rwxr-xr-x root/root      1234 2026-11-23 10:00 ./opt/x ./usr/bin/rl-gui\n",
+        );
+        let e = deb_contents_verdict(&spaced).unwrap_err();
+        assert!(e.contains("missing: usr/bin/rl-gui"), "{e}");
     }
 
     /// Delta a6 F2: the deb depends on what the GUI loads at run time, which

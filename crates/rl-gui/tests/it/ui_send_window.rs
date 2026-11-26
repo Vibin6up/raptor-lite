@@ -21,9 +21,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::support::input;
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
 use rl_core::api::{
-    AssetSendRequest, CoreError, Draft, DraftId, LockStatus, ScriptView, SecretString, SendRequest,
+    AssetSendRequest, CoreError, Draft, DraftId, IpfsPreviews, LockStatus, ScriptView,
+    SecretString, SendRequest, ServicesSettings, Settings,
 };
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::vm::send::{self, ReviewDoor, ReviewVm, SendVm};
@@ -64,6 +67,7 @@ fn init_platform() {
 #[derive(Default)]
 struct Calls {
     status_reads: usize,
+    drafts: usize,
     confirm: Vec<(DraftId, bool)>,
     unlocked: Vec<DraftId>,
     with_code: Vec<(DraftId, bool)>,
@@ -90,6 +94,7 @@ impl ReviewDoor for FakeDoor {
         _req: SendRequest,
         _on_done: Box<dyn FnOnce(Result<Draft, CoreError>) + Send + 'static>,
     ) {
+        self.calls().drafts += 1;
     }
     fn draft_asset_send(
         &self,
@@ -527,6 +532,208 @@ fn auto_lock_cancels_the_sheet_and_empties_the_boxes() {
     assert_eq!(s.app.global::<SendReview>().get_password(), "");
     assert_eq!(s.app.global::<SendReview>().get_code(), "");
     assert!(s.door.calls().confirm.is_empty(), "nothing sent");
+}
+
+// ── P6-X21 (delta review a2 F1): a sheet left while its send broadcasts ──
+
+/// Fill the Send form (a valid address, 1 RTM of a 10 RTM balance), click
+/// Next and land the draft: the sheet is open on a filled form, which stays
+/// busy (Next off) behind it.
+fn filled_form_sheet(s: &Setup) {
+    go_to_send(s);
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "1");
+    click(&s.app, "Next");
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the draft started"
+    );
+    open_sheet(s);
+}
+
+/// Home's Send button, clicked (a real control, not `vm.navigate`): the
+/// Send form shows.
+fn go_to_send(s: &Setup) {
+    let button = ElementHandle::find_by_accessible_label(s.app.as_ref(), "Send")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Home's Send button");
+    input::click(s.app.as_ref(), &button);
+    flush();
+    let _ = s.tx().send(VmResult::FiatPrice(None));
+    s.pump();
+    assert_eq!(s.route(), 9, "the Send form");
+}
+
+fn next_enabled(s: &Setup) -> bool {
+    find(&s.app, "Next").accessible_enabled().unwrap_or(false)
+}
+
+/// a2 F1: Confirm, lock, unlock again before the broadcast answers. Core
+/// still holds the first send (its inputs are recorded spent), so the form
+/// the unlock returns to must not offer Next: a second Confirm would pick
+/// other coins and pay twice. A note says the payment is still being sent;
+/// the result then lands on Home with the "Sent …" toast and the form works
+/// again. Red before P6-X21: the lock's sheet cancel cleared the form's
+/// in-flight guard, so Next was back on the filled form.
+#[test]
+fn a_lock_while_the_send_broadcasts_keeps_next_off_until_it_lands() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)], "the send went out");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+
+    // The top strip's lock, then a quick unlock (the result still out).
+    s.vm.lock().unwrap().lock_pressed();
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the Send form");
+    assert!(
+        !next_enabled(&s),
+        "Next stays off while the first payment is still being sent"
+    );
+    assert!(s.send.lock().unwrap().draft_in_flight());
+    assert_eq!(
+        s.app.get_toast_message().as_str(),
+        vm::SEND_STILL_RUNNING,
+        "the unlock says the payment is still being sent"
+    );
+    assert!(s.door.calls().unlocked.len() == 1, "nothing else was sent");
+
+    // The broadcast answers: Home, the "Sent …" toast (queued behind the
+    // note), and the form works again.
+    let txid = Txid::of(&[9]);
+    land(&s, Ok(txid));
+    assert_eq!(s.route(), 5, "the send lands on Home");
+    s.vm.lock().unwrap().on_toast_dismissed();
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::sent_toast_message(txid)
+    );
+    assert!(
+        !s.send.lock().unwrap().draft_in_flight(),
+        "the form is free"
+    );
+}
+
+/// The same hole without a lock (found by P6-X21): the top strip's Home
+/// on the sheet while the send broadcasts cancelled the sheet through the
+/// same path and freed the form, and the Send form came back with Next on.
+/// A failure that closes the sheet frees the form with its own message.
+#[test]
+fn home_while_the_send_broadcasts_keeps_next_off_until_it_fails() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    s.vm.lock().unwrap().home_pressed();
+    s.pump();
+    assert_eq!(s.route(), 5, "Home");
+    go_to_send(&s);
+    assert!(!next_enabled(&s), "Next stays off while the send runs");
+
+    let refused = CoreError::BroadcastRejected("bad-txns-inputs-missingorspent".into());
+    land(&s, Err(refused.clone()));
+    assert_eq!(s.route(), 9, "still the form");
+    assert!(next_enabled(&s), "the failure frees the form");
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::confirm_error_message(&refused),
+        "the failure's own message"
+    );
+}
+
+/// P6-X21-R (money): while the send broadcasts, "Build future send" stays
+/// off. A rebuild would land as a fresh sheet with Confirm on beside the
+/// send Core still holds, and that Confirm pays twice. A refusal the sheet
+/// keeps gives Build back. Red without the review fix: Build is enabled
+/// with the terms typed.
+#[test]
+fn build_stays_off_while_the_send_broadcasts() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let drafts = s.door.calls().drafts;
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "100");
+    assert!(
+        s.review.lock().unwrap().future_ready(),
+        "the typed terms are valid"
+    );
+    assert!(
+        !find(&s.app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "Build stays off while the payment is being sent"
+    );
+    assert_eq!(s.door.calls().drafts, drafts, "no second draft");
+    assert!(s.review.lock().unwrap().confirming());
+
+    // A refusal the sheet keeps: Build works again.
+    land(&s, Err(CoreError::WrongPassword));
+    assert_eq!(s.route(), 10, "the sheet stays");
+    assert!(
+        find(&s.app, "Build future send")
+            .accessible_enabled()
+            .unwrap_or(false),
+        "Build is back after the refusal"
+    );
+}
+
+/// P6-X21-R (X21-N2): the onboarding services save lands after a lock. The
+/// lock screen stays (Home must not replace it over a locked wallet); the
+/// unlock returns to the services screen, whose button then goes Home. Red
+/// without the review fix: the late result resets the stack to Home.
+#[test]
+fn a_services_save_that_lands_after_a_lock_keeps_the_lock_screen() {
+    let s = setup(status(false, true, Some(190)));
+    {
+        let mut v = s.vm.lock().unwrap();
+        // Onboarding's end: the services screen over an unlocked wallet,
+        // its save on the way.
+        v.finish_restore();
+        let sv = v.onboarding_services_mut();
+        let _ = sv.begin_load();
+        sv.apply_load(Ok(Settings {
+            fee_rate_sats_per_vb: None,
+            paranoid: false,
+            services: ServicesSettings {
+                fiat_price: true,
+                fiat_currency: "usd".to_owned(),
+                update_check: true,
+                ipfs_previews: IpfsPreviews::Ask,
+                ipfs_gateway: "https://ipfs.io".to_owned(),
+            },
+        }));
+        sv.set_fiat_price(false);
+        sv.begin_save().expect("the save is armed");
+        v.lock_pressed();
+    }
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+    let depth = s.vm.lock().unwrap().route_depth();
+
+    let _ = s.tx().send(VmResult::SettingsSave(Ok(())));
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 0, "a late save keeps the lock screen");
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth);
+
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 4, "the unlock returns to the services screen");
+    click(&s.app, "Continue");
+    s.pump();
+    assert_eq!(s.route(), 5, "its button goes Home");
 }
 
 /// Hover the lock button until its tooltip shows (the 300 ms delay on the

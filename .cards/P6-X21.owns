@@ -1,0 +1,7 @@
+# P6-X21 (send and lock-screen guards: a send the lock left broadcasting, a late asset draft, a failed future rebuild)
+.cards/P6-X21.owns
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/spend_window.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_send_window.rs

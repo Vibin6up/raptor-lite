@@ -831,6 +831,254 @@ fn a_refusal_the_sheet_keeps_leaves_the_asset_sheet_open() {
     );
 }
 
+// ── P6-X21 (delta review a2 F1, a5 F3, a2 GPT F2): asset sends and the lock ──
+
+/// Fill the detail's form (2 GAMMA) and click Send: the draft is in flight
+/// (the form frozen), its result not delivered yet.
+fn asset_send_pressed(app: &rl_gui::App, fake: &AssetFakeDoor) {
+    type_into(app, &find(app, "Address"), REGTEST_ADDR);
+    type_into(app, &find(app, "Amount (GAMMA)"), "2");
+    flush();
+    click(app, &find(app, "Send"));
+    flush();
+    assert_eq!(fake.reqs.lock().unwrap().len(), 1, "the draft went out");
+}
+
+/// Deliver the door's captured draft result the way the command thread
+/// does (the closure posts `VmResult::AssetDraft`), then pump.
+fn deliver_asset_draft(vm: &Rc<Mutex<AppVm>>, fake: &AssetFakeDoor, res: Result<Draft, CoreError>) {
+    fake.done
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the door captured on_done")(res);
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+}
+
+fn asset_lock_screen(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, why: &str) {
+    assert_eq!(vm.lock().expect("vm lock").route(), Screen::Lock, "{why}");
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "{why} (the shown route)"
+    );
+}
+
+/// a5 F3 + a2 GPT F2: an asset draft that lands after a lock opens no review
+/// sheet over the lock screen (router AND shown route stay Lock); the draft
+/// is dropped and the form unfreezes, so Send works after the unlock. A
+/// failed draft goes its old way (no route, the form unfreezes). Red before
+/// P6-X21: the `AssetDraft` arm pushed SendReview over the lock screen.
+#[test]
+fn an_asset_draft_that_lands_after_a_lock_keeps_the_lock_screen() {
+    let gam = aid("gam");
+    let (app, vm, fake, review) = setup_asset_send(&gam);
+    asset_send_pressed(app.as_ref(), &fake);
+    vm.lock().expect("vm lock").lock_pressed();
+    asset_lock_screen(app.as_ref(), &vm, "the lock screen");
+    let depth = vm.lock().expect("vm lock").route_depth();
+
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    asset_lock_screen(
+        app.as_ref(),
+        &vm,
+        "a late asset draft keeps the lock screen",
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route_depth(),
+        depth,
+        "nothing pushed on the lock screen"
+    );
+    {
+        let r = review.lock().unwrap();
+        assert_eq!(r.draft_id(), None, "the late draft is dropped");
+        assert!(!r.is_asset(), "no asset sheet waits behind the lock");
+    }
+    // Any later pump keeps the lock screen.
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(vm::VmResult::FiatPrice(None)).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    asset_lock_screen(app.as_ref(), &vm, "a later pump keeps the lock screen");
+
+    tx.send(vm::VmResult::Unlock(Ok(()))).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "the unlock returns to the asset detail"
+    );
+    assert!(
+        find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "the form unfroze: Send works again"
+    );
+
+    // A failed draft after a lock still toasts and unfreezes (no route).
+    asset_send_pressed_again(app.as_ref(), &fake);
+    // Unlocked now: the lock button asks the (node-less) Core to lock,
+    // which answers `VmResult::Lock`.
+    vm.lock().expect("vm lock").lock_pressed();
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    asset_lock_screen(app.as_ref(), &vm, "locked again");
+    deliver_asset_draft(&vm, &fake, Err(CoreError::WalletLocked));
+    asset_lock_screen(
+        app.as_ref(),
+        &vm,
+        "a failed late draft keeps the lock screen",
+    );
+    assert!(
+        !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "a failed draft unfreezes the form as before"
+    );
+}
+
+/// The second Send press of a test (the form is still filled).
+fn asset_send_pressed_again(app: &rl_gui::App, fake: &AssetFakeDoor) {
+    let before = fake.reqs.lock().unwrap().len();
+    click(app, &find(app, "Send"));
+    flush();
+    assert_eq!(
+        fake.reqs.lock().unwrap().len(),
+        before + 1,
+        "the draft went out"
+    );
+}
+
+/// a2 F1 on the asset path: Confirm, lock, unlock before the broadcast
+/// answers. The asset sheet is gone, so its busy Confirm no longer guards
+/// the send: the detail's Send must stay off until the result lands (Core
+/// holds the first send's inputs; a second Send would pay again). Red
+/// before P6-X21: the form had unfrozen when the sheet opened, so Send was
+/// back on the filled form after the unlock.
+#[test]
+fn a_lock_while_an_asset_send_broadcasts_keeps_send_off_until_it_lands() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    asset_send_pressed(app.as_ref(), &fake);
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the asset sheet is open"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+
+    vm.lock().expect("vm lock").lock_pressed();
+    asset_lock_screen(app.as_ref(), &vm, "the lock screen");
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(vm::VmResult::Unlock(Ok(()))).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "back on the asset detail"
+    );
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "Send stays off while the asset send is still being sent"
+    );
+    assert_eq!(fake.confirm_ids.lock().unwrap().len(), 1, "one confirm");
+
+    // The broadcast answers: Home, and the form unfreezes.
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[8])),
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the sent asset lands on Home"
+    );
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert!(
+        !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "the form is free again"
+    );
+}
+
+/// a2 GPT F2 (judged: rejected): an asset confirm that lands while the lock
+/// screen is up goes through the production closure (`land_confirm` with
+/// the results channel). The closure writes no route, so the shown screen
+/// stays Lock before the pump and after it, for a success and for a refusal
+/// that closes the sheet. The success's Home + "Sent" toast wait for the
+/// unlock (P6-X04's `sent_while_locked`).
+#[test]
+fn an_asset_send_that_lands_while_locked_keeps_the_lock_screen() {
+    asset_confirm_lands_while_locked(Ok(Txid::of(&[6])));
+}
+
+/// a2 GPT F2, the refusal half: a broadcast refusal that closes the sheet.
+#[test]
+fn an_asset_refusal_that_lands_while_locked_keeps_the_lock_screen() {
+    asset_confirm_lands_while_locked(Err(CoreError::BroadcastRejected(
+        "bad-txns-inputs-missingorspent".into(),
+    )));
+}
+
+/// One Slint platform per test thread, so one setup per test.
+fn asset_confirm_lands_while_locked(res: Result<Txid, CoreError>) {
+    let gam = aid("gam");
+    {
+        let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+        let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+        asset_send_pressed(app.as_ref(), &fake);
+        deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+        confirm_asset_by_hand(app.as_ref(), &fake);
+        vm.lock().expect("vm lock").lock_pressed();
+        asset_lock_screen(app.as_ref(), &vm, "the lock screen");
+        let ok = res.is_ok();
+
+        let tx = vm.lock().expect("vm lock").results_sender();
+        rl_gui::vm::send::land_confirm(&app, &review, &send_vm, &door, Some(&tx), DraftId(7), res);
+        flush();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Lock.discriminant(),
+            "ok={ok}: the closure writes no route"
+        );
+        assert!(vm.lock().expect("vm lock").pump_results());
+        flush();
+        asset_lock_screen(
+            app.as_ref(),
+            &vm,
+            &format!("ok={ok}: the pump keeps the lock screen"),
+        );
+
+        tx.send(vm::VmResult::Unlock(Ok(()))).expect("queues");
+        assert!(vm.lock().expect("vm lock").pump_results());
+        flush();
+        let after = if ok {
+            Screen::Home
+        } else {
+            Screen::AssetDetail
+        };
+        assert_eq!(
+            app.get_route_mirror(),
+            after.discriminant(),
+            "ok={ok}: the unlock lands where the send left off"
+        );
+        vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+        flush();
+        assert!(
+            !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+            "ok={ok}: the landed send freed the form"
+        );
+    }
+}
+
 /// A UNIQUE asset send (decision 2): the chosen ids are expanded from the
 /// held `[start, end)` ranges into `AssetSendRequest.unique_ids` (each held
 /// exactly once), `amount` = N × ASSET_UNIT; the sheet shows the run

@@ -213,6 +213,11 @@ impl ToastQueue {
     }
 }
 
+/// P6-X21 (delta review a2 F1): the unlock's note while a send the lock
+/// left broadcasting is still out (the send forms stay frozen until it
+/// lands; its "Sent …" toast or its error follows).
+pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
+
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
 /// `ElectrumDisagreement` error (sticky until dismissed), `Message` info,
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
@@ -492,6 +497,15 @@ pub enum VmResult {
     /// the send closures post (the queue shows it — a direct write could
     /// be hidden early by a later `sync_toast`).
     SendErrorToast(String),
+    /// P6-X21 (delta review a2 F1): a confirm's result landed, whatever it
+    /// was (`send::land_confirm` posts it last). A sheet left while the
+    /// confirm ran unfreezes the send forms here.
+    ConfirmLanded {
+        /// The message of a refusal the sheet keeps
+        /// (`send::keeps_sheet_open`), else `None`; toasted only when the
+        /// sheet had been left.
+        refusal: Option<String>,
+    },
     /// A Home seed `Core::history` page landed (P5-FX-012 item 1): on Home
     /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
     /// `TxChanged` flushes keep upserting from then on.
@@ -632,6 +646,9 @@ impl fmt::Debug for VmResult {
             }
             Self::SendConfirmed { txid } => write!(f, "SendConfirmed {{ txid: {txid} }}"),
             Self::SendErrorToast(m) => write!(f, "SendErrorToast({m})"),
+            Self::ConfirmLanded { refusal } => {
+                write!(f, "ConfirmLanded {{ refusal: {refusal:?} }}")
+            }
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
             Self::FiatPrice(price) => {
                 // The price value is fine to show (not a secret); a failed
@@ -805,6 +822,11 @@ pub struct AppVm {
     /// The lock screen stays; the next unlock lands on Home with the
     /// "Sent …" toast. Only the txid (public) is kept.
     sent_while_locked: Option<Txid>,
+    /// P6-X21 (delta review a2 F1): a review sheet was left (a lock, Home,
+    /// Escape) while its Confirm was still in flight. Both send forms stay
+    /// frozen until [`VmResult::ConfirmLanded`]; an unlock meanwhile says
+    /// the payment is still being sent.
+    left_while_sending: bool,
     /// P6-X04 (finding 121): Show-words results still on their way whose
     /// request was dropped (the wallet locked, or Security was opened
     /// again); each one is thrown away when it lands.
@@ -1098,6 +1120,7 @@ impl AppVm {
             net_pushed: (None, None),
             unlock_weak: false,
             sent_while_locked: None,
+            left_while_sending: false,
             stale_words_results: 0,
             save_lost_to_lock: false,
             data_dir: None,
@@ -2509,6 +2532,15 @@ impl AppVm {
                         } else {
                             self.router.reset_root(Screen::Home);
                         }
+                        // P6-X21: a send left broadcasting by the lock is
+                        // still out — the forms stay frozen until it lands.
+                        if self.left_while_sending {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Info,
+                                message: SEND_STILL_RUNNING.to_owned(),
+                                sticky: false,
+                            });
+                        }
                         // P6-X13 item 2: the lock dropped an open Save
                         // dialog's answer — say so once, now.
                         if std::mem::take(&mut self.save_lost_to_lock) {
@@ -2692,7 +2724,11 @@ impl AppVm {
                 }
                 VmResult::SettingsSave(res) => {
                     self.sections.onboarding_services.dirty = true;
-                    if self.onboarding_services.apply_save(res) {
+                    // P6-X21-R (X21-N2): a save that lands behind the lock
+                    // screen moves no route (Home would replace the lock
+                    // screen over a locked wallet). The screen is marked
+                    // saved; after the unlock its button routes Home.
+                    if self.onboarding_services.apply_save(res) && !self.lock_screen_up() {
                         self.finish_services();
                     }
                 }
@@ -2933,7 +2969,15 @@ impl AppVm {
                 }
                 VmResult::AssetDraft(res) => {
                     self.sections.assets.dirty = true;
-                    self.apply_asset_draft(res);
+                    // P6-X21 (delta review a5 F3): a draft that lands after
+                    // a lock opens nothing — the lock screen stays, the
+                    // draft is dropped and the form unfreezes (Core forgot
+                    // the draft when it locked). A failure keeps its toast.
+                    if res.is_ok() && self.lock_screen_up() {
+                        self.drop_late_asset_draft();
+                    } else {
+                        self.apply_asset_draft(res);
+                    }
                 }
                 VmResult::AssetPreview { asset_id, outcome } => {
                     self.sections.assets.dirty = true;
@@ -2946,10 +2990,12 @@ impl AppVm {
                 VmResult::ReviewSheetClosed => {
                     // The asset sheet's confirm landed (posted through the
                     // channel by the event-loop closure — an `Rc<AppVm>` is
-                    // not `Send`): the route is already Home; bring the
-                    // router top in line (a no-op for the plain sheet — it
-                    // never pushes SendReview). P6-X04 (119): not while
-                    // the lock screen is up.
+                    // not `Send`): a success's `SendConfirmed`, queued just
+                    // before, already moved the ROUTER to Home (the closure
+                    // itself writes no route: `finish_confirm` runs with
+                    // `via_channel`); bring the router top in line (a no-op
+                    // for the plain sheet — it never pushes SendReview).
+                    // P6-X04 (119): not while the lock screen is up.
                     if !self.lock_screen_up() {
                         self.review_sheet_closed();
                     }
@@ -3016,6 +3062,7 @@ impl AppVm {
                         sticky: false,
                     });
                 }
+                VmResult::ConfirmLanded { refusal } => self.confirm_landed(refusal),
                 VmResult::Tools(r) => self.apply_tools_result(r),
                 VmResult::SecondFactor(r) => self.apply_second_factor_result(r),
                 VmResult::Backup(r) => self.apply_backup_result(r),
@@ -5713,6 +5760,14 @@ impl AppVm {
     /// pop it (back to the form's route), and drop the sheet's transient
     /// state — the form KEEPS its values behind the sheet, and the form's
     /// in-flight guard clears so Next works again.
+    ///
+    /// P6-X21 (delta review a2 F1): a sheet whose Confirm is still in flight
+    /// (a lock, Home, Escape) is not a cancelled draft. Core still holds
+    /// that send (its inputs are recorded spent), so a second Confirm from
+    /// the form would pick other coins and pay twice. The sheet goes, but
+    /// BOTH send forms stay frozen until the confirm lands
+    /// ([`VmResult::ConfirmLanded`]); the plain form's guard is ended by the
+    /// confirm's own result path (`send::land_confirm`).
     pub fn send_sheet_cancelled(&mut self) {
         self.sheet_cancels += 1;
         let sheet = matches!(
@@ -5722,14 +5777,43 @@ impl AppVm {
         if sheet {
             let _ = self.router.go_back();
         }
+        let mut sending = false;
         if let Some(r) = &self.asset_review {
-            r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
+            let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+            sending = rg.confirming();
+            rg.cancel();
+        }
+        if sending {
+            self.left_while_sending = true;
+            self.assets.begin_send();
+            self.sections.assets.dirty = true;
         }
         if let Some(send_vm) = &self.send_vm {
-            send_vm
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .end_draft();
+            let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+            if sending {
+                sg.begin_draft();
+            } else {
+                sg.end_draft();
+            }
+        }
+    }
+
+    /// P6-X21: a confirm landed ([`VmResult::ConfirmLanded`]). When its
+    /// sheet had been left while it ran, the forms unfreeze, and a refusal
+    /// the sheet would have shown (a wrong password or code, the window
+    /// shut) becomes a toast, since no sheet is there to show it.
+    fn confirm_landed(&mut self, refusal: Option<String>) {
+        if !std::mem::take(&mut self.left_while_sending) {
+            return;
+        }
+        self.assets.end_send();
+        self.sections.assets.dirty = true;
+        if let Some(message) = refusal {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message,
+                sticky: false,
+            });
         }
     }
 
@@ -5749,6 +5833,19 @@ impl AppVm {
     /// the lock screen away.
     fn lock_screen_up(&self) -> bool {
         matches!(self.router.current(), Screen::Lock | Screen::LockReset)
+    }
+
+    /// P6-X21 (delta review a5 F3): an asset draft landed behind the lock
+    /// screen. No route change (the review sheet would cover the lock
+    /// screen); the asset context the Send press recorded on the review VM
+    /// goes and the asset form unfreezes, so Send works after the unlock.
+    /// The plain form is not touched (its own guard may be holding a send).
+    fn drop_late_asset_draft(&mut self) {
+        if let Some(r) = &self.asset_review {
+            r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
+        }
+        self.assets.end_send();
+        self.sections.assets.dirty = true;
     }
 
     /// P6-X04 (finding 119): a draft landed behind the lock screen. No
