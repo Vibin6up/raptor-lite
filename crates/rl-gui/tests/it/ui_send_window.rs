@@ -21,7 +21,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::support::input;
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop, mock_elapsed_time};
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
+};
 use rl_core::api::{
     AssetSendRequest, CoreError, Draft, DraftId, LockStatus, ScriptView, SecretString, SendRequest,
 };
@@ -527,6 +529,121 @@ fn auto_lock_cancels_the_sheet_and_empties_the_boxes() {
     assert_eq!(s.app.global::<SendReview>().get_password(), "");
     assert_eq!(s.app.global::<SendReview>().get_code(), "");
     assert!(s.door.calls().confirm.is_empty(), "nothing sent");
+}
+
+// ── P6-X21 (delta review a2 F1): a sheet left while its send broadcasts ──
+
+/// Fill the Send form (a valid address, 1 RTM of a 10 RTM balance), click
+/// Next and land the draft: the sheet is open on a filled form, which stays
+/// busy (Next off) behind it.
+fn filled_form_sheet(s: &Setup) {
+    go_to_send(s);
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "1");
+    click(&s.app, "Next");
+    assert!(
+        s.send.lock().unwrap().draft_in_flight(),
+        "the draft started"
+    );
+    open_sheet(s);
+}
+
+/// Home's Send button, clicked (a real control, not `vm.navigate`): the
+/// Send form shows.
+fn go_to_send(s: &Setup) {
+    let button = ElementHandle::find_by_accessible_label(s.app.as_ref(), "Send")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Home's Send button");
+    input::click(s.app.as_ref(), &button);
+    flush();
+    let _ = s.tx().send(VmResult::FiatPrice(None));
+    s.pump();
+    assert_eq!(s.route(), 9, "the Send form");
+}
+
+fn next_enabled(s: &Setup) -> bool {
+    find(&s.app, "Next").accessible_enabled().unwrap_or(false)
+}
+
+/// a2 F1: Confirm, lock, unlock again before the broadcast answers. Core
+/// still holds the first send (its inputs are recorded spent), so the form
+/// the unlock returns to must not offer Next: a second Confirm would pick
+/// other coins and pay twice. A note says the payment is still being sent;
+/// the result then lands on Home with the "Sent …" toast and the form works
+/// again. Red before P6-X21: the lock's sheet cancel cleared the form's
+/// in-flight guard, so Next was back on the filled form.
+#[test]
+fn a_lock_while_the_send_broadcasts_keeps_next_off_until_it_lands() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert_eq!(s.door.calls().unlocked, [DraftId(7)], "the send went out");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+
+    // The top strip's lock, then a quick unlock (the result still out).
+    s.vm.lock().unwrap().lock_pressed();
+    s.pump();
+    assert_eq!(s.route(), 0, "the lock screen");
+    let _ = s.tx().send(VmResult::Unlock(Ok(())));
+    s.pump();
+    assert_eq!(s.route(), 9, "back on the Send form");
+    assert!(
+        !next_enabled(&s),
+        "Next stays off while the first payment is still being sent"
+    );
+    assert!(s.send.lock().unwrap().draft_in_flight());
+    assert_eq!(
+        s.app.get_toast_message().as_str(),
+        vm::SEND_STILL_RUNNING,
+        "the unlock says the payment is still being sent"
+    );
+    assert!(s.door.calls().unlocked.len() == 1, "nothing else was sent");
+
+    // The broadcast answers: Home, the "Sent …" toast (queued behind the
+    // note), and the form works again.
+    let txid = Txid::of(&[9]);
+    land(&s, Ok(txid));
+    assert_eq!(s.route(), 5, "the send lands on Home");
+    s.vm.lock().unwrap().on_toast_dismissed();
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::sent_toast_message(txid)
+    );
+    assert!(
+        !s.send.lock().unwrap().draft_in_flight(),
+        "the form is free"
+    );
+}
+
+/// The same hole without a lock (found by P6-X21): the top strip's Home
+/// on the sheet while the send broadcasts cancelled the sheet through the
+/// same path and freed the form, and the Send form came back with Next on.
+/// A failure that closes the sheet frees the form with its own message.
+#[test]
+fn home_while_the_send_broadcasts_keeps_next_off_until_it_fails() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    s.vm.lock().unwrap().home_pressed();
+    s.pump();
+    assert_eq!(s.route(), 5, "Home");
+    go_to_send(&s);
+    assert!(!next_enabled(&s), "Next stays off while the send runs");
+
+    let refused = CoreError::BroadcastRejected("bad-txns-inputs-missingorspent".into());
+    land(&s, Err(refused.clone()));
+    assert_eq!(s.route(), 9, "still the form");
+    assert!(next_enabled(&s), "the failure frees the form");
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::confirm_error_message(&refused),
+        "the failure's own message"
+    );
 }
 
 /// Hover the lock button until its tooltip shows (the 300 ms delay on the
