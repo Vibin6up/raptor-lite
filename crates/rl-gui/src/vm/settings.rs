@@ -1214,11 +1214,7 @@ mod tests {
         let dir = temp_dir("scheme");
         let mut vm = SettingsVm::new();
         vm.apply_gui_config(GuiConfig::defaults(dir.clone()));
-        assert_eq!(
-            vm.scheme(),
-            Scheme::Blue,
-            "Blue is the default (P6-X40)"
-        );
+        assert_eq!(vm.scheme(), Scheme::Blue, "Blue is the default (P6-X40)");
         for s in [Scheme::Classic, Scheme::Ink, Scheme::Blue] {
             vm.set_scheme(s).expect("save");
             assert_eq!(vm.scheme(), s);
