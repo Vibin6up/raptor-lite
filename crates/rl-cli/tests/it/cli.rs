@@ -1210,7 +1210,7 @@ fn v1_balance_zero_for_fresh_dir() {
         String::from_utf8_lossy(&out.stderr)
     );
     let s = String::from_utf8_lossy(&out.stdout);
-    for needle in ["confirmed:", "unconfirmed:", "future locked:"] {
+    for needle in ["confirmed:", "unconfirmed:", "future locked:", "maturing:"] {
         assert!(s.contains(needle), "missing {needle:?} in {s:?}");
     }
     assert!(s.contains("0 sat"), "fresh dir balances are zero: {s:?}");
@@ -1226,10 +1226,20 @@ fn v1_balance_zero_for_fresh_dir() {
     assert!(out.status.success());
     let v = json_stdout(&out);
     assert_eq!(v.get("ok"), Some(&Value::Bool(true)));
-    for k in ["confirmed_sats", "unconfirmed_sats", "future_locked_sats"] {
+    for k in [
+        "confirmed_sats",
+        "unconfirmed_sats",
+        "future_locked_sats",
+        "maturing_sats",
+    ] {
         assert_eq!(v.get(k), Some(&Value::from(0)), "{k}: {v}");
     }
-    for k in ["confirmed_rtm", "unconfirmed_rtm", "future_locked_rtm"] {
+    for k in [
+        "confirmed_rtm",
+        "unconfirmed_rtm",
+        "future_locked_rtm",
+        "maturing_rtm",
+    ] {
         assert_eq!(
             v.get(k),
             Some(&Value::String("0.00000000".into())),

@@ -72,7 +72,7 @@ const WORDS: &str =
 const FUNGIBLE: &str = "111111111111111111111111111111111111111111111111111111111111f00d";
 const UNIQUE: &str = "222222222222222222222222222222222222222222222222222222222222e202";
 /// `TxType::Coinbase` on the wire (rl-wallet's ledger flags such coins
-/// immature for 100 blocks).
+/// immature until 101 confirmations, P6-X36).
 const TX_TYPE_COINBASE: u16 = 5;
 /// Signed transactions up to this size are dumped as hex; larger ones by
 /// txid and size only (the txid commits to every byte).
