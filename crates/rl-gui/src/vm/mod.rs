@@ -223,7 +223,7 @@ impl ToastQueue {
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
 /// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
-/// (a send's lone-peer caveat sticky, [`is_send_caveat`]),
+/// (a send's lone-peer caveat sticky, `is_send_caveat`),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
 /// outage: receive detection runs, finality checks are off).
 #[must_use]
