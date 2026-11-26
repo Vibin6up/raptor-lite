@@ -892,6 +892,93 @@ fn a_cancel_between_a_landed_build_and_the_pump_opens_nothing() {
     );
 }
 
+/// P6-X31-R (C4): the pump's second half. `SendSheetOpen { future: true }`
+/// reaches the pump while a sheet route is on top, but the sheet holds no
+/// future draft (the rebuilt draft is gone again by then). The future route
+/// stays closed: route 11 would show a plain draft as a future send with no
+/// lock line. The state is made directly on the result channel; no click
+/// can get between a landed build and the pump on the testing backend. Red
+/// without `review_holds_future_draft()` in the pump (the `sheet_on_top`
+/// half alone passes it): route 11 opened.
+#[test]
+fn a_future_open_over_a_plain_draft_opens_nothing() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    assert!(!s.review.lock().unwrap().is_future(), "a plain draft");
+    let depth = s.vm.lock().unwrap().route_depth();
+    let _ = s.tx().send(VmResult::SendSheetOpen { future: true });
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the plain sheet stays");
+    assert_eq!(s.vm.lock().unwrap().route(), Screen::SendReview);
+    assert_eq!(s.vm.lock().unwrap().route_depth(), depth);
+}
+
+/// P6-X31-R (C3): "0" in the blocks box, the switch off, the switch on
+/// again. The line that says why Confirm and Build are off is back. Red
+/// without the fix: closing cleared the line and reopening did not judge
+/// the text again, so both buttons were off with no reason shown.
+#[test]
+fn reopening_the_future_switch_shows_the_error_line_again() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    let line = "Blocks: Must be more than zero";
+    click(&s.app, "Make this a Future");
+    type_in(&s.app, "Unlock after (blocks)", "0");
+    assert!(shown(&s.app, line), "the line shows");
+    click(&s.app, "Make this a Future");
+    assert!(!shown(&s.app, line), "switched off: no line");
+    click(&s.app, "Make this a Future");
+    assert!(shown(&s.app, line), "switched on again: the line is back");
+    assert_eq!(
+        find(&s.app, "Confirm and send").accessible_enabled(),
+        Some(false),
+        "Confirm is off"
+    );
+    assert_eq!(
+        find(&s.app, "Build future send").accessible_enabled(),
+        Some(false),
+        "Build is off"
+    );
+}
+
+/// P6-X31-R (C1, belt): a confirm result for a draft the sheet does not
+/// hold never touches the sheet. The sheet keeps its draft and its busy
+/// state, shows no error line, and the refusal becomes a toast. Red without
+/// the check in `land_confirm`: "Wrong password" showed on this sheet and
+/// Confirm came back on, so the retyped password would sign this draft.
+#[test]
+fn a_confirm_result_for_another_draft_never_touches_the_sheet() {
+    let s = setup(status(false, true, Some(190)));
+    filled_form_sheet(&s);
+    click(&s.app, "Confirm and send");
+    assert!(s.review.lock().unwrap().confirming(), "the broadcast runs");
+    let tx = s.tx();
+    send::land_confirm(
+        &s.app,
+        &s.review,
+        &s.send,
+        &s.door_dyn,
+        Some(&tx),
+        DraftId(99),
+        Err(CoreError::WrongPassword),
+    );
+    s.pump();
+    flush();
+    assert_eq!(s.route(), 10, "the sheet stays");
+    {
+        let r = s.review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "its own draft");
+        assert!(r.confirming(), "its own send is still busy");
+        assert_eq!(r.confirm_error(), "", "no line for another draft");
+    }
+    assert_eq!(
+        s.app.get_toast_message().to_string(),
+        send::confirm_error_message(&CoreError::WrongPassword),
+        "the other send's refusal is a toast"
+    );
+}
+
 /// P6-X31 (found while testing fix-check a2): a rebuilt future sheet
 /// replaces the plain sheet on the router, so one Cancel or Escape goes
 /// back to the form. Red before P6-X31: the future route was stacked on

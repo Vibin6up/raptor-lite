@@ -129,19 +129,25 @@ impl Drop for LaneLoad {
 /// about every second call (a padlock or idle `Core::lock` among them) to
 /// the lane held by `confirm`'s broadcast (up to 30 s) while the other lane
 /// sat idle. Calls on one lane still run in order; nothing is cancelled.
-fn pick_lane(loads: &[Arc<AtomicUsize>], rr: usize) -> usize {
+///
+/// P6-X31-R (C5): a lane whose worker is gone (`dead`) is never picked. Its
+/// count reads 0 for good, so it would look like the idle lane and take
+/// every call. `None` = no worker is left.
+fn pick_lane(loads: &[Arc<AtomicUsize>], dead: &[bool], rr: usize) -> Option<usize> {
     let n = loads.len();
-    let mut best = rr % n;
-    let mut best_load = loads[best].load(Ordering::SeqCst);
-    for k in 1..n {
+    let mut best: Option<(usize, usize)> = None;
+    for k in 0..n {
         let i = (rr + k) % n;
+        if dead[i] {
+            continue;
+        }
         let l = loads[i].load(Ordering::SeqCst);
-        if l < best_load {
-            best = i;
-            best_load = l;
+        match best {
+            Some((_, best_load)) if l >= best_load => {}
+            _ => best = Some((i, l)),
         }
     }
-    best
+    best.map(|(i, _)| i)
 }
 
 /// The app's pump wiring (Fable 003): given the handle (which now wraps
@@ -294,22 +300,42 @@ impl CoreHandle {
                 let mut rr = 0usize;
                 let loads: Vec<Arc<AtomicUsize>> =
                     lane_tx.iter().map(|_| Arc::new(AtomicUsize::new(0))).collect();
+                // P6-X31-R (C5): the lanes whose worker is gone (a send to
+                // it failed). They are skipped from then on.
+                let mut dead = vec![false; lane_tx.len()];
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
                     while let Ok(msg) = rx.recv() {
                         match msg {
                             Cmd::Call(cmd) => {
-                                let idx = pick_lane(&loads, rr);
-                                rr = rr.wrapping_add(1);
-                                loads[idx].fetch_add(1, Ordering::SeqCst);
-                                let load = LaneLoad(Arc::clone(&loads[idx]));
-                                if lane_tx[idx].send(LaneMsg::Call(cmd, load)).is_err() {
-                                    // Only reachable if that worker died
-                                    // untraced (its loop guard logged it);
-                                    // the call cannot be delivered.
-                                    tracing::error!(
-                                        "core handle: the core-lane-{idx} worker is gone; dropping the call"
-                                    );
+                                let mut next = Some(cmd);
+                                while let Some(cmd) = next.take() {
+                                    let Some(idx) = pick_lane(&loads, &dead, rr) else {
+                                        tracing::error!(
+                                            "core handle: no core-lane worker is left; dropping the call"
+                                        );
+                                        break;
+                                    };
+                                    loads[idx].fetch_add(1, Ordering::SeqCst);
+                                    let load = LaneLoad(Arc::clone(&loads[idx]));
+                                    if let Err(std::sync::mpsc::SendError(back)) =
+                                        lane_tx[idx].send(LaneMsg::Call(cmd, load))
+                                    {
+                                        // Only reachable if that worker died
+                                        // (its loop guard logged it). P6-X31-R
+                                        // (C5): the lane is skipped from now
+                                        // on and the call goes to another
+                                        // one (the returned `LaneLoad` drops
+                                        // here and takes its count off).
+                                        dead[idx] = true;
+                                        tracing::error!(
+                                            "core handle: the core-lane-{idx} worker is gone; its calls go to another lane"
+                                        );
+                                        if let LaneMsg::Call(cmd, _old_load) = back {
+                                            next = Some(cmd);
+                                        }
+                                    }
                                 }
+                                rr = rr.wrapping_add(1);
                             }
                             Cmd::Done => break,
                         }
@@ -841,4 +867,39 @@ fn join_bounded(handle: JoinHandle<()>, name: &str) {
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = handle.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loads(counts: &[usize]) -> Vec<Arc<AtomicUsize>> {
+        counts
+            .iter()
+            .map(|c| Arc::new(AtomicUsize::new(*c)))
+            .collect()
+    }
+
+    /// P6-X31-R (C5): a lane whose worker is gone reads load 0 for good.
+    /// It is never picked, whatever the other lane's load or the turn; with
+    /// no lane left there is no pick. Red without the `dead` check: the
+    /// dead lane 0 is picked (load 0 < 3).
+    #[test]
+    fn a_dead_lane_is_never_picked() {
+        let l = loads(&[0, 3]);
+        for rr in 0..4 {
+            assert_eq!(pick_lane(&l, &[true, false], rr), Some(1), "turn {rr}");
+        }
+        assert_eq!(pick_lane(&l, &[true, true], 0), None, "no lane left");
+    }
+
+    /// The live rule is unchanged: the least loaded lane, ties in turn.
+    #[test]
+    fn the_least_loaded_live_lane_is_picked_ties_in_turn() {
+        let alive = [false, false];
+        assert_eq!(pick_lane(&loads(&[2, 1]), &alive, 0), Some(1));
+        assert_eq!(pick_lane(&loads(&[1, 2]), &alive, 1), Some(0));
+        assert_eq!(pick_lane(&loads(&[1, 1]), &alive, 0), Some(0));
+        assert_eq!(pick_lane(&loads(&[1, 1]), &alive, 1), Some(1));
+    }
 }

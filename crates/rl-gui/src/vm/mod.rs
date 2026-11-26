@@ -5714,14 +5714,42 @@ impl AppVm {
             return;
         };
         let opened = res.is_ok();
+        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
+        // P6-X31-R (C1): a draft the sheet did not ask for, or cannot take,
+        // is dropped (Core's draft expires unused): no route, no
+        // `set_draft`. The shared sheet has left the asset context (a plain
+        // Next came after this Send, or the sheet was cancelled), its
+        // Confirm is out, a rebuild is out, or a send left while it ran is
+        // still out. Applied, it would replace the draft under a running
+        // Confirm, turn Confirm back on, and a "Wrong password" for the
+        // first send would have the retyped password sign this one. Only
+        // the asset form's own guard ends (C2: not while a left send is
+        // out); the sheet is not cancelled (that would clear its
+        // `confirming`).
+        if opened && (!rg.is_asset() || rg.confirming() || rg.building() || self.left_while_sending)
+        {
+            drop(rg);
+            if !self.left_while_sending {
+                self.assets.end_send();
+            }
+            self.sections.assets.dirty = true;
+            return;
+        }
         if opened {
             self.router.navigate(Screen::SendReview);
         }
-        let mut rg = r.lock().unwrap_or_else(|p| p.into_inner());
         assets::apply_asset_draft(&self.app, &mut self.assets, &mut rg, res);
         drop(rg);
         if opened {
             self.spend_sheet_opened(); // P6-V19b
+        } else if self.left_while_sending {
+            // P6-X31-R (C2): a failed late draft (`WalletLocked` after a
+            // lock is the usual one) keeps its toast, but the form stays
+            // frozen while a left send is out: that send's result
+            // (`ConfirmLanded`) unfreezes it.
+            self.assets.begin_send();
+            self.sections.assets.dirty = true;
+            self.sync_asset_detail();
         }
     }
 
@@ -5841,7 +5869,7 @@ impl AppVm {
         if let Some(send_vm) = &self.send_vm {
             let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
             if sending {
-                sg.begin_draft();
+                sg.hold_for_left_send(); // P6-X31-R (C2)
             } else if !self.left_while_sending {
                 // P6-X31 (fix-check a2 GPT F2): a later sheet cleanup finds
                 // `confirming` already cleared by the first one. While the
