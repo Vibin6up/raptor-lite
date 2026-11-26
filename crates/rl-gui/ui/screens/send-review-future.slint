@@ -22,10 +22,14 @@ export component SendReviewFutureScreen inherits Rectangle {
     public function focus-box() {
         sheet.focus-box();
     }
+    // P6-W36 (a5 F9): as route 10's.
+    in property<bool> root-focused: false;
+    out property<bool> auth-focused: sheet.auth-focused;
 
     sheet := SendReviewSheet {
         screen-title: "Review future send";
         shown: root.visible; // P6-V01: the focus rule (send-review.slint)
+        root-focused: root.root-focused;
         width: parent.width;
         height: parent.height;
     }

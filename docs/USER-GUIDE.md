@@ -84,16 +84,20 @@ tools/verify-release.sh <dir> [minisign.pub] [--allow-unsigned] [--allow-other-k
 
 It verifies each checksum file's `.minisig` first, then checks every listed artifact against its
 checksum and its `.minisig`, with the public key you pass (or `packaging/minisign.pub` — the
-committed release key), and prints the key id. It accepts only the Raptor Lite release key, id
-`ED7C043C2A7A9F70`: a key with any other id is refused with exit `1`, even if a download page
-offers it. `--allow-other-key` is for test builds signed with a test key only, and it prints a
-WARNING. A key planted inside the folder is ignored. A passing run ends with
+committed release key), and prints the key id. It accepts only the Raptor Lite release key
+itself, the whole key line above, not just its id `ED7C043C2A7A9F70` (an id is a label any key
+can carry): any other key is refused with exit `1`, even if a download page offers it or it
+shows the same id. `--allow-other-key` is for test builds signed with a test key only, and it
+prints a WARNING. If the key file you pass is inside the download folder, it is refused: with
+exit `1` when no checksum file lists it (every file in the folder must be listed), else with
+exit `2`. A passing run ends with
 `verify-release: all signatures ok — key id ED7C043C2A7A9F70, the Raptor Lite release key`.
 Exit codes: `0` ok — or an unsigned release accepted with `--allow-unsigned`; `1` a checksum or
 signature failed, a file in the folder is not listed, signatures exist but no usable key
-verifies them, or the key is not the Raptor Lite release key; `2` no `SHA256SUMS-*` file or an invalid key;
-`3` checksums ok but *not signed* — an unsigned release is refused unless you pass
-`--allow-unsigned`.
+verifies them, or the key of a signed release is not the Raptor Lite release key; `2` no
+`SHA256SUMS-*` file, a missing or invalid key file, or a key file inside the download folder;
+`3` checksums ok but *not signed*, with any valid key or none — an unsigned release is
+refused unless you pass `--allow-unsigned`.
 
 *On Windows without bash* (PowerShell, plus the minisign Windows binary from the minisign
 project's releases), in the download folder:
@@ -109,8 +113,9 @@ case does not matter), and each `minisign` line must print "Signature and commen
 verified". Do the same for the zip if you use it. `-P` takes the public key line above, so no key
 file is needed. To use the repository's key file instead, pass `-p` with its path in your clone of
 the repository, never a `minisign.pub` from the download folder
-(`minisign -Vm <file> -p C:\src\raptor-lite\packaging\minisign.pub`). The key id is the hex after "minisign public key" on the
-first line of `minisign.pub`: it must be `ED7C043C2A7A9F70`.
+(`minisign -Vm <file> -p C:\src\raptor-lite\packaging\minisign.pub`). With `-p`, check that the
+second line of that `minisign.pub` is exactly the key line above; the id on its first line
+alone proves nothing.
 
 ### Data directory
 
@@ -192,10 +197,10 @@ the process list for the process's life):
 - With nothing given, `$RL_VAULT_PASSWORD` (vault password only) is the fallback;
   precedence is file > inline flag > environment.
 
-`create`, `restore`, `import`, `address`, `receive`, `send`, `sweep`, `asset send` and
-`future send` take `--password-file`; `create`/`restore` also take `--passphrase-file`;
-`restore` takes `--words-file` and `--wif-file`; `import`'s positional `WIF_FILE`
-accepts `-` for stdin.
+`create`, `restore`, `import`, `backup`, `restore-backup`, `address`, `receive`, `send`,
+`sweep`, `consolidate`, `asset send` and `future send` take `--password-file`;
+`create`/`restore` also take `--passphrase-file`; `restore` takes `--words-file` and
+`--wif-file`; `import`'s positional `WIF_FILE` accepts `-` for stdin.
 
 ---
 
@@ -276,6 +281,9 @@ To bring a single WIF key into a wallet you already have, use `rl-cli import <WI
 reads the first non-comment line's first token; `-` reads the key from stdin). Imported keys
 spend like any other coin; see *sweep* in the CLI reference.
 
+To restore an encrypted backup file, use `rl-cli restore-backup` (see
+[The encrypted backup file](#the-encrypted-backup-file)).
+
 ---
 
 ## Receive
@@ -291,6 +299,13 @@ The **Receive** screen shows the wallet's next unused receive address and its QR
 - **New address** issues the next unused address.
 - **Your addresses** lists the wallet's receiving addresses, newest first; click one to show it
   at the top. **Show more** lists more.
+
+Every address in **Your addresses** is checked against your wallet's keys before it is shown.
+If an address in the wallet file was changed outside Raptor Lite, the wallet refuses the whole
+list (no new rows appear), and a message stays on screen until you close it (Escape): "The
+wallet file was changed outside Raptor Lite and no longer matches. Restore the wallet from its
+words or a backup." The address at the top of Receive and **New address** do the same. Do not
+use an address from an older screenshot or note of that list.
 
 Addresses start with `R` on mainnet. Send RTM to this address from any Raptoreum source.
 
@@ -376,6 +391,13 @@ nothing is sent. If the app closes or crashes while sending, the payment is stil
 restart, as Unconfirmed, and its coins stay held until it confirms, or until it is dropped after
 48 hours without a sign of it on the network.
 
+While a payment is being sent, the button reads **Sending…**, and **Cancel** and **Lock now**
+are off. If you leave the sheet anyway (the wallet locks, or you press Escape or go Home), the
+send goes on: the Send form and an asset's send form stay off until it ends. If you unlock
+before then, the app says "Your payment is still being sent". Its result follows as a message:
+"Sent" with the start and end of the transaction id, or what went wrong (a wrong password or
+code, or a sending window that closed, also shows this way, since no sheet is left to show it).
+
 The transaction is written to two peers and a third — left unwritten — must relay it back as an
 echo. Until the network confirms it, the payment appears in **Activity** (below). A send that
 no peer echoes within 30 s is still recorded as unconfirmed, and the app warns: "Sent — waiting
@@ -439,9 +461,10 @@ on **Make this a Future** and set the unlock: **Unlock after (blocks)**, a time 
 over one year asks you to tick **I understand — locked over one year** (over ten years, also
 **I understand — locked over ten years**). Press **Build future send**: the sheet becomes
 **Review future send** and shows the **Special (future) fee**, taken from spork 22 (currently
-100 RTM on mainnet), on top of the miner fee *before* you confirm. While the button reads
-**Building…**, **Confirm and send** is off; it comes back once the sheet shows the future's
-terms (or the build fails). A **Fee included** send
+100 RTM on mainnet), on top of the miner fee *before* you confirm. **Confirm and send** stays
+off until you press **Build future send** and the build is done: it is off while the unlock you
+typed (or changed) is not built yet, while the button reads **Building…**, and after a build
+that fails. It comes back once the sheet shows the built future's terms. A **Fee included** send
 can't be made a future, and an asset send has no **Make this a Future** switch.
 
 From the command line, set the unlock with `--after-blocks <N>` and/or
@@ -588,7 +611,9 @@ the wallet.
   and the summary counts them.
 - **Send the combined coins to** — **Your first address** to start, or another of this
   wallet's used or labelled addresses. **Unused address** fills in the address the Receive
-  screen shows, and the same one again on a second press until it is paid.
+  screen shows, and the same one again on a second press until it is paid. If the wallet file
+  was changed outside Raptor Lite, the address list and **Unused address** show the same message as
+  Receive (see [Receive](#receive)).
 - The fee — the same fee choice as on Send. A low fee is fine here: nothing is in a hurry.
 - Under the form, a summary from the wallet's own plan: how many coins, how many
   transactions, about how many coins you end up with, the fee, and the coins too small to move.
@@ -616,6 +641,11 @@ may lock meanwhile; the run goes on, since every transaction was signed at confi
 *Stop.* **Stop** stops before the next transaction. The one being sent finishes, the ones
 already sent stay sent (each stands on its own), and nothing after it is sent; the coins of
 the transactions not sent are unchanged.
+
+*Fee refused.* If the network refuses a transaction because its fee is too low, the run goes on
+with the others and the page shows the network's reason. When the run ends it offers **Plan
+again at Priority**: the fee switches to Priority (2 sat/vB) and the wallet plans again, and
+you review and confirm the new plan as before. Nothing is signed again until you confirm.
 
 *Closing the app.* While a round is still waiting, closing the window asks first:
 **Keep open**, or **Close anyway**. Closing (or a crash) loses the rounds not sent yet, because
@@ -861,7 +891,8 @@ two-step unlock was on). It then catches up from where the backup was made. A fi
 a Raptor Lite backup or is damaged (also one that was changed after it was made), a backup from
 a newer version, or a wallet that is already on this computer is refused, and nothing is
 created. Backups from early test builds of Raptor Lite can't be restored: open that wallet in
-Raptor Lite and make a new backup.
+Raptor Lite and make a new backup. From the command line: `rl-cli backup --out <file>` and
+`rl-cli restore-backup --file <file> --name <name>` (see the [CLI reference](#cli-reference)).
 
 **Keys you imported are not covered by the words.** Keys brought in with `rl-cli import` (a WIF)
 or as the non-HD keys of a `dumpwallet` restore are not derived from the words: they live only
@@ -1025,7 +1056,7 @@ release yourself.
 | `--connect <HOST:PORT[,...]>` | P2P endpoints for a `send` broadcast — the send opens these peers, writes the tx to the senders and keeps one unwritten for its relay echo, so pass at least three. |
 | `--socks5 <SOCKS5_URL>` | Route every connection through a SOCKS5 proxy (fail-closed). |
 | `--json` | Strict JSON output (where supported). |
-| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send` and `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`two-step unlock code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset two-step unlock: use the app. |
+| `--code <CODE>` | Two-step unlock (2FA) code from your authenticator app, for `send`, `sweep`, `consolidate`, `asset send`, `future send`, `backup` and `address` / `receive --password-file` on a wallet with two-step unlock on; without it (and without `RL_2FA_CODE`) the CLI asks at a terminal (`two-step unlock code:`; the terminal shows what you type) and stops with an error otherwise, never waiting for input. A code works once. The CLI cannot set up, turn off or reset two-step unlock: use the app. |
 | `RL_2FA_CODE` | Environment fallback for `--code` (the flag wins); never printed. |
 | `-V, --version` / `-h, --help` | Version / help. |
 
@@ -1042,6 +1073,8 @@ Commands:
 | `create` | Create a new wallet; prints the mnemonic exactly once. `--name`, `--password-file` (or hidden `--password`), `--passphrase-file`. |
 | `restore` | Restore from `--words-file` / `--file` (dumpwallet) / `--wif-file` / `--xpub` (watch-only), or the hidden inline `--words` / `--wif`. `--password-file`, `--passphrase-file`. |
 | `import <WIF_FILE>` | Import a WIF key file into the wallet (`-` = stdin). `--password-file`. |
+| `backup --out <FILE>` | Write an encrypted backup of the wallet file to a new FILE (the same file as Tools → Back up the wallet file (encrypted)). Needs the wallet password on every run (`--password-file`), and the two-step code when two-step unlock is on (`--code`, `$RL_2FA_CODE`, or asked at a terminal). Never overwrites a file: an existing FILE exits `3`. Keep the file private. `--json`. |
+| `restore-backup --file <FILE> --name <NAME>` | Restore a backup file as a new wallet in a data folder that has no wallet yet (`--name` defaults to `main`). `--password-file` takes the wallet password the backup was made with. A wrong password exits `2`; a damaged or changed file, a backup from an early test build ("make a new backup") or from a newer version exits `4`; a data folder that already has a wallet exits `3`. The wallet comes back locked. `--json`. |
 | `address` / `receive` | Print the next unused receive address (`receive` is the v1 name). `--label`, `--password-file`. |
 | `xpub` | Print the wallet's account xpub. |
 | `version` | Print the CLI version (no runtime). |
@@ -1053,7 +1086,7 @@ Commands:
 | `history` | Print transaction history. `--from`, `--to`, `--label`, `--asset`, `--limit`. |
 | `send <TO> <AMOUNT_SATS>` | Draft a spend, show it, confirm and broadcast. `--fee-rate`, `--label`, `--password-file`, `--yes`, `--fee-included` (the typed amount is the TOTAL sent — payment plus miner fee; the recipient gets AMOUNT_SATS − fee). |
 | `sweep` | Move every imported coin into a fresh address of the HD account. `--to-internal`, `--password-file`, `--yes`. Offered, never automatic. |
-| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
+| `consolidate --below <SATS>` | Input consolidation: combine every coin in a block (one confirmation or more) worth less than SATS into a few large coins, paid to one of this wallet's own addresses (default: its first receive address; `--to <ADDR>` another of its own; `--unused` the address Receive shows). Prints the plan (rounds, transactions and inputs per round, fees, the destination) and sends nothing. With `--yes` it signs every round at once and sends them; each later round goes out after the round before it is in a block (usually about 2 minutes), so keep the command running. One line per change. Ctrl-C stops it: the transaction being sent finishes and nothing after it is sent. Exit `0` when every transaction was sent, else `3`. When a run ends after a refusal for the fee, it prints `the network refused a transaction as paying too little fee: plan again with a higher --fee-rate (priority is 2 sat/vB)`; with `--json`, the end object's `progress` has `"fee_too_low": true`. `--fee-rate`, `--allow-high-fee` (fees over 1 RTM, every round together), `--password-file`, `--code`, `--json` (one JSON object per line: the plan, each change, the end). Run `sync` first so the plan sees every coin. |
 | `future send` | Draft and broadcast a future (type-7) lock. `--to`, `--amount`, `--after-blocks`, `--after-time`, `--password-file`, `--yes`. |
 | `future list` | List the wallet's future locks with the unlock countdown. |
 | `status` | Print tip, chainlock state, sync progress and live finality modes. |
@@ -1064,7 +1097,9 @@ Commands:
 
 Run `rl-cli <command> --help` for every flag on a command.
 
-**Exit codes:** `0` ok · `1` usage error (bad arguments, missing input) · `2` vault / wrong
-password, two-step unlock code or a closed sending window · `3` store error (I/O, no wallet, wallet already exists, runtime) · `4` import parse
-error (the restore/import source is malformed) · `5` sync timed out before reaching steady
-state.
+**Exit codes:** `0` ok · `1` usage error (bad arguments, missing input, or a new password the
+password rule refuses: the message is the rule's sentence) · `2` vault / wrong password,
+two-step unlock code or a closed sending window · `3` store error (I/O, no wallet, wallet or
+backup file already exists, runtime) · `4` import parse error (the restore/import source or
+backup file is malformed or damaged, or from an early test build or a newer version) · `5` sync
+timed out before reaching steady state.
