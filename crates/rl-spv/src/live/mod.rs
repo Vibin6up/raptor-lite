@@ -116,6 +116,7 @@ use crate::scan::scanner::{
 use crate::scan::tcp::TcpScanPeer;
 use crate::sml::{
     FINALITY_DELAY, LATEST_SNAPSHOT_HEIGHT, SliceHeaders, SmlStore, SmlSync, TcpMnListFetcher,
+    latest_row_header,
 };
 use crate::sporks::fetch::fetch_sporks;
 use crate::store::headers_dat;
@@ -3173,11 +3174,17 @@ impl LiveNet {
                 .ok_or_else(|| LiveError::Store("pool produced no store".to_string()))?;
             let target = tip.saturating_sub(FINALITY_DELAY);
             // sml_probe's pattern: cross-check the diff against the one
-            // stored header it lands on (a single-pair SliceHeaders).
+            // stored header it lands on (a single-pair SliceHeaders), plus
+            // the latest SML row's own header (P6-X25), so a row left on a
+            // replaced block below the target is skipped instead of being
+            // offered to peers as the diff base round after round.
             let header = store.read_header(target).ok_or_else(|| {
                 LiveError::Sml(format!("header at {target} missing from the store"))
             })?;
-            let pairs = [(target, header)];
+            let mut pairs = vec![(target, header)];
+            if let Some(base) = latest_row_header(store, target) {
+                pairs.insert(0, base);
+            }
             let headers = SliceHeaders::new(&pairs);
             let fetcher =
                 TcpMnListFetcher::new(self.params.magic).with_read_timeout(SML_READ_TIMEOUT);
@@ -3444,6 +3451,11 @@ impl LiveNet {
                     .connect(hdr)
                     .map_err(|e| LiveError::ChainLock(e.to_string()))?;
             }
+            // P6-X25: the latest SML row's own header for the guard's
+            // `quorums_at(h − 8)` (as in `Self::sml`). Read before the guard
+            // takes the store; added to the pairs after the guard chain,
+            // which it does not link to.
+            let base_row = latest_row_header(&mut store, h - offset);
             // P4F-12: the guard's quorum-score SML fetches ride the side's
             // routing too (the `TcpMnListFetcher` the guard opens per
             // peer): direct default, or through the SOCKS5 proxy with a
@@ -3460,6 +3472,9 @@ impl LiveNet {
                 SmlSync::with_fetcher(fetcher),
             )
             .map_err(|e| LiveError::ChainLock(e.to_string()))?;
+            if let Some(base) = base_row {
+                pairs.insert(0, base);
+            }
             let src = SliceHeaders::new(&pairs);
             let verified = match guard.check(&clsig, &src, &eps).await {
                 Ok(a) => {
