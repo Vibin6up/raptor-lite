@@ -203,22 +203,93 @@ pub fn decode<'a>(file: &'a [u8], password: &[u8]) -> Result<&'a [u8], BackupErr
     Ok(&file[HEADER_LEN..mac_at])
 }
 
-/// Read a backup file the user picked, bounded: a regular file of at most
-/// [`MAX_FILE_LEN`] bytes. The size is checked on the open handle before
-/// anything is read, and the read itself stops at the cap, so a huge or
-/// growing file is `BackupError::TooLarge` and never fills memory. A
-/// folder, pipe or device is an `InvalidInput` I/O error (checked before
-/// the open, so a pipe cannot block it). No path goes into an error.
-pub fn read_file(path: &Path) -> Result<Vec<u8>, StoreError> {
-    let not_a_file = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file");
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(not_a_file().into());
+/// `O_NONBLOCK` for [`open_no_wait`], as the `libc` crate defines it per
+/// target (no `libc` dependency: the allowlist is closed). Linux: 0o4000,
+/// except MIPS (0o200) and SPARC (0x4000); macOS, iOS and the BSDs: 0x4.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = if cfg!(any(
+    target_arch = "mips",
+    target_arch = "mips32r6",
+    target_arch = "mips64",
+    target_arch = "mips64r6"
+)) {
+    0o200
+} else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+    0x4000
+} else {
+    0o4000
+};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const O_NONBLOCK: i32 = 0x4;
+/// Any other Unix: no flag (the path check before the open still refuses
+/// a pipe that is there from the start).
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const O_NONBLOCK: i32 = 0;
+
+/// Open `path` for reading without ever waiting in the open (P6-X29,
+/// delta review a3 GPT F8). On Unix `O_NONBLOCK`: a FIFO swapped in after
+/// the path check opens at once instead of blocking until a writer comes,
+/// and the handle check that follows refuses it. On a regular file the
+/// flag changes nothing. Windows has no FIFO at a file path.
+fn open_no_wait(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(O_NONBLOCK);
     }
-    let file = std::fs::File::open(path)?;
+    o.open(path)
+}
+
+/// Open a file for reading and check, on the open handle, that it is a
+/// regular file (a folder, pipe or device is an `InvalidInput` I/O
+/// error). The open never waits ([`open_no_wait`]).
+fn open_regular(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), StoreError> {
+    let file = open_no_wait(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(not_a_file().into());
     }
+    Ok((file, meta))
+}
+
+fn not_a_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
+}
+
+/// Read a backup file the user picked, bounded: a regular file of at most
+/// [`MAX_FILE_LEN`] bytes. The size is checked on the open handle before
+/// anything is read, and the read itself stops at the cap, so a huge or
+/// growing file is `BackupError::TooLarge` and never fills memory. A
+/// folder, pipe or device is an `InvalidInput` I/O error: checked on the
+/// path first, then on the open handle, and the open itself never waits
+/// (non-blocking on Unix), so a pipe swapped in between the two checks
+/// cannot hang the restore (P6-X29). No path goes into an error.
+pub fn read_file(path: &Path) -> Result<Vec<u8>, StoreError> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_a_file().into());
+    }
+    let (file, meta) = open_regular(path)?;
     if meta.len() > MAX_FILE_LEN {
         return Err(BackupError::TooLarge.into());
     }
@@ -358,6 +429,52 @@ mod tests {
         assert_ne!(keys.mac[..], root[..]);
         let other = Keys::derive(&params, b"a test password", &[4_u8; SALT_LEN]).unwrap();
         assert_ne!(keys.mac[..], other.mac[..], "the salt enters the keys");
+    }
+
+    /// P6-X29 (delta review a3 GPT F8): a FIFO with no writer, at a path
+    /// that passed the path check (a swap after it), is refused at once
+    /// on the open handle (`InvalidInput`, no path in the text), never
+    /// waited on. A regular file still reads. Red: a blocking open (no
+    /// `O_NONBLOCK`), which waits for a writer that never comes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_swapped_in_after_the_path_check_is_refused_without_waiting() {
+        let dir = std::env::temp_dir().join(format!("rl-store-x29-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("swapped.rlbackup");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_regular(&p).map(|_| ()));
+        });
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if answer.is_err() {
+            // The open is stuck waiting for a writer: give it one so the
+            // thread ends, then fail.
+            let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+            panic!("the open waited on a pipe");
+        }
+        match answer.unwrap() {
+            Err(StoreError::Io(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+                assert!(!e.to_string().contains("swapped"), "no path: {e}");
+            }
+            other => panic!("a pipe must be refused: {other:?}"),
+        }
+        // The whole read refuses it too (the path check), and a regular
+        // file reads through the same non-blocking open.
+        assert!(matches!(read_file(&fifo), Err(StoreError::Io(_))));
+        let file = dir.join("plain.rlbackup");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        assert_eq!(read_file(&file).unwrap(), b"twelve bytes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// RFC 4231 test case 2 (HMAC-SHA-256, key "Jefe").

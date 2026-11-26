@@ -26,8 +26,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_pkc::bls::{BlsScChia, BlsSecretKey};
 use rl_p2p::PartialMerkleTree as WirePmt;
@@ -42,7 +44,10 @@ use rl_primitives::tx::{CoinbaseV2, OutPoint};
 use rl_spv::mempool::islock::{IsdLockCheck, IsdLockChecker};
 use rl_spv::params::REGTEST_INSTANTSEND_LLMQ;
 use rl_spv::sml::fetch::MnListFetcher;
-use rl_spv::sml::{SliceHeaders, SmlError, SmlSync, cbtx_proof_root};
+use rl_spv::sml::{
+    SliceHeaders, SmlError, SmlHeaderSource, SmlSync, cbtx_proof_root, latest_row_header,
+};
+use rl_spv::store::Store;
 use rl_spv::store::migrations::migrate;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -93,6 +98,11 @@ fn load_full() -> MnListDiff {
 /// header at `height` that commits to it — the same construction as
 /// `chainlock.rs`'s `synthetic_quorums`, with one key per quorum.
 fn state_block(height: u64, pool: &[&Q]) -> (BlockHeader, MnListDiff) {
+    state_block_after(Hash256::ZERO, height, pool)
+}
+
+/// [`state_block`] whose header links to `prev` (a stored chain).
+fn state_block_after(prev: Hash256, height: u64, pool: &[&Q]) -> (BlockHeader, MnListDiff) {
     let mut d = load_full();
     let template = d.new_quorums[0].clone();
     d.new_quorums = pool
@@ -129,7 +139,7 @@ fn state_block(height: u64, pool: &[&Q]) -> (BlockHeader, MnListDiff) {
     };
     let header = BlockHeader {
         version: 2,
-        prev_block: Hash256::ZERO,
+        prev_block: prev,
         merkle_root: cbtx_proof_root(&d).unwrap(),
         time: u32::try_from(height).unwrap(),
         bits: 0x207f_ffff,
@@ -478,4 +488,190 @@ async fn a_reorged_out_snapshot_is_not_a_diff_base() {
         .await
         .expect("pool at 884 on our chain");
     assert_eq!(hashes(&back), vec![*b.hash.as_bytes()]);
+}
+
+// P6-X25: liveness around a stale latest row (X18-R notes 1, 2 and 4). Each
+// case failed closed before (a wasted fetch or a stalled round, never a wrong
+// state); these pin the repairs.
+
+/// X18-R note 1: the reorged-out latest row sits at exactly the asked height.
+/// The verified state replaces it, so the next call at that height is served
+/// from the store instead of fetching the full list again.
+#[tokio::test]
+async fn a_stale_latest_row_at_the_asked_height_is_replaced() {
+    let (a, b) = (quorum(31), quorum(32));
+    let fork = chain(&[(TIP, &[&a])]);
+    let ours = chain(&[(TIP, &[&b])]);
+    let db = migrated_db();
+    let p = peers();
+    SmlSync::with_fetcher(fork.fetcher.clone())
+        .state_at(&db, &SliceHeaders::new(&fork.pairs), TIP, &p)
+        .await
+        .expect("snapshot at block A");
+
+    let headers = SliceHeaders::new(&ours.pairs);
+    let sml = SmlSync::with_fetcher(ours.fetcher.clone());
+    let (first, fetched) = sml
+        .state_at(&db, &headers, TIP, &p)
+        .await
+        .expect("state at 885 on our chain");
+    assert!(fetched, "the stale row is never served");
+    assert_eq!(first.block_hash(), ours.pairs[0].1.hash());
+    let (again, fetched) = sml
+        .state_at(&db, &headers, TIP, &p)
+        .await
+        .expect("state at 885 again");
+    assert!(!fetched, "the verified state replaced the stale row at 885");
+    assert_eq!(again.block_hash(), ours.pairs[0].1.hash());
+}
+
+/// A header source that answers the first `header_at` with `held` and every
+/// later one with `later` (a source that changes between two reads).
+struct TwoFaced {
+    held: BlockHeader,
+    later: BlockHeader,
+    calls: AtomicUsize,
+}
+
+impl SmlHeaderSource for TwoFaced {
+    fn header_at(&self, _height: u64) -> Option<BlockHeader> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Some(self.held)
+        } else {
+            Some(self.later)
+        }
+    }
+}
+
+/// X18-R note 4: `state_at` serves a stored row only when its block hash is
+/// the header THIS call holds, not whatever a second `header_at` returns.
+/// Here the second read names the reorged-out block the row was saved on.
+#[tokio::test]
+async fn a_row_is_served_only_against_the_header_state_at_holds() {
+    let (a, b) = (quorum(33), quorum(34));
+    let fork = chain(&[(TIP, &[&a])]);
+    let ours = chain(&[(TIP, &[&b])]);
+    let db = migrated_db();
+    let p = peers();
+    SmlSync::with_fetcher(fork.fetcher.clone())
+        .state_at(&db, &SliceHeaders::new(&fork.pairs), TIP, &p)
+        .await
+        .expect("snapshot at block A");
+
+    let headers = TwoFaced {
+        held: ours.pairs[0].1,
+        later: fork.pairs[0].1,
+        calls: AtomicUsize::new(0),
+    };
+    let (state, fetched) = SmlSync::with_fetcher(ours.fetcher.clone())
+        .state_at(&db, &headers, TIP, &p)
+        .await
+        .expect("state at 885 on our chain");
+    assert!(
+        fetched,
+        "block A's row does not match the header state_at holds"
+    );
+    assert_eq!(state.block_hash(), ours.pairs[0].1.hash());
+}
+
+/// A scratch directory removed on drop.
+struct Tmp(PathBuf);
+
+impl Tmp {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "p6-x25-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// X18-R note 2: the live SML phase hands `state_at` one `(target, header)`
+/// pair (and the ChainLock window `nHeight - 8 ..= nHeight`), so a stale
+/// latest row BELOW the target used to stay the diff base: Core refuses a
+/// base off its chain, and every round failed until an isdlock check saved
+/// forward. `latest_row_header` gives those callers the row's own header, so
+/// the row is skipped, the full list verifies, and the state is saved.
+#[tokio::test]
+async fn a_sparse_caller_skips_a_stale_latest_row_below_its_target() {
+    const LOW: u64 = TIP - 9;
+    let (a, b, c) = (quorum(35), quorum(36), quorum(37));
+    let fork = chain(&[(LOW, &[&a])]);
+    // Our stored chain LOW..=TIP: the list at LOW is {B}, at TIP {B, C}.
+    let (low_hdr, low_diff) = state_block(LOW, &[&b]);
+    let mut stored = vec![low_hdr];
+    for h in LOW + 1..TIP {
+        stored.push(BlockHeader {
+            version: 2,
+            prev_block: stored.last().unwrap().hash(),
+            merkle_root: Hash256::ZERO,
+            time: u32::try_from(h).unwrap(),
+            bits: 0x207f_ffff,
+            nonce: 0,
+        });
+    }
+    let (tip_hdr, tip_diff) = state_block_after(stored.last().unwrap().hash(), TIP, &[&b, &c]);
+    stored.push(tip_hdr);
+    let dir = Tmp::new("sparse");
+    let mut store = Store::open_cold(&dir.0, LOW).unwrap();
+    for hdr in &stored {
+        store.append(hdr).unwrap();
+    }
+    let p = peers();
+    SmlSync::with_fetcher(fork.fetcher.clone())
+        .state_at(store.db(), &SliceHeaders::new(&fork.pairs), LOW, &p)
+        .await
+        .expect("snapshot at the reorged-out block at 876");
+
+    let sml = SmlSync::with_fetcher(ByBlock(Arc::new(vec![low_diff, tip_diff])));
+    // The live SML phase's pairs, as `LiveSpv::sml` builds them.
+    let target = store.read_header(TIP).unwrap();
+    let mut pairs = vec![(TIP, target)];
+    if let Some(base) = latest_row_header(&mut store, TIP) {
+        pairs.insert(0, base);
+    }
+    let (state, fetched) = sml
+        .state_at(store.db(), &SliceHeaders::new(&pairs), TIP, &p)
+        .await
+        .expect("the stale row is no diff base: the full list verifies");
+    assert!(fetched);
+    assert_eq!(state.block_hash(), tip_hdr.hash());
+    let (_, fetched) = sml
+        .state_at(store.db(), &SliceHeaders::new(&[(TIP, target)]), TIP, &p)
+        .await
+        .expect("the next round at 885");
+    assert!(!fetched, "the verified state was saved as the latest row");
+}
+
+/// P6-X25-R: the held-header comparison leaves height 0 alone. The fresh
+/// state has no block hash, so comparing it with the genesis header would
+/// turn "nothing to fetch" into a fetch no peer can answer with a list; the
+/// live SML phase asks for height 0 while the tip is below FINALITY_DELAY.
+#[tokio::test]
+async fn height_zero_is_the_fresh_state_without_a_fetch() {
+    let db = migrated_db();
+    let genesis = BlockHeader {
+        version: 2,
+        prev_block: Hash256::ZERO,
+        merkle_root: Hash256::ZERO,
+        time: 1,
+        bits: 0x207f_ffff,
+        nonce: 0,
+    };
+    let (state, fetched) = SmlSync::with_fetcher(ByBlock(Arc::new(vec![])))
+        .state_at(&db, &SliceHeaders::new(&[(0, genesis)]), 0, &peers())
+        .await
+        .expect("the fresh state at height 0");
+    assert!(!fetched, "height 0 needs no fetch");
+    assert_eq!(state.height(), 0);
 }
