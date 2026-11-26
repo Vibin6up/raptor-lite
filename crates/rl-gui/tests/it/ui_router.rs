@@ -174,8 +174,8 @@ fn sticky_error_survives_4s_and_escape_dismisses_it() {
     assert_eq!(app.get_toast_message().as_str(), "electrum vs p2p mismatch");
 
     // 25 one-tick steps ≈ the 4 s dwell: the sticky toast outlives them all
-    // (its counter runs on i32::MAX ticks — only Escape or a newer toast
-    // clears it).
+    // (its counter runs on i32::MAX ticks — only Escape clears it; P6-X24:
+    // a newer toast waits behind it).
     for _ in 0..25 {
         mock_elapsed_time(Duration::from_millis(200));
     }

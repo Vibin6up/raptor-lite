@@ -632,6 +632,54 @@ async fn the_address_list_refuses_a_bad_index() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P6-X24 (delta a2F3 / a2G F4): a stored address text that does not parse
+/// as one of this network's addresses (junk, or another network's address)
+/// is a changed file too: `WalletFileChanged` from the list and from the
+/// current address, unlocked and locked, never the generic error the GUI
+/// shows as a passing "Failed to load your addresses". Put back, both work
+/// again. Red before: `Other("…")` from both calls.
+#[tokio::test]
+async fn a_stored_address_that_does_not_parse_is_a_changed_file() {
+    let _g = lock().await;
+    let dir = fresh_dir("list-junk");
+    let core = start(&dir);
+    restore(&core, own_words()).await;
+    let own = external_addresses(OWN_WORDS, 3);
+    allocate_three(&core).await;
+    let mainnet = Params::for_chain(Chain::Mainnet);
+    let m = Mnemonic::from_words(OWN_WORDS).unwrap();
+    let other_net = Keychain::from_mnemonic(&m, "", &mainnet)
+        .unwrap()
+        .address(0, false, 0, &mainnet)
+        .unwrap();
+    // Address 0 is the lowest unpaid one: the current address reads it.
+    for junk in ["x", other_net.as_str()] {
+        swap_address_text(&dir, &own[0], junk);
+        for locked in [false, true] {
+            let what = format!("{junk:?}, locked {locked}");
+            assert_list_refused(&core, &[], &what).await;
+            assert_eq!(
+                core.current_receive_address().await.unwrap_err(),
+                CoreError::WalletFileChanged,
+                "current address, {what}"
+            );
+            if locked {
+                core.unlock(pw()).await.unwrap();
+            } else {
+                core.lock().await;
+            }
+        }
+        swap_address_text(&dir, junk, &own[0]);
+        assert_eq!(core.receive_addresses(0, 100).await.unwrap().len(), 3);
+        assert_eq!(
+            core.current_receive_address().await.unwrap().display(&params()),
+            own[0]
+        );
+    }
+    core.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// P6-X17 round 2: the wallet's own external address at any index (the
 /// keychain's private path: one derivation, however far the index).
 fn external_address_at(words: &str, index: u32) -> String {

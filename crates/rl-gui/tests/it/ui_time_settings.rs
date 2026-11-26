@@ -515,16 +515,14 @@ fn the_zone_list_answers_the_keyboard() {
 
 /// A bad time key in gui.toml is a ConfigError, the start-failure window's
 /// path (`settings_failure_text`); the good keys load and save() keeps an
-/// unknown key.
+/// unknown key. P6-X24: a `time_zone` of the wrong TYPE is still an error;
+/// a zone name the tzdb does not know is not (the next test).
 #[test]
 fn a_bad_time_setting_in_gui_toml_is_a_config_error() {
     let dir = temp_dir("bad");
     let path = dir.join("gui.toml");
     for (toml, says) in [
-        (
-            "time_zone = \"Mars/Olympus_Mons\"\n",
-            "time_zone must be an IANA time zone name",
-        ),
+        ("time_zone = 5\n", "time_zone must be an IANA time zone name"),
         (
             "time_format = \"13h\"\n",
             "time_format must be \"12h\" or \"24h\"",
@@ -570,6 +568,47 @@ fn a_bad_time_setting_in_gui_toml_is_a_config_error() {
     assert_eq!(defaults.time_format, TimeFormat::H12);
     assert!(!defaults.time_zone_manual);
     assert_eq!(defaults.time_zone, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X24 (delta a5F2): a saved zone this machine's tzdb does not know (a
+/// legacy link name a tzdata upgrade dropped, a data folder moved from the
+/// bundled Windows tzdb) no longer fails the whole gui.toml. Before, the
+/// start-failure window's only way on ("Start with default settings")
+/// dropped every setting, the proxy included. Now that one key falls back
+/// to the detected zone (the switch off) and every other key loads as
+/// saved; the next save drops the dead name. Red before: `load` was
+/// `InvalidValue("time_zone must be an IANA time zone name …")`.
+#[test]
+fn an_unknown_saved_zone_falls_back_to_the_detected_zone_and_keeps_the_rest() {
+    let dir = temp_dir("gone-zone");
+    let path = dir.join("gui.toml");
+    std::fs::write(
+        &path,
+        "socks5 = \"socks5://127.0.0.1:9150\"\nsocks5_enabled = true\ntheme = \"dark\"\n\
+         auto_lock_minutes = 25\ntime_format = \"24h\"\ntime_zone_manual = true\n\
+         time_zone = \"Nowhere/Gone\"\n",
+    )
+    .expect("write gui.toml");
+    let cfg = GuiConfig::load(&dir).expect("an unknown zone is no broken file");
+    assert_eq!(cfg.time_zone, None, "the unknown zone is dropped");
+    assert!(!cfg.time_zone_manual, "the detected zone: the switch is off");
+    assert_eq!(cfg.socks5.as_deref(), Some("socks5://127.0.0.1:9150"));
+    assert!(cfg.socks5_enabled, "the proxy stays on");
+    assert_eq!(cfg.theme, rl_gui::config::Theme::Dark);
+    assert_eq!(cfg.auto_lock_minutes, 25);
+    assert_eq!(cfg.time_format, TimeFormat::H24);
+
+    cfg.save().expect("save");
+    let text = std::fs::read_to_string(&path).expect("read back");
+    assert!(!text.contains("Nowhere/Gone"), "the dead name is gone: {text}");
+    assert!(text.contains("socks5_enabled = true"), "{text}");
+
+    // The switch off: the unknown zone is dropped, nothing else moves.
+    std::fs::write(&path, "time_zone = \"Nowhere/Gone\"\ntheme = \"dark\"\n").expect("write");
+    let cfg = GuiConfig::load(&dir).expect("loads");
+    assert_eq!((cfg.time_zone, cfg.time_zone_manual), (None, false));
+    assert_eq!(cfg.theme, rl_gui::config::Theme::Dark);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
