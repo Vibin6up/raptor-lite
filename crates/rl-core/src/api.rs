@@ -226,6 +226,11 @@ pub enum CoreError {
     /// new backup from the wallet. Nothing was written (closing-review
     /// finding 201, P6-X02; Michael 11-24).
     BackupOldFormat,
+    /// [`Core::backup_wallet`]: the target is inside the data folder,
+    /// where a backup named `*.sqlite` would be a second wallet file that
+    /// stops every later start. Refused before the password is judged
+    /// (delta review a3 F1, P6-X29).
+    BackupInDataFolder,
     /// Anything else (the string is a user-safe description).
     Other(String),
 }
@@ -382,6 +387,9 @@ impl std::fmt::Display for CoreError {
                 f,
                 "This backup was made by an early test version of Raptor Lite and can't be restored. Open the wallet in Raptor Lite and make a new backup."
             ),
+            CoreError::BackupInDataFolder => {
+                write!(f, "Choose a folder outside Raptor Lite's data folder.")
+            }
             CoreError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -2305,9 +2313,11 @@ impl Core {
     /// Asks the password, and the code when two-step unlock is on, every
     /// time — also while the wallet is unlocked and inside an open
     /// spending window — in the order and with the errors of
-    /// [`Self::export_words_with_code`]. Before that, a `dest` that already
-    /// exists is `BackupFileExists` (no password is judged and no code is
-    /// used up for a file that cannot be written).
+    /// [`Self::export_words_with_code`]. Before that, a `dest` inside the
+    /// data folder is `BackupInDataFolder` (fail closed: a folder that
+    /// can't be resolved counts as inside; P6-X29) and a `dest` that
+    /// already exists is `BackupFileExists` (no password is judged and no
+    /// code is used up for a file that cannot be written).
     ///
     /// The file is the store's backup envelope, format version 2 (magic,
     /// version, KDF cost and salt, a password check, length, a snapshot of

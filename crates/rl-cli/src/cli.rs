@@ -76,7 +76,8 @@ const EXIT_CODES_EPILOGUE: &str = "\
 EXIT CODES
   0  ok
   1  usage error (bad arguments, missing input, a new password the rule refuses)
-  2  vault / wrong password / two-step unlock (2FA) code
+  2  vault / wrong password / two-step unlock (2FA) code (at restore-backup,
+     a wrong password and a backup damaged in its header look the same)
   3  store error (I/O, no wallet, wallet or backup file already exists, runtime)
   4  import parse error (restore/import source or backup file is malformed,
      damaged, or from an early test build or a newer version)
@@ -342,9 +343,10 @@ pub struct ImportArgs {
 #[derive(Args, Debug)]
 pub struct BackupArgs {
     /// The new backup file. It must not exist yet: an existing file is
-    /// never overwritten (exit 3). Keep the file private: its vault is
-    /// locked with the wallet password, but its addresses, labels and
-    /// history are readable.
+    /// never overwritten (exit 3). It must be outside the data directory,
+    /// where the wallet itself lives (exit 1). Keep the file private: its
+    /// vault is locked with the wallet password, but its addresses, labels
+    /// and history are readable.
     #[arg(long, value_name = "FILE")]
     pub out: PathBuf,
     /// Vault password from a file (or `-` for stdin); one trailing line ending (LF or CR LF)
@@ -1759,19 +1761,29 @@ fn cmd_import(cli: &Cli, a: &ImportArgs) -> i32 {
 /// malformed restore source (4, like a bad dumpwallet file); a wrong
 /// password and the two-step unlock answers are vault answers (2); a file
 /// or wallet that is already there, I/O and the rest are store errors (3).
+/// P6-X29 (delta a3 F1): a target inside the data directory is a usage
+/// error (1), like an `--out` without a file name.
 fn backup_exit_code(e: &CoreError) -> i32 {
     match e {
         CoreError::BackupDamaged | CoreError::BackupOldFormat | CoreError::BackupTooNew => {
             EXIT_IMPORT
         }
+        CoreError::BackupInDataFolder => EXIT_USAGE,
         _ => v1_exit_code(e),
     }
 }
 
 /// P6-X09: a wrong password at `restore-backup`, in plain words (Core's
-/// own "wrong password" does not say which password is meant).
-const BACKUP_WRONG_PASSWORD: &str =
-    "wrong password: enter the wallet password the backup was made with";
+/// own "wrong password" does not say which password is meant). P6-X29
+/// (delta a3 GPT F7): a backup damaged in its header fails the same
+/// check, so the text names both.
+const BACKUP_WRONG_PASSWORD: &str = "wrong password, or the backup file is damaged: enter the wallet password the backup was made with";
+
+/// P6-X29 (delta a3 F1): `backup --out` inside the data directory. A
+/// second `*.sqlite` there would stop every later command ("multiple
+/// wallet files"); any other file has no business there either. No path.
+const BACKUP_IN_DATA_DIR: &str =
+    "the backup can't go in the data directory: choose a folder outside it";
 
 /// P6-X09 (finding 209): `backup --out <FILE>`, the CLI side of the app's
 /// Tools → Back up. `Core::backup_wallet` writes a new backup file (format
@@ -1780,13 +1792,22 @@ const BACKUP_WRONG_PASSWORD: &str =
 /// wallet that is unlocked. The code comes like the unlock's
 /// ([`second_factor_code`]: `--code`, `$RL_2FA_CODE`, a prompt at a
 /// terminal, else an error, never a wait) and goes only to Core. No path
-/// appears in any output or error (finding 065).
+/// appears in any output or error (finding 065). P6-X29: an `--out` inside
+/// the data directory is refused (1) before the password is read.
 fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
     // Before any secret is read or any core starts: an `--out` without a
-    // file name, or one that is already there, is refused at once. Core
-    // checks both again, and its final move never replaces a file.
+    // file name, inside the data directory, or one that is already there,
+    // is refused at once. Core checks all three again, and its final move
+    // never replaces a file.
     if a.out.file_name().is_none() {
         return report_error("Choose a file name for the backup.", a.json, EXIT_USAGE);
+    }
+    let data_dir = match resolve_data_dir(&cli.data_dir) {
+        Ok(d) => d,
+        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
+    };
+    if rl_core::in_data_folder(&a.out, &data_dir) {
+        return report_error(BACKUP_IN_DATA_DIR, a.json, EXIT_USAGE);
     }
     if fs::symlink_metadata(&a.out).is_ok() {
         return report_error(&CoreError::BackupFileExists.to_string(), a.json, EXIT_STORE);
@@ -1794,10 +1815,6 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
     let password = match vault_password(a.password.as_deref(), a.password_file.as_deref()) {
         // Kept Zeroizing (SecretString) until the API call consumes it.
         Ok(p) => p,
-        Err(m) => return report_error(&m, a.json, EXIT_USAGE),
-    };
-    let data_dir = match resolve_data_dir(&cli.data_dir) {
-        Ok(d) => d,
         Err(m) => return report_error(&m, a.json, EXIT_USAGE),
     };
     match wallet_state(&data_dir, cli.network.chain_name()) {
@@ -1879,6 +1896,7 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
             }
             EXIT_OK
         }
+        Err(CoreError::BackupInDataFolder) => report_error(BACKUP_IN_DATA_DIR, a.json, EXIT_USAGE),
         Err(e) => report_error(&unlock_error_message(&e), a.json, backup_exit_code(&e)),
     }
 }
@@ -1886,8 +1904,9 @@ fn cmd_backup(cli: &Cli, a: &BackupArgs) -> i32 {
 /// P6-X09 (finding 209): `restore-backup --file <FILE> --name <NAME>`.
 /// `Core::restore_backup` authenticates the whole file with the password
 /// before it writes a byte, then places the wallet, which comes up locked.
-/// Refusals, each in plain words with no path: a wrong password (2); a
-/// file that is no backup or was changed (4); a backup from an early test
+/// Refusals, each in plain words with no path: a wrong password (2; the
+/// text says "or the backup file is damaged", since a damaged header fails
+/// the same check, P6-X29); a file that is no backup or was changed (4); a backup from an early test
 /// build (4, "make a new one"); one from a newer version (4); a wallet
 /// already in this data directory (3, checked before Core starts, like
 /// `restore`).
@@ -6102,6 +6121,9 @@ mod tests {
         ] {
             assert_eq!(backup_exit_code(&e), EXIT_STORE, "{e:?}");
         }
+        // P6-X29 (delta a3 F1): a target in the data directory is usage (1).
+        assert_eq!(backup_exit_code(&CoreError::BackupInDataFolder), EXIT_USAGE);
+        assert!(BACKUP_WRONG_PASSWORD.contains("damaged"));
     }
 
     /// P4-B4-2: `services set <name> <value>` parsing — typos are usage

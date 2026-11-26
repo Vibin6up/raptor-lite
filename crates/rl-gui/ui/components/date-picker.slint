@@ -280,6 +280,12 @@ export component KitDatePicker {
     out property<int> focused-wheel: month-wheel.has-focus ? 1 : (day-wheel.has-focus ? 2 : (year-wheel.has-focus ? 3 : 0));
     out property<bool> ring-shown: month-wheel.focus-ring-shown || day-wheel.focus-ring-shown || year-wheel.focus-ring-shown;
 
+    // Focus the first wheel (month), with its ring: a sheet that opened the picker
+    // from the keyboard puts the focus here (P6-W36, delta review a5 F5).
+    public function focus-first() {
+        month-wheel.focus();
+    }
+
     // A user change waits to settle; `rep-*` is the date `changed` last reported.
     property<bool> pending: false;
     property<duration> last-move: 0ms;

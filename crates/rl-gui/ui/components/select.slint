@@ -78,16 +78,24 @@ export component KitSelect inherits VerticalLayout {
         search-input.focus();
     }
 
-    function close-list() {
+    function close-list(pointer: bool) {
         root.is-open = false;
         button.focus();
+        // P6-W36 (delta review a5 F8): button.focus() is programmatic, so its
+        // focus-gained shows the keyboard ring; a pointer close or pick hides it again.
+        if (pointer) {
+            root.keyboard-focus = false;
+        }
     }
 
-    function pick(i: int) {
+    function pick(i: int, pointer: bool) {
         if (i >= 0 && i < root.options.length) {
             root.is-open = false;
             root.picked(i);
             button.focus();
+            if (pointer) {
+                root.keyboard-focus = false;
+            }
         }
     }
 
@@ -100,7 +108,7 @@ export component KitSelect inherits VerticalLayout {
         accessible-enabled: !root.disabled;
         accessible-action-default => {
             if (root.is-open) {
-                root.close-list();
+                root.close-list(false);
             } else {
                 root.open-list();
             }
@@ -175,7 +183,7 @@ export component KitSelect inherits VerticalLayout {
                 AutoLock.activity(); // P6-V46b: a click on the drop-down is input (as P6-V34b's switch)
                 root.keyboard-focus = false;
                 if (root.is-open) {
-                    root.close-list();
+                    root.close-list(true);
                 } else {
                     root.open-list();
                 }
@@ -245,11 +253,11 @@ export component KitSelect inherits VerticalLayout {
                         return accept;
                     }
                     if (event.text == Key.Return) {
-                        root.pick(root.highlight);
+                        root.pick(root.highlight, false);
                         return accept;
                     }
                     if (event.text == Key.Escape) {
-                        root.close-list();
+                        root.close-list(false);
                         return accept;
                     }
                     return reject;
@@ -313,7 +321,7 @@ export component KitSelect inherits VerticalLayout {
                     accessible-checked: i == root.current-index;
                     accessible-label: opt;
                     accessible-action-default => {
-                        root.pick(i);
+                        root.pick(i, false);
                     }
 
                     HorizontalLayout {
@@ -345,7 +353,7 @@ export component KitSelect inherits VerticalLayout {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.pick(i);
+                            root.pick(i, true);
                         }
                     }
                 }

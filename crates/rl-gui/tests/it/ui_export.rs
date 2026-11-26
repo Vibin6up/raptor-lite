@@ -361,7 +361,7 @@ impl FileDialog for HeldDialog {
         *self.done.borrow_mut() = Some(done);
     }
 
-    fn open_file(&self, _: &slint::Window, _: FileFilter, done: DialogDone) {
+    fn open_file(&self, _: &slint::Window, _: &[FileFilter], done: DialogDone) {
         done(None);
     }
 }
@@ -1527,4 +1527,173 @@ fn the_pickers_today_follows_the_zone() {
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&gui);
+}
+
+/// Tab until one ring shows, on `el` (at most `max` presses).
+fn tab_to(app: &App, el: &ElementHandle, what: &str, max: usize) {
+    for _ in 0..max {
+        key(app, slint::platform::Key::Tab);
+        if rings(app).len() == 1 && ring_on(app, el) {
+            return;
+        }
+    }
+    panic!("Tab never reached {what} (rings {:?})", rings(app));
+}
+
+/// The visible date button whose label starts with `prefix` ("From: ").
+fn side_button(app: &App, prefix: &str) -> ElementHandle {
+    let p = prefix.to_owned();
+    app.root_element()
+        .query_descendants()
+        .match_predicate(move |e| {
+            e.accessible_role() == Some(AccessibleRole::Button)
+                && e.accessible_label()
+                    .is_some_and(|x| x.starts_with(p.as_str()))
+        })
+        .find_first()
+        .unwrap_or_else(|| panic!("no visible button labelled {prefix:?}…"))
+}
+
+/// One ring shows, on `el`, and the root scope does not hold the focus.
+fn only_ring_on(app: &App, el: &ElementHandle) -> bool {
+    rings(app).len() == 1 && ring_on(app, el) && !app.get_root_focused()
+}
+
+/// P6-W36 (delta review a5 F5): the export sheet keeps the focus by
+/// keyboard end to end. Space on the card's button opens the sheet with the
+/// focus on From (the page under it leaves the Tab order); Space on From
+/// opens the picker with the month wheel focused (Down rolls it); Escape
+/// gives the focus back to From; Done (by Tab and Space) too; the ✕ (by Tab
+/// and Space) hands it to its date button; Escape closes the sheet and the
+/// card's button has it again. Red: every one of those moves destroyed the
+/// focused control (or left the focus on the hidden opener), so the next key
+/// went nowhere.
+#[test]
+fn the_export_sheet_keeps_the_focus_by_keyboard_end_to_end() {
+    use slint::platform::Key;
+    let dir = scratch("sheet-keys");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_at_tools(&h);
+
+    let open = button(&app, OPEN);
+    tab_to(&app, &open, "the card's button", 60);
+    key(&app, Key::Space);
+    pump_until(&vm, "the sheet's count", |v| {
+        v.export().is_open() && matches!(v.export().count(), rl_gui::vm::export::Count::Done(_))
+    });
+    assert!(
+        only_ring_on(&app, &button(&app, "From: First transaction")),
+        "the sheet opens with the focus on From (rings {:?})",
+        rings(&app)
+    );
+    assert!(
+        shown(&app, OPEN, AccessibleRole::Button).is_none(),
+        "the page under the sheet is hidden (out of the Tab order)"
+    );
+
+    key(&app, Key::Space);
+    assert!(says(&app, "Start date"), "Space on From opens the picker");
+    let month = get(&app, "Month", AccessibleRole::Spinbox);
+    assert!(
+        only_ring_on(&app, &month),
+        "the month wheel holds the focus (rings {:?})",
+        rings(&app)
+    );
+    let before = picker_day(&app);
+    key(&app, Key::DownArrow);
+    settle();
+    assert_ne!(picker_day(&app).month, before.month, "Down rolls the month");
+
+    key(&app, Key::Escape);
+    assert!(!says(&app, "Start date"), "Escape leaves the picker");
+    assert!(
+        vm.lock().expect("vm lock").export().is_open(),
+        "not the sheet"
+    );
+    assert!(
+        only_ring_on(&app, &button(&app, "From: First transaction")),
+        "Escape gives the focus back to From (rings {:?})",
+        rings(&app)
+    );
+
+    key(&app, Key::Space);
+    key(&app, Key::DownArrow);
+    settle();
+    let done = button(&app, "Done");
+    tab_to(&app, &done, "Done", 8);
+    key(&app, Key::Space);
+    pump_until(&vm, "the new count", |v| {
+        v.export().range_days().0.is_some()
+            && matches!(v.export().count(), rl_gui::vm::export::Count::Done(_))
+    });
+    assert!(
+        only_ring_on(&app, &side_button(&app, "From: ")),
+        "Done gives the focus back to From (rings {:?})",
+        rings(&app)
+    );
+
+    let clear = button(&app, "Clear start date");
+    tab_to(&app, &clear, "the start's ✕", 4);
+    key(&app, Key::Space);
+    assert_eq!(vm.lock().expect("vm lock").export().range_days().0, None);
+    assert!(
+        only_ring_on(&app, &button(&app, "From: First transaction")),
+        "the ✕ hands the focus to its date button (rings {:?})",
+        rings(&app)
+    );
+
+    key(&app, Key::Escape);
+    assert!(!vm.lock().expect("vm lock").export().is_open());
+    assert!(
+        only_ring_on(&app, &button(&app, OPEN)),
+        "the card's button has the focus again (rings {:?})",
+        rings(&app)
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-W36 (delta reviews a5 G1 F9, a5 N1 F4): the From / To buttons are
+/// their own keyboard stops (role and label on the focused element, not the
+/// pointer area) and answer an assistive tool's default action, which opens
+/// the picker as Space does. A pointer open and a pointer move between the
+/// views leave the focus with the root scope (no ring, Escape works). Red:
+/// role and label sat on the TouchArea, which has no default action in
+/// Slint 1.18.1 (nothing opened).
+#[test]
+fn the_date_buttons_answer_the_default_action_and_the_pointer_draws_no_ring() {
+    let dir = scratch("sheet-a11y");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, _dialog) = unlocked_at_tools(&h);
+    open_sheet(&app, &vm);
+    let root_only = (Vec::new(), true);
+    assert_eq!(focus_state(&app), root_only, "a pointer open: the root");
+    press(&app, "From: First transaction");
+    assert!(says(&app, "Start date"));
+    assert_eq!(focus_state(&app), root_only, "a pointer pick: the root");
+    press(&app, "Cancel");
+    tick(2);
+    assert!(!says(&app, "Start date"));
+    assert_eq!(focus_state(&app), root_only, "a pointer cancel: the root");
+
+    for (label, title) in [
+        ("From: First transaction", "Start date"),
+        ("To: Today", "End date"),
+    ] {
+        let b = button(&app, label);
+        assert_eq!(
+            b.type_name().as_deref(),
+            Some("ExportDayButton"),
+            "{label} is the button's keyboard stop"
+        );
+        b.invoke_accessible_default_action();
+        tick(2);
+        assert!(says(&app, title), "the default action opens {title}");
+        key(&app, slint::platform::Key::Escape);
+        assert!(!says(&app, title), "Escape closes {title}");
+    }
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }

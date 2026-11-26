@@ -2285,7 +2285,62 @@ fn x09_restore_backup_wrong_password_exit_2() {
     let out = x09_restore(dst.path(), &other, &file, "beta", &["--json"]);
     let err = x09_assert_refused(&out, dst.path(), &file, 2);
     assert!(err.contains("wrong password"), "{err}");
+    // P6-X29 (delta a3 GPT F7): a damaged header fails the same check.
+    assert!(err.contains("or the backup file is damaged"), "{err}");
     assert!(err.contains("the backup was made with"), "{err}");
+}
+
+/// P6-X29 (delta a3 F1): `backup --out` inside the data directory exits 1
+/// before the password is read, writes nothing there and names no path; a
+/// second `*.sqlite` beside the wallet would stop every later command
+/// ("multiple wallet files"). The next command still works.
+#[test]
+fn x29_backup_into_the_data_dir_exits_1_and_keeps_one_wallet() {
+    let (dir, pw, _) = x09_wallet("x29-datadir");
+    let wallets = dir.path().join("regtest").join("wallets");
+    let before = x09_wallet_files(dir.path());
+    assert_eq!(before, vec!["main.sqlite".to_string()]);
+    for out_path in [
+        wallets.join("copy.sqlite"),
+        dir.path().join("x.rlbackup"),
+        dir.path()
+            .join("regtest")
+            .join("not-yet")
+            .join("x.rlbackup"),
+    ] {
+        for extra in [&["--json"][..], &[][..]] {
+            let out = x09_backup(dir.path(), &pw, &out_path, extra);
+            let (o, e) = x09_text(&out);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "stdout: {o}
+stderr: {e}"
+            );
+            let text = format!("{o}{e}");
+            assert!(text.contains("data directory"), "{text}");
+            let dir_s = dir.path().to_str().unwrap();
+            assert!(!text.contains(dir_s), "the data dir leaked: {text}");
+            assert!(!out_path.exists(), "nothing written");
+        }
+    }
+    assert_eq!(x09_wallet_files(dir.path()), before, "one wallet file");
+    let out = run(&[
+        "receive",
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--network",
+        "regtest",
+        "--password-file",
+        pw.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Finding 209 (and P6-X02): a backup file changed after it was made is
