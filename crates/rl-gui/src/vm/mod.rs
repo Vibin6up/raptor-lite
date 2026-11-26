@@ -1254,21 +1254,26 @@ impl AppVm {
         h.call(
             move |core, rt| source(core, rt),
             move |res| {
-                // A transport failure (the command thread died) is a lookup
-                // that found no price: Home shows the placeholder.
-                let reply = res.unwrap_or_else(|_| price::PriceReply::unavailable());
+                // A transport failure (the command thread died): nothing
+                // is known, not even whether lookups are on — no line
+                // (review C4), and the lookup is tried again later.
+                let reply = res.unwrap_or_else(|_| price::PriceReply::unknown());
                 let _ = tx.send(VmResult::FiatPrice { epoch, reply });
             },
         );
     }
 
-    /// P6-X39: look the price up again when it is due while Home or a Send
-    /// route is shown — from the 200 ms pump, so a line that failed comes
-    /// back by itself without leaving the screen (before, a lookup ran only
-    /// on entering Home or Send, and a failure hid the line until then).
+    /// P6-X39: look the price up again when it is due while Home is shown —
+    /// from the 200 ms pump, so a line that failed comes back by itself
+    /// without leaving the screen (before, a lookup ran only on entering
+    /// Home or Send, and a failure hid the line until then).
+    ///
+    /// Home only (review C1, money): the Send form keeps its one lookup on
+    /// entry ([`Self::enter_send`]). A scheduled lookup that fails while the
+    /// user fills the form in Fiat mode would take the price, and the typed
+    /// amount with it, from under them every few minutes.
     fn autoload_price(&mut self) {
-        let r = self.router.current();
-        if r == Screen::Home || Self::send_route(r) {
+        if self.router.current() == Screen::Home {
             self.issue_price();
         }
     }
@@ -1279,7 +1284,11 @@ impl AppVm {
     /// after it failed hid the line until another Home visit 5 minutes
     /// later. A lookup still on its way for the old settings is dropped when
     /// it lands. `placeholder`: the shown figure is in the old currency, so
-    /// `≈ —` holds the line until the new one lands.
+    /// `≈ —` holds the line until the new one lands — and the Send form
+    /// drops the old currency's price (review C2, money): it leaves Fiat
+    /// mode and a typed fiat amount is cleared, so the old rate never
+    /// converts a number meant in the new currency. Fiat comes back with
+    /// the new price.
     fn restart_price_lookup(&mut self, placeholder: bool) {
         self.price_epoch = self.price_epoch.wrapping_add(1);
         self.price_fetch_at = None;
@@ -1287,6 +1296,13 @@ impl AppVm {
         if placeholder {
             self.home.set_fiat_pending();
             self.sync_home();
+            if let Some(send_vm) = self.send_vm.clone() {
+                send_vm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .apply_price(None);
+                self.sync_send_form();
+            }
         }
         self.issue_price();
     }
@@ -2566,7 +2582,7 @@ impl AppVm {
         // The settings screen's services section does the same (P5-B3-1b:
         // the shared VM re-reads the wallet on every visit).
         self.autoload_settings_services();
-        // P6-X39: Home / Send look the price up again on schedule.
+        // P6-X39: Home looks the price up again on schedule.
         self.autoload_price();
         let mut any = false;
         while let Ok(r) = self.results_rx.try_recv() {
@@ -2841,7 +2857,9 @@ impl AppVm {
                         self.start_services_load();
                         // P6-X39: the price toggle may have moved — look
                         // again now (off hides the line at once, on brings
-                        // it back); the currency is unchanged, so the
+                        // it back). The save writes the wallet's current
+                        // currency (a chip picked in this visit included —
+                        // review C3), so the currency is unchanged and the
                         // figure stays until the answer lands.
                         self.restart_price_lookup(false);
                     }
@@ -3202,13 +3220,20 @@ impl AppVm {
                     // The price landed (P5-FX-012 item 2; P6-X39): toggle
                     // off hides both fiat lines (PLAN §6.10); on without a
                     // price, Home shows `≈ —` (the next try comes after
-                    // PRICE_RETRY) and the Send form hides its fiat line; a
-                    // price feeds the Home line and the Send form's fiat
-                    // line alike (the form's over-balance check keeps
-                    // running on sats — the line is display only).
-                    self.price_failed = reply.lookups_on && reply.price.is_none();
+                    // PRICE_RETRY) and the Send form leaves Fiat mode,
+                    // clearing a typed fiat amount (review C1); a price
+                    // feeds the Home line and the Send form's Fiat mode
+                    // alike (in Fiat mode the form converts the typed
+                    // number to sats with it — never display only). A
+                    // setting that could not be read (review C4) shows no
+                    // line and is tried again after PRICE_RETRY.
+                    self.price_failed = !reply.known || (reply.lookups_on && reply.price.is_none());
                     let price = reply.price;
-                    self.home.set_fiat_reply(reply.lookups_on, price.clone());
+                    if reply.known {
+                        self.home.set_fiat_reply(reply.lookups_on, price.clone());
+                    } else {
+                        self.home.set_fiat_unknown();
+                    }
                     if let Some(send_vm) = self.send_vm.clone() {
                         send_vm
                             .lock()

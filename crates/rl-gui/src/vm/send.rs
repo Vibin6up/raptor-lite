@@ -1088,11 +1088,23 @@ impl SendVm {
     // price and balance (pushed in by the caller — P5-A3-2)
 
     /// A fresh price (from `Core::fiat_price`); `None` disengages fiat.
+    ///
+    /// P6-X39 (review C1, money): a price that goes away while the form is
+    /// in Fiat mode takes the typed number with it. The text was a fiat
+    /// amount; left in the box under "Amount (RTM)" it would validate as
+    /// that many RTM on the next price or balance update ("250" EUR sent as
+    /// 250 RTM). The box empties ([`sync`] pushes it once) and the error
+    /// line says why.
     pub fn apply_price(&mut self, price: Option<FiatPrice>) {
         let none = price.is_none();
         self.price = price;
         if none && self.mode == AmountMode::Fiat {
             self.mode = AmountMode::Rtm;
+            if !self.amount.is_empty() {
+                self.amount.clear();
+                self.push_amount = true;
+            }
+            self.amount_exceeds_balance = false;
             self.amount_error = "No price available".into();
         } else {
             self.revalidate_amount();
@@ -4768,10 +4780,37 @@ mod tests {
             SendAmount::Sats(8_103_727_714_749)
         );
 
-        // A price vanishing mid-form disengages fiat.
+        // A price vanishing mid-form disengages fiat — and takes the typed
+        // fiat number with it (P6-X39 review C1): "1" was dollars, it must
+        // never be read as 1 RTM.
+        vm.set_spendable(10 * 100_000_000);
         vm.apply_price(None);
         assert_eq!(vm.mode(), AmountMode::Rtm);
         assert_eq!(vm.amount_error(), "No price available");
+        assert_eq!(vm.amount(), "", "the fiat number is gone");
+        assert!(vm.push_amount, "sync empties the box once");
+        assert!(!vm.can_next(), "nothing to send");
+        assert!(
+            vm.build_request().is_none(),
+            "no request from a fiat number"
+        );
+        // The price returns, the balance updates: still nothing to send.
+        vm.apply_price(Some(FiatPrice {
+            price: 0.25,
+            currency: "usd".into(),
+        }));
+        vm.set_spendable(10 * 100_000_000);
+        assert_eq!(vm.mode(), AmountMode::Rtm);
+        assert_eq!(vm.amount(), "");
+        assert!(!vm.can_next(), "the fiat number never became an RTM amount");
+
+        // RTM mode: a vanishing price keeps the typed RTM amount.
+        vm.set_amount("2");
+        vm.push_amount = false;
+        vm.apply_price(None);
+        assert_eq!(vm.amount(), "2", "an RTM amount stays");
+        assert!(!vm.push_amount);
+        assert_eq!(vm.amount_error(), "");
     }
 
     #[test]

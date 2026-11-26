@@ -234,6 +234,12 @@ impl HomeVm {
         }
     }
 
+    /// The price setting could not be read (P6-X39 review C4): no line, as
+    /// before the first answer — it is not known that lookups are on.
+    pub fn set_fiat_unknown(&mut self) {
+        self.fiat = FiatLine::Unknown;
+    }
+
     /// Pin the last seen tip height (the confirmation-count reference for
     /// the badges). Production code receives it from the sync flush; a UI
     /// test that never flushes a sync sets it directly.
@@ -608,6 +614,10 @@ mod tests {
         assert_eq!(vm.fiat_line(), &FiatLine::Off);
         vm.set_fiat_pending();
         assert_eq!(vm.fiat_line(), &FiatLine::Off);
+        // The setting could not be read (review C4): no line, no placeholder.
+        vm.set_fiat_reply(true, None);
+        vm.set_fiat_unknown();
+        assert_eq!(vm.fiat_line(), &FiatLine::Unknown);
     }
 
     #[test]

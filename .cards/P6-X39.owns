@@ -14,3 +14,6 @@ crates/rl-gui/tests/it/ui_send_review.rs
 crates/rl-gui/tests/it/ui_send_window.rs
 crates/rl-gui/ui/screens/home.slint
 docs/USER-GUIDE.md
+crates/rl-gui/src/vm/onboarding_services.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/src/vm/settings.rs
