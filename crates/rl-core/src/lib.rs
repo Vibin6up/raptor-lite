@@ -39,6 +39,11 @@ mod wallet_runtime;
 /// [`broadcast::P2pBroadcaster`] after `start`.
 pub use crate::core::set_broadcaster;
 
+/// Whether a file written to a path would land inside the data folder
+/// (P6-X13's Save guard, kept in Core since P6-X29: `backup_wallet`
+/// refuses such a target, and the app's Save dialogs check it first).
+pub use crate::backup::in_data_folder;
+
 /// The live side shared by `rl-cli` and `rl-gui` (P5-A0, Fable 036):
 /// the broadcaster + SPV-side wiring beside a started [`api::Core`],
 /// with the PLAN §5.2 startup sequence and the steady-state pump on

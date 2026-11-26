@@ -30,7 +30,7 @@ use rl_gui::vm::backup::{
     NAME_TAKEN, NO_FILE_CHOSEN, WRONG_PASSWORD,
 };
 use rl_gui::vm::file_dialog::{
-    DialogAsk, IN_DATA_FOLDER, LOCKED_WHILE_SAVING, NO_DIALOG, ScriptedDialog,
+    ALL_FILES, DialogAsk, IN_DATA_FOLDER, LOCKED_WHILE_SAVING, NO_DIALOG, ScriptedDialog,
 };
 use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm, VmResult};
@@ -463,10 +463,53 @@ fn the_backup_goes_to_the_file_the_save_dialog_returned() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// P6-X29 (delta a3 GPT F1): a name the Save dialog returned free was
+/// never asked about, so a file that appears there after the dialog
+/// answered (another program, within the backup's few seconds) is kept:
+/// FILE_EXISTS, its bytes untouched, no temporary file beside it, both
+/// boxes empty. Red: V48 replaced any returned name with an extension.
+#[test]
+fn a_file_that_appears_after_the_dialog_answered_is_kept() {
+    let out = scratch("late-out");
+    let chosen = out.join("late.rlbackup");
+    let dir = scratch("late");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    // The scripted dialog answers inside the click; the answer waits in the
+    // result channel until the next pump.
+    dialog.answer(Some(chosen.clone()));
+    press(&app, SAVE);
+    std::fs::write(&chosen, b"someone else's file").expect("write the late file");
+    pump_until(&vm, "the backup's answer", |v| !v.backup().busy());
+    let g = app.global::<ToolsBackup>();
+    assert_eq!(g.get_file_error().as_str(), FILE_EXISTS);
+    assert!(g.get_done_text().is_empty(), "no success line");
+    assert_eq!(
+        std::fs::read(&chosen).expect("read back"),
+        b"someone else's file",
+        "the late file is kept"
+    );
+    assert_eq!(
+        files_in(&out),
+        vec!["late.rlbackup".to_owned()],
+        "no temporary file"
+    );
+    assert!(tools_boxes_empty(&app), "both boxes are empty");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
 /// P6-V48: Cancel in the Save dialog writes nothing and says nothing: no
-/// line, no file (not at the suggested name either), the password still in
-/// its box for the next try. Red: a cancel that goes on with the suggested
-/// name.
+/// line, no file (not at the suggested name either). P6-X29 (delta a3 GPT
+/// F4): the password box is empty after it (it kept its text before). Red:
+/// a cancel that goes on with the suggested name, or keeps the password.
 #[test]
 fn cancel_in_the_save_dialog_writes_nothing_and_says_nothing() {
     let dir = scratch("cx");
@@ -505,8 +548,8 @@ fn cancel_in_the_save_dialog_writes_nothing_and_says_nothing() {
         "nothing at the suggested name"
     );
     assert!(
-        g.get_password().as_str() == PW,
-        "the password box kept its text"
+        tools_boxes_empty(&app),
+        "Cancel: both secret boxes are empty"
     );
     h.stop();
     let _ = std::fs::remove_dir_all(&dir);
@@ -534,7 +577,7 @@ fn a_confirmed_existing_file_is_replaced_atomically() {
 
     back_up(&app, &vm, &dialog, &existing, WRONG, None);
     let g = app.global::<ToolsBackup>();
-    assert_eq!(g.get_password_error().as_str(), WRONG_PASSWORD);
+    assert_eq!(g.get_password_error().as_str(), "Wrong password");
     assert!(g.get_done_text().is_empty(), "no success line");
     assert_eq!(
         std::fs::read(&existing).expect("read back"),
@@ -651,8 +694,9 @@ fn restore_opens_the_chosen_file_and_cancel_keeps_the_screen() {
     assert_eq!(
         dialog.asked(),
         vec![DialogAsk::Open {
-            filter: BACKUP_FILTER
-        }]
+            filters: vec![BACKUP_FILTER, ALL_FILES]
+        }],
+        "P6-X29 (delta a3 F2): backup files first, then all files"
     );
     assert!(says(&app, "picked-junk.rlbackup"), "the chosen file's name");
     let g = app.global::<OnboardingRestoreBackup>();
@@ -813,6 +857,12 @@ fn restore_refusals_show_their_text_and_create_no_wallet() {
     restore(&app, &vm, &dialog, &alpha_file, "gamma", WRONG);
     let g = app.global::<OnboardingRestoreBackup>();
     assert_eq!(g.get_password_error().as_str(), WRONG_PASSWORD);
+    // P6-X29 (delta a3 GPT F7): a damaged password-check header reads the
+    // same, so the line names both.
+    assert_eq!(
+        g.get_password_error().as_str(),
+        "Wrong password, or the backup file is damaged."
+    );
     assert!(g.get_password().is_empty());
 
     restore(&app, &vm, &dialog, &beta_file, "delta", PW);
@@ -913,6 +963,32 @@ fn tools_boxes_are_empty_after_a_refusal() {
     assert!(
         !app.global::<ToolsBackup>().get_password_error().is_empty(),
         "the refusal shows"
+    );
+    type_append(app.as_ref(), &field(&app, "Wallet password"), "x");
+    assert_eq!(app.global::<ToolsBackup>().get_password().as_str(), "x");
+}
+
+/// P6-X29 (delta a3 GPT F4): Cancel in the Save dialog empties both boxes
+/// (the password and the two-step code) and says nothing; no backup is
+/// tried (no Core here, so a try would show the runtime's refusal). Red:
+/// the boxes kept their text after a cancel.
+#[test]
+fn tools_boxes_are_empty_after_a_cancel() {
+    let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+    fill_tools_boxes(&app, &vm);
+    dialog.answer(None);
+    press(&app, SAVE);
+    pump_until(&vm, "the cancel", |v| !v.backup().busy());
+    assert!(tools_boxes_empty(&app), "cancel: both boxes are empty");
+    let g = app.global::<ToolsBackup>();
+    assert!(
+        g.get_password_error().is_empty()
+            && g.get_code_error().is_empty()
+            && g.get_file_error().is_empty()
+            && g.get_done_text().is_empty(),
+        "cancel says nothing (no backup was tried)"
     );
     type_append(app.as_ref(), &field(&app, "Wallet password"), "x");
     assert_eq!(app.global::<ToolsBackup>().get_password().as_str(), "x");
@@ -1239,14 +1315,16 @@ fn a_lock_with_the_save_dialog_open_says_so_once_after_the_unlock() {
 
 /// P6-X13 item 3: no dialog can open (Linux without the desktop portal or
 /// zenity): "Save wallet file…" says so on its file line instead of
-/// nothing, and the password stays in its box. Red: V48's silent cancel.
+/// nothing. P6-X29 (delta a3 GPT F4): both secret boxes are empty after
+/// it (the password stayed in its box before). Red: V48's silent cancel,
+/// or a box that keeps its text.
 #[test]
 fn save_says_when_no_file_dialog_can_open() {
     let (app, vm) = app_at(None, Screen::Home, 1024.0, 900.0);
     let dialog = fake_dialog(&vm);
     dialog.set_available(false);
     open_tools(&app, &vm);
-    type_into(app.as_ref(), &field(&app, "Wallet password"), PW);
+    fill_tools_boxes(&app, &vm);
     press(&app, SAVE);
     pump_until(&vm, "the answer", |v| !v.backup().busy());
     assert_eq!(
@@ -1254,11 +1332,7 @@ fn save_says_when_no_file_dialog_can_open() {
         NO_DIALOG
     );
     assert!(says(&app, NO_DIALOG), "the line shows");
-    assert_eq!(
-        app.global::<ToolsBackup>().get_password().as_str(),
-        PW,
-        "the password box kept its text"
-    );
+    assert!(tools_boxes_empty(&app), "no dialog: both boxes are empty");
 }
 
 /// P6-X13 item 3: the restore screen's "Choose wallet file…" says so too.

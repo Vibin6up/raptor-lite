@@ -361,7 +361,7 @@ impl FileDialog for HeldDialog {
         *self.done.borrow_mut() = Some(done);
     }
 
-    fn open_file(&self, _: &slint::Window, _: FileFilter, done: DialogDone) {
+    fn open_file(&self, _: &slint::Window, _: &[FileFilter], done: DialogDone) {
         done(None);
     }
 }
