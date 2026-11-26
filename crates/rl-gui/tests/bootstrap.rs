@@ -960,11 +960,13 @@ fn start_failure_window_wears_the_config_theme() {
     assert!(!theme.get_dark(), "a new install: light");
     drop(win);
 
-    let mut cfg = GuiConfig::defaults(dir);
+    let mut cfg = GuiConfig::defaults(dir.clone());
     cfg.theme = Theme::Dark;
     cfg.scheme = Scheme::Ink;
     let (win, _choice) = start_failure_window(&failure, &cfg).expect("the window builds");
     let theme = win.global::<rl_gui::Theme>();
     assert_eq!(theme.get_scheme(), Scheme::Ink.index(), "the saved scheme");
     assert!(theme.get_dark(), "the saved dark theme");
+    drop(win);
+    let _ = std::fs::remove_dir_all(&dir);
 }
