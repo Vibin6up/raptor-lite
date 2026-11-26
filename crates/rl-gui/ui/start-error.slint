@@ -18,6 +18,9 @@ import { Theme } from "theme.slint";
 import { KitButton } from "components/button.slint";
 
 export component StartError inherits Window {
+    // P6-X40 (delta review C1): the margin around the card wears the scheme's background,
+    // like the main window (app.slint), not the style's default window colour.
+    background: Theme.bg;
     /// The start failure's message (the Core error / the settings error,
     /// user-safe).
     in property<string> message: "The wallet could not be started.";

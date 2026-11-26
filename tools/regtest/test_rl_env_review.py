@@ -232,9 +232,11 @@ class _RpcRecorder:
 
     def __init__(self):
         self.calls = []  # (port, method, params)
+        self.timeouts = []  # (method, timeout keyword or None), P6-X42
 
     def __call__(self, port, user, pw, method, *params, **kw):
         self.calls.append((port, method, list(params)))
+        self.timeouts.append((method, kw.get("timeout")))
         if method == "getblock":
             return {"time": 1699999990}
         if method == "generatetoaddress":
@@ -296,6 +298,7 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         with open(env_json, "w") as f:
             json.dump(fake, f)
         rec.calls.clear()
+        rec.timeouts.clear()
 
     def t_resolve_spork():
         assert rl_env.resolve_spork("SPORK_2_INSTANTSEND_ENABLED") == "SPORK_2_INSTANTSEND_ENABLED"
@@ -398,6 +401,15 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
             (1, "getbestblockhash", []),
             (2, "getbestblockhash", []),
         ]
+        # P6-X42: the mining RPC timeout grows with the block count and reaches the call
+        assert [t for m, t in rec.timeouts if m == "generatetoaddress"] == [60]
+        fresh_env()
+        assert rl_env.cmd_mine(["50"]) == 0
+        assert [t for m, t in rec.timeouts if m == "generatetoaddress"] == [500]
+
+    def t_mine_timeout():
+        # P6-X42: max(60, 10 s per block)
+        assert [rl_env.mine_timeout(n) for n in (1, 5, 6, 7, 30)] == [60, 60, 60, 70, 300]
 
     def t_cmd_rpc_refusals():
         for m in ("stop", "spork", "invalidateblock", "reconsiderblock", "STOP", "Spork", "InvalidateBlock"):
@@ -432,6 +444,7 @@ def _run_parse_tests(rl_env, rec, env_json, fake):
         t_cmd_invalidate,
         t_cmd_reconsider,
         t_cmd_mine,
+        t_mine_timeout,
         t_cmd_rpc_refusals,
         t_cmd_rpc_index_validation,
         t_cmd_rpc_read_passthrough,

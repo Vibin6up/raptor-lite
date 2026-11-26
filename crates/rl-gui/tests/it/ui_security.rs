@@ -35,6 +35,7 @@ use rl_gui::vm::router::Screen;
 use rl_gui::vm::{self, AppVm};
 use slint::ComponentHandle;
 use slint::Model;
+use slint::platform::PointerEventButton;
 
 /// A temp data dir (removed best-effort at the end of each test).
 fn temp_dir(tag: &str) -> PathBuf {
@@ -439,6 +440,81 @@ fn auto_lock_minutes_validate_persist_and_apply() {
     sec().invoke_auto_lock_edited("60".into());
     pump();
     assert_eq!(sec().get_auto_lock_error().as_str(), "");
+}
+
+// ── P6-X30: the Idle minutes box on entry ─────────────────────────────
+//
+// The `settings-security` ui-shot showed "0" and "Enter between 1 and 60
+// minutes". These tests take the product's path: `gui.toml` through
+// `GuiConfig::load` (the loader main.rs runs), Home, then the real rail
+// pick and the Settings row (two clicks), and read what the box renders.
+
+/// Loads `dir`'s `gui.toml`, opens Settings → Security through the rail
+/// and the page's row, and returns what the Idle minutes box shows, whether
+/// the auto-lock error line renders, and the value `gui.toml` holds after
+/// the visit.
+fn idle_minutes_on_entry(dir: &std::path::Path) -> (String, bool, u32) {
+    let cfg = GuiConfig::load(dir).expect("gui.toml loads");
+    let (app, _vm) = app_on(Screen::Home, None, cfg);
+    by_label(app.as_ref(), "Settings", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    pump();
+    by_label(app.as_ref(), "Security", AccessibleRole::ListItem)
+        .mock_single_click(PointerEventButton::Left);
+    // The VM's push and the box's `changed` handler run on later passes.
+    for _ in 0..4 {
+        pump();
+    }
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SettingsSecurity.discriminant(),
+        "the two clicks land on Security"
+    );
+    let shown = by_label(app.as_ref(), "Idle minutes", AccessibleRole::TextInput)
+        .accessible_value()
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let error_line = ElementHandle::find_by_accessible_label(app.as_ref(), "auto-lock error")
+        .next()
+        .is_some();
+    let stored = GuiConfig::load(dir)
+        .expect("gui.toml reloads")
+        .auto_lock_minutes;
+    (shown, error_line, stored)
+}
+
+#[test]
+fn idle_minutes_box_shows_the_default_without_an_error() {
+    // No gui.toml: a fresh install, the product default (10).
+    let dir = temp_dir("idle-default");
+    let (shown, error_line, stored) = idle_minutes_on_entry(&dir);
+    assert_eq!(shown, "10", "the box shows the default");
+    assert!(!error_line, "no auto-lock error line on entry");
+    assert_eq!(stored, 10);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn idle_minutes_box_shows_the_stored_value_without_an_error() {
+    let dir = temp_dir("idle-stored");
+    std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = 15\n").expect("write gui.toml");
+    let (shown, error_line, stored) = idle_minutes_on_entry(&dir);
+    assert_eq!(shown, "15", "the box shows the stored value");
+    assert!(!error_line, "no auto-lock error line on entry");
+    assert_eq!(stored, 15, "a visit leaves the stored value as it was");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn idle_minutes_box_never_shows_a_zero_from_gui_toml() {
+    // A hand-edited 0 loads as 1 (P6-V19a): no file the product reads can
+    // put the shot's "0" in the box.
+    let dir = temp_dir("idle-zero");
+    std::fs::write(dir.join("gui.toml"), "auto_lock_minutes = 0\n").expect("write gui.toml");
+    let (shown, error_line, _) = idle_minutes_on_entry(&dir);
+    assert_eq!(shown, "1", "0 loads as 1");
+    assert!(!error_line, "no auto-lock error line on entry");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ── Decision 4: About (version, update check, the gated link) ─────────
