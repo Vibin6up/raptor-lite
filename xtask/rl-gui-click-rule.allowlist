@@ -57,7 +57,6 @@ invoke crates/rl-gui/tests/it/ui_components.rs kit_toast_show_tick_and_dismiss s
 invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled focus_target removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_components.rs kit_toggle_click_keyboard_disabled set_dark removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_cookbook.rs p20_weak_handles call_note removed-by P6-W6d
-invoke crates/rl-gui/tests/it/ui_security.rs auto_lock_minutes_validate_persist_and_apply auto_lock_edited removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip change_requested removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_security.rs show_words_and_change_password_round_trip show_words_requested removed-by P6-W6d
 invoke crates/rl-gui/tests/it/ui_send_form.rs picked_contact_prefills_the_send_form use_clicked removed-by P6-W6d
