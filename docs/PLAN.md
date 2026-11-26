@@ -661,7 +661,7 @@ changes.
 - `CoreRuntime::authorize(password, code)` is the one gate for later calls that hand out secrets (the encrypted
   backup, exports).
 
-**Input consolidation (P6-V24a, finding 039, Michael 11-22; additive contract change).** Four calls and one event
+**Input consolidation (P6-V24a, finding 039, Michael 11-22; additive contract change).** Five calls and one event
 arm; no new `CoreError` variant (the texts ride `Other`):
 
 ```rust
@@ -1063,7 +1063,9 @@ Residual leaks the observer model accepts (documented, not mitigated):
 - **The plain `second_factor` row (migration 9)** holds only what must be read or written without the password:
   two hints for the lock screen (two-step unlock is on; which reset form), the wrong-code counter with its saved
   wait (4 free tries, then 30 s doubling to 15 minutes) and the last accepted time step. The vault decides whether
-  two-step unlock is on; deleting or changing this row bypasses nothing.
+  two-step unlock is on, so deleting or changing this row cannot turn it off or skip the code. A file writer can
+  reset the wrong-code wait and the last accepted time step this row holds; the password is still checked before
+  any code (THREAT-MODEL §2; wording fixed in P6-X12a, finding 332 item 10).
 - **Password encoding** (P6-V09, finding 064): a new password is Unicode **NFC**-normalised before the KDF,
   and the envelope records it — envelope **v3** (the v2 layout; the version byte says "NFC"). A **v2**
   envelope (no encoding recorded) derives from the bytes as typed, so every existing wallet unlocks with its
@@ -1688,7 +1690,8 @@ phase gate".
 | P6-A2 | A | P5-G | Performance pass vs §2.3, header pruning, startup profiling. | `bench --check` green |
 | P6-B1 | B | P5-G | Packaging: Linux AppImage + `.deb`; Windows `x86_64-pc-windows-gnu` zip + NSIS installer (built in WSL). macOS left to CI after GitHub push. | artifacts run on your Windows host and in WSLg |
 | P6-B2 | B | P5-G | Release engineering: SHA256SUMS + minisign, CHANGELOG, user guide, SECURITY.md, threat model, THIRD_PARTY_LICENSES, Slint license check. | docs complete |
-| P6-I, P6-G | B | reviews | Full G2 + tag `v1.0.0-rc1`. | RC tag |
+| P6-I, P6-G | B | reviews | Full G2 + tag `v1.0.0-rc.1` (the workspace version is `1.0.0-rc.1`, and `cargo xtask dist` builds a release only from a tree tagged `v<workspace version>`). CHANGELOG: `[Unreleased]` becomes `[1.0.0-rc.1] - <date>`. | RC tag |
+| P6-R1 | B | P6-G | Release day (Michael 11-25: rc for the P6-G gate and tag, 1.0.0 after the final gate). Bump the version to `1.0.0`, text only: the Cargo files and `Cargo.lock`, `THIRD_PARTY_LICENSES.html`, README's Status line, SECURITY.md's supported-versions row, the CHANGELOG heading (`[1.0.0-rc.1]` becomes `[1.0.0] - <date>`) and this PLAN. The release-day tag is `v1.0.0` (docs/RELEASE.md). | tag `v1.0.0` |
 
 Totals: 50 build cards, 50 reviews, 14 integrate/gate cards (plus fix cards).
 

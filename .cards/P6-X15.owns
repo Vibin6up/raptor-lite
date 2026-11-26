@@ -1,0 +1,4 @@
+# P6-X15 (X03-R follow-ups: quiet-round marker test; a failed growth rollback stops the round, pump + startup)
+.cards/P6-X15.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/it/scan_cancel.rs

@@ -42,7 +42,11 @@ const FLOOR: u64 = 41;
 
 /// RAII: the test's pause token is cleared from the `rl-spv` slot when it
 /// drops (no later test inherits a stale token).
-struct PauseGuard;
+///
+/// It also holds this file's serial lock: the pause slot is process-wide,
+/// so two of these tests running at once would trade tokens (P6-X15).
+struct PauseGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+static SERIAL: Mutex<()> = Mutex::new(());
 impl Drop for PauseGuard {
     fn drop(&mut self) {
         rl_spv::scan::scanner::set_scan_pause(None);
@@ -52,8 +56,9 @@ impl Drop for PauseGuard {
 /// Publish `flag` as the pause token (the production bridge's job) and
 /// return the guard that clears it.
 fn publish_pause(flag: Arc<AtomicBool>) -> PauseGuard {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&flag)));
-    PauseGuard
+    PauseGuard(serial)
 }
 
 /// A fresh wallet db whose `scanned_height` is the fixture floor (41) + a
@@ -126,6 +131,9 @@ struct BatchSide {
     db_path: PathBuf,
     pause: Arc<AtomicBool>,
     trip_at: Option<u32>,
+    /// P6-X15: the scripted trip is a peer error, not a pause (the token
+    /// stays clear).
+    trip_is_error: bool,
     batch_count: Arc<std::sync::atomic::AtomicUsize>,
     calls: BatchLog,
     last_watch: Arc<Mutex<Vec<Hash160>>>,
@@ -138,11 +146,18 @@ impl BatchSide {
             db_path,
             pause,
             trip_at,
+            trip_is_error: false,
             batch_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             calls: Arc::new(Mutex::new(Vec::new())),
             last_watch: Arc::new(Mutex::new(Vec::new())),
             step2_starts: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// The scripted trip as a peer error (no pause).
+    fn peer_error(mut self) -> Self {
+        self.trip_is_error = true;
+        self
     }
 
     /// One batch of `[start ..= scanned]` (the side's scanner shape): the
@@ -163,6 +178,12 @@ impl BatchSide {
         {
             // The user's cancel lands here: the side's scanner stops the
             // batch in flight — the finished batches keep their points.
+            if self.trip_is_error {
+                return Err(SpvError::Phase {
+                    phase: "scan",
+                    message: "injected peer error".into(),
+                });
+            }
             self.pause.store(true, Ordering::SeqCst);
             return Err(SpvError::Phase {
                 phase: "scan",
@@ -201,7 +222,11 @@ impl BatchSide {
         if watch.is_empty() {
             return Vec::new(); // an empty watch scans nothing (the side's seat)
         }
-        let sh = self.scanned_from_db().unwrap_or(0);
+        // P6-X15: no stored marker, no scan, exactly like the live side
+        // (`live.rs` step 2: `let Some(scanned) = self.scanned_height()`).
+        let Some(sh) = self.scanned_from_db() else {
+            return Vec::new();
+        };
         let mut cursor = sh + 1;
         let mut events = Vec::new();
         while cursor <= TIP {
@@ -265,7 +290,9 @@ impl SpvSide for BatchSide {
         })
     }
 
-    fn scan_batch(&self, _watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        // The side keeps the watch it last scanned with (step 2's set).
+        *self.last_watch.lock().unwrap() = watch.hash160s.clone();
         // Record the persisted resume point ON ENTRY — what the previous
         // batch (or the fixture) left behind.
         self.calls
@@ -415,5 +442,130 @@ fn cancel_between_batches_stops_the_scan_and_resume_continues() {
         db.settings_get("scanned_height").unwrap().as_deref(),
         Some(TIP.to_string().as_str()),
         "the resumed scan reached the tip"
+    );
+}
+
+// ---- P6-X15 round 2 (X15-R finding 1): a wallet with NO marker yet ----
+
+/// The fixture without its marker: a wallet created or restored mid-run
+/// has only `scan_from` (here floor + 1), so its scan starts at 42.
+fn unset_fixture(tag: &str) -> (PathBuf, Ledger) {
+    let (db_path, ledger) = fixture(tag);
+    let db = rl_store::WalletDb::open(&db_path).unwrap();
+    db.conn()
+        .execute("DELETE FROM settings WHERE key = 'scanned_height'", [])
+        .unwrap();
+    db.settings_set("scan_from", &(FLOOR + 1).to_string())
+        .unwrap();
+    assert_eq!(db.settings_get("scanned_height").unwrap(), None);
+    (db_path, ledger)
+}
+
+fn marker(db_path: &std::path::Path) -> Option<String> {
+    rl_store::WalletDb::open(db_path)
+        .unwrap()
+        .settings_get("scanned_height")
+        .unwrap()
+}
+
+/// A wallet appears mid-run with no marker, and the FIRST batch of its
+/// rescan does not finish: paused, or cut by a peer error. The growth
+/// rollback must leave the range's floor (41) on disk. The live side's
+/// scan step runs only from a stored marker and the wallet no longer
+/// counts as "appeared" next round, so without it nothing scans this
+/// wallet again until a restart (round 1 of P6-X15 capped an unset marker
+/// like a fork rewind, which leaves it unset). The next round's step 2
+/// then scans the whole range from the floor.
+#[test]
+fn p6_x15_appeared_wallet_without_a_marker_keeps_its_floor_when_the_first_batch_stops() {
+    for peer_error in [false, true] {
+        let (db_path, ledger) = unset_fixture("x15r-unset");
+        let pause = Arc::new(AtomicBool::new(false));
+        let _guard = publish_pause(Arc::clone(&pause));
+        let side = BatchSide::new(db_path.clone(), pause.clone(), Some(1));
+        let side = if peer_error { side.peer_error() } else { side };
+        let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+        let mut rt = SpvRuntime::new(
+            Chain::Regtest,
+            Arc::new(side.clone()),
+            None,
+            ev_tx,
+            Box::new(|| 1_700_000_000u64),
+            Some(ledger),
+        )
+        .with_wallet_db(Some(db_path.clone()))
+        .with_watch(WatchSet::default());
+        let wallet = AppearWallet {
+            hash: Hash160::from_stored([0xAB; 20]),
+        };
+
+        let round1 = rt.pump(&wallet);
+        assert_eq!(
+            round1.is_err(),
+            peer_error,
+            "peer_error={peer_error}: a pause ends the round cleanly, a peer error fails it: {round1:?}"
+        );
+        assert_eq!(pause.load(Ordering::SeqCst), !peer_error);
+        assert_eq!(
+            marker(&db_path).as_deref(),
+            Some(FLOOR.to_string().as_str()),
+            "peer_error={peer_error}: the appeared wallet's floor is on disk after the stopped first batch"
+        );
+
+        pause.store(false, Ordering::SeqCst);
+        rt.pump(&wallet).expect("the next round completes");
+        assert_eq!(
+            side.step2_starts.lock().unwrap().clone(),
+            vec![FLOOR + 1, FLOOR + 1 + BATCH],
+            "peer_error={peer_error}: step 2 scanned the whole range from the floor"
+        );
+        assert_eq!(
+            marker(&db_path).as_deref(),
+            Some(TIP.to_string().as_str()),
+            "peer_error={peer_error}: the wallet is scanned to the tip in this run"
+        );
+    }
+}
+
+/// The startup's side of the same finding: a restored wallet (no marker)
+/// whose startup scan is paused before its first batch finishes. The phase
+/// ends paused and the driver goes to steady state; the resumed scan is
+/// the side's step 2, which needs a stored marker. The paused phase stores
+/// the range's floor.
+#[test]
+fn p6_x15_startup_paused_before_its_first_batch_keeps_the_floor() {
+    let (db_path, ledger) = unset_fixture("x15r-unset-start");
+    let pause = Arc::new(AtomicBool::new(false));
+    let _guard = publish_pause(Arc::clone(&pause));
+    let side = BatchSide::new(db_path.clone(), pause.clone(), Some(1));
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        Arc::new(side.clone()),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    let wallet = AppearWallet {
+        hash: Hash160::from_stored([0xAB; 20]),
+    };
+
+    rt.startup(&wallet)
+        .expect("a paused startup scan is not an error");
+    assert!(pause.load(Ordering::SeqCst), "the first batch was paused");
+    assert_eq!(
+        marker(&db_path).as_deref(),
+        Some(FLOOR.to_string().as_str()),
+        "the paused scan left the range's floor for the resumed scan"
+    );
+
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    assert_eq!(
+        marker(&db_path).as_deref(),
+        Some(TIP.to_string().as_str()),
+        "the resumed scan reached the tip in this run"
     );
 }

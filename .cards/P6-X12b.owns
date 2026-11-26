@@ -1,0 +1,11 @@
+# P6-X12b (closing-review docs pass, part 1: merged cards' guide lines, the X12a-R list, PLAN item 10, rc.1 / v1.0.0, CHANGELOG fold)
+.cards/P6-X12b.owns
+docs/*
+docs/**
+CHANGELOG.md
+README.md
+SECURITY.md
+crates/rl-gui/ui/screens/home.slint
+crates/rl-gui/ui/screens/settings-network.slint
+xtask/rl-gui-invoke-rule.allowlist
+crates/rl-gui/tests/it/docs_labels.rs

@@ -175,8 +175,10 @@ the *old* ones that are hidden.
 
 At rest, the mnemonic, passphrase and imported WIFs sit in the
 `wallet.sqlite` vault blob, together with the two-step unlock secret, the
-hash of the reset code, the "Ask again before sending" flag and a copy of
-the account xpub (payload version 2, `crates/rl-store/src/vault/secrets.rs`):
+hash of the reset code, the reset record (when and how two-step unlock was
+last reset, kept until it is turned on again), the "Ask again before
+sending" flag and a copy of the account xpub (payload version 2,
+`crates/rl-store/src/vault/secrets.rs`):
 Argon2id (m = 64 MiB, t = 3, p = 1; ADR-0005)
 derives a 32-byte key that encrypts them with XChaCha20-Poly1305 under a
 fresh 24-byte nonce per write (PLAN §6.2; `crates/rl-store/src/vault/`).
