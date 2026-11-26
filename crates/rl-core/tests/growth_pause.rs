@@ -10,18 +10,23 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers panic on failure (clippy.toml intent)
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::spv::{
-    ClPhase, HeaderPhase, MempoolPhase, ScanBatch, ScanPhase, SpvError, SpvEvent, SpvRuntime,
-    SpvSide, WalletWatch,
+    ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanBatch, ScanPhase, SpvError,
+    SpvEvent, SpvRuntime, SpvSide, WalletWatch,
 };
 use rl_core::{Chain, Params, api::Event};
 use rl_primitives::hash::{Hash160, Hash256};
+use rl_primitives::tx::OutPoint;
 use rl_spv::bloom::policy::WatchSet;
 use rl_wallet::ledger::Ledger;
+
+/// The pause token is process-wide: the tests of this binary run one at a
+/// time (P6-X50 added the second and third).
+static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The fixture chain: `scanned_height` 41, tip 47 — three 2-block batches.
 const TIP: u64 = 47;
@@ -230,6 +235,7 @@ fn growth_floor(db_path: &std::path::Path) -> Option<String> {
 /// marker stays at 45 throughout — then clears the floor.
 #[test]
 fn p6_x19_pause_after_a_growing_batch_rechecks_on_resume() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (db_path, ledger) = fixture("x19-pause");
     let pause = Arc::new(AtomicBool::new(false));
     rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
@@ -314,4 +320,372 @@ fn p6_x19_pause_after_a_growing_batch_rechecks_on_resume() {
     let served = log.lock().unwrap().len();
     rt.pump(&wallet).expect("a quiet round");
     assert_eq!(log.lock().unwrap().len(), served, "no second re-check");
+}
+
+// ---------------------------------------------------------------------------
+// P6-X50 (a4 fix-check, Fable F1): growth by membership, not length
+
+/// A wallet whose watch carries OUTPOINTS, as the real one does. The window
+/// is a chain: the first payment to `chain[i]` adds `chain[i + 1]` and one
+/// coin. `spent` are coins whose spends are mined but not yet Final: they
+/// are in the set until [`CoinWallet::finalise`] (a `Tip` turned the spends
+/// Final — the real set drops such coins).
+struct CoinWallet {
+    chain: Vec<Hash160>,
+    known: AtomicUsize,
+    spent: Mutex<Vec<OutPoint>>,
+    coins: Mutex<Vec<OutPoint>>,
+}
+
+fn coin(tag: u32) -> OutPoint {
+    OutPoint {
+        txid: pay(&Hash160::from_stored([0xEE; 20]), tag).txid(),
+        vout: 0,
+    }
+}
+
+impl CoinWallet {
+    fn new(chain: Vec<Hash160>) -> Self {
+        Self {
+            chain,
+            known: AtomicUsize::new(1),
+            spent: Mutex::new(vec![coin(901), coin(902), coin(903)]),
+            coins: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn finalise(&self) {
+        self.spent.lock().unwrap().clear();
+    }
+}
+
+impl WalletWatch for CoinWallet {
+    fn watch(&self) -> Result<WatchSet, SpvError> {
+        let mut outpoints = self.spent.lock().unwrap().clone();
+        outpoints.extend(self.coins.lock().unwrap().iter().copied());
+        Ok(WatchSet {
+            hash160s: self.chain[..self.known.load(Ordering::SeqCst)].to_vec(),
+            outpoints,
+        })
+    }
+
+    fn mark_used(&self, _internal: bool, _index: u32) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn mark_paid(&self, hash: &Hash160) -> Result<(), SpvError> {
+        let Some(i) = self.chain.iter().position(|h| h == hash) else {
+            return Ok(());
+        };
+        if i + 1 < self.chain.len() && self.known.load(Ordering::SeqCst) == i + 1 {
+            self.known.store(i + 2, Ordering::SeqCst);
+            self.coins.lock().unwrap().push(coin(i as u32));
+        }
+        Ok(())
+    }
+}
+
+/// One payment a [`FilterSide`] delivered: its height, its payee, and the
+/// marker and the growth floor on disk at that moment.
+type Delivered = Arc<Mutex<Vec<(u64, Hash160, Option<String>, Option<String>)>>>;
+
+/// A bloom-shaped side in 2-block batches. Like a peer's filter it delivers
+/// a payment only to a hash in the watch it scans with; like the live side
+/// its steady round's scan step runs from the marker with the watch it was
+/// last handed (`scan_batch`'s, or `extend_watch`'s). Batch call number
+/// `trip_at` is the user's pause.
+struct FilterSide {
+    db_path: PathBuf,
+    pause: Arc<AtomicBool>,
+    trip_at: u32,
+    calls: AtomicU32,
+    tip: AtomicU64,
+    payments: Vec<(u64, Hash160, u32)>,
+    last_watch: Mutex<WatchSet>,
+    delivered: Delivered,
+}
+
+impl FilterSide {
+    fn events(&self, watch: &WatchSet, from: u64, to: u64) -> Vec<SpvEvent> {
+        let mut events = Vec::new();
+        for (height, hash, tag) in &self.payments {
+            if (from..=to).contains(height) && watch.hash160s.contains(hash) {
+                self.delivered.lock().unwrap().push((
+                    *height,
+                    *hash,
+                    marker(&self.db_path),
+                    growth_floor(&self.db_path),
+                ));
+                events.push(SpvEvent::ScanTx {
+                    tx: pay(hash, *tag),
+                    height: *height,
+                    block_hash: Hash256::of(&height.to_le_bytes()),
+                });
+            }
+        }
+        events
+    }
+}
+
+impl SpvSide for FilterSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        let tip = self.tip.load(Ordering::SeqCst);
+        Ok(HeaderPhase {
+            tip,
+            hash: Hash256::of(&[tip as u8; 32]),
+            pow_verified_through: tip,
+            forked_at: None,
+            peers: 3,
+            agreed: true,
+        })
+    }
+
+    fn sml(&self, tip: u64) -> Result<u64, SpvError> {
+        Ok(tip.saturating_sub(8))
+    }
+
+    fn sporks(&self) -> Result<(), SpvError> {
+        Ok(())
+    }
+
+    fn chainlock(&self, tip: u64) -> Result<ClPhase, SpvError> {
+        Ok(ClPhase {
+            chainlocked_height: Some(tip),
+            live: true,
+        })
+    }
+
+    fn scan(&self, _watch: &WatchSet, _start: u64) -> Result<ScanPhase, SpvError> {
+        Ok(ScanPhase {
+            scanned: self.tip.load(Ordering::SeqCst),
+            events: Vec::new(),
+            withheld: Vec::new(),
+        })
+    }
+
+    fn scan_batch(&self, watch: &WatchSet, start: u64) -> Result<ScanBatch, SpvError> {
+        let cancelled = || SpvError::Phase {
+            phase: "scan",
+            message: "cancelled by the scan pause".into(),
+        };
+        if rl_spv::scan::scanner::scan_paused() {
+            return Err(cancelled());
+        }
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == self.trip_at {
+            self.pause.store(true, Ordering::SeqCst);
+            return Err(cancelled());
+        }
+        *self.last_watch.lock().unwrap() = watch.clone();
+        let tip = self.tip.load(Ordering::SeqCst);
+        let end = (start + 1).min(tip);
+        Ok(ScanBatch {
+            scanned: end,
+            events: self.events(watch, start, end),
+            withheld: Vec::new(),
+            done: end >= tip,
+        })
+    }
+
+    fn mempool(&self) -> Result<MempoolPhase, SpvError> {
+        Ok(MempoolPhase { events: Vec::new() })
+    }
+
+    fn pump(&self) -> Vec<SpvEvent> {
+        Vec::new()
+    }
+
+    fn pump_round(&self) -> PumpRound {
+        let tip = self.tip.load(Ordering::SeqCst);
+        let from = marker(&self.db_path)
+            .and_then(|s| s.parse::<u64>().ok())
+            .expect("a resume point")
+            + 1;
+        if rl_spv::scan::scanner::scan_paused() || from > tip {
+            return PumpRound::default();
+        }
+        let watch = self.last_watch.lock().unwrap().clone();
+        PumpRound {
+            scan: vec![PumpScanBatch {
+                events: self.events(&watch, from, tip),
+                resume: tip,
+            }],
+            ..PumpRound::default()
+        }
+    }
+
+    fn extend_watch(&self, watch: &WatchSet) -> Result<(), SpvError> {
+        *self.last_watch.lock().unwrap() = watch.clone();
+        Ok(())
+    }
+}
+
+/// The shared opening: the startup scan grows the window in batch 2 (`a`
+/// at 44 adds `b` and a coin; floor 41 stored), is paused at batch 3
+/// (marker 45), and then a `Tip` turns three spends Final — the three
+/// spent coins leave the WALLET's set, while the runtime's copy keeps
+/// them. From here the wallet's set is the shorter one, whatever it gains.
+fn paused_then_finalised(
+    tag: &str,
+    tip_after: u64,
+    payments: Vec<(u64, Hash160, u32)>,
+    chain: Vec<Hash160>,
+) -> (
+    PathBuf,
+    SpvRuntime,
+    CoinWallet,
+    Arc<FilterSide>,
+    Arc<AtomicBool>,
+) {
+    let (db_path, ledger) = fixture(tag);
+    let pause = Arc::new(AtomicBool::new(false));
+    rl_spv::scan::scanner::set_scan_pause(Some(Arc::clone(&pause)));
+    let side = Arc::new(FilterSide {
+        db_path: db_path.clone(),
+        pause: pause.clone(),
+        trip_at: 3,
+        calls: AtomicU32::new(0),
+        tip: AtomicU64::new(TIP),
+        payments,
+        last_watch: Mutex::new(WatchSet::default()),
+        delivered: Arc::new(Mutex::new(Vec::new())),
+    });
+    let (ev_tx, _ev_rx) = tokio::sync::broadcast::channel::<Event>(64);
+    let mut rt = SpvRuntime::new(
+        Chain::Regtest,
+        side.clone(),
+        None,
+        ev_tx,
+        Box::new(|| 1_700_000_000u64),
+        Some(ledger),
+    )
+    .with_wallet_db(Some(db_path.clone()));
+    let wallet = CoinWallet::new(chain);
+    rt.startup(&wallet)
+        .expect("a paused startup scan is not an error");
+    assert!(pause.load(Ordering::SeqCst), "batch 3 was paused");
+    assert_eq!(marker(&db_path).as_deref(), Some("45"));
+    assert_eq!(growth_floor(&db_path).as_deref(), Some("41"));
+    assert_eq!(
+        rt.watch().len(),
+        2 + 3 + 1,
+        "a, b, three spent coins, a's coin"
+    );
+
+    wallet.finalise();
+    assert_eq!(wallet.watch().unwrap().len(), 2 + 1);
+    side.tip.store(tip_after, Ordering::SeqCst);
+    (db_path, rt, wallet, side, pause)
+}
+
+/// P6-X50, the verifier's sequence: pause after a growing batch, three
+/// spent coins go Final (the wallet's set drops them), resume. The round's
+/// scan step (46..=51, the old window) finds a payment to `b` at 48; its
+/// mark adds `c` and one coin — a gain of 2 against a loss of 3, so the
+/// wallet's set is still the SHORTER one. `c` is paid at 50, above the
+/// pause point, and only the grown window holds it. The growth must be
+/// seen (membership): the grown set goes to the side, the marker is rolled
+/// back to the round's floor, the round's range is scanned again and the
+/// payment to `c` is delivered; nothing is owed at the end. Before P6-X50
+/// (length test): no growth seen, marker at the tip, no floor, payment
+/// never asked for.
+#[test]
+fn x50_resume_after_final_spends_sees_growth_in_the_scan_step() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Hash160::from_stored([0xA1; 20]);
+    let b = Hash160::from_stored([0xB2; 20]);
+    let c = Hash160::from_stored([0xC3; 20]);
+    let (db_path, mut rt, wallet, side, pause) = paused_then_finalised(
+        "x50-step2",
+        51,
+        vec![(44, a, 1), (48, b, 2), (50, c, 3)],
+        vec![a, b, c],
+    );
+
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    rt.pump(&wallet).expect("a second round");
+
+    let wallet_len = wallet.watch().unwrap().len();
+    assert_eq!(wallet_len, 3 + 2, "a, b, c and two coins: shorter than 6");
+    let to_c: Vec<_> = side
+        .delivered
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, h, ..)| *h == c)
+        .cloned()
+        .collect();
+    assert!(
+        !to_c.is_empty(),
+        "the payment at 50 to the address only the grown window holds is delivered"
+    );
+    // What is on disk when it is delivered: the growth block rolled the
+    // marker back to the round's floor (45) before the rescan, and a floor
+    // the lowered marker reaches goes with it (`cap_scanned_height`) — the
+    // marker itself, below the payment, is what a cut here resumes from.
+    assert!(
+        to_c[0]
+            .2
+            .as_deref()
+            .and_then(|m| m.parse::<u64>().ok())
+            .is_some_and(|m| (45..50).contains(&m)),
+        "the marker was rolled back below the payment for the rescan: {to_c:?}"
+    );
+    assert!(rt.watch().hash160s.contains(&c), "the runtime adopted it");
+    assert_eq!(rt.watch().len(), wallet_len, "and dropped the Final coins");
+    assert_eq!(marker(&db_path).as_deref(), Some("51"));
+    assert_eq!(growth_floor(&db_path), None, "emptied after the rescan");
+}
+
+/// P6-X50, the same opening with the growth inside the RE-CHECK: `b` was
+/// paid at 42 (the narrow batch 1 missed it), and its mark adds `c` and a
+/// coin while the wallet's set is the shorter one. `c` was paid at 43 (in
+/// the re-check's range) and at 46 (above the pause point). The re-check
+/// must see the growth, run another pass and deliver 43 with the floor
+/// still set and the marker unmoved; the scan step then delivers 46 with
+/// the grown window. Before P6-X50: one pass, floor cleared, both missed.
+#[test]
+fn x50_resume_after_final_spends_sees_growth_in_the_recheck() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Hash160::from_stored([0xA1; 20]);
+    let b = Hash160::from_stored([0xB2; 20]);
+    let c = Hash160::from_stored([0xC3; 20]);
+    let (db_path, mut rt, wallet, side, pause) = paused_then_finalised(
+        "x50-recheck",
+        TIP,
+        vec![(44, a, 1), (42, b, 2), (43, c, 3), (46, c, 4)],
+        vec![a, b, c],
+    );
+
+    pause.store(false, Ordering::SeqCst);
+    rt.pump(&wallet).expect("the resumed round completes");
+    rt.pump(&wallet).expect("a second round");
+
+    let to_c: Vec<_> = side
+        .delivered
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, h, ..)| *h == c)
+        .cloned()
+        .collect();
+    let at = |height: u64| to_c.iter().find(|(h, ..)| *h == height);
+    let in_range = at(43).unwrap_or_else(|| panic!("the payment at 43 is delivered: {to_c:?}"));
+    assert_eq!(
+        (in_range.2.as_deref(), in_range.3.as_deref()),
+        (Some("45"), Some("41")),
+        "by the re-check: marker unmoved, floor still set"
+    );
+    assert!(
+        at(46).is_some(),
+        "the payment above the pause point is delivered: {to_c:?}"
+    );
+    assert!(rt.watch().hash160s.contains(&c));
+    assert_eq!(marker(&db_path).as_deref(), Some("47"));
+    assert_eq!(
+        growth_floor(&db_path),
+        None,
+        "cleared after a pass that gained nothing"
+    );
 }

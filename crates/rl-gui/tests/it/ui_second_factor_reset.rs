@@ -254,12 +254,20 @@ fn every_wrong_reset_is_one_sentence_and_the_wait_counts_down() {
         press_reset(&app, &vm);
         let line = lr(&app).get_error().to_string();
         if line == RESET_FAILED {
+            // P6-X31: an ordinary refusal keeps the words for a retry.
+            assert!(
+                !lr(&app).get_words().is_empty(),
+                "a refusal keeps the recovery words"
+            );
             continue;
         }
         assert!(
             line.starts_with("Wait ") && line.ends_with(" seconds, then try again."),
             "Core's wait counts down: {line:?}"
         );
+        // P6-X31 (fix-check a2 GPT F3): the wait wipes what was typed (no
+        // try can use it before the wait ends); the wait line stays.
+        assert_form_empty(&app, "when the wait begins");
         assert_eq!(
             button(&app, RESET).accessible_enabled(),
             Some(false),
@@ -534,6 +542,47 @@ fn the_reset_form_empties_after_five_idle_minutes() {
         "the lock screen still asks for the code"
     );
     assert!(status(&handle).second_factor, "Core: still on");
+
+    drop(vm);
+    drop(app);
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X31 (fix-check a2 Fable F3): the idle close's wall-clock reading,
+/// through the clock seam. A suspend stops the monotonic clock on Linux,
+/// so 10 s monotonic and 5 min 1 s wall still close the form: every box
+/// empties and the lock screen comes back. Red if the wall reading is
+/// dropped (only the monotonic 10 s count then).
+#[test]
+fn the_reset_form_empties_after_a_suspend_of_five_minutes() {
+    let (handle, _stop, dir) = new_wallet("reset-suspend", None);
+    let _ = core_two_step(&handle);
+    let (app, vm) = app_locked(&handle, &dir, 1024.0, 1600.0, Screen::Settings);
+    open_reset(&app, &vm, ResetKind::Words);
+    type_into(&*app, &input(&app, "Recovery words"), OTHER_WORDS);
+    type_into(&*app, &input(&app, "Wallet password"), PW);
+    pump();
+    let (typed, typed_wall) = (Instant::now(), SystemTime::now());
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.on_second_factor_tick_at(
+            typed + Duration::from_secs(10),
+            typed_wall + Duration::from_secs(4 * 60),
+        );
+        assert_eq!(v.route(), Screen::LockReset, "four wall minutes: open");
+        v.on_second_factor_tick_at(
+            typed + Duration::from_secs(10),
+            typed_wall + Duration::from_secs(5 * 60 + 1),
+        );
+    }
+    pump();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Lock.discriminant(),
+        "five wall minutes (a suspend): back on the lock screen"
+    );
+    assert_form_empty(&app, "after the suspend");
 
     drop(vm);
     drop(app);
