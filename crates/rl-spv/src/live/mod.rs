@@ -2382,6 +2382,29 @@ impl LiveNet {
             .unwrap_or(false)
     }
 
+    /// P6-X34: whether the configured cover-from height resolves below
+    /// the header store's base — the next header pass has a downward
+    /// extension to do (`extend_down`). The steady round asks
+    /// before it decides to skip its header pass: a wallet restored or
+    /// imported while the app runs must not wait for the next block
+    /// announcement before its older headers are fetched. `false`
+    /// without a cover, without a store, and on regtest (base 0).
+    #[must_use]
+    pub fn extension_pending(&self) -> bool {
+        let Some(cover) = self.cover_from() else {
+            return false;
+        };
+        let Some(cold_base) = self.cold_base_for(Some(cover)) else {
+            return false;
+        };
+        if !self.store_dir.join("headers.dat").exists() {
+            return false;
+        }
+        crate::live::shared_store::SharedStore::for_dir(&self.store_dir)
+            .with_store(|s| s.dat.base_height() > cold_base)
+            .unwrap_or(false)
+    }
+
     /// P6-A2k (PLAN §4.6): after a completed scan, give the header space
     /// back — keep everything verification needs (the 60-header DGW
     /// window below the newest checkpoint at or below the tip,
@@ -3766,23 +3789,25 @@ impl LiveNet {
             ));
         }
         let base = store.dat.base_height();
-        let (from, events) = if start < base {
+        // P6-X34: a start below the store's base is REFUSED, never raised
+        // to the base. The old clamp scanned `[base ..= tip]`, reported
+        // the scan done at the tip, and every payment below the base was
+        // lost for good (the resume point had passed it); its warning
+        // event reached no screen. The caller's coverage gate (rl-core)
+        // asks for the headers first — the header pass extends the store
+        // down — and shows the range as not scanned until then; this
+        // refusal is the backstop for any caller without that gate.
+        if start < base {
             eprintln!(
-                "live scan: start {start} predates the stored chain (base {base}); \
-                 scanning from {base} — older headers are not cached on this machine"
+                "live scan: start {start} is below the stored headers (base {base}); \
+                 not scanning a partial range — the older headers are fetched first"
             );
-            (
-                base,
-                vec![ScanEvent::Warning {
-                    message: format!(
-                        "scan start {start} predates the stored headers (base {base}); \
-                         the range below {base} is not cached and was not scanned"
-                    ),
-                }],
-            )
-        } else {
-            (start, Vec::new())
-        };
+            return Err(LiveError::Scan(format!(
+                "scan start {start} is below the stored headers (base {base}): \
+                 history below {base} is not scanned yet"
+            )));
+        }
+        let (from, events) = (start, Vec::<ScanEvent>::new());
         if from > tip {
             return Ok((
                 LiveScanBatch {
@@ -6122,6 +6147,81 @@ mod tests {
         );
         assert_eq!(t.peers, 3);
         assert!(t.agreed);
+    }
+
+    /// P6-X34: a scan start below the store's base is refused before a
+    /// single peer is dialed — never raised to the base. The old clamp
+    /// scanned `[base ..= tip]`, called the scan done, and every payment
+    /// below the base was lost without a word (an import of a
+    /// 3.5M RTM address showed 466k). Red on 8f82d230: the clamp goes on
+    /// to dial the (unroutable) peer and fails with a peer error instead.
+    #[test]
+    fn scan_below_the_store_base_is_refused_not_clamped() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("x34-refuse");
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
+        let mut watch = WatchSet::default();
+        watch.hash160s.push(Hash160::from_stored([7u8; 20]));
+        let err = match net.scan_batch(&watch, 1) {
+            Ok(b) => panic!(
+                "a scan from 1 on a store based at {base} must be refused, got scanned={}",
+                b.scanned
+            ),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("below the stored headers") && err.contains(&base.to_string()),
+            "the refusal names the base, got: {err}"
+        );
+        // A covered start is not refused by this check (it goes on to the
+        // peers; none here, so it fails later with a different error).
+        if let Err(e) = net.scan_batch(&watch, base) {
+            assert!(
+                !e.to_string().contains("below the stored headers"),
+                "a start at the base is covered, got: {e}"
+            );
+        }
+    }
+
+    /// P6-X34: the steady round's "is there header work below the base"
+    /// question — only a cover that resolves below the store's base.
+    #[test]
+    fn extension_pending_only_for_a_cover_below_the_base() {
+        let base = MAINNET.newest_checkpoint_height;
+        let dir = three_header_store("x34-pending");
+        let net =
+            LiveNet::new(Chain::Mainnet, &dir, vec![("10.9.0.1".into(), 10226)], None).unwrap();
+        assert!(
+            !net.extension_pending(),
+            "no cover asked: nothing to extend"
+        );
+        net.set_cover_from(base + 1);
+        assert!(!net.extension_pending(), "a cover at the base is held");
+        net.set_cover_from(1);
+        assert!(
+            net.extension_pending(),
+            "a full-history cover resolves to genesis, below base {base}"
+        );
+        net.set_cover_from(base - 1);
+        assert!(
+            net.extension_pending(),
+            "a cover just under the base resolves to an older checkpoint"
+        );
+        let empty = std::env::temp_dir().join(format!("rl-spv-x34-nostore-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let cold = LiveNet::new(
+            Chain::Mainnet,
+            &empty,
+            vec![("10.9.0.1".into(), 10226)],
+            None,
+        )
+        .unwrap();
+        cold.set_cover_from(1);
+        assert!(
+            !cold.extension_pending(),
+            "no store yet: the cold pass handles it"
+        );
     }
 
     /// P3-H4 (Fable F16): the `agreed` flag each header-phase exit

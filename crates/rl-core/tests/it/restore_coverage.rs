@@ -55,7 +55,9 @@ use rl_core::api::{
     Core, CoreConfig, CreateWallet, HistoryQuery, RestoreSource, RestoreWallet, SecretString,
     SyncPhase,
 };
-use rl_core::spv::{ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide};
+use rl_core::spv::{
+    ClPhase, HeaderPhase, MempoolPhase, ScanPhase, SpvError, SpvEvent, SpvSide, spv_pump,
+};
 use rl_core::{Address, Chain, set_spv_side, spv_startup};
 use rl_electrum::scripthash_of_script;
 use rl_primitives::block::{BlockHash, BlockHeader};
@@ -294,10 +296,11 @@ impl RestoreSide {
             )
         })
     }
-}
 
-impl SpvSide for RestoreSide {
-    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+    /// A header pass's downward extension (P5-FX-016a): the startup
+    /// pass and — P6-X34 — the steady round's pass both run it, as the
+    /// live side does.
+    fn header_pass_extension(&self) {
         // The header pass is where the live side extends the store down
         // (P5-FX-016a): when the requested cover resolves below the
         // current base, fetch `[cover..base)` and swap. The script
@@ -321,6 +324,12 @@ impl SpvSide for RestoreSide {
             .expect("extension swaps the sqlite");
             self.pending_cover.lock().unwrap().take();
         }
+    }
+}
+
+impl SpvSide for RestoreSide {
+    fn headers(&self) -> Result<HeaderPhase, SpvError> {
+        self.header_pass_extension();
         // Scripted failure: the aborted attempt leaves the store
         // at its old base (its temp file is discarded).
         Ok(HeaderPhase {
@@ -355,9 +364,14 @@ impl SpvSide for RestoreSide {
             self.warnings.lock().unwrap().push(msg.clone());
             events.push(SpvEvent::ScanWarning { message: msg });
         }
+        // The scan reads only what the store holds: a start below the
+        // base is raised to it (the pre-P6-X34 live clamp), so a coin
+        // below the base is NOT delivered — and never will be, since the
+        // call still reports the tip as scanned.
+        let from = start.max(self.store_base());
         if let Some((tx, height)) = &self.coin
+            && *height >= from
             && !self.coin_emitted.swap(true, Ordering::SeqCst)
-            && *height >= start
         {
             events.push(SpvEvent::ScanTx {
                 tx: tx.clone(),
@@ -377,6 +391,9 @@ impl SpvSide for RestoreSide {
     }
 
     fn pump(&self) -> Vec<SpvEvent> {
+        // P6-X34: the steady round runs a header pass while a downward
+        // extension is pending (`LiveNet::extension_pending`).
+        self.header_pass_extension();
         Vec::new()
     }
 
@@ -1556,6 +1573,246 @@ fn a_full_history_restore_without_electrum_keeps_the_016b_behaviour() {
     assert_eq!(row.net_sats, COIN_SATS as i64);
     assert_eq!(
         wallet_setting(&dir, "fast-3", "scanned_height"),
+        Some(TIP.to_string())
+    );
+
+    core.stop();
+}
+
+// ---------------------------------------------------------------------------
+// P6-X34: a restore or import made WHILE THE APP RUNS (the GUI's normal
+// order: the header store is warm before the wallet exists). Such a wallet
+// is adopted by the steady round, not by the startup scan — and that path
+// had no coverage gate: the live side raised the start to its base and the
+// wallet settled, "Synced", with every older payment missing.
+// ---------------------------------------------------------------------------
+
+/// The first receive address of [`MNEMONIC`] — read from a throwaway
+/// restore in its own data dir, so the scripted side can hold the coin
+/// before the real wallet exists.
+fn mnemonic_first_address(tag: &str) -> Hash160 {
+    let dir = data_dir(tag);
+    let core = mainnet_core(&dir);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: "probe".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: Some(BIRTHDAY),
+    }))
+    .expect("probe restore lands");
+    let payee = match rt.block_on(core.receive_address(None)) {
+        Address::P2pkh(h) => h,
+        other => panic!("expected a P2PKH receive address, got {other:?}"),
+    };
+    core.stop();
+    payee
+}
+
+/// The wallet-less app: a store based at [`OLD_BASE`], the scripted side
+/// wired, the startup sequence run to its steady state with no wallet.
+fn running_app_without_a_wallet(
+    tag: &str,
+    coin: Option<(RawTx, u64)>,
+    extend_ok: bool,
+) -> (PathBuf, CoreOnly, Arc<RestoreSide>) {
+    let dir = data_dir(tag);
+    let chain_dir = dir.join("main");
+    let hashes = chain_hashes();
+    build_store(&chain_dir, OLD_BASE, &hashes);
+    let extended = dir.join("extended");
+    build_store(&extended, COVER, &hashes);
+    let core = mainnet_core(&dir);
+    let side = Arc::new(RestoreSide {
+        chain_dir,
+        extended: Some(extended),
+        extend_ok: Arc::new(AtomicBool::new(extend_ok)),
+        pending_cover: Mutex::new(None),
+        cover_requests: Mutex::new(Vec::new()),
+        scan_starts: Mutex::new(Vec::new()),
+        warnings: Mutex::new(Vec::new()),
+        coin,
+        coin_emitted: AtomicBool::new(false),
+        tip_hash: hashes[(TIP - COVER) as usize],
+    });
+    set_spv_side(side.clone()).expect("spv side wires");
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.phase, SyncPhase::SteadyState, "{snap:?}");
+    assert!(
+        side.scan_starts.lock().unwrap().is_empty(),
+        "no wallet, no scan"
+    );
+    (dir, core, side)
+}
+
+/// Scenario 7 (P6-X34, red on 8f82d230): **a wallet restored while the
+/// app runs finds the payment below the stored header base.** The steady
+/// round that adopts the wallet must not scan until the store covers the
+/// birthday: round 1 reports the range as not scanned and asks for the
+/// cover; the next round's header pass extends the store down; the scan
+/// then runs from the birthday height and books the coin at 1,400,000.
+/// On 8f82d230 round 1 scans straight away, the side raises the start to
+/// 1,460,000, the coin is never delivered and the wallet reads synced
+/// at the tip.
+#[test]
+fn a_restore_while_the_app_runs_books_the_coin_below_the_stored_base() {
+    let payee = mnemonic_first_address("appear-probe");
+    let tx = pay_tx(&payee, 7);
+    let txid = tx.txid();
+    let (dir, core, side) = running_app_without_a_wallet("appear", Some((tx, COIN_HEIGHT)), true);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: "appear-1".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: Some(BIRTHDAY),
+    }))
+    .expect("restore lands");
+    match rt.block_on(core.receive_address(None)) {
+        Address::P2pkh(h) => assert_eq!(h, payee, "the probe read this wallet's address"),
+        other => panic!("expected a P2PKH receive address, got {other:?}"),
+    }
+
+    // Round 1: the wallet appears; its start sits below the base. No scan,
+    // no resume marker, and the snapshot says the range is not scanned.
+    spv_pump().expect("round 1");
+    let snap = core.snapshot();
+    assert_eq!(
+        snap.sync.uncovered_below,
+        Some(OLD_BASE),
+        "the first round must report the history below the base as not scanned: {snap:?}"
+    );
+    assert!(
+        side.scan_starts.lock().unwrap().is_empty(),
+        "no scan may run before the store covers the wallet's start, got {:?}",
+        side.scan_starts.lock().unwrap()
+    );
+    assert_eq!(
+        wallet_setting(&dir, "appear-1", "scanned_height"),
+        None,
+        "a held scan stores no resume point"
+    );
+    assert_eq!(
+        side.cover_requests.lock().unwrap().last(),
+        Some(&COVER),
+        "the round asks the side for the birthday's checkpoint"
+    );
+
+    // The next rounds: the header pass extends the store down, then the
+    // scan runs from the birthday height.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    let expected_start = COVER + (BIRTHDAY as u64 - T0) / 60;
+    let starts = side.scan_starts.lock().unwrap().clone();
+    assert!(
+        !starts.is_empty() && starts.iter().all(|s| *s == expected_start),
+        "every scan pass starts at the birthday height {expected_start}, got {starts:?}"
+    );
+    assert!(
+        side.warnings.lock().unwrap().is_empty(),
+        "no scan may be asked to start below the store's base: {:?}",
+        side.warnings.lock().unwrap()
+    );
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the payment below the old base is booked");
+    assert_eq!(row.height, Some(COIN_HEIGHT as u32));
+    assert_eq!(row.net_sats, COIN_SATS as i64);
+    assert_eq!(
+        wallet_setting(&dir, "appear-1", "scanned_height"),
+        Some(TIP.to_string())
+    );
+
+    core.stop();
+}
+
+/// Scenario 8 (P6-X34, red on 8f82d230): **while the older headers cannot
+/// be fetched, the wallet is never synced and nothing is scanned.** The
+/// same restore with the extension scripted to fail: every round keeps
+/// `uncovered_below` at the base (the pill and the CLI line read
+/// "incomplete: history below 1460000 not scanned yet"), no scan runs, no
+/// resume point is stored, nothing is booked — never a partial balance.
+/// When the extension lands at last, the coin is booked.
+#[test]
+fn a_restore_while_the_app_runs_stays_incomplete_while_the_headers_cannot_be_fetched() {
+    let payee = mnemonic_first_address("appear-fail-probe");
+    let tx = pay_tx(&payee, 8);
+    let txid = tx.txid();
+    let (dir, core, side) =
+        running_app_without_a_wallet("appear-fail", Some((tx, COIN_HEIGHT)), false);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: "appear-2".into(),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: Some(BIRTHDAY),
+    }))
+    .expect("restore lands");
+
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+        let snap = core.snapshot();
+        assert_eq!(
+            snap.sync.uncovered_below,
+            Some(OLD_BASE),
+            "round {round}: the range below the base is reported as not scanned: {snap:?}"
+        );
+        assert!(
+            side.scan_starts.lock().unwrap().is_empty(),
+            "round {round}: no scan below the store's base, got {:?}",
+            side.scan_starts.lock().unwrap()
+        );
+        assert_eq!(
+            wallet_setting(&dir, "appear-2", "scanned_height"),
+            None,
+            "round {round}: a held scan stores no resume point"
+        );
+        assert!(
+            rt.block_on(core.history(HistoryQuery::default()))
+                .is_empty(),
+            "round {round}: nothing is booked from a partial range"
+        );
+    }
+    assert!(
+        side.warnings.lock().unwrap().is_empty(),
+        "no scan may be asked to start below the store's base"
+    );
+
+    // The peers answer at last: the extension lands and the coin is found.
+    side.extend_ok.store(true, Ordering::SeqCst);
+    for round in 4..=6 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let snap = core.snapshot();
+    assert_eq!(snap.sync.uncovered_below, None, "{snap:?}");
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == txid),
+        "the payment below the old base is booked once the headers are in"
+    );
+    assert_eq!(
+        wallet_setting(&dir, "appear-2", "scanned_height"),
         Some(TIP.to_string())
     );
 

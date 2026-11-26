@@ -138,7 +138,17 @@ pub struct LiveSide {
     /// steady round's mempool step runs only when the current watch set
     /// differs from it (a grown watch set must settle again).
     startup_mempool_watch: Mutex<WatchSet>,
+    /// P6-X34: when a steady round last ran a header pass only because a
+    /// downward extension was pending ([`LiveNet::extension_pending`]) —
+    /// the pacing of [`EXTENSION_PASS_GAP`].
+    extension_pass_at: Mutex<Option<Instant>>,
 }
+
+/// P6-X34: the least time between two steady-round header passes that run
+/// only for a pending downward extension. A pass that makes progress keeps
+/// its temp file, so the next one resumes; a pass that fails (no peers)
+/// must not redial on every 5-second round.
+const EXTENSION_PASS_GAP: Duration = Duration::from_secs(20);
 
 impl LiveSide {
     #[must_use]
@@ -151,6 +161,7 @@ impl LiveSide {
             startup_headers_at: Mutex::new(None),
             startup_mempool_at: Mutex::new(None),
             startup_mempool_watch: Mutex::new(WatchSet::default()),
+            extension_pass_at: Mutex::new(None),
         }
     }
 
@@ -568,7 +579,24 @@ impl SpvSide for LiveSide {
             stored,
             watch_changed,
         );
-        if plan.header_pass {
+        // P6-X34: a pending downward extension (a wallet restored or
+        // imported while the app runs asked for headers below the store's
+        // base) is header work too — run the pass without waiting for the
+        // next block announcement. Paced: an extension that keeps failing
+        // (no peers, refused) retries every `EXTENSION_PASS_GAP`, not
+        // every round.
+        let extension_pass = !plan.header_pass && self.net.extension_pending() && {
+            let mut last = self
+                .extension_pass_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let due = last.is_none_or(|t| t.elapsed() >= EXTENSION_PASS_GAP);
+            if due {
+                *last = Some(Instant::now());
+            }
+            due
+        };
+        if plan.header_pass || extension_pass {
             match self.net.headers() {
                 Ok(t) => {
                     // P5-FX-011: a pump re-sync is a header pass too —

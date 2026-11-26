@@ -1071,6 +1071,10 @@ pub struct SpvRuntime {
     /// and nothing reports synced: `SyncProgress.uncovered_below`
     /// carries it to the CLI line and the GUI pill.
     uncovered_below: Option<u64>,
+    /// P6-X34: `uncovered_below` was set by the steady round's coverage
+    /// gate ([`Self::hold_uncovered`]) — a later round clears it again
+    /// once the store covers every scan start it asks about.
+    pump_uncovered: bool,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -1234,6 +1238,7 @@ impl SpvRuntime {
             growth_floor: None,
             pending_growth_floor: None,
             uncovered_below: None,
+            pump_uncovered: false,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
@@ -3032,6 +3037,39 @@ impl SpvRuntime {
         done
     }
 
+    /// P6-X34: the steady round's coverage gate (the startup scan's gate,
+    /// Fable 016 D3, for [`Self::pump`]). `true` when a scan from `start`
+    /// would read chain the header store does not hold: the side is asked
+    /// for the wallet's cover (its next header pass extends the store
+    /// down), `uncovered_below` carries the store's base to the pill and
+    /// the CLI line ("incomplete: history below N not scanned yet" —
+    /// nothing reports synced), and the caller must not scan. A start
+    /// past the tip reads no chain, so it is never held.
+    fn hold_uncovered(&mut self, start: u64) -> bool {
+        if start > self.tip.height || self.side.covers(start) {
+            return false;
+        }
+        if let Some(cover) = self.cover_height() {
+            self.side.cover_from(cover);
+        }
+        let base = self.store_base().unwrap_or(0);
+        if self.uncovered_below != Some(base) {
+            eprintln!(
+                "spv: scan start {start} is below the stored headers (base {base}): the \
+                 store is being extended down first — history below {base} is not scanned yet"
+            );
+        }
+        self.uncovered_below = Some(base);
+        self.pump_uncovered = true;
+        self.emit_sync(
+            SyncPhase::Scanning,
+            start.saturating_sub(1),
+            self.tip.height,
+            None,
+        );
+        true
+    }
+
     /// The passes of [`Self::recheck_grown_range`].
     fn recheck_passes(
         &mut self,
@@ -4373,7 +4411,7 @@ impl SpvRuntime {
         if let Some(f) = self.pending_growth_floor {
             self.note_growth_floor(f)?;
         }
-        self.recheck_grown_range(wallet)?;
+        let recheck = self.recheck_grown_range(wallet)?;
         // P4F-13 (Fable F017): the round's scan floor, captured BEFORE
         // the side runs and before this round's batches move the resume
         // point (P6-X03: the runtime writes it, with each batch's events)
@@ -4381,6 +4419,17 @@ impl SpvRuntime {
         // scanned. An empty watch never pays an own address, so a wallet
         // with none skips the db read entirely.
         let round_start = (!self.watch().is_empty()).then(|| self.scan_start());
+        // P6-X34: the steady round's coverage gate. A resume point (or a
+        // growth re-check floor) below the header store's base — a wallet
+        // file on a machine whose store starts later — is not scanned:
+        // the side refuses such a start. Say so, and ask for the headers.
+        let mut round_uncovered = match recheck {
+            Recheck::Uncovered(from) => self.hold_uncovered(from),
+            _ => false,
+        };
+        if let Some(start) = round_start {
+            round_uncovered |= self.hold_uncovered(start);
+        }
         let mut paid: Vec<Hash160> = Vec::new();
         let round = self.side.pump_round();
         // Step 1's events (`Reorg`, `Tip`), one by one.
@@ -4479,6 +4528,33 @@ impl SpvRuntime {
             self.attach_appeared_wallet()?;
         }
         let appear_start = appeared.then(|| self.scan_start());
+        // P6-X34: the coverage gate of the startup scan (Fable 016, D3),
+        // for a wallet that appeared mid-run. A restore or import made
+        // while the app runs (the GUI's normal order: the header store is
+        // warm before the wallet exists) lands HERE, not in the startup
+        // scan, and its start — the birthday, or 1 for a full-history
+        // import — may sit far below the store's base. The scan must not
+        // run until the store covers it: ask the side for the wallet's
+        // cover (its next header pass extends the store down), report
+        // `uncovered_below` (the pill and the CLI line then say
+        // "incomplete: history below N not scanned yet"; nothing reports
+        // synced) and leave the wallet un-adopted — no watch on the side,
+        // no resume marker — so the next round comes back here. Before
+        // this gate the side clamped the start up to its base and every
+        // payment below it was lost without a word.
+        let appear_start = match appear_start {
+            Some(start) if self.hold_uncovered(start) => {
+                round_uncovered = true;
+                None
+            }
+            other => other,
+        };
+        if self.pump_uncovered && !round_uncovered {
+            // The store covers every start this round asked about (or the
+            // wallet is gone): the incomplete state the gate set is over.
+            self.pump_uncovered = false;
+            self.uncovered_below = None;
+        }
         let rescan_start = match (rescan_start, appear_start) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (x, y) => x.or(y),
