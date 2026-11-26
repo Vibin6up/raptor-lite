@@ -1075,6 +1075,10 @@ pub struct SpvRuntime {
     /// gate ([`Self::hold_uncovered`]) — a later round clears it again
     /// once the store covers every scan start it asks about.
     pump_uncovered: bool,
+    /// P6-X34: the cover this pump round already asked the side for
+    /// (the refresh before the header pass), so a hold in the same
+    /// round does not ask it twice.
+    round_cover: Option<u64>,
     /// P4-B1-F6 decision 1: this session's scan range `(floor, tip]`,
     /// frozen at scan start (the Scan phase of [`Self::startup`]), where
     /// `floor` is the persisted `scanned_height` (or the fresh-wallet
@@ -1239,6 +1243,7 @@ impl SpvRuntime {
             pending_growth_floor: None,
             uncovered_below: None,
             pump_uncovered: false,
+            round_cover: None,
             catchup_range: None,
             catchup_window: CATCHUP_FULL_BLOCKS,
             catchup_warned: false,
@@ -3049,8 +3054,14 @@ impl SpvRuntime {
         if start > self.tip.height || self.side.covers(start) {
             return false;
         }
-        if let Some(cover) = self.cover_height() {
+        // The round's refresh above the header pass (P6-F012) asks the
+        // cover when the wallet was already attached; a wallet that
+        // appeared in this round is asked for here — once per round.
+        if let Some(cover) = self.cover_height()
+            && self.round_cover != Some(cover)
+        {
             self.side.cover_from(cover);
+            self.round_cover = Some(cover);
         }
         let base = self.store_base().unwrap_or(0);
         if self.uncovered_below != Some(base) {
@@ -4389,7 +4400,8 @@ impl SpvRuntime {
         // checkpoint (the pass extends down to it) — so the cover
         // follows the wallet instead of freezing at whatever it was
         // last asked for.
-        if let Some(cover) = self.cover_height() {
+        self.round_cover = self.cover_height();
+        if let Some(cover) = self.round_cover {
             self.side.cover_from(cover);
         }
         // P6-X03 (finding 213): a fork rewind the last round could not
