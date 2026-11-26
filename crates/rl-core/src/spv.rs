@@ -3336,6 +3336,27 @@ impl SpvRuntime {
                 CoreError::Other(format!("spv: attach appeared-wallet ledger: {e}"))
             })?;
             self.ledger = Some(ledger);
+            // P6-X45: this ledger never saw the tip the header pass
+            // established — the startup Headers phase and the `Tip` arm
+            // applied theirs while `ledger` was still `None`, and a fresh
+            // (restored / imported) wallet's chain context has no tip at
+            // all. Booking the scan against that reads every coinbase /
+            // smartnode-reward coin as immature (the ledger's rule for "no
+            // tip"), however old it is: Home showed Available 0 and the
+            // whole balance as locked until some later tip arrived. Hand
+            // the ledger the runtime's tip BEFORE anything is booked, the
+            // way startup does (header time first, then the tip). Maturity
+            // itself is untouched: a coin short of its confirmations at
+            // this tip stays immature. No tip yet (a standalone runtime
+            // before its header pass): nothing to hand over.
+            if self.tip.height > 0 {
+                self.note_verified_header_time(self.tip.height, self.tip.hash)?;
+                self.apply_ledger(&LedgerEvent::Tip {
+                    height: self.tip.height,
+                    pow_verified_through: self.tip.pow_verified_through,
+                    chainlocked_height: self.tip.chainlocked_height,
+                })?;
+            }
         }
         Ok(())
     }

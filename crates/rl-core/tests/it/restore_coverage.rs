@@ -1818,3 +1818,82 @@ fn a_restore_while_the_app_runs_stays_incomplete_while_the_headers_cannot_be_fet
 
     core.stop();
 }
+
+// ---------------------------------------------------------------------------
+// P6-X45: a wallet that appears while the app runs books its coinbase coins
+// against the header tip, not against "no tip".
+// ---------------------------------------------------------------------------
+
+/// [`pay_tx`] as a coinbase transaction (type 5): the ledger books its
+/// output as a coinbase coin, under the maturity rule.
+fn reward_tx(payee: &Hash160, tag: u8) -> RawTx {
+    let mut tx = pay_tx(payee, tag);
+    tx.tx_type = 5;
+    tx
+}
+
+/// Restore [`MNEMONIC`] into the running, wallet-less app and pump until
+/// the scan has booked the scripted coin; returns the balances the
+/// snapshot then shows.
+fn restore_reward_while_running(tag: &str, coin_height: u64) -> rl_core::api::Balances {
+    let payee = mnemonic_first_address(&format!("{tag}-probe"));
+    let tx = reward_tx(&payee, 9);
+    let txid = tx.txid();
+    let (_dir, core, _side) = running_app_without_a_wallet(tag, Some((tx, coin_height)), true);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_wallet(RestoreWallet {
+        name: format!("{tag}-1"),
+        password: SecretString::new("Kp4!zW9#mQ2x".to_string()),
+        source: RestoreSource::Mnemonic {
+            words: MNEMONIC.into(),
+            passphrase: None,
+        },
+        birthday: Some(BIRTHDAY),
+    }))
+    .expect("restore lands");
+    for round in 1..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == txid)
+        .expect("the reward is booked");
+    assert_eq!(row.height, Some(coin_height as u32));
+    let balances = core.snapshot().balances;
+    core.stop();
+    balances
+}
+
+/// Scenario 9 (P6-X45, red on 21490235): **a reward far past maturity is
+/// spendable as soon as the restore has booked it.** The wallet appears
+/// while the app runs, so its ledger is opened after the header pass set
+/// the tip; the scripted side sends no later tip. On 21490235 the ledger
+/// then has no tip, the coin at 1,400,000 (60,100 blocks deep) is booked
+/// as immature, and the snapshot reads confirmed 0 with the whole coin
+/// under "locked" (Michael's stage 1 shot 34: Available 0 RTM).
+#[test]
+fn a_restore_while_the_app_runs_books_an_old_reward_as_spendable() {
+    let b = restore_reward_while_running("reward-old", COIN_HEIGHT);
+    assert_eq!(
+        (b.confirmed_sats, b.future_locked_sats),
+        (COIN_SATS, 0),
+        "an old reward is spendable once booked: {b:?}"
+    );
+}
+
+/// Scenario 10 (P6-X45): **maturity is not loosened.** The same restore
+/// with the reward 10 blocks below the tip: it has 11 confirmations at
+/// the real tip, so it stays out of the spendable balance. (Which locked
+/// bucket shows it is P6-X36's business; the helper proved it is booked.)
+#[test]
+fn a_restore_while_the_app_runs_keeps_a_young_reward_immature() {
+    let b = restore_reward_while_running("reward-young", TIP - 10);
+    assert_eq!(
+        (b.confirmed_sats, b.unconfirmed_sats),
+        (0, 0),
+        "a reward short of its confirmations stays immature: {b:?}"
+    );
+}
