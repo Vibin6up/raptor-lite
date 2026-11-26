@@ -2309,7 +2309,7 @@ fn one_failing_asset_leaves_the_other_loading_and_paging() {
     assert_eq!(activity(&app).get_rows().row_count(), 200, "Coin A's page");
     assert!(!shows(&app, LOAD_FAILED));
     let plan = vm.lock().expect("vm lock").activity().next_page_plan();
-    let plan: Vec<(Option<String>, Option<(i64, Txid)>)> = plan
+    let plan: Vec<_> = plan
         .into_iter()
         .map(|(ctx, before)| (ctx.map(|a| a.asset_id), before))
         .collect();
