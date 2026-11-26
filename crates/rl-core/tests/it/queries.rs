@@ -1296,6 +1296,17 @@ async fn a_reward_matures_at_101_confirmations_apart_from_futures() {
         .unwrap_or_else(|e| panic!("draft_send Max: {e}"))
     };
 
+    let fixed = move |sats: u64| async move {
+        cr.draft_send(SendRequest {
+            to: stranger(0xCD),
+            amount: SendAmount::Sats(sats),
+            label: None,
+            fee_rate_sats_per_vb: None,
+            future: None,
+        })
+        .await
+    };
+
     // Tip 111: (111 + 1) − 12 = 100 confirmations — still maturing.
     advance_tip(&dir, 111);
     let b100 = balances();
@@ -1308,6 +1319,15 @@ async fn a_reward_matures_at_101_confirmations_apart_from_futures() {
         (100_000, 60_000, 40_000),
         "100 confirmations: the reward still matures"
     );
+    // P6-X36-R: a fixed amount only the reward could fund (120,000 of
+    // 100,000 spendable + the 60,000 reward) is refused at 100
+    // confirmations.
+    match fixed(120_000).await {
+        Err(rl_core::api::CoreError::InsufficientFunds { available_sats, .. }) => {
+            assert_eq!(available_sats, 100_000, "the reward is not counted");
+        }
+        other => panic!("100 confirmations: expected InsufficientFunds, got {other:?}"),
+    }
     let d = max().await;
     assert_eq!(d.inputs.len(), 1, "Max leaves the reward out: {d:?}");
     let amount = d.outputs[0].value_sats.expect("the Max amount");
@@ -1329,6 +1349,10 @@ async fn a_reward_matures_at_101_confirmations_apart_from_futures() {
         (160_000, 0, 40_000),
         "101 confirmations: the reward is confirmed"
     );
+    let d = fixed(120_000)
+        .await
+        .unwrap_or_else(|e| panic!("101 confirmations: the same send drafts: {e}"));
+    assert_eq!(d.inputs.len(), 2, "the reward funds it: {d:?}");
     let d = max().await;
     assert_eq!(d.inputs.len(), 2, "Max spends the reward too: {d:?}");
     let amount = d.outputs[0].value_sats.expect("the Max amount");

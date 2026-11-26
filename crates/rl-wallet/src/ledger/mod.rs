@@ -1305,6 +1305,14 @@ impl Ledger {
     /// rule the balances use (`Self::future_unlocked` / [`future_mature`],
     /// spec 05 §3.5) — checked at the moment of listing, and the returned
     /// view carries the flag cleared while the stored row is untouched.
+    ///
+    /// The `immature` flag on the returned view is the live rule too
+    /// (P6-X36-R C1): a reward that [`is_mature`] calls immature at the
+    /// current tip is listed with the flag SET, whatever the stored bit
+    /// says. A wallet last run under the old 100-confirmation rule opens
+    /// with the bit clear at exactly 100 confirmations, and no event runs
+    /// at open; the spend paths must not take that coin before the first
+    /// tip event rewrites the stored bit.
     pub fn selectable_utxos(&self) -> Result<Vec<UtxoView>, LedgerError> {
         let conn = self.db.conn();
         let mut rows = Vec::new();
@@ -1324,16 +1332,19 @@ impl Ledger {
             if row.is_future_locked() && !self.future_unlocked(&row)? {
                 continue;
             }
-            if row.is_future_locked() {
+            let mut view = row;
+            if view.is_future_locked() {
                 // Matured lock output: hand down a view with the flag
                 // cleared (storage keeps it — maturity is recomputed live,
                 // PLAN §3.5).
-                let mut view = row;
                 view.flags &= !FLAG_FUTURE_LOCKED;
-                rows.push(view);
-            } else {
-                rows.push(row);
             }
+            if !is_mature(&view, self.chain.tip_height) {
+                // A reward under 101 confirmations: never spendable, even
+                // where the stored bit is stale (P6-X36-R C1).
+                view.flags |= FLAG_IMMATURE;
+            }
+            rows.push(view);
         }
         Ok(rows)
     }
@@ -2596,8 +2607,12 @@ fn set_instant_locked(conn: &Connection, txid: &Txid) -> Result<(), LedgerError>
 /// Recompute the [`FLAG_IMMATURE`] bit on every mined coinbase coin against
 /// `tip`: fewer than [`COINBASE_SPENDABLE_CONFIRMATIONS`] confirmations →
 /// bit set ([`coinbase_spendable`]). Called
-/// from `on_mined`, `on_tip` and `on_reorg`, so stored flags never drift
-/// from the persisted chain context (close/reopen safe).
+/// from `on_mined`, `on_tip` and `on_reorg`, so the stored flags follow the
+/// persisted chain context under ONE rule. They are not recomputed at open:
+/// a wallet written under an older rule (100 confirmations before P6-X36)
+/// can hold a stale clear bit until the first of those events, which is
+/// why [`Ledger::selectable_utxos`] sets the bit on its view from the live
+/// rule and the balances use [`is_mature`].
 /// A flagged row: txid, vout, height, flags, is_coinbase.
 type FlaggedRow = (Vec<u8>, i64, Option<i64>, i64, i64);
 

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 const REWARD_ADDR: [u8; 20] = [0x5Au8; 20];
 
 /// A smartnode-reward wallet: `n` coinbase coins paying one of our
-/// addresses, mined at heights `1..=n`, tip at `n + 50` (so the newest 49
-/// coins are still immature). Michael's live consolidation test uses an
+/// addresses, mined at heights `1..=n`, tip at `n + 50` (so the newest 50
+/// coins are still immature: a coin needs 101 confirmations, P6-X36). Michael's live consolidation test uses an
 /// address with 3,000+ such inputs.
 pub(super) fn reward_ledger(ledger: &mut Ledger, n: usize) {
     let params = ledger.params();
@@ -629,7 +629,9 @@ fn coinbase_flag_refresh_matches_a_full_recompute() {
             let (1, Some(h)) = (coinbase, height) else {
                 continue;
             };
-            let want = tip.is_none_or(|t| !coinbase_spendable(h as u64, t));
+            // The rule written out here, apart from the production helper
+            // (P6-X36-R C4): fewer than 101 confirmations = immature.
+            let want = tip.is_none_or(|t| t.saturating_sub(h as u64) + 1 < 101);
             assert_eq!(flags & 1 != 0, want, "{when}: height {h} tip {tip:?}");
             immature += usize::from(want);
         }

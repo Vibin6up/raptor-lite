@@ -557,6 +557,71 @@ fn coinbase_maturity_gates_available() {
     );
 }
 
+/// P6-X36-R C1: a wallet last run on a build with the old 100-confirmation
+/// rule keeps the stored Immature bit CLEAR on a reward that had exactly 100
+/// confirmations at the stored tip. Opening it applies no event, so the
+/// spend paths (which read the bit off the selectable list) must still see
+/// the reward as immature until the first tip moves it to 101.
+#[test]
+fn a_stale_clear_immature_bit_at_100_confirmations_is_not_spendable_after_reopen() {
+    let (dir, mut ledger) = make_ledger("maturity-stale-bit");
+    let c = RawTx {
+        version: 2,
+        tx_type: 5, // TxType::Coinbase
+        inputs: vec![foreign_input(0xee)],
+        outputs: vec![out_p2pkh(ext_hash(), 10000)],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    ledger.apply(&mined(&c, 100)).unwrap();
+    // Tip 199: 100 confirmations.
+    ledger.apply(&tip(199, 199, None)).unwrap();
+    // What the old build stored: the bit clear at 100 confirmations.
+    let changed = ledger
+        .db()
+        .conn()
+        .execute(
+            "UPDATE utxos SET flags = flags & ~1 WHERE is_coinbase = 1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(ledger);
+
+    let mut ledger = Ledger::open(dir.join("wallet.sqlite"), NET).unwrap();
+    let stored: i64 = ledger
+        .db()
+        .conn()
+        .query_row("SELECT flags FROM utxos WHERE is_coinbase = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored & 1, 0, "the stored bit is stale (clear) after open");
+    assert_eq!(ledger.chain().tip_height, Some(199));
+    let spendable = |ledger: &Ledger| {
+        let rows = ledger.selectable_utxos().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.txid == c.txid())
+            .expect("the selectable list keeps the reward row");
+        (
+            row.flags & FLAG_IMMATURE != 0,
+            Coin::from(row).is_spendable(),
+        )
+    };
+    assert_eq!(
+        spendable(&ledger),
+        (true, false),
+        "100 confirmations with a stale clear bit: still not spendable"
+    );
+    assert_eq!(balances_of(&ledger).maturing, 10000);
+
+    // The first tip event: 101 confirmations, spendable.
+    ledger.apply(&tip(200, 200, None)).unwrap();
+    assert_eq!(spendable(&ledger), (false, true));
+    assert_eq!(balances_of(&ledger).available, 10000);
+}
+
 /// P6-X36 (Michael 11-26): a coinbase coin — mining reward, smartnode
 /// reward, operator fee — is spendable at 101 confirmations, as Core's
 /// wallet counts (`GetBlocksToMaturity = (COINBASE_MATURITY + 1) -
