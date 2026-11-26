@@ -1,0 +1,8 @@
+# P6-X28 (delta-v1 wave 4): broadcast reject votes per subnet, 0x12 never Rejected, fee reason only on two fee rejects, endpoint dedupe, rebroadcast rotation, future-payload trailing bytes, Q1 = A texts.
+crates/rl-spv/src/broadcast.rs
+crates/rl-core/src/broadcast.rs
+crates/rl-core/src/send.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-cli/src/cli.rs
+.cards/P6-X28.*

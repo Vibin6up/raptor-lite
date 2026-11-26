@@ -2301,8 +2301,14 @@ pub(crate) fn check_against_draft(
                     "the draft shows a future, the transaction is not one",
                 ));
             }
-            let ft = FutureTx::decode(&mut Decoder::new(&tx.extra_payload))
+            let mut payload = Decoder::new(&tx.extra_payload);
+            let ft = FutureTx::decode(&mut payload)
                 .map_err(|err| mismatch(format!("the future payload does not decode: {err}")))?;
+            // P6-X28 (a1F F6 / a1N F4): the payload is exactly one future;
+            // bytes behind it were never reviewed.
+            if !payload.is_finished() {
+                return Err(mismatch("bytes after the future payload"));
+            }
             let carried = u64::from(ft.fee).saturating_mul(COIN);
             if carried != sf {
                 return Err(mismatch(format!(
@@ -5144,6 +5150,14 @@ mod tests {
                 assert!(r.is_err(), "{what} changed: the guard must refuse");
                 assert_mismatch(r, "the future payload is not the plain same-chain future");
             }
+            // P6-X28 (a1F F6 / a1N F4): bytes after a valid payload decode to
+            // the same struct, so the guard checks the payload is used up.
+            let mut trailing = tx.extra_payload.clone();
+            trailing.push(0);
+            assert_mismatch(
+                check_against_draft(&with(trailing), &spent, &reviewed),
+                "bytes after the future payload",
+            );
             let untriggered = Reviewed {
                 future_triggers: None,
                 ..reviewed.clone()
