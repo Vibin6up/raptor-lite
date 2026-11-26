@@ -941,8 +941,11 @@ impl CoreRuntime {
         };
         match row {
             Some((s, index)) => {
-                let stored = Address::parse(&s, &self.params)
-                    .map_err(|e| CoreError::Other(e.to_string()))?;
+                // P6-X24: a stored text that is no address of this network
+                // cannot be the wallet's own: a changed file, like a
+                // mismatch (was the generic error).
+                let stored =
+                    Address::parse(&s, &self.params).map_err(|_| CoreError::WalletFileChanged)?;
                 let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
                 // P6-X17 round 2: a real index is a normal child number,
                 // as in `receive_addresses` (2^31 and up was an `Other`
@@ -1136,7 +1139,8 @@ impl CoreRuntime {
     /// `used` = any `utxos` row (spent rows stay — `spent_by_txid`), the
     /// test [`count_unused_external`] uses; the payment count and the
     /// received total skip asset coins and conflicted / dropped txs. A
-    /// stored address that no longer parses is corrupt data: a typed error.
+    /// stored address that no longer parses (junk, another network's) is a
+    /// changed file: `WalletFileChanged` (P6-X24; was the generic error).
     ///
     /// P6-X05 (finding 120): the `addresses` table is as plain as the xpub
     /// row, so the stored text is not trusted here either. Every listed
@@ -1218,8 +1222,10 @@ impl CoreRuntime {
         for row in rows {
             let (a, index, label, used, payments, received, last_used) =
                 row.map_err(|e| map_store(StoreError::Db(e)))?;
+            // P6-X24: text that is no address of this network is a changed
+            // row, as in `first_unpaid_external`.
             let address =
-                Address::parse(&a, &self.params).map_err(|e| CoreError::Other(e.to_string()))?;
+                Address::parse(&a, &self.params).map_err(|_| CoreError::WalletFileChanged)?;
             // A real index is a normal BIP32 child number (below 2^31).
             let index = u32::try_from(index).map_err(|_| CoreError::WalletFileChanged)?;
             let child =
