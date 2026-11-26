@@ -4438,10 +4438,15 @@ fn print_end(out: &mut dyn Write, s: &ConsolidationStatus, end: ConsolidationEnd
         line_out(out, &format!("last refusal: {r}"));
     }
     if p.fee_too_low {
+        // P6-X06 (finding 207): the Priority rate is Core's preset (P6-V06),
+        // never a copy.
+        let [_, priority] = rl_core::api::FEE_PRESETS_SAT_PER_VB;
         line_out(
             out,
-            "the network refused a transaction as paying too little fee: plan again with a \
-             higher --fee-rate (priority is 5)",
+            &format!(
+                "the network refused a transaction as paying too little fee: plan again with a \
+                 higher --fee-rate (priority is {priority} sat/vB)"
+            ),
         );
     }
 }
@@ -6594,6 +6599,45 @@ mod tests {
         );
         assert_eq!(flow(&s, &req(true, false, false)).0, EXIT_OK);
         assert_eq!(s.follows.get(), 0);
+    }
+
+    /// P6-X06 (finding 207): a run that ended with `fee_too_low` prints the
+    /// hint with Core's Priority preset (2 sat/vB), not the stale 5; the
+    /// `--json` end keeps its `fee_too_low` field.
+    #[test]
+    fn consolidate_fee_refusal_hint_names_the_priority_preset() {
+        let ended = || {
+            let mut s = st(0, 0, None, Some(ConsolidationEnd::Failed));
+            s.progress.not_accepted = 4;
+            s.progress.fee_too_low = true;
+            s.last_reason = Some("tx: min relay fee not met".into());
+            s
+        };
+        let priority = rl_core::api::FEE_PRESETS_SAT_PER_VB[1];
+        let s = Scripted::new(plan_of(&[(2, 1_200, 180_000)]), vec![ended()]);
+        let (code, out) = flow(&s, &req(true, false, false));
+        assert_eq!(code, EXIT_STORE, "{out}");
+        assert!(
+            out.contains("last refusal: tx: min relay fee not met"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "plan again with a higher --fee-rate (priority is {priority} sat/vB)"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("priority is 5"), "{out}");
+
+        let s = Scripted::new(plan_of(&[(2, 1_200, 180_000)]), vec![ended()]);
+        let (code, out) = flow(&s, &req(true, true, false));
+        assert_eq!(code, EXIT_STORE, "{out}");
+        let end: serde_json::Value = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find(|v| v["event"] == "end")
+            .unwrap_or_else(|| panic!("no end object:\n{out}"));
+        assert_eq!(end["progress"]["fee_too_low"], true, "{end}");
     }
 
     /// Ctrl-C = Stop (spec §3.3), through the handler's seam (a real SIGINT
