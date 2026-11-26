@@ -13,8 +13,10 @@ use rl_primitives::encoding::{Decodable, Decoder, Encodable, Encoder};
 use rl_primitives::hash::{Hash160, Hash256};
 use rl_primitives::network::Params;
 use rl_primitives::tx::{OutPoint, RawTx, TxIn, TxOut, Txid};
+use rl_wallet::coinselect::Coin;
 use rl_wallet::ledger::{
-    Balances, COINBASE_MATURITY, FINALITY_DEPTH, Ledger, LedgerEvent, TxStatus,
+    Balances, COINBASE_MATURITY, COINBASE_SPENDABLE_CONFIRMATIONS, FINALITY_DEPTH, FLAG_IMMATURE,
+    Ledger, LedgerEvent, TxStatus,
 };
 
 const NET: Params = Params::MAINNET;
@@ -177,7 +179,8 @@ fn single_peer_is_unverified() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -206,7 +209,8 @@ fn second_peer_promotes_to_pending() {
             available: 0,
             pending: 5000,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -244,7 +248,8 @@ fn own_broadcast_fresh_is_pending() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -270,7 +275,8 @@ fn mined_moves_to_confirmed() {
             available: 5000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -306,7 +312,8 @@ fn unconfirmed_conflicting_spend_does_not_mark_spent() {
             available: 6900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -338,7 +345,8 @@ fn mined_spend_marks_coin_spent() {
             available: 1900,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -449,7 +457,8 @@ fn balance_combination() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -463,7 +472,8 @@ fn balance_combination() {
             available: 0,
             pending: 2500,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -477,7 +487,8 @@ fn balance_combination() {
             available: 7500,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 
@@ -491,7 +502,8 @@ fn balance_combination() {
             available: 7500,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }
@@ -523,13 +535,15 @@ fn coinbase_maturity_gates_available() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 10000
+            locked: 10000,
+            maturing: 10000
         },
-        "immature coinbase is Locked (B1-2), not Available"
+        "immature coinbase is Locked (B1-2) and Maturing (P6-X36), not Available"
     );
 
-    // At 100 confirmations it matures into Available.
-    let mature_tip = 100 + COINBASE_MATURITY - 1;
+    // P6-X36: at COINBASE_SPENDABLE_CONFIRMATIONS (101) it matures into
+    // Available.
+    let mature_tip = 100 + COINBASE_SPENDABLE_CONFIRMATIONS - 1;
     ledger.apply(&tip(mature_tip, mature_tip, None)).unwrap();
     assert_eq!(
         balances_of(&ledger),
@@ -537,9 +551,105 @@ fn coinbase_maturity_gates_available() {
             available: 10000,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
+}
+
+/// P6-X36 (Michael 11-26): a coinbase coin — mining reward, smartnode
+/// reward, operator fee — is spendable at 101 confirmations, as Core's
+/// wallet counts (`GetBlocksToMaturity = (COINBASE_MATURITY + 1) -
+/// depth`), not at consensus's 100. At 100 it is Maturing and flagged
+/// Immature in the selectable list (Send, Send all, the sweep and Input
+/// consolidation all skip a flagged coin); at 101 it is Available and
+/// selectable. A one-block reorg moves it back; the next tip forward again.
+#[test]
+fn coinbase_spendable_at_101_confirmations_not_100() {
+    assert_eq!(COINBASE_MATURITY, 100, "consensus maturity stays 100");
+    assert_eq!(COINBASE_SPENDABLE_CONFIRMATIONS, 101);
+    let (_dir, mut ledger) = make_ledger("maturity-101");
+    let c = RawTx {
+        version: 2,
+        tx_type: 5, // TxType::Coinbase
+        inputs: vec![foreign_input(0xed)],
+        outputs: vec![out_p2pkh(ext_hash(), 10000)],
+        nlocktime: 0,
+        extra_payload: Vec::new(),
+    };
+    ledger.apply(&mined(&c, 100)).unwrap();
+    let maturing = Balances {
+        available: 0,
+        pending: 0,
+        instant: 0,
+        locked: 10000,
+        maturing: 10000,
+    };
+    let spendable = Balances {
+        available: 10000,
+        pending: 0,
+        instant: 0,
+        locked: 0,
+        maturing: 0,
+    };
+    // The coin as Send / consolidation see it: the selectable list's row,
+    // turned into a coin-selection `Coin`.
+    let coin = |ledger: &Ledger| {
+        let rows = ledger.selectable_utxos().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.txid == c.txid())
+            .expect("the selectable list keeps the reward row");
+        (
+            row.flags & FLAG_IMMATURE != 0,
+            row.is_immature(ledger.chain().tip_height),
+            Coin::from(row).is_spendable(),
+        )
+    };
+
+    // Tip 199: 199 - 100 + 1 = 100 confirmations. Consensus would take the
+    // spend in the next block; the wallet waits.
+    ledger.apply(&tip(199, 199, None)).unwrap();
+    assert_eq!(
+        balances_of(&ledger),
+        maturing,
+        "100 confirmations: Maturing"
+    );
+    assert_eq!(
+        coin(&ledger),
+        (true, true, false),
+        "100 confirmations: flagged Immature, not spendable"
+    );
+
+    // Tip 200: 101 confirmations — Available and spendable.
+    ledger.apply(&tip(200, 200, None)).unwrap();
+    assert_eq!(
+        balances_of(&ledger),
+        spendable,
+        "101 confirmations: Available"
+    );
+    assert_eq!(
+        coin(&ledger),
+        (false, false, true),
+        "101 confirmations: the flag clears, the coin is spendable"
+    );
+
+    // A one-block reorg: the tip falls back to 199 → 100 confirmations again.
+    ledger
+        .apply(&LedgerEvent::Reorg { fork_height: 199 })
+        .unwrap();
+    assert_eq!(ledger.chain().tip_height, Some(199));
+    assert_eq!(
+        balances_of(&ledger),
+        maturing,
+        "a one-block reorg moves it back"
+    );
+    assert_eq!(coin(&ledger), (true, true, false));
+
+    // The new branch's next block: 101 again.
+    ledger.apply(&tip(200, 200, None)).unwrap();
+    assert_eq!(balances_of(&ledger), spendable);
+    assert_eq!(coin(&ledger), (false, false, true));
 }
 
 // ── relevance ─────────────────────────────────────────────────────────────
@@ -579,7 +689,8 @@ fn irrelevant_tx_is_ignored() {
             available: 0,
             pending: 0,
             instant: 0,
-            locked: 0
+            locked: 0,
+            maturing: 0
         }
     );
 }

@@ -173,7 +173,8 @@ pub enum Cmd {
     // v1 (card P3-B4-4): live-chain commands over the rl-core runtime.
     /// Run until the wallet is synced, printing progress as it goes.
     Sync(SyncArgs),
-    /// Print the RTM balances (confirmed / unconfirmed / future-locked).
+    /// Print the RTM balances (confirmed / unconfirmed / future-locked /
+    /// maturing rewards).
     Balance(BalanceArgs),
     /// List per-asset holdings (id, name, decimals, amount, unique ranges).
     Assets(AssetsArgs),
@@ -3003,7 +3004,8 @@ fn sync_json(
 }
 
 /// `balance`: the cached RTM balances (§6.3: confirmed / unconfirmed /
-/// future-locked). No wallet means all-zero balances — the API has no
+/// future-locked, plus P6-X36's maturing rewards: coinbase coins under 101
+/// confirmations). No wallet means all-zero balances — the API has no
 /// error channel for this read.
 fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
     // P6-V04-F1: read-only, so no lock: it answers beside the GUI or
@@ -3020,9 +3022,11 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
             "confirmed_sats": b.confirmed_sats,
             "unconfirmed_sats": b.unconfirmed_sats,
             "future_locked_sats": b.future_locked_sats,
+            "maturing_sats": b.maturing_sats,
             "confirmed_rtm": rtm(b.confirmed_sats),
             "unconfirmed_rtm": rtm(b.unconfirmed_sats),
             "future_locked_rtm": rtm(b.future_locked_sats),
+            "maturing_rtm": rtm(b.maturing_sats),
         }));
     } else {
         println!(
@@ -3039,6 +3043,11 @@ fn cmd_balance(cli: &Cli, a: &BalanceArgs) -> i32 {
             "future locked: {} sat ({})",
             b.future_locked_sats,
             rtm(b.future_locked_sats)
+        );
+        println!(
+            "maturing:      {} sat ({}; rewards spendable at 101 confirmations)",
+            b.maturing_sats,
+            rtm(b.maturing_sats)
         );
     }
     EXIT_OK

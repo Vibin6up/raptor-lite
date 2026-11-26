@@ -77,7 +77,7 @@ CREATE TABLE utxos (
     height     INTEGER,                              -- block containing the tx
     status     TEXT    NOT NULL DEFAULT 'Confirmed',
     -- coin flags, independent of tx state (PLAN §6.3):
-    --   bit0 = 1 Immature (coinbase < 100 conf)
+    --   bit0 = 1 Immature (coinbase < 101 conf)
     --   bit1 = 2 FutureLocked
     --   bit2 = 4 Asset
     --   bit3 = 8 Frozen

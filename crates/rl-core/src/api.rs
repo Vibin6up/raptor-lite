@@ -465,15 +465,24 @@ pub struct SyncProgress {
     pub uncovered_below: Option<u64>,
 }
 
-/// RTM balances (satoshi).
+/// RTM balances (satoshi). The four buckets are disjoint: a coin counts in
+/// at most one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Balances {
     /// Spent-safe: confirmed (or ChainLocked/IS-locked, per §6.3 semantics).
     pub confirmed_sats: u64,
     /// Seen but not final.
     pub unconfirmed_sats: u64,
-    /// Reserved in futures/locks.
+    /// Reserved in futures (type-7 lock outputs whose triggers have not
+    /// fired). P6-X36: futures only — maturing rewards moved to
+    /// [`Self::maturing_sats`].
     pub future_locked_sats: u64,
+    /// P6-X36 (contract change, additive; Michael 11-26): maturing rewards —
+    /// coinbase coins (mining and smartnode rewards, operator fees) with
+    /// fewer than 101 confirmations, the wallet's spend rule
+    /// (`rl_wallet::ledger::COINBASE_SPENDABLE_CONFIRMATIONS`). They become
+    /// `confirmed_sats` at 101.
+    pub maturing_sats: u64,
 }
 
 /// One asset balance (spec 06).
@@ -3335,6 +3344,7 @@ mod tests {
                 confirmed_sats: 1,
                 unconfirmed_sats: 2,
                 future_locked_sats: 3,
+                maturing_sats: 4,
             },
             sync: SyncProgress {
                 phase: SyncPhase::Headers,
@@ -3357,6 +3367,7 @@ mod tests {
         };
         assert!(s.tip_chainlocked);
         assert_eq!(s.balances.future_locked_sats, 3);
+        assert_eq!(s.balances.maturing_sats, 4);
         assert_eq!(s, s.clone());
     }
 
