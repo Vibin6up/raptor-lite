@@ -304,8 +304,9 @@ fn within(child: &Path, parent: &Path, windows: bool) -> bool {
 /// the logs. Both sides are compared canonical (symlinks resolved, a
 /// dangling one followed; on Windows case-insensitive and
 /// `\\?\`-tolerant). Fail closed: a side that can't be resolved counts as
-/// inside. [`CoreRuntime::backup_wallet`] refuses such a target
-/// (`BackupInDataFolder`); the app's Save dialogs check it too, before
+/// inside. [`Core::backup_wallet`](crate::api::Core::backup_wallet)
+/// refuses such a target (`BackupInDataFolder`); the app's Save dialogs
+/// check it too, before
 /// Core is asked (P6-X13; one rule, kept here since P6-X29).
 #[must_use]
 pub fn in_data_folder(target: &Path, data_dir: &Path) -> bool {
