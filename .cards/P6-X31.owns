@@ -1,0 +1,11 @@
+# P6-X31 (a2 fix-check: rebuild ticket + pump belt, one sheet route at a time, invalid future terms block Confirm/Build, guards kept while a left send is out, Priority offer waits, refusal toast after unlock, reset wipe on wait, reset clock seam, least-loaded Core lanes)
+.cards/P6-X31.owns
+crates/rl-gui/src/core_handle.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/second_factor.rs
+crates/rl-gui/src/vm/send.rs
+crates/rl-gui/tests/it/core_handle.rs
+crates/rl-gui/tests/it/ui_assets.rs
+crates/rl-gui/tests/it/ui_second_factor_reset.rs
+crates/rl-gui/tests/it/ui_send_review.rs
+crates/rl-gui/tests/it/ui_send_window.rs

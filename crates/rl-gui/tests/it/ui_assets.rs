@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::support::input::{click, type_into};
-use i_slint_backend_testing::{ElementHandle, init_no_event_loop};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use rl_core::api::{
     AssetBalance, AssetSendRequest, CoreError, Draft, DraftId, ScriptView, SecretString,
     SendRequest,
@@ -1011,6 +1011,664 @@ fn a_lock_while_an_asset_send_broadcasts_keeps_send_off_until_it_lands() {
         !app.global::<rl_gui::AssetDetail>().get_send_busy(),
         "the form is free again"
     );
+}
+
+/// A plain draft `Core::draft_send` would hand back (one 2 RTM output).
+fn plain_draft(id: u64) -> Draft {
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    Draft {
+        id: DraftId(id),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(to),
+            value_sats: Some(200_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    }
+}
+
+/// Leave for the plain Send form (the top strip's Home, then Home's Send
+/// button), fill it and click Next: the plain draft is out. The fake door
+/// keeps no callback for it; a test lands it with [`land_plain`] and the
+/// send count this returns (what the Next closure keeps for its hop).
+fn plain_next_pressed(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    send_vm: &Arc<Mutex<rl_gui::vm::send::SendVm>>,
+) -> u64 {
+    plain_next_pressed_for(app, vm, send_vm, "1")
+}
+
+/// [`plain_next_pressed`] for `amount` RTM.
+fn plain_next_pressed_for(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    send_vm: &Arc<Mutex<rl_gui::vm::send::SendVm>>,
+    amount: &str,
+) -> u64 {
+    vm.lock().expect("vm lock").home_pressed();
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant(), "Home");
+    let button = ElementHandle::find_by_accessible_label(app.as_ref(), "Send")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Home's Send button");
+    click(app.as_ref(), &button);
+    flush();
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(vm::VmResult::FiatPrice(None)).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "the Send form"
+    );
+    {
+        let mut sg = send_vm.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        rl_gui::vm::send::sync(app, &mut sg);
+    }
+    type_into(app.as_ref(), &find(app, "Address"), REGTEST_ADDR);
+    type_into(app.as_ref(), &find(app, "Amount (RTM)"), amount);
+    flush();
+    click(app.as_ref(), &find(app, "Next"));
+    flush();
+    let sg = send_vm.lock().unwrap();
+    assert!(sg.draft_in_flight(), "the plain draft is out");
+    sg.send_epoch()
+}
+
+/// Deliver a plain draft's result the way the event loop would (the body of
+/// the Next closure's hop, with the send count `asked` its Next read), then
+/// pump. Returns whether the sheet took it.
+fn land_plain(
+    app: &Rc<rl_gui::App>,
+    vm: &Rc<Mutex<AppVm>>,
+    send_vm: &Arc<Mutex<rl_gui::vm::send::SendVm>>,
+    review: &Arc<Mutex<rl_gui::vm::send::ReviewVm>>,
+    asked: u64,
+    res: Result<Draft, CoreError>,
+) -> bool {
+    let tx = vm.lock().expect("vm lock").results_sender();
+    let applied = rl_gui::vm::send::land_plain_draft(app, send_vm, review, Some(&tx), asked, res);
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    applied
+}
+
+/// P6-X31 (fix-check a2 GPT F2) + P6-X31-R (C2): an asset draft still out
+/// when a lock leaves a PLAIN send's sheet mid-broadcast. It lands behind
+/// the lock screen (`late`: a draft, which is dropped, or the usual
+/// `WalletLocked` failure), and the asset form stays frozen with the plain
+/// form until that send's result lands (Core holds its inputs).
+fn late_asset_draft_while_a_plain_send_is_out(late: fn(&str) -> Result<Draft, CoreError>) {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    // 1. The detail's Send: the asset draft goes out and stays out.
+    asset_send_pressed(app.as_ref(), &fake);
+    let asset_done = fake.done.lock().unwrap().take().expect("captured");
+
+    // 2. A plain send: the form's Next, its draft lands, the sheet opens,
+    //    and its Confirm goes out.
+    let asked = plain_next_pressed(&app, &vm, &send_vm);
+    assert!(
+        land_plain(&app, &vm, &send_vm, &review, asked, Ok(plain_draft(7))),
+        "the plain sheet takes its draft"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the plain sheet is open"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+
+    // 3. The lock, then the asset draft's result lands behind it.
+    vm.lock().expect("vm lock").lock_pressed();
+    asset_lock_screen(app.as_ref(), &vm, "the lock screen");
+    asset_done(late(&gam));
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    asset_lock_screen(app.as_ref(), &vm, "the late asset result opens nothing");
+
+    // 4. The unlock: both forms stay frozen while the plain send is out.
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(vm::VmResult::Unlock(Ok(()))).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "back on the Send form"
+    );
+    assert!(
+        send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form stays frozen"
+    );
+    assert!(
+        !find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "Next stays off while the plain send is out"
+    );
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "the asset form's Send stays off while the plain send is out"
+    );
+    assert!(
+        app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "the asset form stays frozen"
+    );
+
+    // 5. The plain send lands: both forms are free.
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[3])),
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the send lands on Home"
+    );
+    assert!(
+        !send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form is free"
+    );
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert!(
+        !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "the asset form is free"
+    );
+}
+
+/// The late result is a draft. Red before P6-X31: the dropped draft unfroze
+/// the asset form, so Send was on after the unlock while the first payment
+/// was still being sent.
+#[test]
+fn a_late_asset_draft_keeps_the_forms_frozen_while_a_plain_send_is_out() {
+    late_asset_draft_while_a_plain_send_is_out(|gam| {
+        Ok(asset_draft(gam, false, None, 200_000_000))
+    });
+}
+
+/// P6-X31-R (C2): the late result is a failure (a draft that runs after
+/// `Core::lock` answers `WalletLocked`, so this is the usual one). Red
+/// without the fix: the failure path unfroze the asset form.
+#[test]
+fn a_failed_late_asset_draft_keeps_the_forms_frozen_while_a_plain_send_is_out() {
+    late_asset_draft_while_a_plain_send_is_out(|_| Err(CoreError::WalletLocked));
+}
+
+// ── P6-X31-R (C1): a late draft never lands on a sheet that did not ask ─────
+
+/// An asset Send whose draft stays out, then a plain Next whose draft lands
+/// and whose Confirm goes out (draft 7), then the asset draft (8) lands.
+/// Returns the setup and the stack depth before the late draft.
+#[allow(clippy::type_complexity)]
+fn late_asset_draft_during_a_plain_confirm()
+-> (AssetSendSetup, Arc<Mutex<rl_gui::vm::send::SendVm>>, usize) {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    asset_send_pressed(app.as_ref(), &fake);
+    let asset_done = fake.done.lock().unwrap().take().expect("captured");
+
+    let asked = plain_next_pressed(&app, &vm, &send_vm);
+    assert!(
+        !review.lock().unwrap().is_asset(),
+        "Next took the sheet for the plain send"
+    );
+    assert!(land_plain(
+        &app,
+        &vm,
+        &send_vm,
+        &review,
+        asked,
+        Ok(plain_draft(7))
+    ));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the plain sheet is open"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+    let depth = vm.lock().expect("vm lock").route_depth();
+
+    let late = Draft {
+        id: DraftId(8),
+        ..asset_draft(&gam, false, None, 200_000_000)
+    };
+    asset_done(Ok(late));
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    ((app, vm, fake, review), send_vm, depth)
+}
+
+/// C1 (X31-N1): an asset draft that lands while a PLAIN send's Confirm is
+/// out is dropped. The sheet keeps the sending draft and stays busy, no
+/// second sheet route is pushed, and only the asset form's own guard ends.
+/// Red without the fix: route 10 was pushed again, the sheet held draft 8
+/// (raw base units under "Review send") and Confirm was back on.
+#[test]
+fn a_late_asset_draft_during_a_plain_confirm_is_dropped() {
+    let ((app, vm, _fake, review), send_vm, depth) = late_asset_draft_during_a_plain_confirm();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the sending sheet stays"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route_depth(),
+        depth,
+        "no second sheet route"
+    );
+    {
+        let r = review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "the sheet keeps its draft");
+        assert!(r.confirming(), "the send is still busy");
+        assert!(!r.is_asset(), "still the plain sheet");
+    }
+    assert!(
+        app.global::<rl_gui::SendReview>().get_confirming(),
+        "Confirm still shows Sending…"
+    );
+    assert!(
+        send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form stays busy behind its sheet"
+    );
+    // P6-X31-d1 (C3): the guard itself. The detail's `send-busy` is
+    // written only while the detail is shown, and the sheet is on top here.
+    assert!(
+        !vm.lock().expect("vm lock").asset_send_in_flight(),
+        "the dropped draft ends the asset form's own guard"
+    );
+}
+
+/// P6-X31-d1 (C1): two Next drafts from one form. Next A (1 RTM) stays out;
+/// an asset Send's sheet is opened and cancelled, and that cleanup frees
+/// the plain form; the user changes the amount and presses Next again (B,
+/// 3 RTM). A lands first. It is not the draft the user asked for last: no
+/// sheet opens, nothing is put on the sheet, and the form stays busy for
+/// B. Then B lands and the sheet shows B. Red without the send-count check
+/// in `land_plain_draft`: A (draft 7, the old amount and recipient) opened
+/// the sheet with Confirm on, while the form showed 3 RTM.
+#[test]
+fn an_older_plain_draft_never_lands_after_a_second_next() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    // Next A: its draft stays out.
+    let asked_a = plain_next_pressed(&app, &vm, &send_vm);
+
+    // An asset Send, its sheet, Cancel.
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    asset_send_pressed(app.as_ref(), &fake);
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the asset sheet is open"
+    );
+    click(app.as_ref(), &find(&app, "Cancel"));
+    flush();
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "back on the asset detail"
+    );
+    assert!(
+        !send_vm.lock().unwrap().draft_in_flight(),
+        "the sheet's cleanup freed the plain form with draft A still out"
+    );
+
+    // The edit and Next B.
+    let asked_b = plain_next_pressed_for(&app, &vm, &send_vm, "3");
+    assert_eq!(send_vm.lock().unwrap().amount(), "3", "the form asks for 3");
+    assert_ne!(asked_a, asked_b, "a later send");
+
+    // A lands: dropped.
+    assert!(
+        !land_plain(&app, &vm, &send_vm, &review, asked_a, Ok(plain_draft(7))),
+        "the older draft opens no sheet"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Send.discriminant(),
+        "still the Send form"
+    );
+    assert!(
+        !review.lock().unwrap().has_draft(),
+        "nothing is on the sheet"
+    );
+    {
+        // The Next press writes nothing to the form; the next sync does.
+        let mut sg = send_vm.lock().unwrap();
+        assert!(sg.draft_in_flight(), "the form stays busy: draft B is out");
+        rl_gui::vm::send::sync(&app, &mut sg);
+    }
+    flush();
+    assert!(
+        !find(&app, "Next").accessible_enabled().unwrap_or(false),
+        "Next stays off"
+    );
+
+    // B lands: the sheet shows B.
+    assert!(
+        land_plain(&app, &vm, &send_vm, &review, asked_b, Ok(plain_draft(8))),
+        "the draft asked for last lands"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the sheet is open"
+    );
+    assert_eq!(
+        review.lock().unwrap().draft_id(),
+        Some(DraftId(8)),
+        "on draft B"
+    );
+}
+
+/// P6-X31-d1 (C2), the asset twin: an asset Send whose draft X stays out; a
+/// plain send is confirmed and its sheet left by Home; the plain send
+/// lands. The asset form stays frozen, because X is still out: freed here,
+/// a second asset Send (another asset) would record its context and X
+/// would land on that sheet under the wrong name and decimals. Then X
+/// lands: it is dropped (no sheet asked for it any more) and the form is
+/// free. Red without `asset_draft_out` in `confirm_landed`: Send was back
+/// on as soon as the plain send landed.
+#[test]
+fn a_left_plain_send_never_frees_an_asset_form_whose_draft_is_out() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    // The asset Send: draft X goes out and stays out.
+    asset_send_pressed(app.as_ref(), &fake);
+    let asset_done = fake.done.lock().unwrap().take().expect("captured");
+
+    // A plain send: Next, the sheet, Confirm, then Home while it sends.
+    let asked = plain_next_pressed(&app, &vm, &send_vm);
+    assert!(
+        land_plain(&app, &vm, &send_vm, &review, asked, Ok(plain_draft(7))),
+        "the plain sheet takes its draft"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+    vm.lock().expect("vm lock").home_pressed();
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert_eq!(app.get_route_mirror(), Screen::Home.discriminant(), "Home");
+
+    // The plain send lands.
+    let tx = vm.lock().expect("vm lock").results_sender();
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[4])),
+    );
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert!(
+        !send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form is free"
+    );
+    assert!(
+        vm.lock().expect("vm lock").asset_send_in_flight(),
+        "the asset form stays frozen: its own draft is still out"
+    );
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "the asset form's Send stays off"
+    );
+    assert!(
+        app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "the asset form shows busy"
+    );
+
+    // X lands: dropped, and the form is free.
+    asset_done(Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "the late draft opens no sheet"
+    );
+    assert!(
+        !review.lock().unwrap().has_draft(),
+        "nothing is on the sheet"
+    );
+    assert!(
+        !vm.lock().expect("vm lock").asset_send_in_flight(),
+        "its own result frees the asset form"
+    );
+    assert!(
+        !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "Send is no longer busy"
+    );
+}
+
+/// C1, the signing case: the first send answers "Wrong password" after the
+/// late asset draft. The retyped password signs the draft the user
+/// reviewed (7), never the late one (8). Red without the fix: the sheet
+/// held draft 8 by then, so the second Confirm sent 8.
+#[test]
+fn a_wrong_password_retype_after_a_late_draft_never_signs_the_late_draft() {
+    let ((app, vm, fake, review), send_vm, _depth) = late_asset_draft_during_a_plain_confirm();
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    let tx = vm.lock().expect("vm lock").results_sender();
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Err(CoreError::WrongPassword),
+    );
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the sheet stays for the retype"
+    );
+    assert_eq!(
+        app.global::<rl_gui::SendReview>()
+            .get_confirm_error()
+            .as_str(),
+        rl_gui::vm::send::confirm_error_message(&CoreError::WrongPassword),
+    );
+    // The retype (the helper asserts the click sent draft 7).
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert_eq!(
+        fake.confirm_ids.lock().unwrap().as_slice(),
+        [DraftId(7), DraftId(7)],
+        "both confirms signed the reviewed draft"
+    );
+}
+
+/// C1, the other way round: a plain Next whose draft stays out, then an
+/// asset send whose Confirm goes out, then the plain draft (9) lands. It is
+/// dropped: no `SendSheetOpen`, the asset sheet keeps its draft and stays
+/// busy, and the plain form's own guard ends. A "Wrong password" for the
+/// asset send then has the retype sign the asset draft. Red without the
+/// fix: the sheet held draft 9 with Confirm on, and the retype sent 9.
+#[test]
+fn a_late_plain_draft_during_an_asset_confirm_is_dropped() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    let asked = plain_next_pressed(&app, &vm, &send_vm);
+
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    asset_send_pressed(app.as_ref(), &fake);
+    deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the asset sheet is open"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+    let depth = vm.lock().expect("vm lock").route_depth();
+
+    assert!(
+        !land_plain(&app, &vm, &send_vm, &review, asked, Ok(plain_draft(9))),
+        "the late plain draft is dropped"
+    );
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the sending sheet stays"
+    );
+    assert_eq!(
+        vm.lock().expect("vm lock").route_depth(),
+        depth,
+        "no second sheet route"
+    );
+    {
+        let r = review.lock().unwrap();
+        assert_eq!(r.draft_id(), Some(DraftId(7)), "the sheet keeps its draft");
+        assert!(r.confirming(), "the send is still busy");
+        assert!(r.is_asset(), "still the asset sheet");
+    }
+    assert!(
+        !send_vm.lock().unwrap().draft_in_flight(),
+        "the dropped draft ends the plain form's own guard"
+    );
+
+    let tx = vm.lock().expect("vm lock").results_sender();
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Err(CoreError::WrongPassword),
+    );
+    let _ = vm.lock().expect("vm lock").pump_results();
+    flush();
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert_eq!(
+        fake.confirm_ids.lock().unwrap().as_slice(),
+        [DraftId(7), DraftId(7)],
+        "the retype signed the asset draft the user reviewed"
+    );
+}
+
+/// C2, the plain form: a plain draft still out when an asset send's sheet
+/// is left mid-broadcast (the top strip's Home). Its late result, a failure
+/// or a draft, opens nothing and leaves the plain form frozen until the
+/// asset send lands. Red without the fix: the failure ended the plain
+/// form's guard (Next was back on beside the send Core still held), and
+/// the draft opened a sheet with Confirm on.
+fn late_plain_draft_while_an_asset_send_is_out(late_ok: bool) {
+    {
+        let gam = aid("gam");
+        let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+        let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+        let asked = plain_next_pressed(&app, &vm, &send_vm);
+        vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+        flush();
+        asset_send_pressed(app.as_ref(), &fake);
+        deliver_asset_draft(&vm, &fake, Ok(asset_draft(&gam, false, None, 200_000_000)));
+        confirm_asset_by_hand(app.as_ref(), &fake);
+
+        // The sheet is left while the asset send broadcasts.
+        vm.lock().expect("vm lock").home_pressed();
+        let _ = vm.lock().expect("vm lock").pump_results();
+        flush();
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "{late_ok}: Home"
+        );
+        assert!(
+            send_vm.lock().unwrap().draft_in_flight(),
+            "{late_ok}: frozen while the asset send is out"
+        );
+
+        let late = if late_ok {
+            Ok(plain_draft(9))
+        } else {
+            Err(CoreError::WalletLocked)
+        };
+        assert!(
+            !land_plain(&app, &vm, &send_vm, &review, asked, late),
+            "{late_ok}: the late plain result opens no sheet"
+        );
+        assert_eq!(
+            app.get_route_mirror(),
+            Screen::Home.discriminant(),
+            "{late_ok}: still Home"
+        );
+        assert!(
+            !review.lock().unwrap().has_draft(),
+            "{late_ok}: no draft waits on the sheet"
+        );
+        assert!(
+            send_vm.lock().unwrap().draft_in_flight(),
+            "{late_ok}: the plain form stays frozen"
+        );
+
+        let tx = vm.lock().expect("vm lock").results_sender();
+        rl_gui::vm::send::land_confirm(
+            &app,
+            &review,
+            &send_vm,
+            &door,
+            Some(&tx),
+            DraftId(7),
+            Ok(Txid::of(&[2])),
+        );
+        let _ = vm.lock().expect("vm lock").pump_results();
+        flush();
+        assert!(
+            !send_vm.lock().unwrap().draft_in_flight(),
+            "{late_ok}: the landed send frees the plain form"
+        );
+    }
+}
+
+/// The late plain result is a failure (the usual one after a lock).
+#[test]
+fn a_failed_late_plain_draft_keeps_the_forms_frozen_while_an_asset_send_is_out() {
+    late_plain_draft_while_an_asset_send_is_out(false);
+}
+
+/// The late plain result is a draft: no sheet opens over it.
+#[test]
+fn a_late_plain_draft_keeps_the_forms_frozen_while_an_asset_send_is_out() {
+    late_plain_draft_while_an_asset_send_is_out(true);
 }
 
 /// a2 GPT F2 (judged: rejected): an asset confirm that lands while the lock

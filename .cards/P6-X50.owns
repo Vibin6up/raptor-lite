@@ -1,0 +1,4 @@
+# P6-X50 (a4-sync fix-check, MONEY): watch growth by membership, not length; re-check adopts the stored window before the range is read; a failed re-check scan no longer skips the header pass; an unreadable growth floor is an error.
+.cards/P6-X50.owns
+crates/rl-core/src/spv.rs
+crates/rl-core/tests/growth_pause.rs

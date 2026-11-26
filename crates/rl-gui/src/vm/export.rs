@@ -553,9 +553,15 @@ impl ExportError {
 }
 
 /// Where the CSV of a chosen file goes, and whether a file there may be
-/// replaced (`backup_target`'s rule): the dialog's own path may — the Save
-/// dialog asked about it; a name without an extension gets `.csv`, which
-/// was never asked about, so it is written only when free.
+/// replaced. The dialog's own path may: the system's Save dialog asks
+/// before it returns the name of a file that is there. A name without an
+/// extension gets `.csv`, which was never asked about, so it is written
+/// only when free. This is not the backup's rule any more (`backup_target`
+/// since P6-X29 replaces only a file that was there when the dialog
+/// answered): here a file that appears at a free name between the
+/// dialog's answer and the write is replaced as well. The CSV holds no
+/// secret; the stricter rule is recorded for after v1 (P6-X43, fix-check
+/// a3 F2).
 #[must_use]
 pub fn csv_target(chosen: PathBuf) -> (PathBuf, bool) {
     if chosen.extension().is_some() {

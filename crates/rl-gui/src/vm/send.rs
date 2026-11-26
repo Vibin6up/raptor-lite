@@ -170,6 +170,16 @@ pub struct SendVm {
     spendable: Option<u64>,
     /// A `draft_send` is in flight (the Next button's double-send guard).
     in_flight: bool,
+    /// P6-X31-R (C2): a send whose sheet was left while its Confirm ran is
+    /// still out (the app VM's `left_while_sending`, mirrored here for the
+    /// draft paths in this file). Only that send's own result frees the
+    /// form ([`Self::end_draft`]); a late draft does not
+    /// ([`Self::end_late_draft`]).
+    left_send_out: bool,
+    /// P6-X31-R (C6): counts the sends this form started
+    /// ([`Self::begin_draft`]). A Priority re-draft asked before a later
+    /// send lands stale ([`Self::land_priority_redraft_at`]).
+    send_epoch: u64,
     /// The fields' text diverged from the VM's values and [`sync`] must
     /// push them into the fields once: a pasted `raptoreum:` URI (the
     /// field still holds the URI the user pasted) or a picked contact
@@ -289,6 +299,8 @@ impl SendVm {
             label: String::new(),
             spendable: None,
             in_flight: false,
+            left_send_out: false,
+            send_epoch: 0,
             uri_filled: false,
             picked_text: None,
             sweep: None,
@@ -850,9 +862,15 @@ impl SendVm {
     /// A send was confirmed: Fee included is off for the next one
     /// (P6-M4c — off for every new send), and an old "Send again at
     /// Priority" offer goes (P6-V06).
+    ///
+    /// P6-X31-d1 (C5): the send count moves on too, so a Priority re-draft
+    /// asked for an older refused payment lands stale
+    /// ([`Self::land_priority_redraft_at`]). An asset send that completes
+    /// comes through here as well (`land_confirm`).
     pub fn send_confirmed(&mut self) {
         self.fee_included = false;
         self.priority_offer = None;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
     }
 
     // ------------------------------------------------------------------
@@ -875,10 +893,38 @@ impl SendVm {
         });
     }
 
-    /// The "Send again at Priority" button shows.
+    /// P6-X31-R (C6): the form's send count, read when a Priority re-draft
+    /// is asked for ([`request_priority_redraft`]).
+    #[must_use]
+    pub fn send_epoch(&self) -> u64 {
+        self.send_epoch
+    }
+
+    /// P6-X31-R (C6): [`Self::land_priority_redraft`] for a re-draft asked
+    /// at `epoch`. If the form started another send since (a Next, or a
+    /// sheet left while sending), the result is dropped: the offer would
+    /// belong to an older refused payment than the one the user made last.
+    /// Returns whether it was applied.
+    pub fn land_priority_redraft_at(
+        &mut self,
+        epoch: u64,
+        request: SendRequest,
+        res: Result<Draft, CoreError>,
+    ) -> bool {
+        if epoch != self.send_epoch {
+            return false;
+        }
+        self.land_priority_redraft(request, res);
+        true
+    }
+
+    /// The "Send again at Priority" button shows. P6-X31 (fix-check a2
+    /// Gemini F1): never while a send is out (a late re-draft, or an asset
+    /// send left by Home): its sheet would offer a second Confirm beside
+    /// the send Core still holds. The offer waits behind the guard.
     #[must_use]
     pub fn priority_offer_shown(&self) -> bool {
-        self.priority_offer.is_some()
+        self.priority_offer.is_some() && !self.in_flight
     }
 
     /// Take the offer (single use): the re-draft and the request the
@@ -889,8 +935,17 @@ impl SendVm {
 
     /// P6-V06-F1: the wallet locked — the offer goes (Core forgets its
     /// drafts and the refused send on lock, so the button could only fail).
+    ///
+    /// P6-X31-d1 (C5): the send count moves on, so a re-draft Core finished
+    /// just before the lock lands stale and leaves no offer for a draft
+    /// Core has dropped. A Next draft still out is stale the same way
+    /// ([`land_plain_draft`] drops it by its count and frees nothing), so
+    /// its guard ends here; a send left on its sheet keeps the form
+    /// (`show_lock` cancels an open sheet before this runs).
     pub fn on_lock(&mut self) {
         self.priority_offer = None;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
+        self.end_late_draft();
     }
 
     /// P6-V06-F1: a confirm came back `UnknownDraft` — Core no longer knows
@@ -1269,12 +1324,37 @@ impl SendVm {
     /// guard, cookbook pattern 24).
     pub fn begin_draft(&mut self) {
         self.in_flight = true;
+        self.send_epoch = self.send_epoch.wrapping_add(1);
     }
 
     /// The `draft_send` result landed; the form keeps its values so the
-    /// sheet (P5-A3-2) can confirm or the user can retry.
+    /// sheet (P5-A3-2) can confirm or the user can retry. Also the end of
+    /// a send left while it ran (`land_confirm`, the sheet's cancel).
     pub fn end_draft(&mut self) {
         self.in_flight = false;
+        self.left_send_out = false;
+    }
+
+    /// P6-X31-R (C2): a sheet was left while its Confirm ran. The form
+    /// stays frozen until that send's result lands ([`Self::end_draft`]).
+    pub fn hold_for_left_send(&mut self) {
+        self.begin_draft();
+        self.left_send_out = true;
+    }
+
+    /// P6-X31-R (C2): a send left while it ran is still out.
+    #[must_use]
+    pub fn left_send_out(&self) -> bool {
+        self.left_send_out
+    }
+
+    /// P6-X31-R (C2): a late draft ended (it failed, or the sheet could not
+    /// take it). The form unfreezes, unless a left send is still out: its
+    /// own result frees the form, never a draft.
+    pub fn end_late_draft(&mut self) {
+        if !self.left_send_out {
+            self.in_flight = false;
+        }
     }
 
     /// A draft is in flight (Next disabled).
@@ -2142,6 +2222,12 @@ pub struct ReviewVm {
     ack_ten_years: bool,
     /// A future rebuild `draft_send` is in flight (Build stays busy).
     building: bool,
+    /// P6-X31 (fix-check a2, Fable F1): the rebuild the sheet waits for, by
+    /// ticket. [`Self::begin_future_build`] takes a new one; a Cancel (also
+    /// Escape, Home or a lock: they cancel through the same path), a new
+    /// request and any landed draft move it on, so a result for an older
+    /// ticket finds [`Self::awaits_build`] false and is dropped.
+    build_ticket: u64,
     /// P6-V01 (Fable 001/006/008): the next [`sync_review`] writes the
     /// expander texts into the fields and clears the password box. Set
     /// only where the VM means to replace what the boxes show (a new draft
@@ -2212,6 +2298,7 @@ impl ReviewVm {
             ack_one_year: false,
             ack_ten_years: false,
             building: false,
+            build_ticket: 0,
             push_fields: false,
             auth: SheetAuth::Password,
             second_factor: false,
@@ -2232,6 +2319,7 @@ impl ReviewVm {
         self.asset_request = None;
         self.asset_display = None;
         self.same_coins = false;
+        self.forget_build(); // P6-X31: a new sheet visit waits for no old rebuild
     }
 
     /// P6-V06-F1: mark this sheet as the "Send again at Priority" re-draft
@@ -2301,6 +2389,7 @@ impl ReviewVm {
         self.asset_display = Some((name, decimals));
         self.request = None;
         self.same_coins = false;
+        self.forget_build(); // P6-X31: as `set_request`
     }
 
     /// The asset request the sheet reviews, when this is an asset send.
@@ -2510,6 +2599,8 @@ impl ReviewVm {
             self.reset_expander();
         }
         self.building = false;
+        // P6-X31: no rebuild started before this draft may land on it.
+        self.build_ticket = self.build_ticket.wrapping_add(1);
         self.confirming = false;
         self.confirm_error.clear();
         self.txid = None;
@@ -2524,7 +2615,11 @@ impl ReviewVm {
     /// Open/close the expander (the sheet's "Make this a Future" toggle).
     pub fn set_future_open(&mut self, open: bool) {
         self.future_open = open;
-        if !open {
+        if open {
+            // P6-X31-R (C3): text left in the fields is judged again, so
+            // the line that says why Confirm and Build are off comes back.
+            self.revalidate_future();
+        } else {
             self.future_error.clear();
         }
     }
@@ -2684,22 +2779,52 @@ impl ReviewVm {
     /// the result lands through [`Self::set_draft`]. `None` = not ready —
     /// the error line says why.
     pub fn begin_future_build(&mut self) -> Option<FutureParams> {
-        // P6-V06-F1: a belt under the hidden expander — a same-coins
-        // re-draft never becomes a fresh, freely selected draft.
-        if self.same_coins {
-            return None;
-        }
-        // P6-X21-R: no rebuild while a confirm is out, or after it sent. A
-        // rebuilt draft lands as a fresh sheet (`set_draft` clears
-        // `confirming`) beside the send Core still holds, and its Confirm
-        // would pay a second time from other coins.
-        if self.confirming || self.txid.is_some() {
+        if !self.can_build() {
             return None;
         }
         let p = self.build_future()?;
         self.building = true;
+        self.build_ticket = self.build_ticket.wrapping_add(1);
         self.pending_future = Some(p);
         Some(p)
+    }
+
+    /// "Build future send" may start a rebuild: the terms are ready, and
+    /// the rule below holds. One rule for the button, Enter
+    /// ([`sync_review`]'s `future-ready`) and [`Self::begin_future_build`]
+    /// (P6-X31, fix-check a2 GPT F5: the button used to ignore the txid).
+    ///
+    /// - P6-V06-F1: a same-coins re-draft never becomes a fresh, freely
+    ///   selected draft (a belt under the hidden expander).
+    /// - P6-X21-R: no rebuild while a confirm is out, or after it sent. A
+    ///   rebuilt draft lands as a fresh sheet beside the send Core still
+    ///   holds, and its Confirm would pay a second time from other coins.
+    #[must_use]
+    pub fn can_build(&self) -> bool {
+        !self.same_coins && !self.confirming && self.txid.is_none() && self.future_ready()
+    }
+
+    /// P6-X31: the ticket of the rebuild just started (read right after
+    /// [`Self::begin_future_request`]; its result carries it back).
+    #[must_use]
+    pub fn build_ticket(&self) -> u64 {
+        self.build_ticket
+    }
+
+    /// P6-X31 (fix-check a2: Fable F1, GPT F2): the sheet still waits for
+    /// the rebuild that took `ticket`. False once the user left the sheet
+    /// (Cancel, Escape, Home, a lock), a new request was recorded or any
+    /// draft landed: that result is stale and must not touch the sheet.
+    #[must_use]
+    pub fn awaits_build(&self, ticket: u64) -> bool {
+        self.building && self.build_ticket == ticket
+    }
+
+    /// P6-X31: no rebuild in flight is waited for any more.
+    fn forget_build(&mut self) {
+        self.building = false;
+        self.pending_future = None;
+        self.build_ticket = self.build_ticket.wrapping_add(1);
     }
 
     /// The request rebuilt with `params` (the future wrapper added).
@@ -2814,12 +2939,22 @@ impl ReviewVm {
     /// built yet, or left by a failed rebuild. Confirm signs the held draft
     /// (plain, or the future as last built), so it waits until the shown
     /// terms are the draft's again: Build, the switch off, or the terms put
-    /// back. Text that parses to no trigger shows no lock (the line is
-    /// empty, the error line names the field) and counts as no terms.
+    /// back.
+    ///
+    /// P6-X31 (fix-check a2 GPT F1): text that holds no valid value (a
+    /// field error such as "Digits only", or days, hours and minutes that
+    /// add up past the limit) counts as unbuilt terms too. It parses to no
+    /// trigger, which used to compare equal to a plain draft's "no future":
+    /// a future request then fell back to a confirmable plain send. Empty
+    /// fields are still no terms (an open, empty expander confirms the
+    /// held draft).
     #[must_use]
     pub fn terms_unbuilt(&self) -> bool {
         if !self.future_open {
             return false;
+        }
+        if self.expander_error().is_some() {
+            return true;
         }
         let v = self.parse_expander();
         let shown = v
@@ -2863,7 +2998,8 @@ impl ReviewVm {
     pub fn cancel(&mut self) {
         self.draft = None;
         self.future = None;
-        self.pending_future = None;
+        // P6-X31 (fix-check a2 Fable F1): a rebuild still out lands stale.
+        self.forget_build();
         self.reset_expander();
         self.confirming = false;
         self.confirm_error.clear();
@@ -2899,11 +3035,12 @@ impl ReviewVm {
         }
     }
 
-    /// Revalidate after an edit / an ack change: the error line follows
-    /// (1) a field parse error (0 / signs / overflow), else (2) the long-
-    /// lock acks (decision 2: over a year needs the "I understand" box,
-    /// over ten years BOTH — the tiers stack, P4F-1).
-    fn revalidate_future(&mut self) {
+    /// The expander text that holds no valid value: the first field parse
+    /// error (0 / signs / overflow, named by its field), else days, hours
+    /// and minutes that each parse but add up past the limit (P6-X31,
+    /// fix-check a2 GPT F1: that sum used to drop out silently — no
+    /// trigger, no error line). `None` = every typed field is a value.
+    fn expander_error(&self) -> Option<String> {
         let field_err = [
             ("Blocks", self.blocks.as_str()),
             ("Days", self.days.as_str()),
@@ -2921,7 +3058,28 @@ impl ReviewVm {
                 Err(msg) => Some(format!("{name}: {msg}")),
             }
         });
-        if let Some(e) = field_err {
+        if field_err.is_some() {
+            return field_err;
+        }
+        let v = self.parse_expander();
+        if v.days.is_none() && v.hours.is_none() && v.minutes.is_none() {
+            return None;
+        }
+        dhd_to_seconds(
+            v.days.unwrap_or(0),
+            v.hours.unwrap_or(0),
+            v.minutes.unwrap_or(0),
+        )
+        .err()
+    }
+
+    /// Revalidate after an edit / an ack change: the error line follows
+    /// (1) [`Self::expander_error`] (a field parse error — 0 / signs /
+    /// overflow — or a duration past the limit), else (2) the long-
+    /// lock acks (decision 2: over a year needs the "I understand" box,
+    /// over ten years BOTH — the tiers stack, P4F-1).
+    fn revalidate_future(&mut self) {
+        if let Some(e) = self.expander_error() {
             self.future_error = e;
             return;
         }
@@ -3315,8 +3473,9 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     g.set_unlocked(unlocked);
     g.set_code_shown(code_shown);
     g.set_future_error(SharedString::from(vm.future_error()));
-    // P6-X21-R: Build is off while a confirm is out (`begin_future_build`).
-    g.set_future_ready(vm.future_ready() && !vm.confirming());
+    // P6-X21-R: Build is off while a confirm is out; P6-X31 (fix-check a2
+    // GPT F5): and once it sent — the rule `begin_future_build` applies.
+    g.set_future_ready(vm.can_build());
     g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
     g.set_need_ten_years(vm.required_tier() >= LongLockOverride::OverTenYears);
     g.set_ack_one_year(vm.ack_one_year());
@@ -3364,6 +3523,37 @@ pub fn apply_draft_result(
         Err(e) => vm.future_build_error(&e),
     }
     sync_review(app, vm);
+}
+
+/// P6-X31 (fix-check a2: Fable F1, GPT F2): a "Build future send" result
+/// on the UI thread — the body of [`wire_review`]'s event-loop hop (the
+/// testing backend never runs that hop; the UI tests call this with the
+/// door's result and the press's ticket). It applies only while the sheet
+/// still waits for that rebuild ([`ReviewVm::awaits_build`]). After a
+/// Cancel, Escape, Home or lock, a new request or another draft, the result
+/// is dropped (Core's draft expires unused): it never reopens the sheet,
+/// never clears a later confirm's busy state and never touches the forms'
+/// guards. A fresh success opens route 11 through the result channel only
+/// after the draft is on the sheet (the pump then pushes the route).
+/// Returns whether the result was applied.
+pub fn land_future_build(
+    app: &App,
+    review: &Mutex<ReviewVm>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
+    ticket: u64,
+    res: Result<Draft, CoreError>,
+) -> bool {
+    let mut guard = review.lock().unwrap_or_else(|p| p.into_inner());
+    if !guard.awaits_build(ticket) {
+        return false;
+    }
+    let opened = res.is_ok();
+    apply_draft_result(app, &mut guard, res, sheet_tx.is_some());
+    drop(guard);
+    if opened && let Some(tx) = sheet_tx {
+        let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
+    }
+    true
 }
 
 /// The "Sent" toast text (P5-FX-010): the txid as first 8…last 8 hex
@@ -3478,6 +3668,48 @@ pub fn land_confirm(
     // by a sent confirm must bring the router top back to Home through the
     // result channel (this function may not hold the `Rc<AppVm>`).
     let asset_sheet = guard.is_asset();
+    // P6-X31-R (C1, belt): the sheet holds ANOTHER draft than the one this
+    // result is for. No draft lands on a sheet whose Confirm is out or was
+    // left (`apply_plain_draft`, `AppVm::apply_asset_draft`), so this is not
+    // reachable today. If it ever is, the result must not touch that sheet:
+    // a "Wrong password" shown on it would have the retyped password sign
+    // the other draft. The result becomes a toast and the other sheet keeps
+    // its state.
+    //
+    // P6-X31-d1 (C4): a success is a toast too (`SendSentToast`; the
+    // `SendConfirmed` it used to post reset the router to Home under that
+    // sheet). While that sheet's own Confirm is out the forms' guards are
+    // its send's, so they stay: its own result ends them. Otherwise they
+    // end as usual.
+    let other_sheet = guard.draft_id().is_some_and(|held| held != id);
+    if other_sheet {
+        let other_confirming = guard.confirming();
+        drop(guard);
+        if let Some(tx) = sheet_tx {
+            match &res {
+                Ok(txid) => {
+                    let _ = tx.send(super::VmResult::SendSentToast { txid: *txid });
+                }
+                Err(e) => {
+                    let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                }
+            }
+        }
+        if other_confirming {
+            return;
+        }
+        let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+        sg.end_draft();
+        if res.is_ok() {
+            sg.send_confirmed();
+        }
+        sync(app, &mut sg);
+        drop(sg);
+        if let Some(tx) = sheet_tx {
+            let _ = tx.send(super::VmResult::ConfirmLanded { refusal: None });
+        }
+        return;
+    }
     // P6-V06 (finding 004): a plain send the network refused for its fee
     // asks Core for the Priority re-draft over the SAME inputs; the button
     // shows only if it lands.
@@ -3695,10 +3927,12 @@ pub fn wire_review(
             // P6-X21-R: `None` also when no base request is recorded
             // (unreachable in the app flow): nothing starts then.
             let r = guard.begin_future_request();
+            // P6-X31: the result carries this rebuild's ticket back.
+            let ticket = guard.build_ticket();
             sync_review(&a, &mut guard);
-            r
+            r.map(|r| (r, ticket))
         };
-        let Some(req) = req else {
+        let Some((req, ticket)) = req else {
             return; // not ready — the error line explains
         };
         let weak2 = a.as_weak();
@@ -3707,21 +3941,11 @@ pub fn wire_review(
         d.draft_send(
             req,
             Box::new(move |res| {
-                // P5-FX-010: the future sheet opens through the result
-                // channel too — the router pushes route 11 on top of the
-                // sheet's route 10 (this closure is `Send`, so it cannot
-                // hold the `Rc<AppVm>`).
-                if res.is_ok()
-                    && let Some(tx) = &stx2
-                {
-                    let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
-                }
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(a2) = weak2.upgrade() else {
                         return;
                     };
-                    let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
-                    apply_draft_result(&a2, &mut guard, res, stx2.is_some());
+                    let _ = land_future_build(&a2, &v2, stx2.as_ref(), ticket, res);
                 });
             }),
         );
@@ -4135,7 +4359,7 @@ pub fn start_review(
     door: &Arc<dyn ReviewDoor>,
     sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
-    let req = {
+    let (req, epoch) = {
         let mut guard = send_vm.lock().unwrap_or_else(|p| p.into_inner());
         if guard.preset() == FeePreset::Custom {
             guard.set_custom_rate(app.global::<SendForm>().get_custom_rate().as_str());
@@ -4155,7 +4379,9 @@ pub fn start_review(
                 // P6-V06: a new send replaces an old "Send again at
                 // Priority" offer.
                 guard.take_priority_offer();
-                r
+                // P6-X31-d1 (C1): this Next's send count; its draft lands
+                // only while the form has started no other send since.
+                (r, guard.send_epoch())
             }
             None => {
                 // The form is incomplete (or the custom rate invalid) —
@@ -4181,35 +4407,27 @@ pub fn start_review(
         Box::new(move |res| {
             // P5-FX-010: the sheet's navigation and toasts ride the result
             // channel — a landed draft pushes the sheet route on top of
-            // the form's (`SendSheetOpen`); a failed draft's message
-            // queues (`SendErrorToast`) — the direct writes in
-            // `apply_plain_draft` are skipped (via_channel) so neither
-            // shows twice.
-            match &res {
-                Ok(_) => {
-                    if let Some(tx) = &stx {
-                        let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
-                    }
-                }
-                Err(e) => {
-                    if let Some(tx) = &stx {
-                        let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
-                        // P6-V26 (finding 026 part b): too many small coins
-                        // for one transaction — the form offers "Open Input
-                        // Consolidation".
-                        if matches!(e, CoreError::TxTooLarge { .. }) {
-                            let _ = tx.send(super::VmResult::SendTooManyCoins);
-                        }
-                    }
+            // the form's (`SendSheetOpen`, posted by `land_plain_draft`
+            // once the draft is on the sheet: P6-X31-R C1); a failed
+            // draft's message queues (`SendErrorToast`) — the direct
+            // writes in `apply_plain_draft` are skipped (via_channel) so
+            // neither shows twice.
+            if let Err(e) = &res
+                && let Some(tx) = &stx
+            {
+                let _ = tx.send(super::VmResult::SendErrorToast(confirm_error_message(e)));
+                // P6-V26 (finding 026 part b): too many small coins
+                // for one transaction — the form offers "Open Input
+                // Consolidation".
+                if matches!(e, CoreError::TxTooLarge { .. }) {
+                    let _ = tx.send(super::VmResult::SendTooManyCoins);
                 }
             }
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(a) = weak.upgrade() else {
                     return;
                 };
-                let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
-                let mut rg = v.lock().unwrap_or_else(|p| p.into_inner());
-                apply_plain_draft(&a, &mut sg, &mut rg, res, stx.is_some());
+                land_plain_draft(&a, &s, &v, stx.as_ref(), epoch, res);
             });
         }),
     );
@@ -4233,6 +4451,12 @@ pub fn request_priority_redraft(
 ) {
     let weak = app.as_weak();
     let s = send_vm.clone();
+    // P6-X31-R (C6): a re-draft that lands after the form started another
+    // send is dropped (`SendVm::land_priority_redraft_at`).
+    let epoch = send_vm
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .send_epoch();
     door.redraft_at_priority(
         refused,
         Box::new(move |res| {
@@ -4241,7 +4465,9 @@ pub fn request_priority_redraft(
                     return;
                 };
                 let mut sg = s.lock().unwrap_or_else(|p| p.into_inner());
-                apply_priority_redraft(&a, &mut sg, request, res);
+                if sg.land_priority_redraft_at(epoch, request, res) {
+                    sync(&a, &mut sg);
+                }
             });
         }),
     );
@@ -4296,22 +4522,84 @@ pub fn start_priority_review(
     sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
     let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    // P6-X31 (fix-check a2 Gemini F1): the button is hidden while a send
+    // is out; a press that still gets here opens nothing and keeps the
+    // offer for after that send lands.
+    if sg.draft_in_flight() {
+        sync(app, &mut sg);
+        return false;
+    }
+    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
+    // P6-X31-d1 (C6): a sheet whose Confirm is out would refuse the
+    // re-draft below (`apply_plain_draft`), after the offer was spent and
+    // the sheet's request replaced. Not reachable today (the guard above
+    // holds while a send is out); checked first so the offer is kept.
+    if rg.confirming() {
+        drop(rg);
+        sync(app, &mut sg);
+        return false;
+    }
     let Some((draft, request)) = sg.take_priority_offer() else {
+        drop(rg);
         sync(app, &mut sg);
         return false;
     };
     sg.begin_draft();
-    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
     rg.set_request(request);
     // P6-V06-F1: the sheet keeps the same coins — no "Make this a Future".
     rg.set_same_coins_redraft();
-    if let Some(tx) = sheet_tx {
+    // P6-X31-R (C1): the sheet opens only over a draft it took.
+    let applied = apply_plain_draft(app, &mut sg, &mut rg, Ok(draft), sheet_tx.is_some());
+    drop(rg);
+    if applied && let Some(tx) = sheet_tx {
         let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
     }
-    apply_plain_draft(app, &mut sg, &mut rg, Ok(draft), sheet_tx.is_some());
-    drop(rg);
     sync(app, &mut sg);
-    true
+    applied
+}
+
+/// P6-X31-R (C1): a plain (Next) `Core::draft_send` result on the UI thread
+/// — the body of [`start_review`]'s event-loop hop (the testing backend
+/// never runs that hop; the UI tests call this with the door's result).
+/// [`apply_plain_draft`] decides whether the sheet takes the draft; only
+/// then is `SendSheetOpen` posted, so the pump never opens the sheet over a
+/// draft that was dropped (as [`land_future_build`] does for a rebuild).
+/// Returns whether the draft is on the sheet.
+///
+/// P6-X31-d1 (C1): `epoch` is the form's send count when this Next was
+/// pressed ([`SendVm::send_epoch`], read with its `begin_draft`). If the
+/// form started another send since (a second Next after a sheet cleanup or
+/// a confirm result freed the form, a Priority review, a sheet left while
+/// sending) or the wallet locked, this is not the draft the user asked for
+/// last: it is dropped (Core's draft expires unused) and nothing else
+/// changes. The guard belongs to the later send, which ends it; a lock and
+/// a completed send have already ended it.
+pub fn land_plain_draft(
+    app: &App,
+    send_vm: &Mutex<SendVm>,
+    review: &Mutex<ReviewVm>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
+    epoch: u64,
+    res: Result<Draft, CoreError>,
+) -> bool {
+    let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    if sg.send_epoch() != epoch {
+        return false;
+    }
+    let mut rg = review.lock().unwrap_or_else(|p| p.into_inner());
+    let was_ok = res.is_ok();
+    let applied = apply_plain_draft(app, &mut sg, &mut rg, res, sheet_tx.is_some());
+    drop(rg);
+    if applied {
+        if let Some(tx) = sheet_tx {
+            let _ = tx.send(super::VmResult::SendSheetOpen { future: false });
+        }
+    } else if was_ok {
+        // A dropped draft posts nothing, so no pump follows: show the
+        // form's own state (Next is back unless a left send is out).
+        sync(app, &mut sg);
+    }
+    applied
 }
 
 /// Apply a plain (Next) `Core::draft_send` result on the UI thread —
@@ -4325,29 +4613,50 @@ pub fn start_priority_review(
 /// the flow): the sheet-open marker / the queued error toast then ride
 /// the result channel, so the direct route/toast writes are skipped —
 /// otherwise the toast would show twice (direct + queued).
+///
+/// P6-X31-R (C1): a draft the sheet did not ask for, or cannot take, is
+/// DROPPED (Core's draft expires unused): the shared sheet now reviews an
+/// asset send (the user pressed the asset form's Send after this Next), its
+/// Confirm is out, a rebuild is out, or a send left while it ran is still
+/// out. Applied, it would replace the draft under a running Confirm, turn
+/// Confirm back on, and a "Wrong password" for the first send would have
+/// the retyped password sign this one. The plain form's own guard ends
+/// (unless a left send holds it: C2). Returns whether the draft is on the
+/// sheet (the caller posts `SendSheetOpen` only then).
 pub fn apply_plain_draft(
     app: &App,
     send_vm: &mut SendVm,
     review: &mut ReviewVm,
     res: Result<Draft, CoreError>,
     via_channel: bool,
-) {
+) -> bool {
     match res {
         Ok(draft) => {
+            if review.is_asset()
+                || review.confirming()
+                || review.building()
+                || send_vm.left_send_out()
+            {
+                send_vm.end_late_draft();
+                return false;
+            }
             review.set_draft(draft);
             sync_review(app, review);
             if !via_channel {
                 app.global::<crate::Router>().set_route(10); // Screen::SendReview
             }
+            true
         }
         Err(e) => {
-            // The form un-busies (retry possible); the error rides the
-            // toast — the sheet stays closed.
-            send_vm.end_draft();
+            // The form un-busies (retry possible; P6-X31-R C2: not while a
+            // left send is out); the error rides the toast — the sheet
+            // stays closed.
+            send_vm.end_late_draft();
             if !via_channel {
                 app.set_toast_ticks(20);
                 app.invoke_toast_show(confirm_error_message(&e).into());
             }
+            false
         }
     }
 }
@@ -5457,6 +5766,78 @@ mod tests {
         );
     }
 
+    /// P6-X31 (fix-check a2 Fable F1): a rebuild's result is tied to its
+    /// press. Cancel (also Escape, Home and the lock, which cancel), a new
+    /// request and any landed draft make the ticket stale, so a late result
+    /// is dropped. Red without the ticket: nothing tells a stale result
+    /// from the awaited one.
+    #[test]
+    fn a_rebuild_ticket_goes_stale_on_cancel_request_or_another_draft() {
+        let ready = |vm: &mut ReviewVm| {
+            vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+            vm.set_future_open(true);
+            vm.set_blocks("100");
+            assert!(vm.begin_future_build().is_some(), "the rebuild starts");
+            let t = vm.build_ticket();
+            assert!(vm.awaits_build(t), "its own result is awaited");
+            t
+        };
+        let mut vm = review_vm();
+        let t = ready(&mut vm);
+        vm.cancel();
+        assert!(!vm.awaits_build(t), "Cancel: the result is stale");
+        assert!(!vm.building());
+
+        let t = ready(&mut vm);
+        let req = review_vm().request().cloned().expect("a request");
+        vm.set_request(req);
+        assert!(!vm.awaits_build(t), "a new request: stale");
+
+        let t = ready(&mut vm);
+        vm.set_draft(fake_draft(REGTEST_ADDR, 100_000_000, None, Vec::new()));
+        assert!(!vm.awaits_build(t), "another draft landed: stale");
+        assert!(!vm.building());
+    }
+
+    /// P6-X31 (fix-check a2 GPT F1): open terms that hold no valid value
+    /// keep Confirm and Build off and say why. They parsed to "no trigger",
+    /// which matched the plain draft, so Confirm sent a plain payment. An
+    /// open, empty expander still confirms the held draft. Red without the
+    /// `expander_error` check in `terms_unbuilt`.
+    #[test]
+    fn invalid_terms_keep_confirm_and_build_off() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        assert!(vm.can_confirm(), "open and empty: the held draft confirms");
+        type FieldSetter = fn(&mut ReviewVm, &str);
+        let cases: [(FieldSetter, &str, String); 4] = [
+            (
+                ReviewVm::set_blocks,
+                "0",
+                "Blocks: Must be more than zero".into(),
+            ),
+            (ReviewVm::set_hours, "1x", "Hours: Digits only".into()),
+            // 30000 days is past i32 seconds: each field parses, the sum
+            // does not (it used to drop out with no line at all).
+            (ReviewVm::set_days, "30000", "Duration is too large".into()),
+            (
+                ReviewVm::set_minutes,
+                "99999999999",
+                format!("Minutes: {}", messages::NUMBER_TOO_LARGE),
+            ),
+        ];
+        for (set, text, line) in cases {
+            set(&mut vm, text);
+            assert!(vm.terms_unbuilt(), "{text:?}: unbuilt terms");
+            assert!(!vm.can_confirm(), "{text:?}: Confirm off");
+            assert!(!vm.can_build(), "{text:?}: Build off");
+            assert_eq!(vm.future_error(), line, "{text:?}: the line says why");
+            set(&mut vm, "");
+            assert!(vm.can_confirm(), "{text:?} cleared: Confirm is back");
+        }
+    }
+
     /// P6-X21-R (delta wave 4, a1 Gemini F5): a sheet with no base request
     /// starts no future build, so `building` cannot stick (no result would
     /// come to clear it, and Confirm waits on `building`). Red without the
@@ -5532,6 +5913,90 @@ mod tests {
         form.land_priority_redraft(req, Ok(draft));
         form.on_lock();
         assert!(!form.priority_offer_shown(), "a lock drops it");
+    }
+
+    /// P6-X31-R (C6): a Priority re-draft asked before the form started
+    /// another send lands stale and leaves no offer; one asked since lands.
+    /// Red without the epoch check: the old re-draft set the offer again
+    /// after the later send had completed.
+    #[test]
+    fn a_priority_redraft_older_than_the_last_send_is_dropped() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        let req = form.build_request().expect("request");
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new());
+        let asked = form.send_epoch();
+        form.begin_draft(); // a later Next ...
+        form.end_draft(); // ... whose send completed
+        assert!(
+            !form.land_priority_redraft_at(asked, req.clone(), Ok(draft.clone())),
+            "the old re-draft is dropped"
+        );
+        assert!(!form.priority_offer_shown(), "no offer for the older send");
+        let asked = form.send_epoch();
+        assert!(form.land_priority_redraft_at(asked, req, Ok(draft)));
+        assert!(form.priority_offer_shown(), "a current re-draft is offered");
+    }
+
+    /// P6-X31-d1 (C5): a lock and a completed send move the send count on,
+    /// so a Priority re-draft asked before either lands stale and leaves no
+    /// offer. Red without the two bumps: the old re-draft set the offer
+    /// again (after a lock, for a draft Core has dropped).
+    #[test]
+    fn a_lock_or_a_completed_send_drops_an_older_priority_redraft() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.set_address(REGTEST_ADDR);
+        form.set_amount("2");
+        let req = form.build_request().expect("request");
+        let draft = fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new());
+        let asked = form.send_epoch();
+        form.on_lock();
+        assert!(
+            !form.land_priority_redraft_at(asked, req.clone(), Ok(draft.clone())),
+            "a re-draft asked before the lock is dropped"
+        );
+        assert!(!form.priority_offer_shown(), "no offer after the lock");
+        let asked = form.send_epoch();
+        form.send_confirmed();
+        assert!(
+            !form.land_priority_redraft_at(asked, req, Ok(draft)),
+            "a re-draft asked before a completed send is dropped"
+        );
+        assert!(!form.priority_offer_shown(), "no offer for the older send");
+    }
+
+    /// P6-X31-d1 (C5 with C1): a lock ends the guard of a Next draft that
+    /// is still out (the draft is stale by its send count and would free
+    /// nothing when it lands), but never the hold of a send left on its
+    /// sheet. Red without `end_late_draft` in `on_lock`: Next stayed off
+    /// for good after the unlock.
+    #[test]
+    fn a_lock_frees_a_draft_guard_but_not_a_left_send() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.begin_draft();
+        let asked = form.send_epoch();
+        form.on_lock();
+        assert_ne!(form.send_epoch(), asked, "the draft out is stale");
+        assert!(!form.draft_in_flight(), "Next works after the unlock");
+        form.hold_for_left_send();
+        form.on_lock();
+        assert!(form.draft_in_flight(), "held by the left send");
+    }
+
+    /// P6-X31-R (C2): a late draft's end frees the form, except while a
+    /// send left on its sheet is out; that send's own end frees it.
+    #[test]
+    fn a_late_draft_never_frees_a_form_held_by_a_left_send() {
+        let mut form = SendVm::new(Chain::Regtest);
+        form.begin_draft();
+        form.end_late_draft();
+        assert!(!form.draft_in_flight(), "no left send: the form is free");
+        form.hold_for_left_send();
+        form.end_late_draft();
+        assert!(form.draft_in_flight(), "held by the left send");
+        form.end_draft();
+        assert!(!form.draft_in_flight() && !form.left_send_out());
     }
 
     /// Cancel drops the draft: everything resets (decision 3).
