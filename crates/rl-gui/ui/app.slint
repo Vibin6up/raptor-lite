@@ -242,6 +242,9 @@ export component App inherits Window {
         else if (Router.route == 22) { onboarding-restore-backup-screen.focus(); }
         else if (Router.route == 23) { second-factor-screen.focus-first(); }
         else if (Router.route == 24) { lock-reset-screen.focus-first(); }
+        // P6-W36: Tools' sheets (the review sheet's box; the export sheet's views after
+        // a keyboard move, and the card's button when it closes): tools.slint focus-sheet.
+        else if (Router.route == 21) { tools-screen.focus-sheet(); }
     }
     property<int> route-seen: Router.route;
     property<int> route-from: 0;
@@ -259,8 +262,23 @@ export component App inherits Window {
     property<int> send-box-seen: !SendReview.sheet-open ? 0
         : SendReview.unlocked ? 1
         : SendReview.code-shown ? 3 : 2;
+    // P6-W36 (delta review a5 F9): a box that comes or goes takes the focus only from
+    // the root or from an unlock control that just went (Lock now, the old box): when
+    // the sending window runs out while the user types in the future's blocks field,
+    // the focus stays there. A hidden panel (0) always hands it to the root.
     changed send-box-seen => {
-        if (Router.route == 10 || Router.route == 11) {
+        if ((Router.route == 10 && (root.send-box-seen == 0 || scope.has-focus || send-review-screen.auth-focused))
+                || (Router.route == 11 && (root.send-box-seen == 0 || scope.has-focus || send-review-future-screen.auth-focused))) {
+            root.focus-current();
+        }
+    }
+    // P6-W36 (W31-R, delta reviews a1 F6 / a5 F5): the same join for Tools' sheets.
+    // The review sheet opens with the window open (no box), its box goes when the
+    // window opens, a sheet closes, the export sheet switches views: each of those
+    // took the focused control away (or left it on the hidden opener) and Escape died.
+    property<int> tools-sheet-seen: tools-screen.sheet-seen;
+    changed tools-sheet-seen => {
+        if (Router.route == 21) {
             root.focus-current();
         }
     }
@@ -322,8 +340,8 @@ export component App inherits Window {
         tx-detail-screen := TxDetailScreen { visible: Router.route == 7; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         futures-screen := FuturesScreen { visible: Router.route == 8; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         send-screen := SendScreen { visible: Router.route == 9; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
-        send-review-screen := SendReviewScreen { visible: Router.route == 10; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
-        send-review-future-screen := SendReviewFutureScreen { visible: Router.route == 11; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        send-review-screen := SendReviewScreen { visible: Router.route == 10; root-focused: scope.has-focus;x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
+        send-review-future-screen := SendReviewFutureScreen { visible: Router.route == 11; root-focused: scope.has-focus;x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         assets-screen := AssetsScreen { visible: Router.route == 12; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         asset-detail-screen := AssetDetailScreen { visible: Router.route == 13; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }
         receive-screen := ReceiveScreen { visible: Router.route == 14; x: root.rail-w; y: root.topbar-h; width: parent.width - root.rail-w; height: parent.height - root.topbar-h; }

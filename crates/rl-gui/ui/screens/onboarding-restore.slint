@@ -73,6 +73,19 @@ component ModeCardKeys inherits FocusScope {
     in-out property<bool> keyboard-focus: false;
     callback pick(mode: int);
 
+    // P6-W36 (delta review a3 F1): the radio role, label and state sit on this focused
+    // stop (they were on the pointer TouchArea, which never holds the focus), and the
+    // default action picks the card as Space does.
+    in property<string> label;
+    in property<bool> checked: false;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.pick(root.mode);
+    }
+
     focus-gained(reason) => {
         root.keyboard-focus = reason != FocusReason.pointer-click;
     }
@@ -446,6 +459,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     width: parent.width;
                                     height: parent.height;
                                     mode: 0;
+                                    label: "Private";
+                                    checked: OnboardingRestore.mode-sel == 0;
                                     pick(m) => {
                                         OnboardingRestore.mode-selected(m);
                                         if (m == 1) {
@@ -457,13 +472,13 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 private-click := TouchArea {
                                     width: parent.width;
                                     height: parent.height;
-                                    accessible-role: AccessibleRole.radio-button;
-                                    accessible-checkable: true;
-                                    accessible-checked: OnboardingRestore.mode-sel == 0;
-                                    accessible-label: "Private";
+                                    accessible-role: none; // P6-W36: the radio is private-key
                                     pointer-event(e) => {
                                         if (e.kind == PointerEventKind.down) {
+                                            // P6-W36 (a3 F1): both cards: a ring left on the other card (Tab to it,
+                                            // then a click here) went stale.
                                             private-key.keyboard-focus = false;
+                                            fast-key.keyboard-focus = false;
                                         }
                                     }
                                     clicked => {
@@ -547,6 +562,8 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                     width: parent.width;
                                     height: parent.height;
                                     mode: 1;
+                                    label: "Fast";
+                                    checked: OnboardingRestore.mode-sel == 1;
                                     pick(m) => {
                                         OnboardingRestore.mode-selected(m);
                                         if (m == 0) {
@@ -558,12 +575,10 @@ export component OnboardingRestoreScreen inherits FocusScope {
                                 fast-click := TouchArea {
                                     width: parent.width;
                                     height: parent.height;
-                                    accessible-role: AccessibleRole.radio-button;
-                                    accessible-checkable: true;
-                                    accessible-checked: OnboardingRestore.mode-sel == 1;
-                                    accessible-label: "Fast";
+                                    accessible-role: none; // P6-W36: the radio is fast-key
                                     pointer-event(e) => {
                                         if (e.kind == PointerEventKind.down) {
+                                            private-key.keyboard-focus = false; // P6-W36 (a3 F1): both cards
                                             fast-key.keyboard-focus = false;
                                         }
                                     }

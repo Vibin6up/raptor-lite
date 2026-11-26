@@ -61,16 +61,44 @@ export global ToolsExport {
     callback export-pressed;
 }
 
+/// P6-W36 (delta review a5 F5): where the sheet puts the focus when a view swap,
+/// a clear or the close destroys the control that held it. UI-only state, so it
+/// stays out of the VM's global. A move that came from the keyboard (or an
+/// assistive tool) focuses the next control with its ring; after a pointer press
+/// nothing is focused and the ring stays off (P6-W35's rule) — app.slint's focus
+/// join has already given the window's root scope the focus, so Escape works.
+export global ExportFocus {
+    // The last press in the sheet was a key: any key in the sheet sets it, a
+    // control pressed with the pointer clears it.
+    in-out property<bool> keyboard: true;
+    // The side the range view focuses: 1 From (on opening), 2 To.
+    in-out property<int> side: 1;
+    // The card's button opened the sheet and gets the focus back when it closes.
+    in-out property<bool> return-pending: false;
+}
+
 /// A side's day button: the day (or the default) left-aligned in an outlined box;
 /// its accessible name says which side ("From: First transaction").
 component ExportDayButton inherits FocusScope {
     in property<string> text;
     in property<string> accessible-text;
     in property<bool> disabled: false;
-    callback clicked;
+    // `keyboard`: Space / Return or the accessible action pressed it (not the pointer).
+    callback clicked(keyboard: bool);
 
     height: Theme.control-h;
     enabled: !root.disabled;
+    // P6-W36 (delta review a5 G1 F9, a5 N1 F4): the focusable node is the button for an
+    // assistive tool — its role, name and default action (the same guarded press as a
+    // key) sit here, not on the TouchArea under it.
+    accessible-role: button;
+    accessible-label: root.accessible-text;
+    accessible-enabled: !root.disabled;
+    accessible-action-default => {
+        if (!root.disabled) {
+            root.clicked(true);
+        }
+    }
 
     property<bool> keyboard-focus: false;
     focus-gained(reason) => {
@@ -79,12 +107,17 @@ component ExportDayButton inherits FocusScope {
     focus-lost(reason) => {
         root.keyboard-focus = false;
     }
+    // P6-W36: the focus without the ring (a pointer press moved it here).
+    public function focus-quiet() {
+        root.focus();
+        root.keyboard-focus = false;
+    }
     key-pressed(event) => {
         if (root.disabled) {
             return reject;
         }
         if (event.text == Key.Space || event.text == Key.Return) {
-            root.clicked();
+            root.clicked(true);
             return accept;
         }
         return reject;
@@ -120,16 +153,14 @@ component ExportDayButton inherits FocusScope {
         width: parent.width;
         height: parent.height;
         enabled: !root.disabled;
-        accessible-role: button;
-        accessible-label: root.accessible-text;
-        accessible-enabled: !root.disabled;
+        accessible-role: none;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 root.keyboard-focus = false;
             }
         }
         clicked => {
-            root.clicked();
+            root.clicked(false);
         }
     }
 }
@@ -141,8 +172,26 @@ component ExportSideRow inherits HorizontalLayout {
     in property<string> clear-text;
     in property<bool> set;
     in property<int> side;
+    // P6-W36: the sheet's focus ask (app.slint's focus join, through tools.slint).
+    in property<int> ask;
     spacing: Theme.s2;
     height: Theme.control-h;
+
+    // P6-W36 (delta review a5 F5): the range view is made again on opening and after
+    // the picker view; the side in play (From on opening, else the side picked) gives
+    // its day button the focus after a keyboard move.
+    function take-focus() {
+        if (ExportFocus.side == root.side && ExportFocus.keyboard) {
+            day.focus();
+        }
+    }
+    init => {
+        root.take-focus();
+    }
+    property<int> asked: root.ask;
+    changed asked => {
+        root.take-focus();
+    }
 
     Text {
         accessible-role: none;
@@ -152,12 +201,14 @@ component ExportSideRow inherits HorizontalLayout {
         color: Theme.muted;
         font-size: Theme.t-body;
     }
-    ExportDayButton {
+    day := ExportDayButton {
         horizontal-stretch: 1;
         text: root.text;
         accessible-text: root.name + ": " + root.text;
         disabled: ToolsExport.busy;
-        clicked => {
+        clicked(keyboard) => {
+            ExportFocus.keyboard = keyboard;
+            ExportFocus.side = root.side;
             ToolsExport.pick-pressed(root.side);
         }
     }
@@ -168,7 +219,17 @@ component ExportSideRow inherits HorizontalLayout {
         tooltip-end: true;
         disabled: ToolsExport.busy;
         clicked => {
+            // P6-W36: the ✕ goes with its date, and a focus it holds would go
+            // with it: the side's day button takes it (its ring only after a key).
+            let held = self.has-focus;
+            ExportFocus.keyboard = self.focus-ring-shown;
+            ExportFocus.side = root.side;
             ToolsExport.clear-pressed(root.side);
+            if (ExportFocus.keyboard) {
+                day.focus();
+            } else if (held) {
+                day.focus-quiet();
+            }
         }
     }
 }
@@ -242,7 +303,28 @@ component ExportZoneRow inherits VerticalLayout {
 
 /// The section card (second in the Tools column; its own bottom gap).
 export component ToolsExportCard inherits VerticalLayout {
+    // P6-W36: the sheet's focus ask (tools.slint), and whether the Tools page shows.
+    in property<int> ask;
+    in property<bool> shown: true;
     padding-bottom: Theme.s3;
+
+    // P6-W36 (delta review a5 F5): the sheet closed (Cancel, Escape, a written file):
+    // the focus goes back to "Export transactions…", with its ring after a key. A
+    // close while Tools is not shown (the lock, another page) hands nothing back.
+    property<int> asked: root.ask;
+    changed asked => {
+        if (!ToolsExport.open && ExportFocus.return-pending) {
+            ExportFocus.return-pending = false;
+            if (ExportFocus.keyboard) {
+                open-button.focus();
+            }
+        }
+    }
+    changed shown => {
+        if (!root.shown) {
+            ExportFocus.return-pending = false;
+        }
+    }
 
     export-card := Rectangle {
         background: Theme.surface;
@@ -276,10 +358,14 @@ export component ToolsExportCard inherits VerticalLayout {
             }
             HorizontalLayout {
                 alignment: start;
-                KitButton {
+                open-button := KitButton {
                     text: "Export transactions…";
                     disabled: !ToolsExport.unlocked || ToolsExport.open;
                     clicked => {
+                        // P6-W36: the sheet opens on From (its ring after a key).
+                        ExportFocus.keyboard = self.focus-ring-shown;
+                        ExportFocus.side = 1;
+                        ExportFocus.return-pending = true;
                         ToolsExport.open-pressed();
                     }
                 }
@@ -298,8 +384,26 @@ export component ToolsExportCard inherits VerticalLayout {
 
 /// The sheet (the Tools review sheet's style: an opaque page with the panel at the
 /// bottom). tools.slint lays it over the page while `ToolsExport.open`.
-export component ToolsExportSheet inherits Rectangle {
-    background: Theme.bg;
+///
+/// P6-W36 (delta review a5 F5): the root is a FocusScope that is never a stop itself:
+/// it sees every key pressed inside the sheet first (the next focus move then shows
+/// its ring), and `ask` (app.slint's focus join, through tools.slint) asks the view
+/// on show for its control: From on opening, the side's day button back from the
+/// picker, the month wheel in the picker.
+export component ToolsExportSheet inherits FocusScope {
+    in property<int> ask;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        ExportFocus.keyboard = true;
+        reject
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
 
     // The sheet covers the page: presses and wheel notches on the backdrop go
     // nowhere (the Tools page under it never scrolls).
@@ -354,6 +458,7 @@ export component ToolsExportSheet inherits Rectangle {
                         clear-text: "Clear start date";
                         set: ToolsExport.from-set;
                         side: 1;
+                        ask: root.ask;
                     }
                     ExportSideRow {
                         name: "To";
@@ -361,6 +466,7 @@ export component ToolsExportSheet inherits Rectangle {
                         clear-text: "Clear end date";
                         set: ToolsExport.to-set;
                         side: 2;
+                        ask: root.ask;
                     }
                     ExportZoneRow { }
                     if ToolsExport.count-text != "": Text {
@@ -416,6 +522,7 @@ export component ToolsExportSheet inherits Rectangle {
                     secondary: true;
                     disabled: ToolsExport.busy;
                     clicked => {
+                        ExportFocus.keyboard = self.focus-ring-shown; // P6-W36
                         ToolsExport.cancel-pressed();
                     }
                 }
@@ -423,6 +530,7 @@ export component ToolsExportSheet inherits Rectangle {
                     text: "Export";
                     disabled: !ToolsExport.export-enabled;
                     clicked => {
+                        ExportFocus.keyboard = self.focus-ring-shown; // P6-W36
                         ToolsExport.export-pressed();
                     }
                 }
@@ -452,6 +560,19 @@ export component ToolsExportSheet inherits Rectangle {
                     year <=> ToolsExport.pick-year;
                     month <=> ToolsExport.pick-month;
                     day <=> ToolsExport.pick-day;
+                    // P6-W36 (delta review a5 F5): a keyboard press of the day button
+                    // opens the picker with the month wheel focused (the arrows roll it).
+                    init => {
+                        if (ExportFocus.keyboard) {
+                            self.focus-first();
+                        }
+                    }
+                    property<int> asked: root.ask;
+                    changed asked => {
+                        if (ExportFocus.keyboard) {
+                            self.focus-first();
+                        }
+                    }
                 }
             }
             HorizontalLayout {
@@ -461,12 +582,14 @@ export component ToolsExportSheet inherits Rectangle {
                     text: "Cancel";
                     secondary: true;
                     clicked => {
+                        ExportFocus.keyboard = self.focus-ring-shown; // P6-W36
                         ToolsExport.pick-cancelled();
                     }
                 }
                 KitButton {
                     text: "Done";
                     clicked => {
+                        ExportFocus.keyboard = self.focus-ring-shown; // P6-W36
                         ToolsExport.pick-done();
                     }
                 }
