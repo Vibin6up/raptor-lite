@@ -451,6 +451,32 @@ fn fetch_history_page(
 /// stay in the loop; a dropped row does not count against the budget, and
 /// the cursor advances until the page comes back short.
 pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummary>, CoreError> {
+    history_rows(rt, q, false)
+}
+
+/// P6-X23: every wallet tx with a time in `from..=to`, newest first,
+/// whatever it moved — the base RTM view and every asset's view in one
+/// read ([`crate::api::Core::history_all`], the CSV export's).
+pub(crate) fn history_every_view(
+    rt: &CoreRuntime,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Result<Vec<TxSummary>, CoreError> {
+    let q = HistoryQuery {
+        from,
+        to,
+        ..HistoryQuery::default()
+    };
+    history_rows(rt, &q, true)
+}
+
+/// [`history`]'s rows; `every_view` keeps a row whatever its asset legs
+/// (the asset filter and the base view's RTM-neutral cut are skipped).
+fn history_rows(
+    rt: &CoreRuntime,
+    q: &HistoryQuery,
+    every_view: bool,
+) -> Result<Vec<TxSummary>, CoreError> {
     let db = rt.db.as_ref().ok_or(CoreError::NoWallet)?;
     let conn = db.conn();
     let labels = load_labels(conn)?;
@@ -545,6 +571,7 @@ pub(crate) fn history(rt: &CoreRuntime, q: &HistoryQuery) -> Result<Vec<TxSummar
             }
             let involves = |want: &str| assets.iter().any(|a| a == &want.to_ascii_lowercase());
             match &q.asset_id {
+                _ if every_view => {}
                 Some(want) if involves(want) => {}
                 // Base RTM view: every tx that moves RTM — entries without an
                 // asset id, plus asset txs whose RTM legs move value (the RTM
@@ -910,12 +937,22 @@ pub(crate) fn tx_detail(rt: &CoreRuntime, txid: Txid) -> Result<Option<TxDetail>
             Some((amt, addr)) => {
                 sum_in = sum_in.saturating_add(amt as u64);
                 let addr_enum = Address::parse(&addr, &rt.params).ok();
+                let script = prev_script(conn, prev, addr_enum.as_ref())?;
+                // P6-X23: the asset an asset coin of ours carried, read from
+                // the coin's own script as an output's is (spec 06) — the
+                // wallet's asset net needs both sides.
+                let s = Script::new(script.clone());
+                let asset = if s.is_asset_script() {
+                    s.asset_transfer().ok()
+                } else {
+                    None
+                };
                 inputs.push(ScriptView {
-                    script: prev_script(conn, prev, addr_enum.as_ref())?,
+                    script,
                     address: addr_enum,
                     value_sats: Some(amt as u64),
                     is_ours: true, // the coin is tracked — it pays a known address
-                    asset: None,   // asset transfer data rides outputs (spec 06)
+                    asset,
                 });
             }
             None => {
