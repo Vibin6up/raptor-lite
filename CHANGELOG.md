@@ -16,14 +16,16 @@ needed — the wallet keeps working if the Electrum servers disappear.
 
 - Desktop wallet app (Slint UI) with Home, Activity, Transaction detail, Futures, Assets,
   Asset detail, Receive, Send, Address book, Tools and Settings screens, in light and dark
-  themes and three colour schemes, down to a 480×360 window.
+  themes and three colour schemes (a new install starts light, in Blue), down to a 480×360
+  window.
 - A scriptable command-line front-end (`rl-cli`) with `--json` output and typed exit codes.
 - Wallet creation: a 24-word BIP39 mnemonic, a vault password and a three-word verification
   step. The words can be shown again later, only with your password (Settings → Security).
 - Restore and import: a private full-history restore over P2P, a verified Electrum fast
   restore, or an import from a `dumpwallet` file, a WIF key or an account xpub; a restore
   birthday bounds how far back the scan goes. A scan that stops while it stores a block's
-  payments scans that block again, so no payment is skipped.
+  payments scans that block again, so no payment is skipped. The same holds when the chain
+  reorganises during a scan, even if the app closes before the scan ends.
 - Receiving: the next unused receive address, with optional labels.
 - Sending: RTM spends with the **Minimum** (1 sat/vB, the default) and **Priority** (2 sat/vB)
   fee presets or a custom sat/vB rate, **Send all**, **Fee included**, a fiat-amount mode, the
@@ -31,8 +33,10 @@ needed — the wallet keeps working if the Electrum servers disappear.
   **Send again at Priority (2 sat/vB)** after the network refuses a send for its fee.
 - A payment is saved in the wallet before it is sent, so a crash or a closed app during the
   send can't forget it or free its coins. One peer's reject never fails a send on its own: it
-  takes two, and when only one peer took the payment, one more from another part of the network
-  is asked.
+  takes rejects from two peers in different parts of the network, and when the peers that
+  rejected it share one part, one more peer from another part is asked. A refused send is taken
+  back out of the wallet, so you can send again; an unconfirmed one keeps its coins reserved
+  until it confirms (up to 48 h).
 - The sending window: sending needs a 5-minute window that the code (two-step unlock on) or the
   password opens; with **Ask again before sending** off (Settings → Security) there is no window.
 - Two-step unlock (2FA): a code from an authenticator app at every unlock and for the
