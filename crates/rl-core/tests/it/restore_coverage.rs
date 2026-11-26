@@ -52,12 +52,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rl_core::api::{
-    Core, CoreConfig, CreateWallet, Event, HistoryQuery, RestoreSource, RestoreWallet,
-    SecretString, SyncPhase, TxStatus,
+    Core, CoreConfig, CoreError, CreateWallet, Event, HistoryQuery, RestoreSource, RestoreWallet,
+    SecretString, SendAmount, SendRequest, SyncPhase, TxStatus,
 };
+use rl_core::broadcast::Broadcaster;
 use rl_core::spv::{
     ClPhase, HeaderPhase, MempoolPhase, PumpRound, PumpScanBatch, ScanPhase, SpvError, SpvEvent,
-    SpvSide, spv_pump,
+    SpvSide, spv_own_tracked, spv_pump,
 };
 use rl_core::{Address, Chain, set_spv_side, spv_startup};
 use rl_electrum::scripthash_of_script;
@@ -2600,4 +2601,232 @@ fn a_backup_restored_while_the_app_runs_flips_its_rows_like_a_startup() {
         while_running, at_startup,
         "the mid-run attach reports the same Final flips as a startup"
     );
+}
+
+// ---- P6-X45b ----
+// Own sends of a wallet that arrived while the app runs: a send made
+// before the runtime has attached the wallet's ledger, and the unmined own
+// sends a backup brings with it.
+
+/// A broadcaster that takes every transaction, as a peer that relays it.
+#[derive(Default)]
+struct TakesAll {
+    sent: Mutex<Vec<RawTx>>,
+}
+
+impl Broadcaster for TakesAll {
+    fn broadcast<'a>(
+        &'a self,
+        tx: &'a RawTx,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Txid, CoreError>> + Send + 'a>>
+    {
+        self.sent.lock().unwrap().push(tx.clone());
+        let id = tx.txid();
+        Box::pin(async move { Ok(id) })
+    }
+}
+
+/// Wire the production wrapper (the own send is recorded before it goes
+/// out) over a [`TakesAll`].
+fn x45b_broadcaster() -> Arc<TakesAll> {
+    let peers = Arc::new(TakesAll::default());
+    rl_core::set_broadcaster(Arc::new(rl_core::RecordingBroadcaster::new(peers.clone())))
+        .expect("the broadcaster wires");
+    peers
+}
+
+fn x45b_password() -> SecretString {
+    SecretString::new(X45_PASSWORD.to_string())
+}
+
+/// A payment of `sats` to an address that is not the wallet's.
+fn x45b_pay(sats: u64) -> SendRequest {
+    SendRequest {
+        to: Address::p2pkh(Hash160::of(&[0xAB; 20])),
+        amount: SendAmount::Sats(sats),
+        label: None,
+        fee_rate_sats_per_vb: None,
+        future: None,
+    }
+}
+
+/// How many coins of the wallet file are not spent or held by a send.
+fn x45b_free_coins(dir: &Path, name: &str) -> i64 {
+    let db = dir
+        .join("main")
+        .join("wallets")
+        .join(format!("{name}.sqlite"));
+    rusqlite::Connection::open(db)
+        .expect("the wallet file opens")
+        .query_row(
+            "SELECT COUNT(*) FROM utxos WHERE spent_by_txid IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the coin count reads")
+}
+
+/// A backup of a wallet that holds one confirmed [`COIN_SATS`] coin (6
+/// confirmations at [`TIP`]); with `unmined_send`, also one own send of a
+/// quarter of it that no block has taken. Returns the backup file and that
+/// send's txid.
+fn x45b_backup(tag: &str, unmined_send: bool) -> (PathBuf, Option<Txid>) {
+    let payee = mnemonic_first_address(&format!("{tag}-probe"));
+    let coin = pay_tx(&payee, 45);
+    let coin_id = coin.txid();
+    let (_dir, core, _side) = hand_over_app(&format!("{tag}-src"), Some((coin, TIP - 5)), TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = restore_while_running(&core, "src-1", BIRTHDAY);
+    for round in 1..=3 {
+        spv_pump().unwrap_or_else(|e| panic!("backup round {round}: {e}"));
+    }
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    assert!(
+        hist.iter().any(|t| t.txid == coin_id),
+        "the coin is booked before the backup"
+    );
+    let send = unmined_send.then(|| {
+        let _peers = x45b_broadcaster();
+        rt.block_on(core.unlock(x45b_password()))
+            .expect("the wallet unlocks");
+        let draft = rt
+            .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+            .expect("the send drafts");
+        let txid = rt
+            .block_on(core.confirm(draft.id, x45b_password()))
+            .expect("the send goes out");
+        assert!(spv_own_tracked(txid), "the source app rebroadcasts it");
+        txid
+    });
+    // A backup file may not sit inside the data folder.
+    let backup = data_dir(&format!("{tag}-file")).join("wallet.backup");
+    rt.block_on(core.backup_wallet(backup.clone(), x45b_password(), None))
+        .expect("the backup is written");
+    core.stop();
+    (backup, send)
+}
+
+/// Scenario 19 (P6-X45b, X45 review C1): **a send made while the wallet is
+/// there but the runtime has not attached its ledger is recorded like any
+/// other.** A backup with a coin is restored while the app runs, and the
+/// round that attaches it fails (the wallet db is write-locked, as in
+/// scenario 15). The user then sends. Before the fix the runtime took the
+/// send for one with no wallet: no history row, no hold on its inputs, and
+/// the payment went out; a second send could pick the same coin. The row
+/// and the hold must be on disk before the broadcast, the rebroadcast
+/// registry must know the tx, and the next good attach must leave ONE row.
+#[test]
+fn a_send_before_the_ledger_is_attached_is_recorded_and_holds_its_inputs() {
+    let (backup, _) = x45b_backup("x45b-own", false);
+    let (dir, core, _side) = hand_over_app("x45b-own-run", None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the backup's coin");
+
+    // The attach round fails: the wallet is in the slot, its ledger is not
+    // attached to the runtime.
+    let db = dir.join("main").join("wallets").join("bk-1.sqlite");
+    let blocker = rusqlite::Connection::open(&db).expect("the second connection opens");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the second connection takes the write lock");
+    spv_pump().expect_err("the round fails while the wallet db is write-locked");
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the write lock is released");
+    drop(blocker);
+
+    // (a) The send: its row and the hold on its inputs.
+    let peers = x45b_broadcaster();
+    rt.block_on(core.unlock(x45b_password()))
+        .expect("the wallet unlocks");
+    let draft = rt
+        .block_on(core.draft_send(x45b_pay(COIN_SATS / 4)))
+        .expect("the send drafts");
+    let txid = rt
+        .block_on(core.confirm(draft.id, x45b_password()))
+        .expect("the send goes out");
+    let sent = peers.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "one broadcast");
+    let rows = |core: &CoreOnly| {
+        rt.block_on(core.history(HistoryQuery::default()))
+            .into_iter()
+            .filter(|t| t.txid == txid)
+            .collect::<Vec<_>>()
+    };
+    let recorded = rows(&core);
+    assert_eq!(recorded.len(), 1, "the send has its history row");
+    assert_eq!(recorded[0].height, None, "not mined: {:?}", recorded[0]);
+    // The coin is held; the one free coin is the send's change.
+    assert_eq!(
+        x45b_free_coins(&dir, "bk-1"),
+        1,
+        "the coin is held, the change is the wallet's"
+    );
+    let again = rt.block_on(core.draft_send(x45b_pay(COIN_SATS * 4 / 5)));
+    assert!(
+        again.is_err(),
+        "a second send cannot pick the held coin (the change is too small): {again:?}"
+    );
+    assert!(
+        spv_own_tracked(txid),
+        "the rebroadcast registry learned the send"
+    );
+
+    // (b) The next good attach: one row, and a repeat of the same
+    // transaction is known.
+    for round in 2..=4 {
+        spv_pump().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    assert_tip_handed_over(&dir, "bk-1");
+    assert_eq!(rows(&core).len(), 1, "one row after the attach");
+    assert!(spv_own_tracked(txid));
+    let wrapper = rl_core::RecordingBroadcaster::new(peers.clone());
+    rt.block_on(wrapper.broadcast(&sent[0]))
+        .expect("the repeat goes out");
+    assert_eq!(rows(&core).len(), 1, "a repeat books nothing new");
+    assert_eq!(
+        rt.block_on(core.history(HistoryQuery::default())).len(),
+        2,
+        "the coin and the send"
+    );
+    assert_eq!(x45b_free_coins(&dir, "bk-1"), 1, "the coin stays held");
+
+    core.stop();
+}
+
+/// Scenario 20 (P6-X45b, X45 review, outside note 1): **a backup's unmined
+/// own send is rebroadcast again without a restart.** The registry was
+/// loaded from the ledger only at startup, so a backup attached while the
+/// app runs kept its unconfirmed send out of the rebroadcast and the 48 h
+/// rule until the app was started again.
+#[test]
+fn a_backup_attached_while_the_app_runs_brings_its_unmined_own_sends() {
+    let (backup, send) = x45b_backup("x45b-unmined", true);
+    let send = send.expect("the backup holds an unmined own send");
+    let (_dir, core, _side) = hand_over_app("x45b-unmined-run", None, TIP);
+    spv_startup().expect("the wallet-less startup reaches its steady state");
+    assert!(!spv_own_tracked(send), "a fresh app tracks nothing");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("tokio runtime builds");
+    rt.block_on(core.restore_backup(backup, "bk-1".into(), x45b_password()))
+        .expect("the backup restores while the app runs");
+    spv_pump().expect("the round that attaches the wallet");
+    let hist = rt.block_on(core.history(HistoryQuery::default()));
+    let row = hist
+        .iter()
+        .find(|t| t.txid == send)
+        .expect("the backup's send is in the history");
+    assert_eq!(row.height, None, "not mined: {row:?}");
+    assert!(
+        spv_own_tracked(send),
+        "the attach put the unmined own send back into the rebroadcast registry"
+    );
+
+    core.stop();
 }

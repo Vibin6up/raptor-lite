@@ -1,8 +1,5 @@
 # P6-X52a (spv pump / coverage-gate follow-ups from the two P6-X34-d1 reviews; stacked on P6-X34)
 crates/rl-core/src/spv.rs
 crates/rl-core/tests/recheck_pause.rs
-crates/rl-spv/src/live/mod.rs
-crates/rl-core/src/live.rs
 crates/rl-core/tests/it/restore_coverage.rs
-.cards/P6-X34.owns
 .cards/P6-X52a.owns
