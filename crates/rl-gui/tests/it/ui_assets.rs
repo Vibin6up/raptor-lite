@@ -1009,6 +1009,116 @@ fn a_lock_while_an_asset_send_broadcasts_keeps_send_off_until_it_lands() {
     );
 }
 
+/// P6-X31 (fix-check a2 GPT F2): an asset draft still out when a lock
+/// leaves a PLAIN send's sheet mid-broadcast. It lands behind the lock
+/// screen and is dropped, but the asset form stays frozen with the plain
+/// form until that send's result lands (Core holds its inputs). Red before
+/// P6-X31: the dropped draft unfroze the asset form, so Send was on after
+/// the unlock while the first payment was still being sent.
+#[test]
+fn a_late_asset_draft_keeps_the_forms_frozen_while_a_plain_send_is_out() {
+    let gam = aid("gam");
+    let ((app, vm, fake, review), send_vm) = setup_asset_send_with_form(&gam);
+    let door: Arc<dyn rl_gui::vm::send::ReviewDoor> = fake.clone();
+    // 1. The detail's Send: the asset draft goes out and stays out.
+    asset_send_pressed(app.as_ref(), &fake);
+    let asset_done = fake.done.lock().unwrap().take().expect("captured");
+
+    // 2. A plain send's sheet opens the way a landed Next draft opens it
+    //    (the form's guard, `SendSheetOpen`, the draft), and its Confirm
+    //    goes out.
+    let to = Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address");
+    let plain = Draft {
+        id: DraftId(7),
+        inputs: Vec::new(),
+        outputs: vec![ScriptView {
+            script: vec![0x76, 0xa9, 0x14, 0x00],
+            address: Some(to),
+            value_sats: Some(200_000_000),
+            is_ours: false,
+            asset: None,
+        }],
+        miner_fee_sats: 20_000,
+        special_fee_sats: None,
+        size_bytes: 226,
+        warnings: Vec::new(),
+        change_index: None,
+        asset_change_index: None,
+    };
+    send_vm.lock().unwrap().begin_draft();
+    let tx = vm.lock().expect("vm lock").results_sender();
+    tx.send(vm::VmResult::SendSheetOpen { future: false })
+        .expect("queues");
+    {
+        let mut sg = send_vm.lock().unwrap();
+        let mut rg = review.lock().unwrap();
+        rl_gui::vm::send::apply_plain_draft(&app, &mut sg, &mut rg, Ok(plain), true);
+    }
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::SendReview.discriminant(),
+        "the plain sheet is open"
+    );
+    confirm_asset_by_hand(app.as_ref(), &fake);
+    assert!(review.lock().unwrap().confirming(), "the broadcast runs");
+
+    // 3. The lock, then the asset draft lands behind it.
+    vm.lock().expect("vm lock").lock_pressed();
+    asset_lock_screen(app.as_ref(), &vm, "the lock screen");
+    asset_done(Ok(asset_draft(&gam, false, None, 200_000_000)));
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    asset_lock_screen(app.as_ref(), &vm, "the late asset draft opens nothing");
+
+    // 4. The unlock: both forms stay frozen while the plain send is out.
+    tx.send(vm::VmResult::Unlock(Ok(()))).expect("queues");
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::AssetDetail.discriminant(),
+        "back on the asset detail"
+    );
+    assert!(
+        !find(&app, "Send").accessible_enabled().unwrap_or(false),
+        "the asset form's Send stays off while the plain send is out"
+    );
+    assert!(
+        send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form stays frozen too"
+    );
+
+    // 5. The plain send lands: both forms are free.
+    rl_gui::vm::send::land_confirm(
+        &app,
+        &review,
+        &send_vm,
+        &door,
+        Some(&tx),
+        DraftId(7),
+        Ok(Txid::of(&[3])),
+    );
+    assert!(vm.lock().expect("vm lock").pump_results());
+    flush();
+    assert_eq!(
+        app.get_route_mirror(),
+        Screen::Home.discriminant(),
+        "the send lands on Home"
+    );
+    assert!(
+        !send_vm.lock().unwrap().draft_in_flight(),
+        "the plain form is free"
+    );
+    vm.lock().expect("vm lock").open_asset_detail(gam.clone());
+    flush();
+    assert!(
+        !app.global::<rl_gui::AssetDetail>().get_send_busy(),
+        "the asset form is free"
+    );
+}
+
 /// a2 GPT F2 (judged: rejected): an asset confirm that lands while the lock
 /// screen is up goes through the production closure (`land_confirm` with
 /// the results channel). The closure writes no route, so the shown screen

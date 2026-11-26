@@ -827,6 +827,11 @@ pub struct AppVm {
     /// frozen until [`VmResult::ConfirmLanded`]; an unlock meanwhile says
     /// the payment is still being sent.
     left_while_sending: bool,
+    /// P6-X31 (fix-check a2 Fable F2): the refusal of a send left by a lock
+    /// (a wrong password or code, the window shut) that landed while the
+    /// lock screen was up. Its toast shows after the next unlock; a lock
+    /// reset drops it. Only the message (no secret) is kept.
+    refusal_while_locked: Option<String>,
     /// P6-X04 (finding 121): Show-words results still on their way whose
     /// request was dropped (the wallet locked, or Security was opened
     /// again); each one is thrown away when it lands.
@@ -1121,6 +1126,7 @@ impl AppVm {
             unlock_weak: false,
             sent_while_locked: None,
             left_while_sending: false,
+            refusal_while_locked: None,
             stale_words_results: 0,
             save_lost_to_lock: false,
             data_dir: None,
@@ -2546,6 +2552,15 @@ impl AppVm {
                                 sticky: false,
                             });
                         }
+                        // P6-X31 (fix-check a2 Fable F2): the refusal of a
+                        // send that landed behind the lock screen.
+                        if let Some(message) = self.refusal_while_locked.take() {
+                            self.push_toast(Toast {
+                                kind: ToastKind::Error,
+                                message,
+                                sticky: false,
+                            });
+                        }
                         // P6-X13 item 2: the lock dropped an open Save
                         // dialog's answer — say so once, now.
                         if std::mem::take(&mut self.save_lost_to_lock) {
@@ -3017,6 +3032,10 @@ impl AppVm {
                     // when it locked).
                     if self.lock_screen_up() {
                         self.drop_late_send_sheet();
+                    } else if future && !self.review_holds_future_draft() {
+                        // P6-X31 (fix-check a2 Fable F1): the rebuilt draft
+                        // landed, then the sheet was left (Cancel, Escape,
+                        // Home) before this pump: its route stays closed.
                     } else {
                         self.send_sheet_opened(future);
                     }
@@ -3366,7 +3385,7 @@ impl AppVm {
         // P6-V19c: the Security page's code wait counts down too.
         self.on_security_tick(now);
         // P6-V21: the setup page's 5-minute close and the two waits.
-        self.on_second_factor_tick(now);
+        self.on_second_factor_tick_at(now, now_wall);
         // P6-V26: the Tools card's debounced plan, its run's status poll
         // (also while locked — a lock never stops a run) and countdown.
         self.tools_tick();
@@ -5750,7 +5769,19 @@ impl AppVm {
     /// plain review — or 11 — the future review), so this pump's
     /// `sync_all` writes the sheet route instead of the form's, and a
     /// later Escape / cancel can pop back to it.
+    ///
+    /// P6-X31: a sheet route already on top (the plain review a "Build
+    /// future send" rebuilt) is REPLACED, not stacked on. Stacked, one
+    /// Cancel or Escape on the future sheet popped back to an empty plain
+    /// sheet (its draft gone), and the second cleanup from there found
+    /// `confirming` already cleared.
     pub fn send_sheet_opened(&mut self, future: bool) {
+        if matches!(
+            self.router.current(),
+            Screen::SendReview | Screen::SendReviewFuture
+        ) {
+            let _ = self.router.go_back();
+        }
         self.router.navigate(if future {
             Screen::SendReviewFuture
         } else {
@@ -5797,16 +5828,35 @@ impl AppVm {
             let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
             if sending {
                 sg.begin_draft();
-            } else {
+            } else if !self.left_while_sending {
+                // P6-X31 (fix-check a2 GPT F2): a later sheet cleanup finds
+                // `confirming` already cleared by the first one. While the
+                // left send is still out its result ends the guards
+                // (`land_confirm`, then `ConfirmLanded`), never a cleanup.
                 sg.end_draft();
             }
         }
+    }
+
+    /// P6-X31: the shared review sheet holds a rebuilt future draft (the
+    /// future sheet's route opens only over that draft).
+    fn review_holds_future_draft(&self) -> bool {
+        self.asset_review.as_ref().is_some_and(|r| {
+            let rg = r.lock().unwrap_or_else(|p| p.into_inner());
+            rg.has_draft() && rg.is_future()
+        })
     }
 
     /// P6-X21: a confirm landed ([`VmResult::ConfirmLanded`]). When its
     /// sheet had been left while it ran, the forms unfreeze, and a refusal
     /// the sheet would have shown (a wrong password or code, the window
     /// shut) becomes a toast, since no sheet is there to show it.
+    ///
+    /// P6-X31 (fix-check a2 Fable F2): with the lock screen up the refusal
+    /// waits for the unlock ([`Self::refusal_while_locked`], as a success's
+    /// "Sent …" waits in `sent_while_locked`): a red "Wrong password" over
+    /// the lock screen read as a failed unlock. The forms unfreeze at once
+    /// either way.
     fn confirm_landed(&mut self, refusal: Option<String>) {
         if !std::mem::take(&mut self.left_while_sending) {
             return;
@@ -5814,11 +5864,15 @@ impl AppVm {
         self.assets.end_send();
         self.sections.assets.dirty = true;
         if let Some(message) = refusal {
-            self.push_toast(Toast {
-                kind: ToastKind::Error,
-                message,
-                sticky: false,
-            });
+            if self.lock_screen_up() {
+                self.refusal_while_locked = Some(message);
+            } else {
+                self.push_toast(Toast {
+                    kind: ToastKind::Error,
+                    message,
+                    sticky: false,
+                });
+            }
         }
     }
 
@@ -5845,22 +5899,33 @@ impl AppVm {
     /// screen); the asset context the Send press recorded on the review VM
     /// goes and the asset form unfreezes, so Send works after the unlock.
     /// The plain form is not touched (its own guard may be holding a send).
+    ///
+    /// P6-X31 (fix-check a2 GPT F2): while a send left by the lock is still
+    /// out (`left_while_sending`), the asset form stays frozen: that send's
+    /// [`VmResult::ConfirmLanded`] unfreezes it, not this late draft.
     fn drop_late_asset_draft(&mut self) {
         if let Some(r) = &self.asset_review {
             r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
         }
-        self.assets.end_send();
+        if !self.left_while_sending {
+            self.assets.end_send();
+        }
         self.sections.assets.dirty = true;
     }
 
     /// P6-X04 (finding 119): a draft landed behind the lock screen. No
     /// route change; the sheet's draft is dropped and the form's in-flight
     /// guard clears, so Next works again after the unlock.
+    ///
+    /// P6-X31 (fix-check a2 Fable F1 / GPT F2): not while a send left by
+    /// the lock is still out — its result ends the guard (`land_confirm`).
     fn drop_late_send_sheet(&mut self) {
         if let Some(r) = &self.asset_review {
             r.lock().unwrap_or_else(|p| p.into_inner()).cancel();
         }
-        if let Some(send_vm) = &self.send_vm {
+        if !self.left_while_sending
+            && let Some(send_vm) = &self.send_vm
+        {
             send_vm
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())

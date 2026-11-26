@@ -876,10 +876,13 @@ impl SendVm {
         });
     }
 
-    /// The "Send again at Priority" button shows.
+    /// The "Send again at Priority" button shows. P6-X31 (fix-check a2
+    /// Gemini F1): never while a send is out (a late re-draft, or an asset
+    /// send left by Home): its sheet would offer a second Confirm beside
+    /// the send Core still holds. The offer waits behind the guard.
     #[must_use]
     pub fn priority_offer_shown(&self) -> bool {
-        self.priority_offer.is_some()
+        self.priority_offer.is_some() && !self.in_flight
     }
 
     /// Take the offer (single use): the re-draft and the request the
@@ -2126,6 +2129,12 @@ pub struct ReviewVm {
     ack_ten_years: bool,
     /// A future rebuild `draft_send` is in flight (Build stays busy).
     building: bool,
+    /// P6-X31 (fix-check a2, Fable F1): the rebuild the sheet waits for, by
+    /// ticket. [`Self::begin_future_build`] takes a new one; a Cancel (also
+    /// Escape, Home or a lock: they cancel through the same path), a new
+    /// request and any landed draft move it on, so a result for an older
+    /// ticket finds [`Self::awaits_build`] false and is dropped.
+    build_ticket: u64,
     /// P6-V01 (Fable 001/006/008): the next [`sync_review`] writes the
     /// expander texts into the fields and clears the password box. Set
     /// only where the VM means to replace what the boxes show (a new draft
@@ -2196,6 +2205,7 @@ impl ReviewVm {
             ack_one_year: false,
             ack_ten_years: false,
             building: false,
+            build_ticket: 0,
             push_fields: false,
             auth: SheetAuth::Password,
             second_factor: false,
@@ -2216,6 +2226,7 @@ impl ReviewVm {
         self.asset_request = None;
         self.asset_display = None;
         self.same_coins = false;
+        self.forget_build(); // P6-X31: a new sheet visit waits for no old rebuild
     }
 
     /// P6-V06-F1: mark this sheet as the "Send again at Priority" re-draft
@@ -2285,6 +2296,7 @@ impl ReviewVm {
         self.asset_display = Some((name, decimals));
         self.request = None;
         self.same_coins = false;
+        self.forget_build(); // P6-X31: as `set_request`
     }
 
     /// The asset request the sheet reviews, when this is an asset send.
@@ -2494,6 +2506,8 @@ impl ReviewVm {
             self.reset_expander();
         }
         self.building = false;
+        // P6-X31: no rebuild started before this draft may land on it.
+        self.build_ticket = self.build_ticket.wrapping_add(1);
         self.confirming = false;
         self.confirm_error.clear();
         self.txid = None;
@@ -2668,22 +2682,52 @@ impl ReviewVm {
     /// the result lands through [`Self::set_draft`]. `None` = not ready —
     /// the error line says why.
     pub fn begin_future_build(&mut self) -> Option<FutureParams> {
-        // P6-V06-F1: a belt under the hidden expander — a same-coins
-        // re-draft never becomes a fresh, freely selected draft.
-        if self.same_coins {
-            return None;
-        }
-        // P6-X21-R: no rebuild while a confirm is out, or after it sent. A
-        // rebuilt draft lands as a fresh sheet (`set_draft` clears
-        // `confirming`) beside the send Core still holds, and its Confirm
-        // would pay a second time from other coins.
-        if self.confirming || self.txid.is_some() {
+        if !self.can_build() {
             return None;
         }
         let p = self.build_future()?;
         self.building = true;
+        self.build_ticket = self.build_ticket.wrapping_add(1);
         self.pending_future = Some(p);
         Some(p)
+    }
+
+    /// "Build future send" may start a rebuild: the terms are ready, and
+    /// the rule below holds. One rule for the button, Enter
+    /// ([`sync_review`]'s `future-ready`) and [`Self::begin_future_build`]
+    /// (P6-X31, fix-check a2 GPT F5: the button used to ignore the txid).
+    ///
+    /// - P6-V06-F1: a same-coins re-draft never becomes a fresh, freely
+    ///   selected draft (a belt under the hidden expander).
+    /// - P6-X21-R: no rebuild while a confirm is out, or after it sent. A
+    ///   rebuilt draft lands as a fresh sheet beside the send Core still
+    ///   holds, and its Confirm would pay a second time from other coins.
+    #[must_use]
+    pub fn can_build(&self) -> bool {
+        !self.same_coins && !self.confirming && self.txid.is_none() && self.future_ready()
+    }
+
+    /// P6-X31: the ticket of the rebuild just started (read right after
+    /// [`Self::begin_future_request`]; its result carries it back).
+    #[must_use]
+    pub fn build_ticket(&self) -> u64 {
+        self.build_ticket
+    }
+
+    /// P6-X31 (fix-check a2: Fable F1, GPT F2): the sheet still waits for
+    /// the rebuild that took `ticket`. False once the user left the sheet
+    /// (Cancel, Escape, Home, a lock), a new request was recorded or any
+    /// draft landed: that result is stale and must not touch the sheet.
+    #[must_use]
+    pub fn awaits_build(&self, ticket: u64) -> bool {
+        self.building && self.build_ticket == ticket
+    }
+
+    /// P6-X31: no rebuild in flight is waited for any more.
+    fn forget_build(&mut self) {
+        self.building = false;
+        self.pending_future = None;
+        self.build_ticket = self.build_ticket.wrapping_add(1);
     }
 
     /// The request rebuilt with `params` (the future wrapper added).
@@ -2798,12 +2842,22 @@ impl ReviewVm {
     /// built yet, or left by a failed rebuild. Confirm signs the held draft
     /// (plain, or the future as last built), so it waits until the shown
     /// terms are the draft's again: Build, the switch off, or the terms put
-    /// back. Text that parses to no trigger shows no lock (the line is
-    /// empty, the error line names the field) and counts as no terms.
+    /// back.
+    ///
+    /// P6-X31 (fix-check a2 GPT F1): text that holds no valid value (a
+    /// field error such as "Digits only", or days, hours and minutes that
+    /// add up past the limit) counts as unbuilt terms too. It parses to no
+    /// trigger, which used to compare equal to a plain draft's "no future":
+    /// a future request then fell back to a confirmable plain send. Empty
+    /// fields are still no terms (an open, empty expander confirms the
+    /// held draft).
     #[must_use]
     pub fn terms_unbuilt(&self) -> bool {
         if !self.future_open {
             return false;
+        }
+        if self.expander_error().is_some() {
+            return true;
         }
         let v = self.parse_expander();
         let shown = v
@@ -2847,7 +2901,8 @@ impl ReviewVm {
     pub fn cancel(&mut self) {
         self.draft = None;
         self.future = None;
-        self.pending_future = None;
+        // P6-X31 (fix-check a2 Fable F1): a rebuild still out lands stale.
+        self.forget_build();
         self.reset_expander();
         self.confirming = false;
         self.confirm_error.clear();
@@ -2883,11 +2938,12 @@ impl ReviewVm {
         }
     }
 
-    /// Revalidate after an edit / an ack change: the error line follows
-    /// (1) a field parse error (0 / signs / overflow), else (2) the long-
-    /// lock acks (decision 2: over a year needs the "I understand" box,
-    /// over ten years BOTH — the tiers stack, P4F-1).
-    fn revalidate_future(&mut self) {
+    /// The expander text that holds no valid value: the first field parse
+    /// error (0 / signs / overflow, named by its field), else days, hours
+    /// and minutes that each parse but add up past the limit (P6-X31,
+    /// fix-check a2 GPT F1: that sum used to drop out silently — no
+    /// trigger, no error line). `None` = every typed field is a value.
+    fn expander_error(&self) -> Option<String> {
         let field_err = [
             ("Blocks", self.blocks.as_str()),
             ("Days", self.days.as_str()),
@@ -2905,7 +2961,28 @@ impl ReviewVm {
                 Err(msg) => Some(format!("{name}: {msg}")),
             }
         });
-        if let Some(e) = field_err {
+        if field_err.is_some() {
+            return field_err;
+        }
+        let v = self.parse_expander();
+        if v.days.is_none() && v.hours.is_none() && v.minutes.is_none() {
+            return None;
+        }
+        dhd_to_seconds(
+            v.days.unwrap_or(0),
+            v.hours.unwrap_or(0),
+            v.minutes.unwrap_or(0),
+        )
+        .err()
+    }
+
+    /// Revalidate after an edit / an ack change: the error line follows
+    /// (1) [`Self::expander_error`] (a field parse error — 0 / signs /
+    /// overflow — or a duration past the limit), else (2) the long-
+    /// lock acks (decision 2: over a year needs the "I understand" box,
+    /// over ten years BOTH — the tiers stack, P4F-1).
+    fn revalidate_future(&mut self) {
+        if let Some(e) = self.expander_error() {
             self.future_error = e;
             return;
         }
@@ -3299,8 +3376,9 @@ pub fn sync_review(app: &App, vm: &mut ReviewVm) {
     g.set_unlocked(unlocked);
     g.set_code_shown(code_shown);
     g.set_future_error(SharedString::from(vm.future_error()));
-    // P6-X21-R: Build is off while a confirm is out (`begin_future_build`).
-    g.set_future_ready(vm.future_ready() && !vm.confirming());
+    // P6-X21-R: Build is off while a confirm is out; P6-X31 (fix-check a2
+    // GPT F5): and once it sent — the rule `begin_future_build` applies.
+    g.set_future_ready(vm.can_build());
     g.set_need_one_year(vm.required_tier() >= LongLockOverride::OverOneYear);
     g.set_need_ten_years(vm.required_tier() >= LongLockOverride::OverTenYears);
     g.set_ack_one_year(vm.ack_one_year());
@@ -3339,6 +3417,37 @@ pub fn apply_draft_result(
         Err(e) => vm.future_build_error(&e),
     }
     sync_review(app, vm);
+}
+
+/// P6-X31 (fix-check a2: Fable F1, GPT F2): a "Build future send" result
+/// on the UI thread — the body of [`wire_review`]'s event-loop hop (the
+/// testing backend never runs that hop; the UI tests call this with the
+/// door's result and the press's ticket). It applies only while the sheet
+/// still waits for that rebuild ([`ReviewVm::awaits_build`]). After a
+/// Cancel, Escape, Home or lock, a new request or another draft, the result
+/// is dropped (Core's draft expires unused): it never reopens the sheet,
+/// never clears a later confirm's busy state and never touches the forms'
+/// guards. A fresh success opens route 11 through the result channel only
+/// after the draft is on the sheet (the pump then pushes the route).
+/// Returns whether the result was applied.
+pub fn land_future_build(
+    app: &App,
+    review: &Mutex<ReviewVm>,
+    sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
+    ticket: u64,
+    res: Result<Draft, CoreError>,
+) -> bool {
+    let mut guard = review.lock().unwrap_or_else(|p| p.into_inner());
+    if !guard.awaits_build(ticket) {
+        return false;
+    }
+    let opened = res.is_ok();
+    apply_draft_result(app, &mut guard, res, sheet_tx.is_some());
+    drop(guard);
+    if opened && let Some(tx) = sheet_tx {
+        let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
+    }
+    true
 }
 
 /// The "Sent" toast text (P5-FX-010): the txid as first 8…last 8 hex
@@ -3670,10 +3779,12 @@ pub fn wire_review(
             // P6-X21-R: `None` also when no base request is recorded
             // (unreachable in the app flow): nothing starts then.
             let r = guard.begin_future_request();
+            // P6-X31: the result carries this rebuild's ticket back.
+            let ticket = guard.build_ticket();
             sync_review(&a, &mut guard);
-            r
+            r.map(|r| (r, ticket))
         };
-        let Some(req) = req else {
+        let Some((req, ticket)) = req else {
             return; // not ready — the error line explains
         };
         let weak2 = a.as_weak();
@@ -3682,21 +3793,11 @@ pub fn wire_review(
         d.draft_send(
             req,
             Box::new(move |res| {
-                // P5-FX-010: the future sheet opens through the result
-                // channel too — the router pushes route 11 on top of the
-                // sheet's route 10 (this closure is `Send`, so it cannot
-                // hold the `Rc<AppVm>`).
-                if res.is_ok()
-                    && let Some(tx) = &stx2
-                {
-                    let _ = tx.send(super::VmResult::SendSheetOpen { future: true });
-                }
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(a2) = weak2.upgrade() else {
                         return;
                     };
-                    let mut guard = v2.lock().unwrap_or_else(|p| p.into_inner());
-                    apply_draft_result(&a2, &mut guard, res, stx2.is_some());
+                    let _ = land_future_build(&a2, &v2, stx2.as_ref(), ticket, res);
                 });
             }),
         );
@@ -4271,6 +4372,13 @@ pub fn start_priority_review(
     sheet_tx: Option<&std::sync::mpsc::Sender<super::VmResult>>,
 ) -> bool {
     let mut sg = send_vm.lock().unwrap_or_else(|p| p.into_inner());
+    // P6-X31 (fix-check a2 Gemini F1): the button is hidden while a send
+    // is out; a press that still gets here opens nothing and keeps the
+    // offer for after that send lands.
+    if sg.draft_in_flight() {
+        sync(app, &mut sg);
+        return false;
+    }
     let Some((draft, request)) = sg.take_priority_offer() else {
         sync(app, &mut sg);
         return false;
@@ -5403,6 +5511,78 @@ mod tests {
             vm.begin_future_build().is_none(),
             "sent: nothing to rebuild"
         );
+    }
+
+    /// P6-X31 (fix-check a2 Fable F1): a rebuild's result is tied to its
+    /// press. Cancel (also Escape, Home and the lock, which cancel), a new
+    /// request and any landed draft make the ticket stale, so a late result
+    /// is dropped. Red without the ticket: nothing tells a stale result
+    /// from the awaited one.
+    #[test]
+    fn a_rebuild_ticket_goes_stale_on_cancel_request_or_another_draft() {
+        let ready = |vm: &mut ReviewVm| {
+            vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+            vm.set_future_open(true);
+            vm.set_blocks("100");
+            assert!(vm.begin_future_build().is_some(), "the rebuild starts");
+            let t = vm.build_ticket();
+            assert!(vm.awaits_build(t), "its own result is awaited");
+            t
+        };
+        let mut vm = review_vm();
+        let t = ready(&mut vm);
+        vm.cancel();
+        assert!(!vm.awaits_build(t), "Cancel: the result is stale");
+        assert!(!vm.building());
+
+        let t = ready(&mut vm);
+        let req = review_vm().request().cloned().expect("a request");
+        vm.set_request(req);
+        assert!(!vm.awaits_build(t), "a new request: stale");
+
+        let t = ready(&mut vm);
+        vm.set_draft(fake_draft(REGTEST_ADDR, 100_000_000, None, Vec::new()));
+        assert!(!vm.awaits_build(t), "another draft landed: stale");
+        assert!(!vm.building());
+    }
+
+    /// P6-X31 (fix-check a2 GPT F1): open terms that hold no valid value
+    /// keep Confirm and Build off and say why. They parsed to "no trigger",
+    /// which matched the plain draft, so Confirm sent a plain payment. An
+    /// open, empty expander still confirms the held draft. Red without the
+    /// `expander_error` check in `terms_unbuilt`.
+    #[test]
+    fn invalid_terms_keep_confirm_and_build_off() {
+        let mut vm = review_vm();
+        vm.set_draft(fake_draft(REGTEST_ADDR, 200_000_000, None, Vec::new()));
+        vm.set_future_open(true);
+        assert!(vm.can_confirm(), "open and empty: the held draft confirms");
+        type FieldSetter = fn(&mut ReviewVm, &str);
+        let cases: [(FieldSetter, &str, String); 4] = [
+            (
+                ReviewVm::set_blocks,
+                "0",
+                "Blocks: Must be more than zero".into(),
+            ),
+            (ReviewVm::set_hours, "1x", "Hours: Digits only".into()),
+            // 30000 days is past i32 seconds: each field parses, the sum
+            // does not (it used to drop out with no line at all).
+            (ReviewVm::set_days, "30000", "Duration is too large".into()),
+            (
+                ReviewVm::set_minutes,
+                "99999999999",
+                format!("Minutes: {}", messages::NUMBER_TOO_LARGE),
+            ),
+        ];
+        for (set, text, line) in cases {
+            set(&mut vm, text);
+            assert!(vm.terms_unbuilt(), "{text:?}: unbuilt terms");
+            assert!(!vm.can_confirm(), "{text:?}: Confirm off");
+            assert!(!vm.can_build(), "{text:?}: Build off");
+            assert_eq!(vm.future_error(), line, "{text:?}: the line says why");
+            set(&mut vm, "");
+            assert!(vm.can_confirm(), "{text:?} cleared: Confirm is back");
+        }
     }
 
     /// P6-X21-R (delta wave 4, a1 Gemini F5): a sheet with no base request

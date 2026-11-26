@@ -14,7 +14,7 @@
 //!
 //! P6-A2j (Fable 022 item 6): the call no longer runs ON the command thread.
 //! The "core-commands" thread is a DISPATCHER: it hands every call to one of
-//! the handle's lane workers (a small fixed pool, round-robin), so the
+//! the handle's lane workers (a small fixed pool, least loaded first — P6-X31), so the
 //! command thread stays free and calls run CONCURRENTLY. That is the fast
 //! lane for local work: while a network call (an IPFS preview through a
 //! gateway, an `update_info` check, `confirm`'s broadcast up to its 30 s
@@ -57,7 +57,7 @@
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -100,14 +100,49 @@ const LANE_WORKERS: usize = 2;
 /// One queued unit of work for a lane worker.
 enum LaneMsg {
     /// A [`CoreHandle::call`]: the boxed closure does the catch_unwind, the
-    /// shared runtime and the `on_done`.
-    Call(BoxedCmd),
+    /// shared runtime and the `on_done`. The [`LaneLoad`] counts it on its
+    /// lane until the closure drops it.
+    Call(BoxedCmd, LaneLoad),
     /// End the worker after the queue drains (its in-flight call finishes
     /// first).
     Done,
 }
 
-type BoxedCmd = Box<dyn FnOnce() + Send>;
+/// A queued call: it gets its [`LaneLoad`] and drops it when its work is
+/// done ([`run_call`] drops it BEFORE `on_done`, so a caller woken by the
+/// result never sees this lane still counted busy).
+type BoxedCmd = Box<dyn FnOnce(LaneLoad) + Send>;
+
+/// P6-X31 (fix-check a2 Fable F5): one call counted on its lane (queued or
+/// running). The dispatcher adds one when it hands the call over; the drop
+/// takes it off (also on a panic's unwind or an undelivered message).
+struct LaneLoad(Arc<AtomicUsize>);
+
+impl Drop for LaneLoad {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// P6-X31 (fix-check a2 Fable F5): the lane for the next call: the least
+/// loaded one, ties going round-robin from `rr`. Round-robin alone dealt
+/// about every second call (a padlock or idle `Core::lock` among them) to
+/// the lane held by `confirm`'s broadcast (up to 30 s) while the other lane
+/// sat idle. Calls on one lane still run in order; nothing is cancelled.
+fn pick_lane(loads: &[Arc<AtomicUsize>], rr: usize) -> usize {
+    let n = loads.len();
+    let mut best = rr % n;
+    let mut best_load = loads[best].load(Ordering::SeqCst);
+    for k in 1..n {
+        let i = (rr + k) % n;
+        let l = loads[i].load(Ordering::SeqCst);
+        if l < best_load {
+            best = i;
+            best_load = l;
+        }
+    }
+    best
+}
 
 /// The app's pump wiring (Fable 003): given the handle (which now wraps
 /// the current `Core`), (re)start the event pump against that `Core`'s bus
@@ -145,7 +180,7 @@ struct Inner {
     /// The "core-commands" thread (joined by [`CoreHandle::stop`]).
     cmd_thread: Mutex<Option<JoinHandle<()>>>,
     /// The lane workers' queues (P6-A2j): the dispatcher hands each call to
-    /// one of these round-robin. The workers themselves never see this list
+    /// one of these, least loaded first (P6-X31). The workers themselves never see this list
     /// dying out — a dead worker's send fails and is logged.
     lane_tx: Vec<std::sync::mpsc::Sender<LaneMsg>>,
     /// The lane workers (joined by [`CoreHandle::stop`], one bounded join
@@ -224,7 +259,7 @@ impl CoreHandle {
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
                         while let Ok(msg) = lane_rx.recv() {
                             match msg {
-                                LaneMsg::Call(cmd) => cmd(),
+                                LaneMsg::Call(cmd, load) => cmd(load),
                                 LaneMsg::Done => break,
                             }
                         }
@@ -248,19 +283,26 @@ impl CoreHandle {
             .spawn(move || {
                 // P6-A2j (Fable 022 item 6): the command thread is the
                 // DISPATCHER — it hands every call to a lane worker
-                // round-robin and never runs one itself, so a slow network
+                // least loaded first and never runs one itself, so a slow network
                 // call (an IPFS preview, an update check, a 30 s broadcast)
                 // keeps the thread free and a local call (`Core::lock` for
                 // auto-lock, `snapshot`) dispatched meanwhile runs on the
                 // other worker and finishes in milliseconds.
+                // P6-X31 (fix-check a2 Fable F5): the least loaded lane
+                // ([`pick_lane`]), so that holds whatever the call count's
+                // parity.
                 let mut rr = 0usize;
+                let loads: Vec<Arc<AtomicUsize>> =
+                    lane_tx.iter().map(|_| Arc::new(AtomicUsize::new(0))).collect();
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
                     while let Ok(msg) = rx.recv() {
                         match msg {
                             Cmd::Call(cmd) => {
-                                let idx = rr % lane_tx.len();
-                                rr += 1;
-                                if lane_tx[idx].send(LaneMsg::Call(cmd)).is_err() {
+                                let idx = pick_lane(&loads, rr);
+                                rr = rr.wrapping_add(1);
+                                loads[idx].fetch_add(1, Ordering::SeqCst);
+                                let load = LaneLoad(Arc::clone(&loads[idx]));
+                                if lane_tx[idx].send(LaneMsg::Call(cmd, load)).is_err() {
                                     // Only reachable if that worker died
                                     // untraced (its loop guard logged it);
                                     // the call cannot be delivered.
@@ -315,7 +357,7 @@ impl CoreHandle {
     /// `CoreError::Other(<message>)` plus a `tracing::error!`.
     ///
     /// P6-A2j (Fable 022 item 6): the closure runs on a LANE WORKER, not on
-    /// the command thread — the command thread dispatches it round-robin to
+    /// the command thread — the command thread dispatches it (least loaded first) to
     /// the pool and stays free, so calls run CONCURRENTLY: a network call
     /// (an IPFS preview, an `update_info` check, `confirm`'s broadcast) no
     /// longer holds up a local one (`Core::lock` for auto-lock, `snapshot`)
@@ -332,7 +374,7 @@ impl CoreHandle {
         F: FnOnce(&Core, &Runtime) -> T + Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
-        let cmd: BoxedCmd = Box::new(move || run_call(&inner, f, on_done));
+        let cmd: BoxedCmd = Box::new(move |load| run_call(&inner, f, on_done, load));
         if self.inner.cmd_tx.send(Cmd::Call(cmd)).is_err() {
             // Only reachable after an untraced command-thread death (`stop`
             // consumes the handle before any later call); the call cannot be
@@ -606,7 +648,7 @@ impl CoreHandle {
         if self
             .inner
             .cmd_tx
-            .send(Cmd::Call(Box::new(move || {
+            .send(Cmd::Call(Box::new(move |_load| {
                 let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 if let Some(d) = guard.as_ref() {
                     d.cancel_scan();
@@ -627,7 +669,7 @@ impl CoreHandle {
         if self
             .inner
             .cmd_tx
-            .send(Cmd::Call(Box::new(move || {
+            .send(Cmd::Call(Box::new(move |_load| {
                 let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 if let Some(d) = guard.as_ref() {
                     d.resume_scan();
@@ -648,9 +690,11 @@ impl CoreHandle {
         if self
             .inner
             .cmd_tx
-            .send(Cmd::Call(Box::new(move || {
+            .send(Cmd::Call(Box::new(move |load| {
                 let guard = inner.driver.read().unwrap_or_else(|p| p.into_inner());
                 let v = guard.as_ref().is_some_and(LiveDriver::scan_paused);
+                drop(guard);
+                drop(load);
                 on_done(v);
             })))
             .is_err()
@@ -715,8 +759,13 @@ impl CoreHandle {
 /// waits for it), run the caller's closure (which does the `block_on`) on
 /// the handle's shared runtime inside `catch_unwind(AssertUnwindSafe(..))`,
 /// hand the value — or the panic as `CoreError::Other` — to `on_done`.
-fn run_call<T, F>(inner: &Arc<Inner>, f: F, on_done: impl FnOnce(Result<T, CoreError>))
-where
+/// P6-X31: the call's [`LaneLoad`] goes before `on_done` runs.
+fn run_call<T, F>(
+    inner: &Arc<Inner>,
+    f: F,
+    on_done: impl FnOnce(Result<T, CoreError>),
+    load: LaneLoad,
+) where
     T: Send + 'static,
     F: FnOnce(&Core, &Runtime) -> T + Send,
 {
@@ -733,6 +782,7 @@ where
             let rt = &inner.runtime;
             Ok::<T, CoreError>(f(core, rt))
         }));
+    drop(load);
     match result {
         Ok(value) => on_done(value),
         Err(payload) => {
