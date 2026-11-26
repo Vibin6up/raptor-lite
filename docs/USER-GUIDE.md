@@ -504,6 +504,14 @@ Home lists the newest transactions under **Recent activity** (**See all** opens 
 the keyboard, Tab into the list: Up and Down move through it, and the page scrolls to keep the
 chosen row in view, also in a small window; Enter or Space opens it.
 
+Each row, here and on Home, shows when the payment happened in local time: "Today - 3:42 PM",
+"Yesterday - 3:42 PM", "Nov 10 - 3:42 PM" for an earlier day this year, and
+"Nov 10, 2025 - 3:42 PM" for an earlier year. With 24-hour time the shape stays the same:
+"Today - 15:42". Today and Yesterday are calendar days in the time zone **Settings** uses
+(see [Settings](#settings)), and the rows turn over at local midnight. An unconfirmed payment
+shows the time the wallet first saw it. A transaction's detail keeps the full date and time.
+The amounts follow **Decimal places** in Settings.
+
 Each row carries a status word:
 
 - **Unconfirmed n/6** — the payment's confirmation count, growing toward six.
@@ -519,7 +527,8 @@ Under Available, Home's balance card shows three smaller amounts, left to right:
 **Locked (futures)**, coins held in a future until its block or time trigger passes;
 **Maturing**, new mining and smartnode rewards (operator fees too), which can be spent once
 they are 101 blocks old, about 3½ hours (the *i* button beside it says so); and **Pending**,
-payments that are not in a block yet. Each shows 0 RTM when it is empty, and in a narrow window
+payments that are not in a block yet. Each shows 0.00 RTM when it is empty (at the default two
+**Decimal places**), and in a narrow window
 the three stack in the same order. A reward moves from Maturing to Available at its 101st block.
 
 A payment an InstantSend lock covered reads **Confirmed** from its first block, with a small
@@ -737,8 +746,8 @@ and prints the same warning when a second run is needed (see the
 
 The **Settings** screen leads to three pages, **Network and peers**, **Security** and
 **About**. Below them it holds **Currency**, **General** (**Explorer links**), **Theme**
-(**Light**, **Dark** or **System**), **Colour scheme** and **Time**, and then the **Services**
-section.
+(**Light**, **Dark** or **System**), **Colour scheme**, **Time** and **Decimal places**, and
+then the **Services** section.
 
 **Colour scheme** offers **Raptoreum Classic** (the raptoreum.com palette), **Blue** and
 **Ink**. Picking one applies at once and is saved in `gui.toml` as `scheme`. A new install
@@ -760,6 +769,18 @@ your other settings are kept. Dates and times on Home, in Activity and in a tran
 follow this zone, and the detail's time carries the zone's short name for that moment, for
 example "Jul 4, 2026, 12:00 PM EDT" (a zone without a letter name shows its offset, such as
 "UTC+4"). The date in a backup file's suggested name follows it too.
+
+**Decimal places** sets how many decimals RTM amounts show while you browse: from 0 (whole
+RTM) to 8 (the exact amount), 2 by default. A pick applies at once and is saved in `gui.toml`
+as `rtm_decimals`. Amounts are always rounded down, never up, so the app never shows more than is there:
+at 2 places 1,234.56789012 RTM shows as 1,234.56 RTM, and a payment you sent is cut the same
+way. An amount that would show as zero reads "< 0.01 RTM" ("< 1 RTM" at 0 places,
+"< 0.0001 RTM" at 4). The live example under the choices shows the rule for your pick. It
+covers Home (the balances and **Recent activity**), Activity, Futures, the received totals in
+Receive's address list and the coin total in an input consolidation's summary; the fiat line
+under the balance is unchanged. Amounts stay exact wherever you act on them or check them: the
+send review and every other review or confirm sheet, fees, a transaction's detail, the amount
+box, the messages after a send, the CSV export and rl-cli.
 
 ### Network and peers
 
@@ -902,7 +923,14 @@ services. They are optional and fail-closed — turning one off never blocks the
 **Save services** to keep your changes.
 
 - **Show RTM prices** — fetches the live RTM price from CoinGecko (that request exposes your IP
-  to them).
+  to them). Home then shows what your balance is worth under **Available** (for example
+  `≈ $12.00`), in the currency picked under **Currency**; a new pick shows on Home as soon as its
+  price arrives. While no price can be had (offline, or the price server is busy or out of
+  reach), Home shows `≈ —` in its place; point at it for a short note. While Home is shown,
+  Raptor Lite tries again every two minutes and the figure comes back by itself. On the Send
+  screen, an amount typed in **Fiat** mode is cleared if the price goes away or you change the
+  currency, so it is never sent as an RTM amount. With the switch off, Home shows no price
+  line at all (nothing is fetched).
 - **Check for updates** — asks GitHub once a day whether a newer Raptor Lite exists; nothing is
   downloaded automatically.
 - **IPFS asset previews** — downloads a preview image from the IPFS gateway only when you open

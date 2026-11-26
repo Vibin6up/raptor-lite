@@ -774,3 +774,38 @@ fn two_quarantines_in_one_second_keep_both_files() {
     assert_eq!(std::fs::read(&p2).expect("second kept"), second);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// P6-X37: `rtm_decimals` (Settings > Decimal places) loads 0-8 as saved;
+/// a missing, out-of-range or wrongly typed value loads as the default 2
+/// (a display choice never stops the app from starting), and a save writes
+/// it beside the other keys.
+#[test]
+fn rtm_decimals_loads_0_to_8_and_anything_else_as_2() {
+    let dir = temp_dir("decimals");
+    assert_eq!(GuiConfig::load(&dir).expect("no file").rtm_decimals, 2);
+    for (raw, want) in [
+        ("0", 0),
+        ("4", 4),
+        ("8", 8),
+        ("9", 2),
+        ("-1", 2),
+        ("300", 2),
+        ("\"four\"", 2),
+        ("2.5", 2),
+    ] {
+        std::fs::write(dir.join("gui.toml"), format!("rtm_decimals = {raw}\n")).expect("write");
+        let cfg = GuiConfig::load(&dir).unwrap_or_else(|e| panic!("{raw} loads: {e:?}"));
+        assert_eq!(cfg.rtm_decimals, want, "rtm_decimals = {raw}");
+    }
+    std::fs::write(dir.join("gui.toml"), "theme = \"dark\"\n").expect("write");
+    let mut cfg = GuiConfig::load(&dir).expect("loads");
+    assert_eq!(cfg.rtm_decimals, 2, "missing is 2");
+    cfg.rtm_decimals = 6;
+    cfg.save().expect("save");
+    let text = std::fs::read_to_string(dir.join("gui.toml")).expect("read");
+    assert!(text.contains("rtm_decimals = 6"), "{text}");
+    let back = GuiConfig::load(&dir).expect("reload");
+    assert_eq!(back.rtm_decimals, 6);
+    assert_eq!(back.theme, Theme::Dark, "the other keys stay");
+    let _ = std::fs::remove_dir_all(&dir);
+}

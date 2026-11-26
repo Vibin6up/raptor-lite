@@ -209,7 +209,7 @@ fn shown_time(app: &rl_gui::App) -> String {
     time
 }
 
-/// The Activity row's date ("Nov 10": the row is older than a week).
+/// The Activity row's day and time (P6-X37: "Nov 10 - 2:30 PM").
 fn row_date(app: &rl_gui::App) -> String {
     use slint::Model as _;
     app.global::<rl_gui::Activity>()
@@ -219,6 +219,21 @@ fn row_date(app: &rl_gui::App) -> String {
         .subtitle
         .to_string()
 }
+
+/// The row line P6-X37 expects for a `TS` row: "Nov 11 - 6:30 AM" while
+/// it is 2026 in the zone (UTC offset `offset` seconds), "Nov 11, 2026 -
+/// 6:30 AM" from its New Year on — the test holds in any year.
+fn row_line(day: &str, clock: &str, offset: i64) -> String {
+    const JAN1_2027: i64 = 1_798_761_600;
+    if vm::home::unix_now() + offset < JAN1_2027 {
+        format!("{day} - {clock}")
+    } else {
+        format!("{day}, 2026 - {clock}")
+    }
+}
+
+const PHOENIX_OFFSET: i64 = -7 * 3600;
+const TOKYO_OFFSET: i64 = 9 * 3600;
 
 /// The tx detail's Back button: Activity again.
 fn leave_the_tx(app: &rl_gui::App) {
@@ -278,6 +293,11 @@ fn twelve_hour_by_default_and_the_chip_switches_to_24_hour() {
     );
 
     rail(&app, "Activity", Screen::Activity);
+    assert_eq!(
+        row_date(&app),
+        row_line("Nov 10", "14:30", PHOENIX_OFFSET),
+        "the row's clock follows at once (P6-X37)"
+    );
     reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 14:30 MST");
 
@@ -290,6 +310,10 @@ fn twelve_hour_by_default_and_the_chip_switches_to_24_hour() {
         TimeFormat::H12
     );
     rail(&app, "Activity", Screen::Activity);
+    assert_eq!(
+        row_date(&app),
+        row_line("Nov 10", "2:30 PM", PHOENIX_OFFSET)
+    );
     reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");
     let _ = std::fs::remove_dir_all(&dir);
@@ -378,10 +402,10 @@ fn picking_tokyo_moves_the_tx_time_and_the_day_and_persists() {
     );
 
     rail(&app, "Activity", Screen::Activity);
-    assert!(
-        row_date(&app).starts_with("Nov 11"),
-        "the row's day moved at once: {}",
-        row_date(&app)
+    assert_eq!(
+        row_date(&app),
+        row_line("Nov 11", "6:30 AM", TOKYO_OFFSET),
+        "the row's day and time moved to Tokyo at once (the machine is in Phoenix)"
     );
     reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 11, 2026, 6:30 AM JST");
@@ -434,10 +458,10 @@ fn switch_off_returns_to_the_detected_zone() {
     );
 
     rail(&app, "Activity", Screen::Activity);
-    assert!(
-        row_date(&app).starts_with("Nov 10"),
-        "the row's day is back: {}",
-        row_date(&app)
+    assert_eq!(
+        row_date(&app),
+        row_line("Nov 10", "2:30 PM", PHOENIX_OFFSET),
+        "the row's day is back"
     );
     reopen_the_tx(&app, &vm);
     assert_eq!(shown_time(&app), "Nov 10, 2026, 2:30 PM MST");

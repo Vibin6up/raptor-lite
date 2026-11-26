@@ -1,0 +1,25 @@
+# P6-X37 (Michael 11-26: RTM decimal places display setting; local day-and-time row lines)
+.cards/P6-X37.owns
+crates/rl-gui/src/config.rs
+crates/rl-gui/src/vm/activity.rs
+crates/rl-gui/src/vm/format.rs
+crates/rl-gui/src/vm/futures.rs
+crates/rl-gui/src/vm/home.rs
+crates/rl-gui/src/vm/mod.rs
+crates/rl-gui/src/vm/receive.rs
+crates/rl-gui/src/vm/settings.rs
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/ui/screens/settings.slint
+crates/rl-gui/tests/it/config.rs
+crates/rl-gui/tests/it/main.rs
+crates/rl-gui/tests/it/ui_activity.rs
+crates/rl-gui/tests/it/ui_decimals.rs
+crates/rl-gui/tests/it/ui_receive.rs
+crates/rl-gui/tests/it/ui_time_settings.rs
+docs/USER-GUIDE.md
+crates/rl-gui/tests/bootstrap.rs
+crates/rl-gui/tests/ui_settings.rs
+crates/rl-gui/tests/it/ui_a11y_names.rs
+crates/rl-gui/tests/it/ui_futures.rs
+crates/rl-gui/tests/it/ui_home.rs
+crates/rl-gui/tests/it/ui_tools.rs

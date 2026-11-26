@@ -1209,7 +1209,10 @@ fn confirmed_send_resets_the_stack_to_home() {
     // Then any `VmResult` through `pump_results` → still Home (the
     // finding's repro: a pump writing the route from the old stack would
     // have written the form's route 9 here).
-    let _ = tx.send(vm::VmResult::FiatPrice(None));
+    let _ = tx.send(vm::VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply::off(),
+    });
     assert!(
         app_vm.lock().unwrap().pump_results(),
         "the posted result pumped"
