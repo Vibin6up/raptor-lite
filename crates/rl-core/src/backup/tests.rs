@@ -628,10 +628,12 @@ async fn a_refused_target_runs_no_kdf_and_uses_no_code() {
         .await
         .unwrap_or_else(|e| panic!("the code was used up by the refusal: {e}"));
     assert!(dest.is_file());
-    // The counter sees this wallet's runs, and the code is used now.
+    // The counter sees this wallet's runs, and the code is used now. Two
+    // at least: `authorize`'s vault run and the envelope's own (P6-X51,
+    // X43-R C3: one alone would let a vault on another profile pass).
     assert!(
-        kdf_runs() > before,
-        "the counter missed the backup's KDF run"
+        kdf_runs() >= before + 2,
+        "the counter missed the vault's or the envelope's KDF run"
     );
     assert!(matches!(
         core.backup_wallet(out.join("again.rlbackup"), pw(), Some(code_now(&secret)))
@@ -755,11 +757,123 @@ fn windows_paths_compare_without_case_or_verbatim_prefix() {
         std::os::unix::fs::symlink(d.join("b"), &a).unwrap();
         std::os::unix::fs::symlink(&a, d.join("b")).unwrap();
         assert!(
-            super::in_data_folder(&std::env::temp_dir().join("x.rlbackup"), &a),
+            super::in_data_folder(&std::env::temp_dir().join("x.rlbackup"), &a, Chain::Regtest),
             "an unresolvable data folder refuses"
         );
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// P6-X51 (X43-R C1 and its note): the one rule the backup, the app's
+/// Save dialogs and the CLI share. The data folder, the chain folder and
+/// the wallets folder each count, by their own name or by the real place
+/// a link puts them; so does a wallet file that is itself a link (its
+/// real path and the -wal/-shm beside it), while a new name beside that
+/// real file is fine. Another chain's folder counts only through the data
+/// folder. A wallets folder that can't be listed refuses. Red:
+/// `in_data_folder` as before (root only): every target outside the
+/// root's real path answers `false`.
+#[cfg(unix)]
+#[test]
+fn in_data_folder_counts_linked_wallets_chain_and_wallet_file() {
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = fresh_dir("x51-rule");
+    let data = root.join("data");
+    let disk = root.join("disk");
+    let (real_chain, real_file_dir) = (disk.join("regtest"), disk.join("files"));
+    let real_wallets = real_chain.join("wallets");
+    std::fs::create_dir_all(&real_wallets).unwrap();
+    std::fs::create_dir_all(&real_file_dir).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    // The chain folder lives on the "other disk"; one wallet file in it
+    // is a link to a third folder.
+    symlink(&real_chain, data.join("regtest")).unwrap();
+    std::fs::write(real_wallets.join("alpha.sqlite"), b"db").unwrap();
+    let beta = real_file_dir.join("beta.sqlite");
+    std::fs::write(&beta, b"db").unwrap();
+    symlink(&beta, real_wallets.join("beta.sqlite")).unwrap();
+    let net = Chain::Regtest;
+    let inside = |p: &Path| super::in_data_folder(p, &data, net);
+
+    for p in [
+        data.join("x.csv"),
+        data.join("regtest").join("x.csv"),
+        real_chain.join("x.csv"),
+        real_chain.join("not-yet").join("x.csv"),
+        real_wallets.join("alpha.sqlite"),
+        real_wallets.join("copy.sqlite"),
+        beta.clone(),
+        real_file_dir.join("beta.sqlite-wal"),
+        real_file_dir.join("beta.sqlite-shm"),
+    ] {
+        assert!(inside(&p), "inside: {}", p.display());
+    }
+    for p in [
+        disk.join("x.csv"),
+        real_file_dir.join("gamma.csv"),
+        root.join("data-backups").join("x.csv"),
+    ] {
+        assert!(!inside(&p), "outside: {}", p.display());
+    }
+    // The other chain's folder is not linked: only `regtest` is followed.
+    assert!(!super::in_data_folder(
+        &real_chain.join("x.csv"),
+        &data,
+        Chain::Mainnet
+    ));
+    // A wallets folder that can't be listed refuses (fail closed).
+    let locked = root.join("locked");
+    std::fs::create_dir_all(locked.join("regtest").join("wallets")).unwrap();
+    let w = locked.join("regtest").join("wallets");
+    std::fs::set_permissions(&w, Permissions::from_mode(0o300)).unwrap();
+    let listable = std::fs::read_dir(&w).is_ok(); // root reads anyway
+    assert_eq!(
+        super::in_data_folder(&disk.join("x.csv"), &locked, net),
+        !listable,
+        "an unlistable wallets folder refuses"
+    );
+    std::fs::set_permissions(&w, Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// P6-X51: the sidecar rule on Windows paths, checked on any host: same
+/// folder without case or `\\?\`, a name that starts with the file's.
+#[test]
+fn a_linked_wallet_files_sidecars_compare_without_case() {
+    use super::is_sidecar;
+    let file = Path::new(r"\\?\D:\Moved\Alpha.sqlite");
+    assert!(is_sidecar(
+        Path::new(r"d:\moved\alpha.SQLITE-wal"),
+        file,
+        true
+    ));
+    assert!(!is_sidecar(
+        Path::new(r"d:\moved\beta.sqlite-wal"),
+        file,
+        true
+    ));
+    assert!(!is_sidecar(
+        Path::new(r"d:\other\alpha.sqlite-wal"),
+        file,
+        true
+    ));
+    let unix = Path::new("/moved/alpha.sqlite");
+    assert!(is_sidecar(
+        Path::new("/moved/alpha.sqlite-shm"),
+        unix,
+        false
+    ));
+    assert!(!is_sidecar(
+        Path::new("/moved/Alpha.sqlite-shm"),
+        unix,
+        false
+    ));
+    assert!(!is_sidecar(
+        Path::new("/moved/sub/alpha.sqlite-shm"),
+        unix,
+        false
+    ));
 }
 
 // ---------------------------------------------------------------------------

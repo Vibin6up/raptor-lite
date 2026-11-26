@@ -2314,8 +2314,10 @@ impl Core {
     /// time — also while the wallet is unlocked and inside an open
     /// spending window — in the order and with the errors of
     /// [`Self::export_words_with_code`]. Before that, a `dest` inside the
-    /// data folder is `BackupInDataFolder` (fail closed: a folder that
-    /// can't be resolved counts as inside; P6-X29) and a `dest` that
+    /// data folder, or the wallets / chain folder, also when linked
+    /// elsewhere, is `BackupInDataFolder` (fail closed: a folder that
+    /// can't be resolved counts as inside; P6-X29, P6-X43; the rule is
+    /// [`crate::in_data_folder`]) and a `dest` that
     /// already exists is `BackupFileExists` (no password is judged and no
     /// code is used up for a file that cannot be written).
     ///

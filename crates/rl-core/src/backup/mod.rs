@@ -3,9 +3,10 @@
 //! the wallet password: P6-X02, closing-review finding 201, Michael 11-24).
 //!
 //! - [`CoreRuntime::backup_wallet`] refuses a target inside the data
-//!   folder ([`in_data_folder`], `BackupInDataFolder`; P6-X29) and one that
-//!   exists, before any secret is judged; then it asks the password, and
-//!   the code when two-step unlock is on, every time through
+//!   folder, or the wallets / chain folder, also when linked elsewhere
+//!   ([`in_data_folder`], `BackupInDataFolder`; P6-X29, P6-X43, P6-X51),
+//!   and one that exists, before any secret is judged; then it asks the
+//!   password, and the code when 2FA is on, every time through
 //!   [`CoreRuntime::authorize`] (also while unlocked), then writes the
 //!   store's backup envelope
 //!   ([`rl_store::backup::backup`]: a snapshot of the database inside the
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use rl_store::{BackupError, StoreError, VaultError, WalletDb};
 
+use crate::Chain;
 use crate::api::{BackupInfo, CoreError, WalletInfo};
 use crate::core::map_store;
 use crate::wallet_runtime::{CoreRuntime, discard_wallet_files, validate_wallet_name};
@@ -83,11 +85,9 @@ impl CoreRuntime {
         // are compared on their own as well. Either may be a link to a
         // place outside the data folder (a wallet folder moved to another
         // disk), and a target there is beside the live wallet all the same.
-        let wallets = self.wallets_dir();
-        if in_data_folder(dest, &self.cfg.data_dir)
-            || in_data_folder(dest, wallets)
-            || wallets.parent().is_none_or(|c| in_data_folder(dest, c))
-        {
+        // P6-X51: one helper, shared with the app's Save dialogs and the
+        // CLI (`wallets_dir` is `<data_dir>/<network>/wallets`).
+        if in_data_folder(dest, &self.cfg.data_dir, self.cfg.network) {
             return Err(CoreError::BackupInDataFolder);
         }
         if taken(dest) {
@@ -288,43 +288,103 @@ fn within(child: &Path, parent: &Path, windows: bool) -> bool {
     if !windows {
         return child.starts_with(parent);
     }
-    let parts = |p: &Path| -> Vec<String> {
-        let s = p.to_string_lossy().replace('/', "\\");
-        let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{rest}")
-        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-            rest.to_owned()
-        } else {
-            s
-        };
-        s.split('\\')
-            .filter(|c| !c.is_empty() && *c != ".")
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let (c, p) = (parts(child), parts(parent));
+    let (c, p) = (win_parts(child), win_parts(parent));
     !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
 }
 
+/// A Windows path's components, lowercased, `/` and `\` alike, without
+/// the `\\?\` / `\\?\UNC\` prefix (parsed by hand, so on any host).
+fn win_parts(p: &Path) -> Vec<String> {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        s
+    };
+    s.split('\\')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(str::to_lowercase)
+        .collect()
+}
+
 /// Whether a file written to `target` (it may not exist yet) would land
-/// inside the data folder `data_dir`: the live `<wallet>.sqlite` and its
-/// -wal/-shm, a second `*.sqlite` that stops every later start, gui.toml,
-/// the logs. Both sides are compared canonical (symlinks resolved, a
-/// dangling one followed; on Windows case-insensitive and
-/// `\\?\`-tolerant). Fail closed: a side that can't be resolved counts as
+/// inside the data folder `data_dir`, or the wallets / chain folder of
+/// `network`, also when linked elsewhere: the live `<wallet>.sqlite` and
+/// its -wal/-shm, a second `*.sqlite` that stops every later start,
+/// gui.toml, the logs. The wallets folder and its parent chain folder are
+/// compared on their own (either may be a link to another disk, P6-X43),
+/// and so is a wallet file that is itself a link: its real path and the
+/// -wal/-shm beside it (P6-X51). All sides are compared canonical
+/// (symlinks resolved, a dangling one followed; on Windows
+/// case-insensitive and `\\?\`-tolerant). Fail closed: a side that can't
+/// be resolved, or a wallets folder that can't be listed, counts as
 /// inside. [`Core::backup_wallet`](crate::api::Core::backup_wallet)
 /// refuses such a target (`BackupInDataFolder`); the app's Save dialogs
-/// check it too, before
-/// Core is asked (P6-X13; one rule, kept here since P6-X29).
+/// (backup and CSV export) and the CLI's `backup` check it too, before
+/// Core is asked (P6-X13; one rule, kept here since P6-X29; one helper for
+/// all three since P6-X51).
 #[must_use]
-pub fn in_data_folder(target: &Path, data_dir: &Path) -> bool {
-    let Some(data) = resolve(data_dir, 0) else {
-        return true;
-    };
+pub fn in_data_folder(target: &Path, data_dir: &Path, network: Chain) -> bool {
     let Some(t) = resolve(target, 0) else {
         return true;
     };
-    within(&t, &data, cfg!(windows))
+    let windows = cfg!(windows);
+    let chain = data_dir.join(network.name());
+    let wallets = chain.join("wallets");
+    [data_dir, chain.as_path(), wallets.as_path()]
+        .into_iter()
+        .any(|d| resolve(d, 0).is_none_or(|d| within(&t, &d, windows)))
+        || on_linked_wallet_file(&t, &wallets, windows)
+}
+
+/// `t` (canonical) is a linked entry of the wallets folder `wallets` at
+/// its real place (or inside it, for a linked folder), or a sidecar there
+/// whose name starts with the entry's (`-wal`, `-shm`, `-journal`). A
+/// plain entry is inside the wallets folder already. A folder that isn't
+/// there has no entries; one that can't be listed refuses (fail closed).
+fn on_linked_wallet_file(t: &Path, wallets: &Path, windows: bool) -> bool {
+    let entries = match std::fs::read_dir(wallets) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        match entry.file_type() {
+            Ok(k) if !k.is_symlink() => continue,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        let Some(real) = resolve(&entry.path(), 0) else {
+            return true;
+        };
+        if within(t, &real, windows) || is_sidecar(t, &real, windows) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `t` sits in `file`'s folder with a name that starts with `file`'s
+/// (both canonical; on Windows without case or `\\?\`).
+fn is_sidecar(t: &Path, file: &Path, windows: bool) -> bool {
+    if windows {
+        let (tp, fp) = (win_parts(t), win_parts(file));
+        return match (tp.split_last(), fp.split_last()) {
+            (Some((tn, td)), Some((fname, fd))) => {
+                !fd.is_empty() && td == fd && tn.starts_with(fname.as_str())
+            }
+            _ => false,
+        };
+    }
+    match (t.parent(), file.parent(), t.file_name(), file.file_name()) {
+        (Some(td), Some(fd), Some(tn), Some(fname)) => {
+            td == fd && tn.as_encoded_bytes().starts_with(fname.as_encoded_bytes())
+        }
+        _ => false,
+    }
 }
 
 /// Whether anything (a file, a folder, even a dangling link) has this name.

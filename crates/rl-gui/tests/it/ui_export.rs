@@ -974,6 +974,66 @@ fn export_refuses_the_data_folder_and_says_when_no_dialog_opens() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// P6-X51 (X43-R C1): the wallets folder is a link to another disk. An
+/// export whose Save names the live wallet file by its real path (a name
+/// with an extension: the dialog asked about Replace) or a new name there
+/// is refused before anything is written: the toast says why, the wallet
+/// file keeps its inode (the CSV is never renamed over it) and no
+/// temporary file stays. A folder beside it still works. Red: the shared
+/// rule root-only (`rl_core::in_data_folder`): the CSV replaces
+/// `alpha.sqlite`.
+#[cfg(unix)]
+#[test]
+fn export_refuses_a_linked_wallets_folder_and_keeps_the_wallet_file() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("linked");
+    let disk = scratch("linked-disk");
+    let real = disk.join("wallets");
+    std::fs::create_dir_all(&real).expect("real wallets");
+    std::fs::create_dir_all(dir.join("regtest")).expect("chain dir");
+    std::os::unix::fs::symlink(&real, dir.join("regtest").join("wallets")).expect("link");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm, dialog) = unlocked_at_tools(&h);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.apply_gui_config(GuiConfig::defaults(dir.clone()));
+        v.set_gui_settings(rl_core::Chain::Regtest, false);
+    }
+    open_sheet(&app, &vm);
+
+    let db = real.join("alpha.sqlite");
+    let ino = |p: &Path| std::fs::metadata(p).expect("meta").ino();
+    let before = ino(&db);
+    for t in [db.clone(), real.join("in-wallets.csv")] {
+        dialog.answer(Some(t.clone()));
+        press(&app, "Export");
+        pump_until(&vm, "the refusal", |v| !v.export().busy());
+        assert_eq!(toast_text(&app, &vm), IN_DATA_FOLDER, "{}", t.display());
+        assert!(
+            vm.lock().expect("vm lock").export().is_open(),
+            "the sheet stays"
+        );
+        vm.lock().expect("vm lock").on_toast_dismissed();
+    }
+    assert_eq!(ino(&db), before, "the wallet file was never replaced");
+    assert!(!real.join("in-wallets.csv").exists(), "never created");
+    assert!(
+        files_in(&real)
+            .iter()
+            .all(|n| !n.starts_with(".rl-export-")),
+        "no temporary file"
+    );
+    let fine = disk.join("beside.csv");
+    dialog.answer(Some(fine.clone()));
+    press(&app, "Export");
+    pump_until(&vm, "the write", |v| !v.export().busy());
+    assert!(fine.is_file(), "a folder beside it still works");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&disk);
+}
+
 // ---- P6-V46b: the zone in force ---------------------------------------------
 //
 // These tests pin no zone: the export follows the time settings

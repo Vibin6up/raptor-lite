@@ -1246,6 +1246,124 @@ fn a_save_into_the_data_folder_is_refused() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
+/// The backup section's answer was the data-folder line, with no success
+/// line and empty boxes.
+#[cfg(unix)]
+fn refused_as_data_folder(app: &Rc<App>, what: &str) {
+    let g = app.global::<ToolsBackup>();
+    assert_eq!(g.get_file_error().as_str(), IN_DATA_FOLDER, "{what}");
+    assert!(g.get_done_text().is_empty(), "no success line: {what}");
+    assert!(tools_boxes_empty(app), "the boxes are empty: {what}");
+}
+
+/// The file's inode (a Replace renames a new file over it).
+#[cfg(unix)]
+fn ino(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).expect("meta").ino()
+}
+
+/// P6-X51 (X43-R C1 tests): the wallets folder is a link to another disk.
+/// A backup whose Save names the live wallet file by its real path (the
+/// dialog asked about Replace), or a new name there, is refused with the
+/// data-folder line; the wallet file keeps its inode and no temporary file
+/// stays. Red: the shared rule root-only (`rl_core::in_data_folder`, which
+/// turns off the app's early check and Core's): the backup is renamed over
+/// the wallet file.
+#[cfg(unix)]
+#[test]
+fn a_backup_replace_into_a_linked_wallets_folder_is_refused() {
+    let dir = scratch("lw");
+    let disk = scratch("lw-disk");
+    let real = disk.join("wallets");
+    std::fs::create_dir_all(&real).expect("real wallets");
+    std::fs::create_dir_all(dir.join("regtest")).expect("chain dir");
+    std::os::unix::fs::symlink(&real, dir.join("regtest").join("wallets")).expect("link");
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    let (app, vm) = app_at(Some(&h), Screen::Home, 1024.0, 900.0);
+    data_folder_is(&vm, &dir);
+    vm.lock()
+        .expect("vm lock")
+        .set_gui_settings(rl_core::Chain::Regtest, false);
+    let dialog = fake_dialog(&vm);
+    open_tools(&app, &vm);
+
+    let db = real.join("alpha.sqlite");
+    let before = ino(&db);
+    for t in [db.clone(), real.join("new-copy.rlbackup")] {
+        back_up(&app, &vm, &dialog, &t, PW, None);
+        refused_as_data_folder(&app, &t.display().to_string());
+    }
+    assert_eq!(ino(&db), before, "the wallet file was never replaced");
+    assert!(!real.join("new-copy.rlbackup").exists(), "never created");
+    assert!(
+        files_in(&real).iter().all(|n| !n.starts_with(".rl-")),
+        "no temporary file: {:?}",
+        files_in(&real)
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&disk);
+}
+
+/// P6-X51 (the note under X43-R C1): the wallet file itself is a link to
+/// another folder. A backup whose Save names that real file (Replace) is
+/// refused by the app's early check (Core sees only the temporary name
+/// beside it, which is outside every folder it knows); the real file keeps
+/// its inode, and a new name beside it still saves. Red: the app's check
+/// given another chain (whose wallets folder holds no link): the backup
+/// is renamed over the real file.
+#[cfg(unix)]
+#[test]
+fn a_backup_replace_over_a_linked_wallet_file_is_refused() {
+    let dir = scratch("lf");
+    let disk = scratch("lf-disk");
+    let h = core_on(&dir);
+    let guard = StopOnDrop::new(&h);
+    create(&h, "alpha");
+    drop(guard);
+    h.stop();
+    // The wallet file moves to the "other disk" and is linked back.
+    let wallets = dir.join("regtest").join("wallets");
+    for name in files_in(&wallets) {
+        if name.starts_with("alpha.sqlite") {
+            std::fs::rename(wallets.join(&name), disk.join(&name)).expect("move");
+        }
+    }
+    let real = disk.join("alpha.sqlite");
+    std::os::unix::fs::symlink(&real, wallets.join("alpha.sqlite")).expect("link");
+
+    let h = core_on(&dir);
+    let _guard = StopOnDrop::new(&h);
+    let (app, vm) = app_at(Some(&h), Screen::Lock, 1024.0, 900.0);
+    data_folder_is(&vm, &dir);
+    vm.lock()
+        .expect("vm lock")
+        .set_gui_settings(rl_core::Chain::Regtest, false);
+    let dialog = fake_dialog(&vm);
+    unlock(&app, &vm);
+    open_tools(&app, &vm);
+
+    let before = ino(&real);
+    back_up(&app, &vm, &dialog, &real, PW, None);
+    refused_as_data_folder(&app, "the real wallet file");
+    assert_eq!(ino(&real), before, "the wallet file was never replaced");
+    let fine = disk.join("beside.rlbackup");
+    back_up(&app, &vm, &dialog, &fine, PW, None);
+    let done = app.global::<ToolsBackup>().get_done_text().to_string();
+    assert!(done.starts_with("Backup saved ("), "beside it: {done}");
+    assert!(
+        files_in(&disk).iter().all(|n| !n.starts_with(".rl-")),
+        "no temporary file: {:?}",
+        files_in(&disk)
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&disk);
+}
+
 /// P6-X13 item 2: the auto-lock fires while the Save dialog is open (an
 /// open dialog never pauses it: the tick's clock seam passes the idle
 /// limit); the answer that comes after the lock writes nothing; the next

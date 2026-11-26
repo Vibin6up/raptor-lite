@@ -61,13 +61,51 @@ fn repo_root() -> PathBuf {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
+    fresh_dir(std::env::temp_dir().join(format!(
         "p1gh-{tag}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
+    )))
+}
+
+/// An empty folder at `d`. Whatever an old run left at this name (its pid
+/// reused, the same counter) goes first: an old git repo there turned r3
+/// and r4 red (P6-X51).
+fn fresh_dir(d: PathBuf) -> PathBuf {
+    if let Ok(m) = std::fs::symlink_metadata(&d) {
+        if m.is_dir() {
+            ok(std::fs::remove_dir_all(&d));
+        } else {
+            ok(std::fs::remove_file(&d));
+        }
+    }
     ok(std::fs::create_dir_all(&d));
     d
+}
+
+// ---------------------------------------------------------------------------
+// P6-X51: a scratch folder an old run left at the same name (a reused pid)
+// is cleared before use, so r3/r4 never start on its git repo. Red: the old
+// `temp_dir`, which only ran `create_dir_all` over it.
+// ---------------------------------------------------------------------------
+#[test]
+fn a_stale_scratch_dir_is_cleared_before_use() {
+    let d = std::env::temp_dir().join(format!(
+        "p1gh-stale-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    write(&d.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&d.join("vendor/smuggled.txt"), "old\n");
+    assert_eq!(fresh_dir(d.clone()), d);
+    let left: Vec<_> = ok(std::fs::read_dir(&d)).collect();
+    assert!(left.is_empty(), "an old run's files stayed: {left:?}");
+    // A file left at the name is replaced by the folder too.
+    ok(std::fs::remove_dir_all(&d));
+    write(&d, "old\n");
+    assert_eq!(fresh_dir(d.clone()), d);
+    assert!(d.is_dir(), "a folder at the name");
+    ok(std::fs::remove_dir_all(&d));
 }
 
 fn write(path: &Path, contents: &str) {

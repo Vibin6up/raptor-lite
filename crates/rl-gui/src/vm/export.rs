@@ -1625,7 +1625,8 @@ impl AppVm {
     /// closed or the wallet locked) writes nothing and says nothing (P6-X13:
     /// a cancel because no dialog could open says [`NO_DIALOG`]); a file:
     /// read the range in full, build the CSV and write it off the UI thread
-    /// — never into the data folder (P6-X13, [`in_data_folder`]).
+    /// — never into the data folder, or the wallets / chain folder, also
+    /// when linked elsewhere (P6-X13, P6-X51, [`in_data_folder`]).
     fn export_file_chosen(&mut self, chosen: Option<PathBuf>) {
         self.export.dialog_open = false;
         let dropped = std::mem::take(&mut self.export.dialog_dropped);
@@ -1657,15 +1658,19 @@ impl AppVm {
         self.sync_export();
         let tx = self.results_tx.clone();
         let data_dir = self.save_guard_dir();
+        let network = self.export.network;
         self.export_source.fetch(
             self.handle.as_ref(),
             range,
-            self.export.network,
+            network,
             true,
             Box::new(move |res| {
                 let out = res.map_err(|_| ExportError::Read).and_then(|data| {
-                    // P6-X13 item 1: checked right before the write.
-                    if in_data_folder(&dest, data_dir.as_deref()) {
+                    // P6-X13 item 1: checked right before the write. P6-X51
+                    // (X43-R C1): the wallets / chain folder count wherever
+                    // a link puts them, so a Replace never renames the CSV
+                    // over a linked wallet file.
+                    if in_data_folder(&dest, data_dir.as_deref(), network) {
                         return Err(ExportError::DataFolder);
                     }
                     let csv = csv_text(&data, &*zone);

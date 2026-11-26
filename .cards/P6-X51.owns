@@ -1,0 +1,18 @@
+# P6-X51 (core/CLI/xtask follow-ups from the 11-26 card reviews: one shared in_data_folder rule for backup, CSV Save and CLI backup incl. linked wallets/chain folder and linked wallet file; doc lines; KDF test strength; rl-core 2FA strings; CLI --help wrap; gate_harden stale scratch dir)
+.cards/P6-X51.owns
+crates/rl-cli/src/cli.rs
+crates/rl-cli/tests/e2e_regtest.rs
+crates/rl-cli/tests/it/cli.rs
+crates/rl-core/src/api.rs
+crates/rl-core/src/backup/mod.rs
+crates/rl-core/src/backup/tests.rs
+crates/rl-core/src/lib.rs
+crates/rl-core/src/lock_state.rs
+crates/rl-core/src/lock_tests.rs
+crates/rl-core/src/second_factor.rs
+crates/rl-gui/src/vm/backup.rs
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/src/vm/file_dialog.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/tests/it/ui_export.rs
+xtask/tests/gate_harden.rs
