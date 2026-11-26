@@ -336,7 +336,10 @@ impl GuiConfig {
     /// integer `auto_lock_minutes` clamps to 1–60 (P6-V19a: 0 loads as 1,
     /// above 60 as 60). A `time_zone` string the tzdb does not know loads
     /// as the detected zone (`time_zone` `None`, manual off) with one stderr
-    /// line, keeping every other setting (P6-X24).
+    /// line, keeping every other setting (P6-X24). `rtm_decimals` is the one
+    /// exception to the wrong-type rule (P6-X37): a missing, out-of-range or
+    /// wrong-typed value (`rtm_decimals = "4"`) loads as the default 2
+    /// without failing the load, and the next save of any setting writes 2.
     ///
     /// An empty `gui.toml` with a non-empty `gui.toml.bak` (the backup the
     /// atomic `save` keeps, P6-G05) loads the backup with one stderr line; a

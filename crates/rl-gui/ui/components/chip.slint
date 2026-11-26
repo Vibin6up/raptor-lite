@@ -88,6 +88,10 @@ export component KitChipRow inherits FocusScope {
     in property<length> spacing: Theme.s3;
     // P6-V28: appended to each chip's accessible name ("All" + " filter").
     in property<string> label-suffix: "";
+    // P6-X37 review C2: the suffix for the chip "1" when it differs (the
+    // Decimal places row: "1 decimal place", not "1 decimal places"); empty
+    // means `label-suffix`.
+    in property<string> label-suffix-one: "";
     callback changed(index: int);
 
     // P6-V28: the keyboard focus ring (around the whole row: the row is the tab stop,
@@ -146,7 +150,7 @@ export component KitChipRow inherits FocusScope {
             text: opt;
             selected: root.selected-index == idx;
             disabled: root.disabled;
-            accessible-text: opt + root.label-suffix;
+            accessible-text: opt + (opt == "1" && root.label-suffix-one != "" ? root.label-suffix-one : root.label-suffix);
             clicked => {
                 root.keyboard-focus = false;
                 root.changed(idx);

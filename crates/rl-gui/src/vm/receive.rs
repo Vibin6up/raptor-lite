@@ -164,6 +164,13 @@ impl ReceiveVm {
         self.rows_dirty.set(true);
     }
 
+    /// Rebuild the address rows on the next [`sync_to_global`] (P6-X37
+    /// review C1: a Decimal places pick rewrites "Received 7.50 RTM" without
+    /// waiting for the next address answer).
+    pub fn mark_rows_dirty(&self) {
+        self.rows_dirty.set(true);
+    }
+
     /// The wallet's chain (a `Copy` out for the command-thread closure).
     #[must_use]
     pub fn network(&self) -> Chain {

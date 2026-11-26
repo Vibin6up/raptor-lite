@@ -50,6 +50,9 @@ export global Activity {
     in property<bool> label-active: false;
     // A page of history in flight (the screen's load-more guard).
     in property<bool> loading-more: false;
+    // P6-X48 review C2 (Michael 11-26): a page failed and the view has no
+    // rows, so the empty state says the load failed (the toast is not sticky).
+    in property<bool> load-failed: false;
     // The status legend, as user-facing lines (P6-BADGE-2 item 2): what
     // "Unconfirmed n/6", "Confirmed" and the InstantSend lock mean — the VM's
     // `LEGEND_LINES`. It is NOT shown by default; the header's info button
@@ -203,13 +206,18 @@ export component ActivityScreen inherits Rectangle {
             accessible-label: self.text;
         }
 
-        // Empty state: no wallet or no rows → this line, never an error.
+        // Empty state: no wallet or no rows → this line.
         // P6-V35 (Fable 062 item 7): an empty SEARCH says so — the wallet is
-        // not empty, the search matched nothing.
+        // not empty, the search matched nothing. P6-X48 review C2 (Michael
+        // 11-26, his words): a failed page says so and how to retry; it
+        // comes first, since neither other line would be true.
         if Activity.rows.length == 0 && !Activity.loading-more: empty-t := Text {
-            text: Activity.label-active ? "No transactions match this search" : "No activity yet";
+            text: Activity.load-failed ? "Couldn't load activity. Open Activity page again to retry."
+                : Activity.label-active ? "No transactions match this search" : "No activity yet";
             color: Theme.muted;
             font-size: Theme.t-body;
+            // The failure line is the longest: it wraps at 480 px.
+            wrap: TextWrap.word-wrap;
             accessible-role: AccessibleRole.content-info;
             accessible-label: self.text;
         }

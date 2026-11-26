@@ -69,9 +69,9 @@ needed — the wallet keeps working if the Electrum servers disappear.
   **Export transactions** (a CSV file of a date range, its dates in the time zone the app
   shows); and **Input consolidation**, which combines many small coins into a few large ones
   (also `rl-cli consolidate`). One run sends one round of transactions; when the new outputs
-  will still be under the threshold, the review says so before the run, and a run that sent
-  anything ends with a warning to wait for its transactions to confirm (usually 1 block) and
-  run the tool again.
+  will still be under the threshold, the review says so before the run; then, or while inputs
+  under the threshold are still unconfirmed, a run that sent anything ends with a warning to
+  wait for its transactions to confirm (usually 1 block) and run the tool again.
 - Settings: Network (the peer line, for example "8/8 Peers - 5 Subnets", **Show peers on
   Home** (on by default), the SOCKS5 proxy, Electrum on/off and servers), Security (auto-lock
   idle minutes, **Lock now**, change password, **Ask again before sending**, show the backup

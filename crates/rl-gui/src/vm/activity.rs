@@ -545,6 +545,38 @@ impl ActivityVm {
             .collect()
     }
 
+    /// P6-X48-d2 review C1: on the Assets chip, the held assets whose FIRST
+    /// page failed while another asset loaded rows. [`Self::enter`] re-armed
+    /// them (`more`, no cursor), but only the list's end asks a `next` page,
+    /// and a short list never reaches it. The app sends these with the first
+    /// pages when the screen is entered. A healthy asset has a cursor, so it
+    /// is never here. Nothing comes back while a page is in flight: a second
+    /// copy of page 1 would read as a stuck cursor (a later visit asks).
+    #[must_use]
+    pub fn unloaded_asset_plan(&self) -> Vec<Option<AssetRef>> {
+        if self.outstanding > 0 {
+            return Vec::new();
+        }
+        self.next_page_plan()
+            .into_iter()
+            .filter(|(ctx, before)| ctx.is_some() && before.is_none())
+            .map(|(ctx, _)| ctx)
+            .collect()
+    }
+
+    /// P6-X48 review C2 (Michael 11-26): a page of the current question
+    /// failed, nothing is in flight and the view shows no rows, so the
+    /// screen says the load failed and how to retry, not "No activity yet"
+    /// (the toast is not sticky). While another asset's page is in flight
+    /// the screen still says "Loading activity…". [`Self::enter`] clears it
+    /// with the retry.
+    #[must_use]
+    pub fn load_failed(&self) -> bool {
+        self.outstanding == 0
+            && self.pages.values().any(|s| s.failed)
+            && self.view_rows().is_empty()
+    }
+
     /// The current question is the per-asset one (the Assets chip, no
     /// search): one view per held asset; otherwise one base view.
     fn per_asset(&self) -> bool {
@@ -1107,6 +1139,7 @@ pub fn sync_to_global(app: &App, vm: &ActivityVm, now: i64) {
     // text) and left a stale filter behind an empty box.
     g.set_label_active(!vm.label_shown().is_empty());
     g.set_loading_more(vm.outstanding() > 0);
+    g.set_load_failed(vm.load_failed());
     // The status legend sits behind the info button (item 2): three
     // constant lines, set on the screen's `[string]` property (a
     // `ModelRc<SharedString>` in slint 1.18).
@@ -2425,6 +2458,106 @@ mod tests {
             "the visit after the second failure asks page 1 again"
         );
         assert!(shown(&vm).len() >= 200, "page 1 landed");
+    }
+
+    /// P6-X48 review C2 (Michael 11-26): the screen says the load failed only
+    /// while a page of the current question failed AND the view shows no
+    /// rows. In flight is "Loading", a later page's failure leaves the rows,
+    /// the retry clears it, and on the Assets chip one failed asset next to
+    /// another's rows is no failed screen.
+    #[test]
+    fn the_load_failed_flag_holds_only_while_a_failed_view_shows_no_rows() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert!(!vm.load_failed(), "nothing asked yet");
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(!vm.load_failed(), "a page in flight is loading, not failed");
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert!(vm.load_failed(), "page 1 failed and nothing shows");
+        vm.enter();
+        assert!(!vm.load_failed(), "the retry clears it");
+        assert_eq!(run_first(&mut vm, &core), 1);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert!(!vm.load_failed(), "page 2 failed, page 1's rows show");
+        vm.set_filter(Filter::Received);
+        assert!(!vm.load_failed(), "a new question starts clean");
+
+        let core = FakeCore::wallet(20);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.set_filter(Filter::Assets);
+        vm.enter();
+        let plan = vm.first_page_plan();
+        assert_eq!(plan.len(), 2, "one page 1 per held asset");
+        vm.note_outgoing();
+        vm.note_outgoing();
+        let page = core.answer(&vm.page_query(&plan[0], None));
+        vm.apply_page(plan[0].clone(), &page);
+        assert!(vm.page_failed_at(vm.generation(), Some("bbbb2222")));
+        assert!(!vm.load_failed(), "Coin A's rows show");
+        vm.set_filter(Filter::All);
+        vm.set_filter(Filter::Assets);
+        let plan = vm.first_page_plan();
+        vm.note_outgoing();
+        vm.note_outgoing();
+        let g = vm.generation();
+        assert!(vm.page_failed_at(g, Some("aaaa1111")));
+        assert!(!vm.load_failed(), "the other asset is still in flight");
+        assert!(vm.page_failed_at(g, Some("bbbb2222")));
+        assert!(vm.load_failed(), "both assets failed and nothing shows");
+        assert_eq!(plan.len(), 2);
+    }
+
+    /// P6-X48-d2 review C1: on the Assets chip asset A lands 5 rows and B's
+    /// page 1 fails. Leaving and entering again asks B's page 1 once (A has
+    /// rows, so no first-page plan runs, and a list of 5 rows never reaches
+    /// its end to ask a next page). While it is in flight another visit asks
+    /// nothing (a second page 1 would read as a stuck cursor); once it
+    /// lands, B has a cursor and is never asked from here again.
+    #[test]
+    fn an_asset_whose_first_page_failed_is_asked_again_on_the_next_visit() {
+        let core = FakeCore::wallet(20);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.set_filter(Filter::Assets);
+        vm.enter();
+        let plan = vm.first_page_plan();
+        assert_eq!(plan.len(), 2, "one page 1 per held asset");
+        let (a, b) = (plan[0].clone(), plan[1].clone());
+        assert_eq!(a.as_ref().map(|a| a.asset_id.as_str()), Some("aaaa1111"));
+        assert_eq!(b.as_ref().map(|b| b.asset_id.as_str()), Some("bbbb2222"));
+        vm.note_outgoing();
+        vm.note_outgoing();
+        let page = core.answer(&vm.page_query(&a, None));
+        vm.apply_page(a.clone(), &page);
+        assert!(vm.page_failed_at(vm.generation(), Some("bbbb2222")));
+        assert_eq!(shown(&vm).len(), 5, "Coin A's 5 rows");
+        assert!(vm.unloaded_asset_plan().is_empty(), "B waits for a visit");
+
+        vm.enter();
+        assert!(
+            vm.first_page_plan().is_empty(),
+            "A has rows: no first pages"
+        );
+        assert_eq!(vm.unloaded_asset_plan(), vec![b.clone()], "B's page 1");
+        vm.note_outgoing();
+        vm.enter();
+        assert!(vm.first_page_plan().is_empty());
+        assert!(
+            vm.unloaded_asset_plan().is_empty(),
+            "B's page 1 is in flight: asked once"
+        );
+        let page = core.answer(&vm.page_query(&b, None));
+        vm.apply_page(b.clone(), &page);
+        assert_eq!(vm.outstanding(), 0);
+        assert_eq!(shown(&vm).len(), 9, "B's 4 rows joined A's 5");
+        vm.enter();
+        assert!(vm.unloaded_asset_plan().is_empty(), "B has a cursor now");
+        assert!(vm.next_page_plan().is_empty(), "both lists are complete");
     }
 
     /// Fable 059 item 4: asset rows loaded unconfirmed take the `TxChanged`

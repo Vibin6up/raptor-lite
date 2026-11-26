@@ -30,9 +30,10 @@
 //!   until the run ends: "Sending 3 of 5…", each txid, the runner's last
 //!   reason (one line, capped), the one-peer warnings folded into one line
 //!   with a count. This run's transactions only: no block is waited for and
-//!   there is no countdown (P6-X44). When the plan had more rounds and the
-//!   run sent anything, [`RUN_AGAIN_WARNING`] shows at its end (held behind
-//!   the lock screen until the unlock).
+//!   there is no countdown (P6-X44). When the plan had more rounds or
+//!   (P6-X47b) counted inputs not confirmed yet, and the run sent anything,
+//!   [`RUN_AGAIN_WARNING`] shows at its end (held behind the lock screen
+//!   until the unlock).
 //! - **Lock and close.** A lock closes the review sheet and wipes its
 //!   password and code boxes; the progress view stays (the run was signed
 //!   at confirm).
@@ -310,6 +311,10 @@ struct RunState {
     /// not finish the job: [`RUN_AGAIN_WARNING`] shows once it has ended
     /// having sent anything (C4).
     more_rounds: bool,
+    /// P6-X47b (Michael 11-26, P6-X44-d1 F4): the plan's count of inputs
+    /// not confirmed yet (`skipped_unconfirmed`). Above 0, the warning shows
+    /// after a one-round run too: those inputs need another run.
+    unconfirmed: u32,
 }
 
 impl RunState {
@@ -364,10 +369,11 @@ pub struct ToolsVm {
     unlocked_text: String,
     run: Option<RunState>,
     /// P6-X44 C5: what the run of the plan being confirmed will be — round
-    /// 1's transaction count and whether the plan has more rounds — taken
-    /// at "Confirm and send", so a lock that drops `plan` while the confirm
-    /// is in flight cannot lose the "run again" notice.
-    confirm_shape: (u32, bool),
+    /// 1's transaction count, whether the plan has more rounds and
+    /// (P6-X47b) its count of inputs not confirmed yet — taken at "Confirm
+    /// and send", so a lock that drops `plan` while the confirm is in
+    /// flight cannot lose the "run again" notice.
+    confirm_shape: (u32, bool, u32),
     /// P6-X44: the "run again" notice is due (until OK or Escape).
     run_notice: bool,
     /// P6-X44 C2: the wallet is locked, so a due notice waits behind the
@@ -419,7 +425,7 @@ impl ToolsVm {
             second_factor: false,
             unlocked_text: String::new(),
             run: None,
-            confirm_shape: (0, false),
+            confirm_shape: (0, false, 0),
             run_notice: false,
             notice_held: false,
             close_warning: false,
@@ -774,6 +780,7 @@ impl ToolsVm {
         self.confirm_shape = (
             plan.rounds.first().map_or(0, |r| r.txs),
             plan.rounds.len() > 1,
+            plan.skipped_unconfirmed,
         );
         self.confirming = true;
         self.confirm_error.clear();
@@ -788,7 +795,8 @@ impl ToolsVm {
                 // P6-X44: a run is round 1 of the plan; its shape was taken
                 // at "Confirm and send" (C5).
                 self.plan = None;
-                let (planned_txs, more_rounds) = std::mem::take(&mut self.confirm_shape);
+                let (planned_txs, more_rounds, unconfirmed) =
+                    std::mem::take(&mut self.confirm_shape);
                 self.review_open = false;
                 self.confirm_error.clear();
                 self.wipe_boxes = true;
@@ -801,6 +809,7 @@ impl ToolsVm {
                     lost: false,
                     one_peer: 0,
                     more_rounds,
+                    unconfirmed,
                 });
             }
             // P6-V47: a refusal the user answers on the sheet itself — a
@@ -900,8 +909,13 @@ impl ToolsVm {
                 // C4: whatever the end — a stopped or partly refused run
                 // that sent transactions leaves outputs under the threshold
                 // too; a run that sent nothing has nothing to wait for.
-                // (Polling stops at the end, so this lands once.)
-                if run.more_rounds && s.progress.end.is_some() && s.progress.sent > 0 {
+                // (Polling stops at the end, so this lands once.) P6-X47b
+                // (Michael 11-26, P6-X44-d1 F4): a one-round run too, when the
+                // plan counted inputs that are not confirmed yet.
+                if (run.more_rounds || run.unconfirmed > 0)
+                    && s.progress.end.is_some()
+                    && s.progress.sent > 0
+                {
                     self.run_notice = true;
                 }
                 run.status = Some(s);
@@ -1219,8 +1233,8 @@ fn count(n: u32, one: &str, many: &str) -> String {
 }
 
 /// P6-X44 (Michael 11-26, his words): the notice after a run that sent
-/// transactions while its plan had more rounds (C4: whatever its end). The
-/// CLI prints the same line.
+/// transactions while its plan had more rounds (C4: whatever its end) or
+/// (P6-X47b) counted inputs not confirmed yet. The CLI prints the same line.
 pub const RUN_AGAIN_WARNING: &str = "Warning: Some outputs were below your chosen consolidation threshold. If you want to complete consolidation, you must wait for these transactions to confirm (usually 1 block) and then run the consolidation process again.";
 
 /// `m:ss` (107 s → "1:47"; the CLI's form).

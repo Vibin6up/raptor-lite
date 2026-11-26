@@ -2,6 +2,9 @@
 //! amounts (Home's balances and recent rows, Activity's rows) follow the
 //! chip at once, gui.toml keeps it across a restart, and the send review
 //! sheet stays exact whatever the pick. All driven by real chip clicks.
+//! P6-X47b (the X37 review's missing cases): the Futures list and Receive's
+//! address totals follow the chip too, a transaction's detail stays exact
+//! at 0 places, and a pick whose write fails keeps the old one.
 //!
 //! The pick is process-wide (`format::rtm_decimals`, read by every browsed
 //! amount). These tests write it, so they rely on the gate's serial run of
@@ -20,7 +23,10 @@ use std::time::Duration;
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, init_no_event_loop, mock_elapsed_time,
 };
-use rl_core::api::{Balances, Draft, DraftId, ScriptView, TxStatus, TxSummary};
+use rl_core::api::{
+    Balances, Draft, DraftId, FutureDirection, FutureLock, ReceiveAddress, ScriptView, TxDetail,
+    TxStatus, TxSummary,
+};
 use rl_core::{Address, Chain, Params, Txid};
 use rl_gui::config::GuiConfig;
 use rl_gui::events::UiFlush;
@@ -158,13 +164,38 @@ fn rail(app: &rl_gui::App, label: &str, want: Screen) {
     assert_eq!(app.get_route_mirror(), want.discriminant());
 }
 
-/// A decimals chip ("4 decimal places").
+/// Open a screen the way its button does (Receive has no rail row: Home's
+/// Receive button opens it, and the rail is hidden on Receive).
+fn go(app: &rl_gui::App, vm: &Rc<Mutex<AppVm>>, to: Screen) {
+    vm.lock().expect("vm lock").navigate(to);
+    pump();
+    assert_eq!(app.get_route_mirror(), to.discriminant());
+}
+
+/// A decimals chip's name ("4 decimal places"; P6-X37 review C2: "1
+/// decimal place").
+fn chip_name(places: u8) -> String {
+    if places == 1 {
+        "1 decimal place".to_owned()
+    } else {
+        format!("{places} decimal places")
+    }
+}
+
+/// A decimals chip.
 fn pick(app: &rl_gui::App, places: u8) {
-    click(
-        app,
-        &format!("{places} decimal places"),
-        AccessibleRole::Button,
-    );
+    click(app, &chip_name(places), AccessibleRole::Button);
+}
+
+/// The decimals chip that shows the pick (`accessible-checked`).
+fn picked(app: &rl_gui::App) -> Vec<u8> {
+    (0..=8)
+        .filter(|&p| {
+            find(app, &chip_name(p), AccessibleRole::Button)
+                .and_then(|c| c.accessible_checked())
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 /// Home's four balance lines, as the Home global holds them: Available,
@@ -426,5 +457,160 @@ fn the_send_review_sheet_stays_exact() {
     assert_eq!(sheet.get_total().as_str(), "1,234.56809012");
     shows(&app, &format!("{REGTEST_ADDR} 1,234.56789012 RTM"));
     shows(&app, "Total leaving your wallet 1,234.56809012");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── P6-X47b: the X37 review's missing cases ─────────────────────────────────
+
+/// An incoming future of `sats`, confirmed, not spendable yet.
+fn future(sats: u64) -> FutureLock {
+    FutureLock {
+        txid: Txid::of(&[9]),
+        amount_sats: sats,
+        maturity: Some(100),
+        lock_time: None,
+        confirmed_height: Some(50),
+        confirmed_time: Some(rl_gui::vm::home::unix_now() - 600),
+        spendable: false,
+        direction: FutureDirection::Incoming,
+        recipient: None,
+    }
+}
+
+/// One used receive address that took `sats`.
+fn received(sats: u64) -> ReceiveAddress {
+    ReceiveAddress {
+        address: Address::parse(REGTEST_ADDR, &Params::REGTEST).expect("address"),
+        index: 0,
+        label: None,
+        used: true,
+        payments: 1,
+        received_sats: sats,
+        last_used: None,
+    }
+}
+
+/// The Futures list's incoming amounts.
+fn futures_amounts(app: &rl_gui::App) -> Vec<String> {
+    let rows = app.global::<rl_gui::Futures>().get_incoming();
+    (0..rows.row_count())
+        .map(|i| rows.row_data(i).expect("row").amount.to_string())
+        .collect()
+}
+
+/// Receive's address rows' totals ("Received 1,234.56 RTM").
+fn receive_totals(app: &rl_gui::App) -> Vec<String> {
+    let rows = app.global::<rl_gui::Receive>().get_rows();
+    (0..rows.row_count())
+        .map(|i| rows.row_data(i).expect("row").meta.to_string())
+        .collect()
+}
+
+/// P6-X37 review C1 and missing case 1: a chip click changes the Futures
+/// list and Receive's address totals too. Receive's rows were built before
+/// the pick, and it rebuilds them only when marked; with no new address
+/// answer (none comes here), the next visit still showed the old decimals.
+/// Red (C1): "Received 1,234.56 RTM" stayed after picking 4. Also C2: the
+/// chip for 1 reads "1 decimal place".
+#[test]
+fn the_chip_changes_the_futures_list_and_the_receive_totals() {
+    let _reset = ResetDisplay;
+    let dir = temp_dir("futures-receive");
+    let (app, vm) = app_on(Screen::Receive, GuiConfig::defaults(dir.clone()));
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.apply_futures(vec![future(LOCKED)], 120);
+        v.apply_receive_list(Ok(vec![received(BIG)]), 100, false);
+    }
+    pump();
+    assert_eq!(receive_totals(&app), ["Received 1,234.56 RTM"]);
+    go(&app, &vm, Screen::Futures);
+    assert_eq!(futures_amounts(&app), ["456,400.00 RTM"]);
+
+    go(&app, &vm, Screen::Settings);
+    assert!(
+        find(&*app, "1 decimal place", AccessibleRole::Button).is_some()
+            && find(&*app, "1 decimal places", AccessibleRole::Button).is_none(),
+        "C2: one place reads in the singular"
+    );
+    pick(&app, 4);
+    go(&app, &vm, Screen::Futures);
+    assert_eq!(futures_amounts(&app), ["456,400.0062 RTM"]);
+    go(&app, &vm, Screen::Receive);
+    assert_eq!(
+        receive_totals(&app),
+        ["Received 1,234.5678 RTM"],
+        "C1: the next visit shows the new decimals"
+    );
+
+    go(&app, &vm, Screen::Settings);
+    pick(&app, 1);
+    assert_eq!(picked(&app), [1], "the singular chip picks 1");
+    go(&app, &vm, Screen::Receive);
+    assert_eq!(receive_totals(&app), ["Received 1,234.5 RTM"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X37 review missing case 2: at 0 places a transaction's detail still
+/// shows the exact amount and fee (8 decimals, so the default 2 places
+/// would change them too: nothing rests on fixture luck).
+#[test]
+fn a_transaction_detail_stays_exact() {
+    let _reset = ResetDisplay;
+    let dir = temp_dir("detail");
+    let (app, vm) = app_on(Screen::Settings, GuiConfig::defaults(dir.clone()));
+    pick(&app, 0);
+    let t = tx(3, 1_700_000_000, TxStatus::Confirmed, -123_456_789_012);
+    {
+        let mut v = vm.lock().expect("vm lock");
+        v.open_tx_detail(t.txid.to_display_hex());
+        v.apply_tx_detail(Some(TxDetail {
+            summary: t,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            miner_fee_sats: Some(22_600),
+            special_fee_sats: None,
+        }));
+    }
+    pump();
+    assert_eq!(app.get_route_mirror(), Screen::TxDetail.discriminant());
+    let g = app.global::<rl_gui::TxDetail>();
+    assert_eq!(g.get_amount().as_str(), "-1,234.56789012 RTM");
+    assert_eq!(g.get_miner_fee().as_str(), "0.000226 RTM");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P6-X37 review missing case 3: a pick whose gui.toml write fails keeps
+/// the old one. A toast says so, the chips and the example show the old
+/// pick, and every browsed amount stays at it.
+#[test]
+fn a_failed_write_keeps_the_old_pick() {
+    let _reset = ResetDisplay;
+    let dir = temp_dir("failed-write");
+    let (app, vm) = app_on(Screen::Home, GuiConfig::defaults(dir.clone()));
+    feed(&vm);
+    rail(&app, "Settings", Screen::Settings);
+    pick(&app, 4);
+    // A damaged gui.toml: the next save refuses before it writes.
+    std::fs::write(dir.join("gui.toml"), "rtm_decimals = [[[").expect("damage gui.toml");
+    pick(&app, 6);
+    assert!(
+        app.get_toast_message().starts_with("cannot save settings"),
+        "a toast says so: {}",
+        app.get_toast_message()
+    );
+    assert_eq!(
+        app.global::<rl_gui::Settings>().get_rtm_decimals_choice(),
+        4,
+        "the choice goes back"
+    );
+    assert_eq!(picked(&app), [4], "the chips show the old pick");
+    assert_eq!(
+        example(&app),
+        "Amounts always rounded down: 1,234.56789012 RTM shows as 1,234.5678 RTM."
+    );
+    assert_eq!(format::rtm_decimals(), 4);
+    rail(&app, "Home", Screen::Home);
+    assert_eq!(balances(&app)[0], "1,234.5678 RTM", "Home stays at 4");
     let _ = std::fs::remove_dir_all(&dir);
 }

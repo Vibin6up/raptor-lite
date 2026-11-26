@@ -250,8 +250,9 @@ pub fn browse_number(sats: u64) -> String {
 }
 
 /// [`browse_amount_with`] at the decimals in force: **the one call** for an
-/// RTM amount you browse (Home's balances — P6-X36's Maturing line too —
-/// the Futures list, the address totals, the consolidation summary).
+/// RTM amount you browse (Home's four balances, Maturing included, the
+/// Futures list and Receive's address totals). The consolidation summary
+/// shows only its fee, which stays exact (P6-X44).
 #[must_use]
 pub fn browse_amount(sats: u64) -> String {
     browse_amount_with(sats, rtm_decimals())
