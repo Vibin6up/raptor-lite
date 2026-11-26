@@ -756,12 +756,22 @@ impl SendVm {
     /// It becomes the RTM amount it stood for at the form's current price
     /// (the sats Fiat mode would have sent), or the box empties when it
     /// cannot be converted; [`sync`] pushes the new text into the box once.
+    ///
+    /// P6-X47 review C1 (money): turning Fiat on empties a typed RTM number,
+    /// so it is never read as fiat, and so never converted back as one ("250"
+    /// RTM must not come back as "2.5" after Fiat on and off).
     #[must_use]
     pub fn set_mode(&mut self, mode: AmountMode) -> AmountMode {
         let refused = mode == AmountMode::Fiat && self.price.is_none();
         let next = if refused { AmountMode::Rtm } else { mode };
         if self.mode == AmountMode::Fiat && next == AmountMode::Rtm {
             self.fiat_text_to_rtm();
+        } else if self.mode == AmountMode::Rtm
+            && next == AmountMode::Fiat
+            && !self.amount.trim().is_empty()
+        {
+            self.amount.clear();
+            self.push_amount = true;
         }
         self.mode = next;
         if refused {
@@ -979,8 +989,9 @@ impl SendVm {
     /// draft lands stale ([`land_plain_draft`] drops it): the asset sheet's
     /// Cancel clears the sheet's asset context, and without the move the
     /// old Next draft would then open the plain sheet unasked. Its guard
-    /// ends here as on a lock (a left send keeps the form). The Priority
-    /// offer stays: the asset send does not replace it.
+    /// ends here as on a lock (a left send keeps the form). A Priority
+    /// offer that has landed stays (the asset send does not replace it); a
+    /// Priority re-draft still out lands stale with the count and is dropped.
     pub fn asset_send_started(&mut self) {
         self.send_epoch = self.send_epoch.wrapping_add(1);
         self.end_late_draft();
@@ -5179,6 +5190,43 @@ mod tests {
         assert_eq!(vm.amount(), "2", "an RTM amount stays");
         assert!(!vm.push_amount);
         assert_eq!(vm.amount_error(), "");
+    }
+
+    /// P6-X47 review C1 (money): an RTM number typed first is never read as
+    /// fiat. Fiat on empties the box (sync pushes it once), so Fiat off has
+    /// nothing to convert and the amount can never come back as a different
+    /// number ("250" RTM as "2.5" at $100, or "0.5" as "1000" at $0.0005).
+    /// Red before: Fiat on kept "250" and Fiat off rewrote it as "2.5".
+    #[test]
+    fn an_rtm_amount_never_comes_back_changed_after_fiat_on_and_off() {
+        for (p, typed) in [(100.0, "250"), (0.0005, "0.5")] {
+            let mut vm = SendVm::new(Chain::Regtest);
+            vm.set_address(valid_addr(Chain::Regtest));
+            vm.set_spendable(10 * 100_000_000);
+            vm.apply_price(Some(FiatPrice {
+                price: p,
+                currency: "usd".into(),
+            }));
+            vm.set_amount(typed);
+            vm.push_amount = false;
+            assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+            assert_eq!(vm.amount(), "", "Fiat on empties the RTM number");
+            assert!(vm.push_amount, "sync writes the empty box once");
+            assert!(vm.build_request().is_none(), "nothing to send");
+            vm.push_amount = false;
+            assert_eq!(vm.set_mode(AmountMode::Rtm), AmountMode::Rtm);
+            assert_eq!(vm.amount(), "", "nothing came back as RTM");
+            assert!(vm.build_request().is_none());
+        }
+        // An empty box toggles with no push (the existing Fiat-on paths).
+        let mut vm = SendVm::new(Chain::Regtest);
+        vm.apply_price(Some(FiatPrice {
+            price: 100.0,
+            currency: "usd".into(),
+        }));
+        vm.push_amount = false;
+        assert_eq!(vm.set_mode(AmountMode::Fiat), AmountMode::Fiat);
+        assert!(!vm.push_amount, "an empty box is left alone");
     }
 
     /// P6-X47 (P6-X39-d1 C2, money): the Fiat switch turned off BY HAND

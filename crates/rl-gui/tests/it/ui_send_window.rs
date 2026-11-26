@@ -846,6 +846,58 @@ fn fiat_off_by_hand_puts_the_rtm_figure_in_the_box() {
     );
 }
 
+/// P6-X47 review C1 (money): "250" typed as RTM at $100 per RTM, then the
+/// Fiat switch clicked on and off. The RTM number is never read as $250 and
+/// never comes back as "2.5": Fiat on empties the box, so Fiat off leaves it
+/// empty and Next stays off. Red before: the box read "2.5" with Next on.
+#[test]
+fn an_rtm_amount_is_never_rewritten_by_fiat_on_and_off() {
+    let s = setup(status(false, true, Some(190)));
+    go_to_send(&s);
+    let _ = s.tx().send(VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply {
+            known: true,
+            lookups_on: true,
+            price: Some(rl_core::api::FiatPrice {
+                price: 100.0,
+                currency: "usd".into(),
+            }),
+        },
+    });
+    s.pump();
+    {
+        let mut sg = s.send.lock().unwrap();
+        sg.set_spendable(1_000_000_000);
+        send::sync(&s.app, &mut sg);
+    }
+    flush();
+    let form = s.app.global::<rl_gui::SendForm>();
+    type_in(&s.app, "Address", REGTEST_ADDR);
+    type_in(&s.app, "Amount (RTM)", "250");
+    assert_eq!(s.send.lock().unwrap().amount(), "250", "250 RTM typed");
+
+    click(&s.app, "Fiat");
+    assert!(form.get_fiat_mode(), "Fiat mode");
+    assert_eq!(
+        form.get_amount_value().as_str(),
+        "",
+        "the RTM number is not read as fiat"
+    );
+    click(&s.app, "Fiat");
+    assert!(!form.get_fiat_mode(), "the switch is off: RTM");
+    let in_box = find(&s.app, "Amount (RTM)")
+        .accessible_value()
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    assert_eq!(
+        in_box, "",
+        "never 2.5: nothing came back as a different number"
+    );
+    assert_eq!(form.get_amount_value().as_str(), "");
+    assert!(!next_enabled(&s), "no amount: Next is off");
+}
+
 /// The same hole without a lock (found by P6-X21): the top strip's Home
 /// on the sheet while the send broadcasts cancelled the sheet through the
 /// same path and freed the form, and the Send form came back with Next on.
