@@ -346,8 +346,18 @@ pub enum VmResult {
         /// The held assets (`Core::assets`).
         assets: Vec<AssetBalance>,
     },
-    /// An activity `Core` call failed on the command thread (one toast).
+    /// The activity aux fetch failed on the command thread (one toast).
     ActivityError,
+    /// One history page failed on the command thread (P6-X48): the question
+    /// generation and view it was asked under, so its in-flight count comes
+    /// off — unlike [`Self::ActivityError`], the aux fetch's failure, which
+    /// never counted a page.
+    ActivityPageError {
+        /// The question generation the request was issued under.
+        generation: u64,
+        /// The asset context the page was asked under (`None` = base view).
+        asset_id: Option<String>,
+    },
     /// The `Core::tx_detail` result landed (P5-B1-3): `None` = the ledger
     /// does not know the txid (the screen shows "not found").
     TxDetail {
@@ -595,6 +605,13 @@ impl fmt::Debug for VmResult {
                 assets.len()
             ),
             Self::ActivityError => f.write_str("ActivityError"),
+            Self::ActivityPageError {
+                generation,
+                asset_id,
+            } => write!(
+                f,
+                "ActivityPageError {{ generation: {generation}, asset_id: {asset_id:?} }}"
+            ),
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
             Self::Futures { locks, tip } => {
                 write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
@@ -2834,14 +2851,17 @@ impl AppVm {
                     self.apply_aux(futures, assets);
                 }
                 VmResult::ActivityError => {
-                    // A history/aux call died on the command thread: the page
-                    // simply never lands (no progress → no more paging); the
-                    // user sees one toast, not a crash and not a secret.
-                    self.push_toast(Toast {
-                        kind: ToastKind::Error,
-                        message: "Failed to load activity history".into(),
-                        sticky: false,
-                    });
+                    // The aux call died on the command thread: the user sees
+                    // one toast, not a crash and not a secret. No page was
+                    // counted for it, so the paging state is untouched.
+                    self.push_toast(activity_error_toast());
+                }
+                VmResult::ActivityPageError {
+                    generation,
+                    asset_id,
+                } => {
+                    self.sections.activity.dirty = true;
+                    self.apply_activity_page_error(generation, asset_id);
                 }
                 VmResult::TxDetail { detail } => {
                     self.sections.tx_detail.dirty = true;
@@ -3743,6 +3763,38 @@ impl AppVm {
         }
     }
 
+    /// One history page failed (the `VmResult::ActivityPageError` path,
+    /// P6-X48). The user sees the one activity toast; the page's in-flight
+    /// count comes off, so "Loading older activity…" clears and the list is
+    /// not stuck; and that view pauses paging until the screen is entered
+    /// again or the question changes (the list's resting-at-the-end trigger,
+    /// P6-X46, would otherwise ask again at once, error after error). A
+    /// failure under an older question is dropped silently, like its page.
+    pub fn apply_activity_page_error(&mut self, generation: u64, asset_id: Option<String>) {
+        if !self
+            .activity
+            .page_failed_at(generation, asset_id.as_deref())
+        {
+            return;
+        }
+        self.push_toast(activity_error_toast());
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
+    /// The node-less UI tests' stand-in for [`Self::issue_history`]'s
+    /// in-flight count (P6-X48): with no `Core` to ask, the test marks the
+    /// page it is about to answer as in flight, and the screen shows
+    /// "Loading older activity…" exactly as for a real request.
+    #[doc(hidden)]
+    pub fn note_activity_page_in_flight(&mut self) {
+        self.activity.note_outgoing();
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
     /// Apply the activity aux result (`VmResult::ActivityAux`; the node-less
     /// tests call this directly as their seed): the futures locks + held
     /// assets, and — if the Assets view is waiting for its list — plan the
@@ -3789,7 +3841,11 @@ impl AppVm {
                     });
                 }
                 Err(_) => {
-                    let _ = tx.send(VmResult::ActivityError);
+                    // P6-X48: tagged like its page, so the count comes off.
+                    let _ = tx.send(VmResult::ActivityPageError {
+                        generation,
+                        asset_id,
+                    });
                 }
             },
         );
@@ -7240,6 +7296,16 @@ pub fn wire_send(
     send::wire_next_review(app, &send_vm, &review, &door, app_vm);
     send::wire_review(app, &review, &send_vm, &door, app_vm);
     (send_vm, review)
+}
+
+/// The one toast an activity `Core` call failure shows (a history page or
+/// the aux fetch): a fixed line, never the error's text.
+fn activity_error_toast() -> Toast {
+    Toast {
+        kind: ToastKind::Error,
+        message: "Failed to load activity history".into(),
+        sticky: false,
+    }
 }
 
 /// Take the VM (poison recovery: a panicked holder is replaced, the state

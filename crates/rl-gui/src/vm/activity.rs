@@ -191,11 +191,13 @@ struct QuestionKey {
 /// One question's paging state (Fable 059): `cursor` = the `(time, txid)` of
 /// the last row of the last page Core returned for it (Core orders time
 /// DESC, txid DESC, so that row is the page's minimum), and `more` = that
-/// page was full and moved the cursor on.
+/// page was full and moved the cursor on. `failed` (P6-X48) = its last page
+/// request failed: `more` is held false until the screen is entered again.
 #[derive(Clone, Copy, Debug, Default)]
 struct PageState {
     cursor: Option<PageCursor>,
     more: bool,
+    failed: bool,
 }
 
 /// One loaded history row: the `TxSummary` plus, for asset-history rows, the
@@ -476,7 +478,15 @@ impl ActivityVm {
     /// first page(s) (a re-entry with a loaded view does nothing — the rows
     /// stay warm, `TxChanged` keeps them fresh; nor does one while a page is
     /// in flight — a second copy of page one would read as a stuck cursor).
+    /// P6-X48: a view whose page request failed pages on from its cursor
+    /// again (one more ask; another failure pauses it again).
     pub fn enter(&mut self) {
+        for s in self.pages.values_mut() {
+            if s.failed {
+                s.failed = false;
+                s.more = true;
+            }
+        }
         if self.rows.is_empty() && self.outstanding == 0 {
             self.need_first = true;
         }
@@ -620,6 +630,27 @@ impl ActivityVm {
             state.cursor = last;
         }
         state.more = moved && page.len() >= PAGE_SIZE as usize;
+        true
+    }
+
+    /// One history page request answered with an error under `generation`
+    /// (P6-X48). An older question's failure is dropped (`false`), like its
+    /// page would be. Otherwise the page is no longer in flight, so the
+    /// screen's load-more guard opens again, and the view (`asset_id`, `None`
+    /// = base) stops paging (`more = false`) until [`Self::enter`]: the list
+    /// asks whenever it rests near its end with nothing in flight (P6-X46),
+    /// so a view still marked "more" would be asked again at once, error
+    /// after error. Its cursor is kept, so the next ask resumes exactly
+    /// there.
+    pub fn page_failed_at(&mut self, generation: u64, asset_id: Option<&str>) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.outstanding = self.outstanding.saturating_sub(1);
+        let key = self.key(asset_id);
+        let state = self.pages.entry(key).or_default();
+        state.more = false;
+        state.failed = true;
         true
     }
 
@@ -2235,6 +2266,68 @@ mod tests {
         assert_eq!(shown(&vm), rows, "All's rows are untouched");
         assert!(!applied, "an older generation's page is dropped");
         assert_eq!(vm.outstanding(), 0, "nothing of All's is in flight");
+    }
+
+    /// P6-X48: a history page that fails takes its in-flight count off, so
+    /// the screen's load-more guard opens again, but the view asks nothing
+    /// more by itself (the list asks whenever it rests near its end with
+    /// nothing in flight: error, ask, error, ...). Entering the screen again
+    /// resumes at the same cursor and the page lands. Before the fix the
+    /// count stayed up and Activity never paged again.
+    #[test]
+    fn a_failed_page_frees_the_guard_and_the_next_visit_resumes_there() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        run_first(&mut vm, &core);
+        let plan = vm.next_page_plan();
+        assert_eq!(plan.len(), 1, "page 1 was full");
+        let rows = shown(&vm);
+
+        // Page 2 goes out and fails.
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert_eq!(vm.outstanding(), 0, "the failed page is not in flight");
+        assert_eq!(shown(&vm), rows, "the loaded rows stay");
+        assert!(
+            vm.next_page_plan().is_empty(),
+            "no ask by itself after a failure"
+        );
+
+        // The next visit asks for the same page, and it lands.
+        vm.enter();
+        assert_eq!(vm.next_page_plan(), plan, "the same page again");
+        assert!(run_next(&mut vm, &core));
+        assert_eq!(vm.outstanding(), 0);
+        assert_eq!(shown(&vm).len(), 400, "page 2 landed");
+
+        // A failure of an older question touches nothing of the current one.
+        let old = vm.generation();
+        vm.set_filter(Filter::Received);
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(!vm.page_failed_at(old, None), "an older failure is dropped");
+        assert_eq!(vm.outstanding(), 1, "Received's page is still in flight");
+    }
+
+    /// P6-X48: a FIRST page that fails leaves no "Loading…" behind, and the
+    /// next visit asks for it again (before the fix the in-flight count kept
+    /// `enter` from planning it).
+    #[test]
+    fn a_failed_first_page_is_asked_again_on_the_next_visit() {
+        let core = FakeCore::wallet(450);
+        let mut vm = ActivityVm::new();
+        core.seed(&mut vm);
+        vm.enter();
+        assert_eq!(vm.first_page_plan(), vec![None]);
+        vm.note_outgoing();
+        assert!(vm.page_failed_at(vm.generation(), None));
+        assert_eq!(vm.outstanding(), 0, "nothing in flight");
+        assert!(vm.next_page_plan().is_empty(), "no ask by itself");
+        vm.enter();
+        assert_eq!(run_first(&mut vm, &core), 1, "the next visit asks again");
+        assert_eq!(shown(&vm).len(), 200, "page 1 landed");
     }
 
     /// Fable 059 item 4: asset rows loaded unconfirmed take the `TxChanged`

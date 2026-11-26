@@ -1978,10 +1978,70 @@ fn the_list_asks_for_more_when_it_rests_near_the_end_without_a_scroll() {
         .expect("vm lock")
         .apply_activity_page(None, &first);
     settle();
-    let asked = count_load_more(&app);
+    let (asked, sent) = send_load_more(&app, &vm);
 
-    // 200 rows of 48 px = 9,600 px. Scroll 8,640 px down: at a 400 px window
-    // the end zone (half the list's height) is still more than 300 px away.
+    scroll_short_of_the_end(&app);
+    assert_eq!(asked.get(), 0, "not near the end yet: nothing asked");
+
+    // The window grows by 600 px: the list now shows through to its end.
+    resize(&app, 1000.0);
+    assert_eq!(
+        asked.get(),
+        1,
+        "the list rests near its end and asks for the next page, once"
+    );
+    assert_eq!(sent.get(), 1, "the page goes out");
+    assert!(
+        activity(&app).get_loading_more(),
+        "the page is in flight: the list shows it loading"
+    );
+
+    // Core's page lands; the list is far from the end again and stays quiet.
+    assert!(answer_next(&vm, &wallet, |_| true));
+    settle();
+    assert!(!activity(&app).get_loading_more(), "the page landed");
+    assert_eq!(activity(&app).get_rows().row_count(), 400);
+    assert_eq!(asked.get(), 1, "one page per arrival at the end");
+}
+
+// ── P6-X48: the X46 trigger's edges, and a failed page ─────────────────────
+
+/// The screen's load-more wiring as the app runs it, with the test as Core
+/// (node-less, the VM has no Core to ask): every ask the list makes is
+/// counted (`asked`); an ask the VM would send (its next-page plan is not
+/// empty) goes in flight the way `issue_history` puts it there, so
+/// `loading-more` turns true, and is counted too (`sent`). The test answers
+/// it later with [`answer_next`] or an error result.
+fn send_load_more(
+    app: &rl_gui::App,
+    vm: &Rc<Mutex<AppVm>>,
+) -> (Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>) {
+    let asked = Rc::new(std::cell::Cell::new(0u32));
+    let sent = Rc::new(std::cell::Cell::new(0u32));
+    let (a, s, v) = (asked.clone(), sent.clone(), vm.clone());
+    activity(app).on_load_more_requested(move || {
+        a.set(a.get() + 1);
+        // A held lock here would be a deadlock in the app too: fail loudly.
+        let mut g = v.try_lock().expect("the VM is free when the list asks");
+        if !g.activity().next_page_plan().is_empty() {
+            s.set(s.get() + 1);
+            g.note_activity_page_in_flight();
+        }
+    });
+    (asked, sent)
+}
+
+/// Resize the window to 1024 x `height` and let the list settle.
+fn resize(app: &rl_gui::App, height: f32) {
+    app.window().dispatch_event(WindowEvent::Resized {
+        size: slint::LogicalSize::new(1024.0, height),
+    });
+    settle();
+}
+
+/// 200 rows of 48 px = 9,600 px. Scroll 8,640 px down: at a 400 px window
+/// the end zone (half the list's height) is still more than 300 px away.
+fn scroll_short_of_the_end(app: &rl_gui::App) {
     let at = slint::LogicalPosition::new(512.0, 300.0);
     for _ in 0..18 {
         app.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -1991,22 +2051,132 @@ fn the_list_asks_for_more_when_it_rests_near_the_end_without_a_scroll() {
         });
         settle();
     }
-    assert_eq!(asked.get(), 0, "not near the end yet: nothing asked");
+}
 
-    // The window grows by 600 px: the list now shows through to its end.
-    app.window().dispatch_event(WindowEvent::Resized {
-        size: slint::LogicalSize::new(1024.0, 1000.0),
-    });
+/// A 400 px window on Activity with page 1 (200 rows) of `wallet` loaded.
+fn page_one_at_400px(n: u32) -> (Rc<rl_gui::App>, Rc<Mutex<AppVm>>, Vec<TxSummary>) {
+    let (app, vm) = app_on_activity();
+    resize(&app, 400.0);
+    let wallet = wallet_rows(n);
+    let first = core_page(&wallet, |_| true, None);
+    vm.lock()
+        .expect("vm lock")
+        .apply_activity_page(None, &first);
     settle();
-    assert!(
-        asked.get() >= 1,
-        "the list rests near its end and asks for the next page"
+    (app, vm, wallet)
+}
+
+/// P6-X48 (X46 review C2): a page that lands while the list still rests at
+/// its end asks exactly once more (`loading-more` really goes true, then
+/// false), and at the history's end a resize asks nothing.
+#[test]
+fn a_page_landing_at_the_end_asks_once_and_the_history_end_stays_quiet() {
+    // 202 rows: page 2 is two rows, so the list stays at its end.
+    let (app, vm, wallet) = page_one_at_400px(202);
+    let (asked, sent) = send_load_more(&app, &vm);
+    scroll_short_of_the_end(&app);
+    resize(&app, 1000.0);
+    assert_eq!((asked.get(), sent.get()), (1, 1), "one ask, one page out");
+    assert!(activity(&app).get_loading_more(), "page 2 is in flight");
+    settle();
+    assert_eq!(
+        asked.get(),
+        1,
+        "nothing more is asked while it is in flight"
     );
 
-    // Core's page lands; the list is far from the end again and stays quiet.
-    let before = asked.get();
+    // The last two rows land: the list is still at its end and asks once;
+    // the VM has nothing left to send.
     assert!(answer_next(&vm, &wallet, |_| true));
+    assert!(!activity(&app).get_loading_more(), "page 2 landed");
+    assert_eq!(activity(&app).get_rows().row_count(), 202);
+    assert_eq!(
+        asked.get(),
+        2,
+        "the landing leaves the list at its end: one ask"
+    );
+    assert_eq!(sent.get(), 1, "the history ended: nothing goes out");
+
+    // The history's end: a taller window asks nothing.
+    resize(&app, 1200.0);
     settle();
+    assert_eq!(asked.get(), 2, "no ask at the history's end after a resize");
+    assert_eq!(sent.get(), 1);
+}
+
+/// P6-X48 (X46 review C1): the Activity screen stays alive while another
+/// screen is shown, so its resting-at-the-end trigger must not ask from
+/// there; coming back to Activity asks.
+#[test]
+fn a_hidden_activity_list_asks_nothing_until_it_is_shown_again() {
+    let (app, vm, _wallet) = page_one_at_400px(650);
+    let (asked, sent) = send_load_more(&app, &vm);
+    scroll_short_of_the_end(&app);
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    settle();
+    // The window grows while Home is shown: the hidden list reaches its end.
+    resize(&app, 1000.0);
+    assert_eq!(asked.get(), 0, "a hidden list asks nothing");
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    assert_eq!(
+        (asked.get(), sent.get()),
+        (1, 1),
+        "back on Activity it asks"
+    );
+}
+
+/// P6-X48: a history page that fails. The user sees the activity toast,
+/// "Loading older activity…" clears (before the fix the in-flight count
+/// stayed up, so the list never asked again until a chip or search change),
+/// the list resting at its end asks nothing more by itself (error, ask,
+/// error, ... would loop), and the next visit to Activity asks for the same
+/// page, which lands.
+#[test]
+fn a_failed_page_toasts_frees_the_list_and_the_next_visit_lands_it() {
+    let (app, vm, wallet) = page_one_at_400px(650);
+    let (asked, sent) = send_load_more(&app, &vm);
+    scroll_short_of_the_end(&app);
+    resize(&app, 1000.0);
+    assert_eq!(sent.get(), 1, "page 2 goes out");
+    assert!(activity(&app).get_loading_more());
+
+    // Core's answer is an error, through the app's result channel.
+    {
+        let mut v = vm.lock().expect("vm lock");
+        let generation = v.activity().generation();
+        v.results_sender()
+            .send(vm::VmResult::ActivityPageError {
+                generation,
+                asset_id: None,
+            })
+            .expect("result channel");
+        assert!(v.pump_results(), "the error result is applied");
+    }
+    settle();
+    assert!(app.get_toast_visible(), "the error toast is on screen");
+    assert_eq!(
+        app.get_toast_message().as_str(),
+        "Failed to load activity history"
+    );
+    assert!(
+        !activity(&app).get_loading_more(),
+        "the list is not stuck loading"
+    );
+    for _ in 0..3 {
+        settle();
+    }
+    assert_eq!(sent.get(), 1, "one failure asks nothing more by itself");
+    let asks = asked.get();
+
+    // The next visit asks for the same page, and it lands.
+    vm.lock().expect("vm lock").navigate(Screen::Home);
+    settle();
+    vm.lock().expect("vm lock").navigate(Screen::Activity);
+    settle();
+    assert_eq!(asked.get(), asks + 1, "back on Activity the list asks");
+    assert_eq!(sent.get(), 2, "the failed page goes out again");
+    assert!(answer_next(&vm, &wallet, |_| true));
+    assert!(!activity(&app).get_loading_more(), "page 2 landed");
     assert_eq!(activity(&app).get_rows().row_count(), 400);
-    assert_eq!(asked.get(), before, "one page per arrival at the end");
 }

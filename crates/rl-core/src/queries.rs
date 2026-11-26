@@ -398,8 +398,10 @@ fn fetch_history_page(
     if let Some((c_time, c_txid)) = cursor {
         // Strictly after the cursor in the existing order (time DESC,
         // txid DESC) — exclusive, so a run of equal timestamps can't stall
-        // paging the way the old inclusive `to = oldest` did.
-        clauses.push("time < ? OR (time = ? AND txid < ?)".into());
+        // paging the way the old inclusive `to = oldest` did. In parentheses
+        // (P6-X48): the clauses are joined with a bare AND, and an unwrapped
+        // OR let rows sharing the cursor's time escape every other filter.
+        clauses.push("(time < ? OR (time = ? AND txid < ?))".into());
         binds.push(Box::new(c_time));
         binds.push(Box::new(c_time));
         binds.push(Box::new(c_txid.as_bytes().to_vec()));
@@ -2289,6 +2291,87 @@ mod tests {
                 "history diverged from the per-row oracle for {q:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X48: a filtered history paged with a keyset cursor keeps its SQL
+    /// filters on page 2. The cursor clause is an `OR`; joined to the other
+    /// filters with a bare `AND`, its `time = ? AND txid < ?` branch escaped
+    /// them, so rows sharing the cursor's time came back whatever the
+    /// Futures keep-set or the `from`/`to` window said. The generated ledger
+    /// puts every row of a band on ONE time, so such rows are plentiful.
+    #[test]
+    fn a_filtered_page_after_a_cursor_keeps_its_filters() {
+        let _g = crate::core::test_guard();
+        let (dir, rt) = rt_with_ledger(600, "hist-cursor");
+        let conn = rt.db.as_ref().expect("wallet db").conn();
+        // Every third unspent coin future-locked: the keep-set interleaves
+        // with the other txs inside each equal-time band.
+        conn.execute(
+            "UPDATE utxos SET flags = flags | ?1 \
+             WHERE spent_by_txid IS NULL AND rowid % 3 = 0",
+            params![FLAG_FUTURE_LOCKED],
+        )
+        .expect("flag future locks");
+        let futures = future_lock_txids(conn).expect("future keep-set");
+        assert!(futures.len() >= 20, "a keep-set of {}", futures.len());
+        let check = |q: &HistoryQuery, keep: &dyn Fn(&TxSummary) -> bool| {
+            let page = history(&rt, q).expect("history page");
+            assert!(
+                page.iter().all(keep),
+                "a page-2 row escaped the filters of {q:?}"
+            );
+            assert_eq!(
+                page,
+                history_oracle(&rt, q).expect("oracle"),
+                "history diverged from the per-row oracle for {q:?}"
+            );
+            page
+        };
+
+        // A date window whose cursor sits outside it: `to` below the
+        // cursor's band, then `from` above it.
+        let all = history(&rt, &HistoryQuery::default()).expect("all rows");
+        let at_t1 = all.iter().find(|t| t.timestamp == T1).expect("a T1 row");
+        let at_t0 = all.iter().find(|t| t.timestamp == T0).expect("a T0 row");
+        let below = check(
+            &HistoryQuery {
+                to: Some(T0),
+                before: Some((at_t1.timestamp, at_t1.txid)),
+                ..Default::default()
+            },
+            &|t: &TxSummary| t.timestamp <= T0,
+        );
+        assert!(!below.is_empty(), "the T0 band is inside the window");
+        check(
+            &HistoryQuery {
+                from: Some(T1),
+                before: Some((at_t0.timestamp, at_t0.txid)),
+                ..Default::default()
+            },
+            &|t: &TxSummary| t.timestamp >= T1,
+        );
+
+        // The Futures chip: page 1, then page 2 strictly after its last row.
+        let is_future = |t: &TxSummary| futures.contains(t.txid.as_bytes().as_slice());
+        let p1 = check(
+            &HistoryQuery {
+                futures_only: true,
+                limit: Some(5),
+                ..Default::default()
+            },
+            &is_future,
+        );
+        let last = p1.last().expect("a full futures page 1");
+        let p2 = check(
+            &HistoryQuery {
+                futures_only: true,
+                before: Some((last.timestamp, last.txid)),
+                ..Default::default()
+            },
+            &is_future,
+        );
+        assert!(!p2.is_empty(), "the keep-set goes on past page 1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
