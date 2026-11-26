@@ -9,9 +9,13 @@
 #   <dir>           the release download folder: the files you downloaded
 #                   (artifacts, SHA256SUMS-linux / SHA256SUMS-windows /
 #                   SHA256SUMS, and their .minisig signatures) side by side,
-#                   or the dist/ dir of one `cargo xtask dist <platform>` run
-#                   (any other file in it fails as unlisted). Not the
-#                   unpacked zip: it never held a checksum file.
+#                   or the folder one `cargo xtask dist <platform>` run's
+#                   files were copied into and signed in (the off-box steps
+#                   dist prints). Not the build dir's dist/ (or dist/test/)
+#                   itself: it also holds cargo's build output (rl-gui,
+#                   rl-cli, *.d) and dist's own files (installer-files.nsh),
+#                   which fail as unlisted. Not the unpacked zip: it never
+#                   held a checksum file.
 #   [pubkey-file]   minisign public key to verify against. When omitted,
 #                   packaging/minisign.pub at the repo root is used if present
 #                   (the committed release key). No other source is trusted:

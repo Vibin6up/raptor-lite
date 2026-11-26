@@ -1,0 +1,9 @@
+# P6-X23 (delta a5: Fable F1/F6/F10, GPT F1/F3/F4/F5/F7): CSV export correctness.
+# rl-core: history_all (every view, one read) + tx_detail inputs carry our asset coin's transfer (X23-N1).
+# rl-gui: asset rows by one rule, save state kept across a reopen, no-clobber placement, Today = end of today.
+.cards/P6-X23.owns
+crates/rl-gui/src/vm/export.rs
+crates/rl-gui/tests/it/ui_export.rs
+crates/rl-core/src/queries.rs
+crates/rl-core/src/api.rs
+crates/rl-core/tests/it/queries.rs

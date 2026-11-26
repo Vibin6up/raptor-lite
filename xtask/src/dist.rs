@@ -2,7 +2,7 @@
 //!
 //! Builds `rl-gui` and `rl-cli` with `[profile.dist]` (inherits release: thin
 //! LTO, one codegen unit, stripped — runtime speed is the goal) and writes,
-//! under the build dir's `dist/`:
+//! under the build dir's `dist/` (a test build: `dist/test/`, see below):
 //!
 //! ```text
 //! linux   (P6-B1a)  raptor-lite-<version>-x86_64.AppImage
@@ -36,9 +36,12 @@
 //! `-dirty` when the tree has changes (`RL_BUILD_COMMIT`), dist prints no
 //! signing commands and ends with "NOT a release build: do not sign or
 //! publish these files", and a test build with signing configured fails
-//! before the build. The tree is checked again right after the build (a
-//! change during it fails the run), and one dist run at a time holds the
-//! build dir's `dist/.dist.lock`.
+//! before the build. A test build writes its files, with the release names,
+//! to `dist/test/` (P6-X14e, Michael 11-26), so it never replaces a release
+//! run's artifacts or checksum file in `dist/`. The tree is checked again
+//! right after the build (a change during it fails the run), and one dist
+//! run at a time, test or release, holds the build dir's `dist.lock` (beside
+//! `dist/`, never inside an output folder).
 //!
 //! Builder paths (finding 324, Michael 11-24: "Yes, have dist remap paths per
 //! your recommendation."): dist's own `cargo build` maps the workspace root,
@@ -161,9 +164,9 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     //    the committed THIRD_PARTY_LICENSES.html is stale/missing or the
     //    AboutSlint badge is gone.
     let target = crate::target_dir(&root)?;
-    let out = target.join("dist");
+    let out = out_dir(&target, build);
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    let _lock = lock_out_dir(&out)?;
+    let _lock = lock_dist(&target)?;
     check_licenses(&root, &target)?;
     signing_preflight(false)?;
     let builder = builder_paths(&root, &target)?;
@@ -262,16 +265,44 @@ fn linux(opts: &DistOpts) -> Result<(), String> {
     // 10. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "linux", &[&appimage, &deb, &sums], build)?;
 
-    println!("dist: done (commit {commit})");
-    println!("  {}", appimage.display());
-    println!("  {}", deb.display());
-    println!("  {}", sums.display());
-    println!("  {minisign}");
-    println!("  authenticode: n/a (linux)");
-    if build == Build::Test {
-        println!("dist: {NOT_A_RELEASE}");
-    }
+    print!(
+        "{}",
+        done_summary(
+            build,
+            &commit,
+            &[&appimage, &deb, &sums],
+            &[&minisign, "authenticode: n/a (linux)"]
+        )
+    );
     Ok(())
+}
+
+/// Where a run writes its files (P6-X14e; fix-check a6 Fable F2 / GPT F4,
+/// Michael 11-26 option a): a release build in the build dir's `dist/`, a
+/// test build in `dist/test/` with the same file names, so a test build
+/// never replaces a release run's artifacts or checksum file. Both take one
+/// lock (`lock_dist`): they share cargo's dist-profile binaries.
+fn out_dir(target: &Path, build: Build) -> PathBuf {
+    match build {
+        Build::Release => target.join("dist"),
+        Build::Test => target.join("dist").join("test"),
+    }
+}
+
+/// The run's last lines: the files it wrote (in `out_dir`), the signing
+/// status lines, and for a test build the verdict as the very last line.
+fn done_summary(build: Build, commit: &str, files: &[&Path], status: &[&str]) -> String {
+    let mut t = format!("dist: done (commit {commit})\n");
+    for f in files {
+        t.push_str(&format!("  {}\n", f.display()));
+    }
+    for s in status {
+        t.push_str(&format!("  {s}\n"));
+    }
+    if build == Build::Test {
+        t.push_str(&format!("dist: {NOT_A_RELEASE}\n"));
+    }
+    t
 }
 
 /// Number of lines in a file (for the SHA256SUMS summary line).
@@ -548,9 +579,14 @@ fn recheck_tree(root: &Path, commit: &str, tag: Option<&str>) -> Result<(), Stri
 /// One dist run per build dir at a time (delta a6, GPT F3): two runs would
 /// empty each other's staging folders and could package each other's
 /// files. The lock is held until the returned file is dropped (the end of
-/// the run); a second run fails at once instead of waiting.
-fn lock_out_dir(out: &Path) -> Result<std::fs::File, String> {
-    let p = out.join(".dist.lock");
+/// the run); a second run fails at once instead of waiting. A test build,
+/// which writes to `dist/test/` (P6-X14e), takes the same lock: it rebuilds
+/// the dist-profile binaries a release run packages. The lock file is
+/// `<target>/dist.lock`, beside the output folders and never in one (a file
+/// there is unlisted to `tools/verify-release.sh`); an older dist's
+/// `dist/.dist.lock` is removed once the lock is held.
+fn lock_dist(target: &Path) -> Result<std::fs::File, String> {
+    let p = target.join("dist.lock");
     let f = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -558,10 +594,13 @@ fn lock_out_dir(out: &Path) -> Result<std::fs::File, String> {
         .open(&p)
         .map_err(|e| format!("open {}: {e}", p.display()))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            let _ = std::fs::remove_file(target.join("dist").join(".dist.lock"));
+            Ok(f)
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
             "dist: another dist run is using {} — wait for it to finish",
-            out.display()
+            target.join("dist").display()
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", p.display())),
     }
@@ -1721,9 +1760,9 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
 
     // 0. Licences first (P6-B2c): fail fast, before the expensive build.
     let target = crate::target_dir(&root)?;
-    let out = target.join("dist");
+    let out = out_dir(&target, build);
     std::fs::create_dir_all(&out).map_err(|e| format!("mkdir {}: {e}", out.display()))?;
-    let _lock = lock_out_dir(&out)?;
+    let _lock = lock_dist(&target)?;
     check_licenses(&root, &target)?;
     signing_preflight(true)?;
     let builder = builder_paths(&root, &target)?;
@@ -1859,15 +1898,15 @@ fn windows(opts: &DistOpts) -> Result<(), String> {
     // 9. minisign: the artifacts, then the checksum file (P6-G13).
     let minisign = minisign_release(&root, &target, "windows", &[&zip, &setup, &sums], build)?;
 
-    println!("dist: done (commit {commit})");
-    println!("  {}", zip.display());
-    println!("  {}", setup.display());
-    println!("  {}", sums.display());
-    println!("  {minisign}");
-    println!("  {authenticode}");
-    if build == Build::Test {
-        println!("dist: {NOT_A_RELEASE}");
-    }
+    print!(
+        "{}",
+        done_summary(
+            build,
+            &commit,
+            &[&zip, &setup, &sums],
+            &[&minisign, &authenticode]
+        )
+    );
     Ok(())
 }
 
@@ -3545,6 +3584,8 @@ mod tests {
     /// both entry points, in order. The gates are unit-tested as functions;
     /// this fails when a call is dropped, moved or loosened (`let _ =`
     /// drops the lock at once). Each needle is searched after the previous.
+    /// P6-X14e: files go to `out_dir` (a test build's `dist/test/`), both
+    /// builds take `lock_dist`, and the summary prints the files written there.
     #[test]
     fn linux_and_windows_wire_every_release_gate_in_order() {
         let src = include_str!("dist.rs");
@@ -3570,20 +3611,21 @@ mod tests {
             &[
                 "release_commit(&root, &version, false, opts)?",
                 "gui_smoke_display(build, std::env::var(\"DISPLAY\").ok().as_deref())?",
-                "let _lock = lock_out_dir(&out)?;",
+                "let out = out_dir(&target, build);",
+                "let _lock = lock_dist(&target)?;",
                 "\"--locked\"",
                 "recheck_tree(&root, &commit, tag.as_deref())?",
-                "build_appimage(",
-                "build_deb(",
+                "build_appimage(&root, &out,",
+                "build_deb(&root, &out,",
                 "smoke_cli(&appimage)?",
                 "Some(d) => smoke_gui(&appimage, d)?",
                 "smoke_deb(&deb)?",
                 "check_appimage_licenses(&appimage)?",
                 "recheck_tree(&root, &commit, tag.as_deref())?",
-                "write_sha256sums(",
+                "write_sha256sums(&out,",
                 "minisign_release(&root, &target, \"linux\", &[&appimage, &deb, &sums], build)?",
-                "if build == Build::Test",
-                "NOT_A_RELEASE",
+                "done_summary(",
+                "&[&appimage, &deb, &sums]",
             ],
         );
         in_order(
@@ -3591,18 +3633,19 @@ mod tests {
             &[
                 "release_commit(&root, &version, true, opts)?",
                 "windows_smoke_temp(build, find_windows_temp())?",
-                "let _lock = lock_out_dir(&out)?;",
+                "let out = out_dir(&target, build);",
+                "let _lock = lock_dist(&target)?;",
                 "\"--locked\"",
                 "recheck_tree(&root, &commit, tag.as_deref())?",
-                "stage_windows(",
+                "stage_windows(&root, &out,",
                 "build_zip(",
                 "build_setup(",
                 "smoke_windows_cli(&zip, temp)?",
                 "recheck_tree(&root, &commit, tag.as_deref())?",
-                "write_sha256sums(",
+                "write_sha256sums(&out,",
                 "minisign_release(&root, &target, \"windows\", &[&zip, &setup, &sums], build)?",
-                "if build == Build::Test",
-                "NOT_A_RELEASE",
+                "done_summary(",
+                "&[&zip, &setup, &sums]",
             ],
         );
     }
@@ -3787,12 +3830,89 @@ mod tests {
     #[test]
     fn one_dist_run_per_build_dir() {
         let dir = scratch("lock");
-        let first = lock_out_dir(&dir).unwrap();
-        let e = lock_out_dir(&dir).unwrap_err();
+        let first = lock_dist(&dir).unwrap();
+        let e = lock_dist(&dir).unwrap_err();
         assert!(e.contains("another dist run is using"), "{e}");
         drop(first);
-        assert!(lock_out_dir(&dir).is_ok());
+        assert!(lock_dist(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-X14e (fix-check a6 Fable F2 / GPT F4, Michael 11-26 option a): a
+    /// test build writes to `<target>/dist/test`, a release build to
+    /// `<target>/dist`, so a test build never replaces a release run's files.
+    #[test]
+    fn a_test_build_writes_to_dist_test() {
+        let t = Path::new("/b/target");
+        assert_eq!(out_dir(t, Build::Release), Path::new("/b/target/dist"));
+        assert_eq!(out_dir(t, Build::Test), Path::new("/b/target/dist/test"));
+    }
+
+    /// P6-X14e (release-day runbook check): the lock file sits beside the
+    /// output folders, never in one, so `tools/verify-release.sh` on an
+    /// output folder finds no unlisted lock file; an older dist's
+    /// `dist/.dist.lock` is removed once the lock is held.
+    #[test]
+    fn the_dist_lock_stays_out_of_the_output_folders() {
+        let target = scratch("lock-outside");
+        let (rel, test) = (
+            out_dir(&target, Build::Release),
+            out_dir(&target, Build::Test),
+        );
+        std::fs::create_dir_all(&test).unwrap();
+        std::fs::write(rel.join(".dist.lock"), "").unwrap();
+        let lock = lock_dist(&target).unwrap();
+        assert!(target.join("dist.lock").is_file());
+        for d in [&rel, &test] {
+            let names: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !names.iter().any(|n| n.contains("lock")),
+                "{}: {names:?}",
+                d.display()
+            );
+        }
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// P6-X14e: the printed paths name the folder the run used. A test
+    /// build's summary lists its `dist/test/` files and ends with the
+    /// verdict; a release build's summary and off-box signing text list
+    /// `dist/` files only.
+    #[test]
+    fn printed_paths_follow_the_output_dir() {
+        let files = |b: Build| {
+            let out = out_dir(Path::new("/b/target"), b);
+            [out.join(zip_name("1.0.0")), out.join("SHA256SUMS-windows")]
+        };
+        let [zip, sums] = files(Build::Test);
+        let status = ["minisign: not signed (test build)"];
+        let text = done_summary(Build::Test, "0eac4c78-dirty", &[&zip, &sums], &status);
+        assert!(
+            text.contains("\n  /b/target/dist/test/raptor-lite-1.0.0-windows-x86_64.zip\n")
+                && text.contains("\n  /b/target/dist/test/SHA256SUMS-windows\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!("\ndist: {NOT_A_RELEASE}\n")),
+            "{text}"
+        );
+
+        let [zip, sums] = files(Build::Release);
+        let text = done_summary(Build::Release, "0eac4c78", &[&zip, &sums], &["minisign: x"]);
+        assert!(!text.contains("NOT a release"), "{text}");
+        let (_, offbox) = unsigned_report(Build::Release, &[&zip, &sums]);
+        for s in [&text, &offbox] {
+            assert!(
+                s.contains(" /b/target/dist/raptor-lite-1.0.0-windows-x86_64.zip\n")
+                    && s.contains(" /b/target/dist/SHA256SUMS-windows\n")
+                    && !s.contains("dist/test"),
+                "{s}"
+            );
+        }
     }
 
     #[test]

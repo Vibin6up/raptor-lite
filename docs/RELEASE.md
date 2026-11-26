@@ -4,7 +4,8 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
 
 - `cargo xtask dist linux` builds the AppImage and the `.deb`; `cargo xtask dist windows` builds
   the zip and the NSIS installer. Each run also writes the platform's checksum file
-  (`SHA256SUMS-linux` or `SHA256SUMS-windows`), all under the build dir's `dist/`.
+  (`SHA256SUMS-linux` or `SHA256SUMS-windows`), all under the build dir's `dist/`. A test build
+  (`--allow-dirty`, below) writes the same file names under `dist/test/` instead.
 - **The release tree.** dist reads every tag on HEAD (`git tag --points-at HEAD`) and wants
   `v<workspace version>` among them. Other tags, such as the phase gate's `phase-N`, are
   ignored, so they no longer block dist. A version-shaped tag that is not `v<version>` fails the
@@ -18,9 +19,12 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   (`RL_AUTHENTICODE_PFX` + `RL_AUTHENTICODE_PASS_FILE`, and `RL_AUTHENTICODE_TIMESTAMP`). No
   password is passed on a command line or printed.
 - **`--allow-dirty`** (never the default) makes a test build instead. About shows the commit with
-  `-dirty` when the tree has changes. dist prints no signing commands, fails at once if
-  `RL_MINISIGN_KEY` is set (`dist windows` also if the Authenticode pair is set; `dist linux`
-  never uses that pair), and its last line is
+  `-dirty` when the tree has changes. A test build writes its files to the build dir's
+  `dist/test/`, so it never replaces a release run's files in `dist/`; its summary lists the
+  paths it wrote. On a clean tree whose HEAD carries `v<version>`, `--allow-dirty` changes
+  nothing: that is a release build, written to `dist/`. A test build prints no signing commands,
+  fails at once if `RL_MINISIGN_KEY` is set (`dist windows` also if the Authenticode pair is set;
+  `dist linux` never uses that pair), and its last line is
   `dist: NOT a release build: do not sign or publish these files`. Never sign or publish a test
   build.
 - **An unchanged tree.** dist checks the tree again right after the build, and once more after
@@ -29,8 +33,10 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   changed, the run fails ("the tree changed during the run"); a release run also fails when HEAD
   no longer carries `v<version>` ("HEAD no longer carries …"). Run it again on an unchanged tree.
   dist builds in place, so an edit made and undone between two checks is not seen.
-- **One run at a time.** A run holds `dist/.dist.lock` in its build dir. A second run there fails
-  at once with "another dist run is using … — wait for it to finish".
+- **One run at a time.** A run, test or release, holds `dist.lock` in its build dir, beside
+  `dist/` and never inside an output folder (a test build takes it too: it rebuilds the binaries a
+  release run packages). A second run there fails at once with "another dist run is using … —
+  wait for it to finish". dist removes the `dist/.dist.lock` an older dist left there.
 - **Builder paths.** dist's own build maps the workspace root, the build dir, `$CARGO_HOME` and
   the rustup sysroot to fixed names, and the run fails when a built binary still holds one of
   those paths or `$HOME`.
@@ -56,6 +62,10 @@ Short notes for whoever cuts a release. The code is the truth: `xtask/src/dist.r
   changed without being committed; every artifact carries a `LICENSES/` folder (the `.deb` under
   `/usr/share/doc/raptor-lite/`).
 - Check the result with `tools/verify-release.sh <dir>` (User Guide, *Verify your download*).
+  `<dir>` is the folder of signed files: the folder the off-box steps copied the artifacts and
+  the checksum file into and signed them in, or a download folder. Never the build dir's `dist/`
+  (or `dist/test/`) itself: it also holds cargo's build output (`rl-gui`, `rl-cli`, `*.d`) and
+  dist's own files (`installer-files.nsh`), which fail as unlisted.
   The script pins the whole release public key (`RELEASE_KEY`, the key line of
   `packaging/minisign.pub`; a test checks they match), not only its id, and verifies release
   signatures against that pinned line. It refuses a key file inside `<dir>`. A new release key
@@ -81,4 +91,4 @@ card P6-R1 bumps the version to `1.0.0` (text only) and the release-day tag is `
 - [ ] The tree is clean and HEAD carries the tag; then
   `xvfb-run -a -s "-screen 0 1280x800x24" cargo xtask dist linux` (the GUI smoke needs the
   display) and `cargo xtask dist windows`, signing on the key's box, and
-  `tools/verify-release.sh <dir>` passes on the signed result.
+  `tools/verify-release.sh <dir>` passes on the folder of signed files (not on `dist/`).
