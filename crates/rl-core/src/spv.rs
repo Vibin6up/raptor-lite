@@ -4562,7 +4562,14 @@ impl SpvRuntime {
             }
         }
         if self.has_tx_row(&id) {
-            return Ok(()); // the network knows it: it stays an own tx
+            // The network knows it: it stays an own tx. P6-X26-R: a send
+            // recorded db-only (the runtime was checked out) is in no
+            // registry yet; the kept row joins it now, as a restart's reload
+            // would do, so the rebroadcast and the 48 h rule cover it.
+            if !self.own.is_tracked(id) {
+                self.reload_own_unmined()?;
+            }
+            return Ok(());
         }
         self.own.drop(id);
         self.hidden_start.remove(&id);
