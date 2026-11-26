@@ -904,7 +904,11 @@ fn a_newer_toast_waits_behind_a_sticky_toast_until_escape() {
     slint::platform::update_timers_and_animations();
     assert!(app.get_toast_visible(), "the waiting toast is on screen");
     assert_eq!(app.get_toast_message().as_str(), "Sent");
-    assert_eq!(app.get_toast_ticks(), 20, "the waiting toast's normal dwell");
+    assert_eq!(
+        app.get_toast_ticks(),
+        20,
+        "the waiting toast's normal dwell"
+    );
 }
 
 /// P5-FX-007 (Fable 007): identical consecutive warnings collapse to ONE

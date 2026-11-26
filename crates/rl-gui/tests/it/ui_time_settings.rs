@@ -522,7 +522,10 @@ fn a_bad_time_setting_in_gui_toml_is_a_config_error() {
     let dir = temp_dir("bad");
     let path = dir.join("gui.toml");
     for (toml, says) in [
-        ("time_zone = 5\n", "time_zone must be an IANA time zone name"),
+        (
+            "time_zone = 5\n",
+            "time_zone must be an IANA time zone name",
+        ),
         (
             "time_format = \"13h\"\n",
             "time_format must be \"12h\" or \"24h\"",
@@ -592,7 +595,10 @@ fn an_unknown_saved_zone_falls_back_to_the_detected_zone_and_keeps_the_rest() {
     .expect("write gui.toml");
     let cfg = GuiConfig::load(&dir).expect("an unknown zone is no broken file");
     assert_eq!(cfg.time_zone, None, "the unknown zone is dropped");
-    assert!(!cfg.time_zone_manual, "the detected zone: the switch is off");
+    assert!(
+        !cfg.time_zone_manual,
+        "the detected zone: the switch is off"
+    );
     assert_eq!(cfg.socks5.as_deref(), Some("socks5://127.0.0.1:9150"));
     assert!(cfg.socks5_enabled, "the proxy stays on");
     assert_eq!(cfg.theme, rl_gui::config::Theme::Dark);
@@ -601,7 +607,10 @@ fn an_unknown_saved_zone_falls_back_to_the_detected_zone_and_keeps_the_rest() {
 
     cfg.save().expect("save");
     let text = std::fs::read_to_string(&path).expect("read back");
-    assert!(!text.contains("Nowhere/Gone"), "the dead name is gone: {text}");
+    assert!(
+        !text.contains("Nowhere/Gone"),
+        "the dead name is gone: {text}"
+    );
     assert!(text.contains("socks5_enabled = true"), "{text}");
 
     // The switch off: the unknown zone is dropped, nothing else moves.

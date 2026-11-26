@@ -672,7 +672,10 @@ async fn a_stored_address_that_does_not_parse_is_a_changed_file() {
         swap_address_text(&dir, junk, &own[0]);
         assert_eq!(core.receive_addresses(0, 100).await.unwrap().len(), 3);
         assert_eq!(
-            core.current_receive_address().await.unwrap().display(&params()),
+            core.current_receive_address()
+                .await
+                .unwrap()
+                .display(&params()),
             own[0]
         );
     }

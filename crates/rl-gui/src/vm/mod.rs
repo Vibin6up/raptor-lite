@@ -7306,7 +7306,11 @@ mod tests {
         q.push(changed.clone());
         let _ = q.promote();
         q.push(plain("Few peers connected (1)"));
-        assert_eq!(q.current(), Some(&changed), "the sticky toast stays on screen");
+        assert_eq!(
+            q.current(),
+            Some(&changed),
+            "the sticky toast stays on screen"
+        );
         q.push(changed.clone());
         assert_eq!(q.len(), 2, "raised again: no second copy");
 
@@ -7324,8 +7328,15 @@ mod tests {
 
         assert_eq!(q.dismiss(), Some(changed));
         assert_eq!(q.current(), Some(&plain("Few peers connected (1)")));
-        assert_eq!(q.dismiss().map(|t| t.message), Some("Few peers connected (1)".to_owned()));
-        assert_eq!(q.current(), Some(&disagreed), "the second sticky toast's turn");
+        assert_eq!(
+            q.dismiss().map(|t| t.message),
+            Some("Few peers connected (1)".to_owned())
+        );
+        assert_eq!(
+            q.current(),
+            Some(&disagreed),
+            "the second sticky toast's turn"
+        );
         q.push(plain("Copied")); // equal to the last waiting one
         assert_eq!(q.len(), 2);
         assert_eq!(q.dismiss(), Some(disagreed));

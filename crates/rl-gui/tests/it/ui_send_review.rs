@@ -2773,7 +2773,11 @@ fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
     seen.push(app.get_toast_message().to_string());
     wait_out_toast(&app);
     assert!(!app.get_toast_visible(), "nothing else waits");
-    assert_eq!(app.global::<Router>().get_route(), 5, "Escape only dismissed toasts");
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        5,
+        "Escape only dismissed toasts"
+    );
     assert_eq!(
         seen,
         [

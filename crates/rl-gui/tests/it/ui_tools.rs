@@ -1561,7 +1561,10 @@ mod two_step_sheet {
             }
         };
         for by_button in [false, true] {
-            let how = format!("{label}, {}", if by_button { "the button" } else { "Return" });
+            let how = format!(
+                "{label}, {}",
+                if by_button { "the button" } else { "Return" }
+            );
             type_into(
                 app.as_ref(),
                 &get(&app, label, AccessibleRole::TextInput),
@@ -1590,7 +1593,11 @@ mod two_step_sheet {
             assert!(says(&app, said), "{how}: the message {said:?}");
             assert_eq!(fake.plans().len(), 1, "{how}: no re-plan");
             let input = get(&app, label, AccessibleRole::TextInput);
-            assert_ne!(input.accessible_enabled(), Some(false), "{how}: the box is back");
+            assert_ne!(
+                input.accessible_enabled(),
+                Some(false),
+                "{how}: the box is back"
+            );
             assert!(typed(&app).is_empty(), "{how}: the box is empty");
             let ring = crate::ui_focus::one_ring(&app, &how);
             assert!(
