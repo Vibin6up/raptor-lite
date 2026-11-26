@@ -4,9 +4,10 @@
 //!
 //! P5-FX-007 (Fable 007) adds four: auto-lock counts REAL input only —
 //! a warning flush every 500 ms must not postpone it, while typing into
-//! the Send amount field does; and toasts can't block each other — a
-//! newer toast replaces a sticky one, and identical consecutive warnings
-//! collapse to one.
+//! the Send amount field does; and identical consecutive warnings
+//! collapse to one. (Its fourth, a newer toast replacing a sticky one, is
+//! reversed by P6-X24: a sticky toast stays until Escape and the newer
+//! toast waits behind it.)
 //!
 //! P6-V19a adds the two-step rule: the code box, Core's answers, the
 //! waits (Core's code wait, the delay after five wrong passwords), the
@@ -831,11 +832,13 @@ fn toast_and_app_navigation_do_not_postpone_auto_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// P5-FX-007 (Fable 007): a newer toast replaces an on-screen sticky one —
-/// before the fix the sticky toast held the screen (its dwell ran to
-/// i32::MAX) and every later toast queued behind it until Escape.
+/// P6-X24 (delta a5F7): a sticky toast is one the user must read, so it
+/// stays until Escape: a newer toast waits behind it, then shows with its
+/// normal 4 s dwell. (P5-FX-007 had the newer toast replace the sticky one,
+/// so a wallet-file-changed warning went with the next "Few peers" line.)
+/// Red before: "Sent" replaced the sticky toast without an Escape.
 #[test]
-fn success_toast_replaces_sticky_toast() {
+fn a_newer_toast_waits_behind_a_sticky_toast_until_escape() {
     init_no_event_loop();
 
     let app = Rc::new(rl_gui::App::new().expect("app builds"));
@@ -874,7 +877,7 @@ fn success_toast_replaces_sticky_toast() {
         "a sticky toast runs forever"
     );
 
-    // A newer toast replaces it — no Escape pressed anywhere.
+    // A newer toast waits behind it: the sticky one stays on screen.
     {
         let mut v = vm.lock().expect("vm lock");
         v.push_toast(Toast {
@@ -884,16 +887,28 @@ fn success_toast_replaces_sticky_toast() {
         });
     }
     slint::platform::update_timers_and_animations();
-    assert!(app.get_toast_visible(), "the replacement is on screen");
     assert_eq!(
         app.get_toast_message().as_str(),
-        "Sent",
-        "the success toast replaced the sticky one without an Escape"
+        "Electrum and P2P disagreed",
+        "the sticky toast stays; the newer one waits"
     );
+    assert_eq!(app.get_toast_ticks(), i32::MAX);
+
+    // Escape (a real key press) dismisses it; the newer toast shows with
+    // its normal dwell.
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    slint::platform::update_timers_and_animations();
+    assert!(app.get_toast_visible(), "the waiting toast is on screen");
+    assert_eq!(app.get_toast_message().as_str(), "Sent");
     assert_eq!(
         app.get_toast_ticks(),
         20,
-        "the replacement gets its normal dwell"
+        "the waiting toast's normal dwell"
     );
 }
 
@@ -1773,7 +1788,13 @@ fn a_send_confirmed_after_a_lock_keeps_the_lock_screen() {
         "no Sent toast over the lock screen"
     );
     // Any later result still writes the lock screen.
-    deliver(&vm, vm::VmResult::FiatPrice(None));
+    deliver(
+        &vm,
+        vm::VmResult::FiatPrice {
+            epoch: 0,
+            reply: rl_gui::vm::price::PriceReply::off(),
+        },
+    );
     assert_lock_screen(&app, &vm, "a later pump keeps the lock screen");
 
     // The unlock finishes the send's flow.

@@ -40,6 +40,7 @@ pub mod onboarding_import;
 pub mod onboarding_restore;
 pub mod onboarding_services;
 pub mod password_checklist;
+pub mod price; // P6-X39: the fiat price lookup (and its test seam)
 pub mod receive;
 pub mod router;
 pub mod second_factor;
@@ -60,7 +61,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use rl_core::api::{
-    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FiatPrice, FutureLock, HistoryQuery,
+    AssetBalance, CoreConfig, CoreError, CoreWarning, Draft, FutureLock, HistoryQuery,
     SecretString, Settings, TxDetail, TxSummary, UpdateInfo, WalletInfo, WordError,
 };
 use rl_core::{Address, Chain, MetaSource, Txid};
@@ -121,18 +122,26 @@ pub struct Toast {
     pub kind: ToastKind,
     /// The user-facing message (user-safe — never a secret, PLAN §8).
     pub message: String,
-    /// Sticky toasts stay on screen until the user dismisses them (Escape) or
-    /// a newer toast pushes them; non-sticky ones auto-dismiss after 4 s.
+    /// Sticky toasts stay on screen until the user dismisses them (Escape);
+    /// a newer toast waits behind them (P6-X24). Non-sticky ones
+    /// auto-dismiss after 4 s.
     pub sticky: bool,
 }
 
 /// The toast queue (decision 2): one visible at a time; the rest wait.
 ///
-/// P5-FX-007 (Fable 007): a toast must not keep the queue — or the screen —
-/// clogged. Identical consecutive toasts collapse to one (a recurring
-/// warning is one toast, not a parade), a NEWER toast replaces an on-screen
-/// sticky one (the old behaviour queued behind a sticky until Escape), and
-/// the waiting line is capped at `TOAST_QUEUE_CAP` (the oldest drops).
+/// P5-FX-007 (Fable 007): a toast must not keep the queue clogged.
+/// Identical consecutive toasts collapse to one (a recurring warning is one
+/// toast, not a parade), and the waiting line is capped at
+/// `TOAST_QUEUE_CAP` (the oldest ordinary toast drops).
+///
+/// P6-X24 (delta a5F7, Michael's Q1): a sticky toast is one the user must
+/// read (a changed wallet file, an Electrum disagreement, a send's
+/// lone-peer caveat), so it stays on screen until dismissed: a newer toast
+/// waits behind it instead of replacing it (P5-FX-007's rule dropped it
+/// with the next "Few peers" line). A sticky toast raised again collapses
+/// wherever its first copy is, and the cap never drops a waiting one while
+/// an ordinary toast can go instead.
 #[derive(Default)]
 pub struct ToastQueue {
     current: Option<Toast>,
@@ -149,11 +158,12 @@ impl ToastQueue {
     /// Enqueue a toast.
     ///
     /// - identical to the on-screen toast or the last queued one → dropped
-    ///   (consecutive duplicates collapse);
-    /// - the on-screen toast is sticky → replaced by this one (the replaced
-    ///   toast is dropped; its remaining dwell was infinite anyway);
-    /// - otherwise queued behind the on-screen one, and the waiting line is
-    ///   kept at `TOAST_QUEUE_CAP` by dropping the oldest.
+    ///   (consecutive duplicates collapse); a sticky toast identical to any
+    ///   queued one is dropped too;
+    /// - otherwise queued behind the on-screen one (a sticky one on screen
+    ///   included: it stays until dismissed), and the waiting line is kept
+    ///   at `TOAST_QUEUE_CAP` by dropping the oldest ordinary toast (the
+    ///   oldest of all when every waiting one is sticky).
     pub fn push(&mut self, toast: Toast) {
         if self.current.as_ref() == Some(&toast) {
             return; // identical to the on-screen toast: collapse
@@ -161,14 +171,13 @@ impl ToastQueue {
         if self.queued.back() == Some(&toast) {
             return; // identical to the last queued toast: collapse
         }
-        if self.current.as_ref().is_some_and(|c| c.sticky) {
-            // A newer toast replaces the on-screen sticky one: a sticky
-            // toast must not block every later toast until Escape.
-            self.current = Some(toast);
-            return;
+        if toast.sticky && self.queued.contains(&toast) {
+            return; // a sticky toast raised again: it is already waiting
         }
         if self.queued.len() >= TOAST_QUEUE_CAP {
-            self.queued.pop_front(); // keep the newest `TOAST_QUEUE_CAP`
+            // Keep the newest `TOAST_QUEUE_CAP`, sticky ones first.
+            let oldest_plain = self.queued.iter().position(|t| !t.sticky);
+            let _ = self.queued.remove(oldest_plain.unwrap_or(0));
         }
         self.queued.push_back(toast);
     }
@@ -219,7 +228,8 @@ impl ToastQueue {
 pub const SEND_STILL_RUNNING: &str = "Your payment is still being sent";
 
 /// `Event::Warning` → toast (decision 2): `LowPeers` info, `Rescan` warning,
-/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info,
+/// `ElectrumDisagreement` error (sticky until dismissed), `Message` info
+/// (a send's lone-peer caveat sticky, `is_send_caveat`),
 /// `FinalityUnavailable` warning (Fable 017 D2 — one plain toast per
 /// outage: receive detection runs, finality checks are off).
 #[must_use]
@@ -243,7 +253,7 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
         CoreWarning::Message(m) => Toast {
             kind: ToastKind::Info,
             message: m.clone(),
-            sticky: false,
+            sticky: is_send_caveat(m),
         },
         CoreWarning::FinalityUnavailable { .. } => Toast {
             kind: ToastKind::Warning,
@@ -252,6 +262,18 @@ pub fn warning_toast(w: &CoreWarning) -> Toast {
             sticky: false,
         },
     }
+}
+
+/// P6-X24 (Michael 11-25, Q1 = A; delta a5NW Q1): Core's caveats after a
+/// send that only one peer took or a peer rejected
+/// ([`rl_core::broadcast::send_warnings`]): "… This payment may still go
+/// through …" and "Sent to one peer only …". The user must not miss them
+/// (a re-send could pay twice), so their toast stays until dismissed, like
+/// [`wallet_file_changed_toast`]; a queued warning no longer replaces them
+/// after 4 s. The texts stay Core's.
+fn is_send_caveat(message: &str) -> bool {
+    message == rl_core::broadcast::ONE_PEER_WARNING
+        || message.contains(rl_core::broadcast::MAY_STILL_GO_THROUGH)
 }
 
 /// P6-X17: the toast for a receive call Core refused with
@@ -346,8 +368,18 @@ pub enum VmResult {
         /// The held assets (`Core::assets`).
         assets: Vec<AssetBalance>,
     },
-    /// An activity `Core` call failed on the command thread (one toast).
+    /// The activity aux fetch failed on the command thread (one toast).
     ActivityError,
+    /// One history page failed on the command thread (P6-X48): the question
+    /// generation and view it was asked under, so its in-flight count comes
+    /// off — unlike [`Self::ActivityError`], the aux fetch's failure, which
+    /// never counted a page.
+    ActivityPageError {
+        /// The question generation the request was issued under.
+        generation: u64,
+        /// The asset context the page was asked under (`None` = base view).
+        asset_id: Option<String>,
+    },
     /// The `Core::tx_detail` result landed (P5-B1-3): `None` = the ledger
     /// does not know the txid (the screen shows "not found").
     TxDetail {
@@ -514,11 +546,15 @@ pub enum VmResult {
     /// entry / unlock / restore one call (limit 5) seeds Home's rows; the
     /// `TxChanged` flushes keep upserting from then on.
     HomeHistory(Vec<TxSummary>),
-    /// A `Core::fiat_price` result landed (P5-FX-012 item 2): `None` — the
-    /// services toggle off (Core made no request) or the fetch failed —
-    /// hides the fiat line (PLAN §6.10); `Some` feeds the Home line and the
-    /// Send form's fiat line alike.
-    FiatPrice(Option<FiatPrice>),
+    /// A price lookup landed (P5-FX-012 item 2; P6-X39): lookups off hide
+    /// the fiat lines (PLAN §6.10); on without a price, Home shows `≈ —`;
+    /// a price feeds the Home line and the Send form's fiat line alike.
+    /// `epoch` is the price epoch the lookup went out in: a lookup issued
+    /// before a currency change lands stale and is dropped.
+    FiatPrice {
+        epoch: u64,
+        reply: price::PriceReply,
+    },
     /// A Tools card door result (P6-V26): a plan, the confirm, a status
     /// poll, Stop, the destination list or the unused address.
     Tools(tools::ToolsResult),
@@ -599,6 +635,13 @@ impl fmt::Debug for VmResult {
                 assets.len()
             ),
             Self::ActivityError => f.write_str("ActivityError"),
+            Self::ActivityPageError {
+                generation,
+                asset_id,
+            } => write!(
+                f,
+                "ActivityPageError {{ generation: {generation}, asset_id: {asset_id:?} }}"
+            ),
             Self::TxDetail { detail } => write!(f, "TxDetail {{ detail: {detail:?} }}"),
             Self::Futures { locks, tip } => {
                 write!(f, "Futures {{ locks: {}, tip: {} }}", locks.len(), tip)
@@ -655,10 +698,9 @@ impl fmt::Debug for VmResult {
                 write!(f, "ConfirmLanded {{ refusal: {refusal:?} }}")
             }
             Self::HomeHistory(rows) => write!(f, "HomeHistory({} rows)", rows.len()),
-            Self::FiatPrice(price) => {
-                // The price value is fine to show (not a secret); a failed
-                // or disabled fetch shows None (the lines hide).
-                write!(f, "FiatPrice({price:?})")
+            Self::FiatPrice { epoch, reply } => {
+                // The price value is fine to show (not a secret).
+                write!(f, "FiatPrice {{ epoch: {epoch}, reply: {reply:?} }}")
             }
             Self::Tools(r) => write!(f, "Tools({r:?})"),
             Self::SecondFactor(r) => write!(f, "SecondFactor({r:?})"),
@@ -745,12 +787,23 @@ pub struct AppVm {
     /// is entered ([`Self::enter_send`] — the form pre-fills its address
     /// field from it; the pick is used once).
     send_recipient: Option<SendRecipient>,
-    /// The last `fiat_price` fetch was issued at (P5-FX-012 item 2): a
-    /// Home/Send entry fetches only when this is older than
-    /// [`PRICE_REFRESH`] — Core already caches the price for 5 min, so a
-    /// faster cadence would only re-read its own cache. `None` = not
-    /// fetched yet this run (the first entry always fetches).
+    /// The last price lookup was issued at (P5-FX-012 item 2): Home / Send
+    /// look again only when this is older than [`PRICE_REFRESH`] after a
+    /// price — Core already caches the price for 5 min, so a faster cadence
+    /// would only re-read its own cache — or [`PRICE_RETRY`] after a failed
+    /// lookup (P6-X39). `None` = due now (not looked up yet this run, or the
+    /// wallet's price settings just changed).
     price_fetch_at: Option<Instant>,
+    /// P6-X39: the last lookup found no price while lookups are on (the
+    /// next one is due after [`PRICE_RETRY`], not [`PRICE_REFRESH`]).
+    price_failed: bool,
+    /// P6-X39: bumped when the wallet's price settings change; a lookup
+    /// carries the epoch it went out in, and an older one is dropped when it
+    /// lands (the two Core lanes may answer out of order).
+    price_epoch: u64,
+    /// P6-X39: the price lookup ([`price::core_price_source`]; tests and the
+    /// shots swap in a fake with [`AppVm::set_price_source`]).
+    price_source: price::PriceSource,
     /// The assets screen state (P5-A4-1): the held balances, each asset's
     /// metadata source and the selected asset (the detail screen).
     assets: assets::AssetsVm,
@@ -1057,11 +1110,17 @@ fn flatten_result<T>(res: Result<Result<T, CoreError>, CoreError>) -> Result<T, 
 /// ([`AppVm::slept_between_ticks`]).
 pub const RESUME_LOCK_GAP: Duration = Duration::from_secs(60);
 
-/// The fiat-price refresh cadence (P5-FX-012 item 2): on Home or Send entry
-/// the app VM fetches a price only when this much time passed since the
-/// previous fetch — Core caches its price for 5 min, so a faster cadence
-/// would only re-read that cache.
-const PRICE_REFRESH: Duration = Duration::from_secs(5 * 60);
+/// The fiat-price refresh cadence (P5-FX-012 item 2): while Home or Send is
+/// shown (and on entering them) the app VM looks the price up again only
+/// when this much time passed since the previous lookup — Core caches its
+/// price for 5 min, so a faster cadence would only re-read that cache.
+pub const PRICE_REFRESH: Duration = Duration::from_secs(5 * 60);
+
+/// P6-X39: the wait after a lookup that found no price (offline, the server
+/// unreachable or rate-limiting): the `≈ —` tip promises another try "in a
+/// few minutes", and the line comes back by itself when one succeeds. Gentle
+/// on a rate-limited server (one request per 2 min).
+pub const PRICE_RETRY: Duration = Duration::from_secs(2 * 60);
 
 impl AppVm {
     /// Build the app VM.
@@ -1081,6 +1140,8 @@ impl AppVm {
         // them); a new app starts from the defaults until `gui.toml` seeds
         // them (so each UI test starts clean too).
         format::reset_time_settings();
+        // P6-X37: the decimals too (2 until `gui.toml` seeds them).
+        format::reset_rtm_decimals();
         let (results_tx, results_rx) = mpsc::channel();
         let tools_door = handle
             .clone()
@@ -1112,6 +1173,9 @@ impl AppVm {
             address_book: address_book::AddressBookVm::new(),
             send_recipient: None,
             price_fetch_at: None,
+            price_failed: false,
+            price_epoch: 0,
+            price_source: price::core_price_source(),
             assets: assets::AssetsVm::new(),
             asset_review: None,
             send_vm: None,
@@ -1223,33 +1287,98 @@ impl AppVm {
         );
     }
 
-    /// Refresh the fiat price when due (P5-FX-012 item 2): fire one
-    /// `Core::fiat_price` when [`PRICE_REFRESH`] passed since the last
-    /// fetch (or this run never fetched). Core gates the request on the
-    /// services price toggle itself — toggle off returns `Ok(None)` with
-    /// no network call — and routes it through SOCKS5 when configured.
-    /// The result lands as [`VmResult::FiatPrice`]: `None` hides both
-    /// fiat lines (PLAN §6.10). No-op without a handle.
+    /// Refresh the fiat price when due (P5-FX-012 item 2): fire one price
+    /// lookup ([`price::PriceSource`]; production: the services price
+    /// toggle, then `Core::fiat_price`, which routes through SOCKS5 when
+    /// configured) when [`PRICE_REFRESH`] passed since the last lookup —
+    /// [`PRICE_RETRY`] after a failed one (P6-X39) — or none ran yet. Toggle
+    /// off makes no network call. The answer lands as
+    /// [`VmResult::FiatPrice`]. No-op without a handle.
     pub(crate) fn issue_price(&mut self) {
-        if self
-            .price_fetch_at
-            .is_some_and(|t| t.elapsed() < PRICE_REFRESH)
-        {
+        let wait = if self.price_failed {
+            PRICE_RETRY
+        } else {
+            PRICE_REFRESH
+        };
+        if self.price_fetch_at.is_some_and(|t| t.elapsed() < wait) {
             return;
         }
         let Some(h) = &self.handle else { return };
         let h = h.clone();
         let tx = self.results_tx.clone();
         self.price_fetch_at = Some(Instant::now());
+        let epoch = self.price_epoch;
+        let source = Arc::clone(&self.price_source);
         h.call(
-            move |core, rt| rt.block_on(core.fiat_price()),
+            move |core, rt| source(core, rt),
             move |res| {
-                // A transport failure (the command thread died) is
-                // indistinguishable from a disabled/failed fetch — both
-                // hide the lines (`None`).
-                let _ = tx.send(VmResult::FiatPrice(res.ok().flatten()));
+                // A transport failure (the command thread died): nothing
+                // is known, not even whether lookups are on — no line
+                // (review C4), and the lookup is tried again later.
+                let reply = res.unwrap_or_else(|_| price::PriceReply::unknown());
+                let _ = tx.send(VmResult::FiatPrice { epoch, reply });
             },
         );
+    }
+
+    /// P6-X39: look the price up again when it is due while Home is shown —
+    /// from the 200 ms pump, so a line that failed comes back by itself
+    /// without leaving the screen (before, a lookup ran only on entering
+    /// Home or Send, and a failure hid the line until then).
+    ///
+    /// Home only (review C1, money): the Send form keeps its one lookup on
+    /// entry ([`Self::enter_send`]). A scheduled lookup that fails while the
+    /// user fills the form in Fiat mode would take the price, and the typed
+    /// amount with it, from under them every few minutes.
+    fn autoload_price(&mut self) {
+        if self.router.current() == Screen::Home {
+            self.issue_price();
+        }
+    }
+
+    /// P6-X39: the wallet's price settings changed (a currency chip or a
+    /// Services save landed). The next lookup goes out now — before, the
+    /// 5-minute gate kept the old currency's figure, and the first lookup
+    /// after it failed hid the line until another Home visit 5 minutes
+    /// later. A lookup still on its way for the old settings is dropped when
+    /// it lands. `placeholder`: the shown figure is in the old currency, so
+    /// `≈ —` holds the line until the new one lands — and the Send form
+    /// drops the old currency's price (review C2, money): it leaves Fiat
+    /// mode and a typed fiat amount is cleared, so the old rate never
+    /// converts a number meant in the new currency. Fiat comes back with
+    /// the new price.
+    fn restart_price_lookup(&mut self, placeholder: bool) {
+        self.price_epoch = self.price_epoch.wrapping_add(1);
+        self.price_fetch_at = None;
+        self.price_failed = false;
+        if placeholder {
+            self.home.set_fiat_pending();
+            self.sync_home();
+            if let Some(send_vm) = self.send_vm.clone() {
+                send_vm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .apply_price(None);
+                self.sync_send_form();
+            }
+        }
+        self.issue_price();
+    }
+
+    /// Swap the price lookup (P6-X39 seam): the GUI tests and the ui-shots
+    /// install a fake source so nothing touches the network; production
+    /// keeps [`price::core_price_source`].
+    pub fn set_price_source(&mut self, source: price::PriceSource) {
+        self.price_source = source;
+    }
+
+    /// Test hook (P6-X39): move the last price lookup `by` into the past, as
+    /// if that much time had passed, so a test reaches the retry
+    /// ([`PRICE_RETRY`]) without waiting minutes. The pump's own schedule
+    /// then sends the lookup.
+    #[doc(hidden)]
+    pub fn backdate_price_lookup(&mut self, by: Duration) {
+        self.price_fetch_at = self.price_fetch_at.and_then(|t| t.checked_sub(by));
     }
 
     /// The router (forward navigation is a screen's own action).
@@ -2511,6 +2640,8 @@ impl AppVm {
         // The settings screen's services section does the same (P5-B3-1b:
         // the shared VM re-reads the wallet on every visit).
         self.autoload_settings_services();
+        // P6-X39: Home looks the price up again on schedule.
+        self.autoload_price();
         let mut any = false;
         while let Ok(r) = self.results_rx.try_recv() {
             any = true;
@@ -2588,6 +2719,10 @@ impl AppVm {
                         // wallet that just unlocked always shows its
                         // recent activity next.
                         self.enter_home();
+                        // P6-X44 C2: an input consolidation's "run again"
+                        // notice that came behind the lock screen shows now
+                        // (last, so its OK button takes the focus).
+                        self.tools_on_unlock();
                     } else {
                         // Wrong password: the error shows, the field cleared
                         // above, focus stays in the field.
@@ -2791,6 +2926,13 @@ impl AppVm {
                             sticky: false,
                         });
                         self.start_services_load();
+                        // P6-X39: the price toggle may have moved — look
+                        // again now (off hides the line at once, on brings
+                        // it back). The save writes the wallet's current
+                        // currency (a chip picked in this visit included —
+                        // review C3), so the currency is unchanged and the
+                        // figure stays until the answer lands.
+                        self.restart_price_lookup(false);
                     }
                     self.sync_settings();
                 }
@@ -2861,14 +3003,17 @@ impl AppVm {
                     self.apply_aux(futures, assets);
                 }
                 VmResult::ActivityError => {
-                    // A history/aux call died on the command thread: the page
-                    // simply never lands (no progress → no more paging); the
-                    // user sees one toast, not a crash and not a secret.
-                    self.push_toast(Toast {
-                        kind: ToastKind::Error,
-                        message: "Failed to load activity history".into(),
-                        sticky: false,
-                    });
+                    // The aux call died on the command thread: the user sees
+                    // one toast, not a crash and not a secret. No page was
+                    // counted for it, so the paging state is untouched.
+                    self.push_toast(activity_error_toast());
+                }
+                VmResult::ActivityPageError {
+                    generation,
+                    asset_id,
+                } => {
+                    self.sections.activity.dirty = true;
+                    self.apply_activity_page_error(generation, asset_id);
                 }
                 VmResult::TxDetail { detail } => {
                     self.sections.tx_detail.dirty = true;
@@ -2899,6 +3044,13 @@ impl AppVm {
                             message: msg,
                             sticky: false,
                         });
+                    }
+                    // P6-X39: a saved currency makes Home's figure stale —
+                    // `≈ —` holds the line and the new lookup goes out now
+                    // (before, Home kept the old figure up to 5 min, then
+                    // a failed lookup hid it for good).
+                    if res.is_ok() {
+                        self.restart_price_lookup(true);
                     }
                     self.sync_settings();
                 }
@@ -3146,15 +3298,30 @@ impl AppVm {
                     }
                     self.sync_home();
                 }
-                VmResult::FiatPrice(price) => {
+                VmResult::FiatPrice { epoch, reply } => {
+                    // P6-X39: a lookup that went out before the price
+                    // settings changed answers for the old currency.
+                    if epoch != self.price_epoch {
+                        continue;
+                    }
                     self.sections.home.dirty = true;
-                    // The fiat price landed (P5-FX-012 item 2): `None` — the
-                    // services toggle off (Core made no request) or the
-                    // fetch failed — hides both fiat lines (PLAN §6.10);
-                    // `Some` feeds the Home line and the Send form's fiat
-                    // line alike (the form's over-balance check keeps
-                    // running on sats — the line is display only).
-                    self.home.set_fiat(price.clone());
+                    // The price landed (P5-FX-012 item 2; P6-X39): toggle
+                    // off hides both fiat lines (PLAN §6.10); on without a
+                    // price, Home shows `≈ —` (the next try comes after
+                    // PRICE_RETRY) and the Send form leaves Fiat mode,
+                    // clearing a typed fiat amount (review C1); a price
+                    // feeds the Home line and the Send form's Fiat mode
+                    // alike (in Fiat mode the form converts the typed
+                    // number to sats with it — never display only). A
+                    // setting that could not be read (review C4) shows no
+                    // line and is tried again after PRICE_RETRY.
+                    self.price_failed = !reply.known || (reply.lookups_on && reply.price.is_none());
+                    let price = reply.price;
+                    if reply.known {
+                        self.home.set_fiat_reply(reply.lookups_on, price.clone());
+                    } else {
+                        self.home.set_fiat_unknown();
+                    }
                     if let Some(send_vm) = self.send_vm.clone() {
                         send_vm
                             .lock()
@@ -3222,8 +3389,10 @@ impl AppVm {
         h.call(
             move |core, rt| rt.block_on(core.tx_detail(txid)),
             move |res| {
+                // P6-X24: a ledger error (now typed, was a lane panic)
+                // reads as any other failed fetch here: "not found".
                 let _ = tx.send(VmResult::TxDetail {
-                    detail: res.ok().flatten(),
+                    detail: res.and_then(|r| r).ok().flatten(),
                 });
             },
         );
@@ -3402,8 +3571,15 @@ impl AppVm {
         // five times a second — `tick_times` fires once per minute. Before
         // the auto-lock guard on purpose: the times refresh even with
         // auto-lock disabled.
+        // P6-X37 item 7: the rows read "Today - 3:42 PM", so the minute
+        // check also rolls "Today" into "Yesterday" at local midnight — on
+        // Home and, while it is shown, on Activity (its one model is
+        // mutated in place; a hidden Activity is rewritten when entered).
         if self.home.tick_times(home::unix_now()) {
             self.sync_home();
+            if self.route() == Screen::Activity {
+                self.sync_activity();
+            }
         }
         // P6-V14 (finding 020): the shown words — hidden when the window
         // is no longer in front, else the 5:00 clock runs. Before the
@@ -3784,6 +3960,38 @@ impl AppVm {
         }
     }
 
+    /// One history page failed (the `VmResult::ActivityPageError` path,
+    /// P6-X48). The user sees the one activity toast; the page's in-flight
+    /// count comes off, so "Loading older activity…" clears and the list is
+    /// not stuck; and that view pauses paging until the screen is entered
+    /// again or the question changes (the list's resting-at-the-end trigger,
+    /// P6-X46, would otherwise ask again at once, error after error). A
+    /// failure under an older question is dropped silently, like its page.
+    pub fn apply_activity_page_error(&mut self, generation: u64, asset_id: Option<String>) {
+        if !self
+            .activity
+            .page_failed_at(generation, asset_id.as_deref())
+        {
+            return;
+        }
+        self.push_toast(activity_error_toast());
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
+    /// The node-less UI tests' stand-in for [`Self::issue_history`]'s
+    /// in-flight count (P6-X48): with no `Core` to ask, the test marks the
+    /// page it is about to answer as in flight, and the screen shows
+    /// "Loading older activity…" exactly as for a real request.
+    #[doc(hidden)]
+    pub fn note_activity_page_in_flight(&mut self) {
+        self.activity.note_outgoing();
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+    }
+
     /// Apply the activity aux result (`VmResult::ActivityAux`; the node-less
     /// tests call this directly as their seed): the futures locks + held
     /// assets, and — if the Assets view is waiting for its list — plan the
@@ -3830,7 +4038,11 @@ impl AppVm {
                     });
                 }
                 Err(_) => {
-                    let _ = tx.send(VmResult::ActivityError);
+                    // P6-X48: tagged like its page, so the count comes off.
+                    let _ = tx.send(VmResult::ActivityPageError {
+                        generation,
+                        asset_id,
+                    });
                 }
             },
         );
@@ -4640,6 +4852,39 @@ impl AppVm {
         };
         let res = self.settings.set_time_format(format);
         self.after_time_setting(res);
+    }
+
+    /// A Decimal places chip fired (P6-X37, Michael 11-26: persists at once;
+    /// every browsed amount follows without a restart). The row set
+    /// `rtm-decimals-choice` (0..=8) before firing; anything else is the
+    /// default 2. A failed write toasts and the chips revert on the sync.
+    pub fn on_rtm_decimals_selected(&mut self) {
+        self.note_activity();
+        let i = self
+            .app
+            .global::<SettingsGlobal>()
+            .get_rtm_decimals_choice();
+        if let Err(e) = self
+            .settings
+            .set_rtm_decimals(format::valid_rtm_decimals(i64::from(i)))
+        {
+            self.push_toast(Toast {
+                kind: ToastKind::Error,
+                message: e.to_string(),
+                sticky: false,
+            });
+        }
+        // Every screen with a browsed amount is rewritten: at once when
+        // shown, else by the pass that shows it (the P6-V41b sections).
+        self.sections.home.dirty = true;
+        self.sections.activity.dirty = true;
+        self.sync_home();
+        if self.route() == Screen::Activity {
+            self.sync_activity();
+        }
+        self.sync_futures();
+        self.sync_receive();
+        self.sync_settings();
     }
 
     /// The "Manually adjust time zone" switch clicked (P6-V44): persists at
@@ -7009,6 +7254,12 @@ pub fn wire(app: &Rc<App>, vm: &Rc<Mutex<AppVm>>) {
         .on_time_format_selected(move || {
             with_vm(&v, |vm| vm.on_time_format_selected());
         });
+    // Settings > Decimal places (P6-X37).
+    let v = vm.clone();
+    app.global::<SettingsGlobal>()
+        .on_rtm_decimals_selected(move || {
+            with_vm(&v, |vm| vm.on_rtm_decimals_selected());
+        });
     let v = vm.clone();
     app.global::<SettingsGlobal>()
         .on_time_zone_manual_changed(move || {
@@ -7376,6 +7627,16 @@ pub fn wire_send(
     (send_vm, review)
 }
 
+/// The one toast an activity `Core` call failure shows (a history page or
+/// the aux fetch): a fixed line, never the error's text.
+fn activity_error_toast() -> Toast {
+    Toast {
+        kind: ToastKind::Error,
+        message: "Failed to load activity history".into(),
+        sticky: false,
+    }
+}
+
 /// Take the VM (poison recovery: a panicked holder is replaced, the state
 /// lives in plain data — no locks across it) and run `f`.
 fn with_vm(vm: &Rc<Mutex<AppVm>>, f: impl FnOnce(&mut AppVm)) {
@@ -7515,5 +7776,121 @@ mod tests {
         // The sticky one is on screen; dismissing it manually promotes the next.
         assert_eq!(q.dismiss().map(|t| t.sticky), Some(true));
         assert_eq!(q.current().map(|t| t.message.as_str()), Some("plain"));
+    }
+
+    fn plain(message: &str) -> Toast {
+        Toast {
+            kind: ToastKind::Info,
+            message: message.to_owned(),
+            sticky: false,
+        }
+    }
+
+    /// P6-X24 (delta a5F7): a sticky toast on screen stays until it is
+    /// dismissed; a newer toast of any kind, sticky or not, waits behind it.
+    /// A sticky toast raised again (each Receive call re-raises the
+    /// wallet-file-changed one) collapses wherever the first copy is. Red
+    /// before: the newer toast replaced and dropped the sticky one
+    /// (P5-FX-007).
+    #[test]
+    fn a_sticky_toast_stays_until_dismissed_and_newer_ones_wait() {
+        let mut q = ToastQueue::new();
+        let changed = wallet_file_changed_toast();
+        q.push(changed.clone());
+        let _ = q.promote();
+        q.push(plain("Few peers connected (1)"));
+        assert_eq!(
+            q.current(),
+            Some(&changed),
+            "the sticky toast stays on screen"
+        );
+        q.push(changed.clone());
+        assert_eq!(q.len(), 2, "raised again: no second copy");
+
+        let disagreed = Toast {
+            kind: ToastKind::Error,
+            message: "Electrum and P2P disagreed".to_owned(),
+            sticky: true,
+        };
+        q.push(disagreed.clone());
+        q.push(plain("Copied"));
+        q.push(disagreed.clone());
+        q.push(changed.clone());
+        assert_eq!(q.len(), 4, "a waiting sticky toast collapses too");
+        assert_eq!(q.current(), Some(&changed));
+
+        assert_eq!(q.dismiss(), Some(changed));
+        assert_eq!(q.current(), Some(&plain("Few peers connected (1)")));
+        assert_eq!(
+            q.dismiss().map(|t| t.message),
+            Some("Few peers connected (1)".to_owned())
+        );
+        assert_eq!(
+            q.current(),
+            Some(&disagreed),
+            "the second sticky toast's turn"
+        );
+        q.push(plain("Copied")); // equal to the last waiting one
+        assert_eq!(q.len(), 2);
+        assert_eq!(q.dismiss(), Some(disagreed));
+        assert_eq!(q.current(), Some(&plain("Copied")));
+    }
+
+    /// P6-X24: the waiting line's cap drops the oldest ordinary toast, so a
+    /// sticky toast waiting behind the one on screen survives a burst.
+    #[test]
+    fn the_queue_cap_keeps_a_waiting_sticky_toast() {
+        let mut q = ToastQueue::new();
+        q.push(plain("on screen"));
+        let _ = q.promote();
+        q.push(wallet_file_changed_toast());
+        for i in 0..2 * TOAST_QUEUE_CAP {
+            q.push(plain(&format!("burst {i}")));
+        }
+        assert_eq!(q.len(), 1 + TOAST_QUEUE_CAP, "the cap holds");
+        let _ = q.dismiss();
+        assert_eq!(q.current(), Some(&wallet_file_changed_toast()));
+        let _ = q.dismiss();
+        let last = 2 * TOAST_QUEUE_CAP - 1;
+        let first_kept = last + 2 - TOAST_QUEUE_CAP;
+        assert_eq!(
+            q.current().map(|t| t.message.clone()),
+            Some(format!("burst {first_kept}")),
+            "the newest ordinary toasts are kept"
+        );
+    }
+
+    /// P6-X24 (Michael 11-25, Q1 = A; delta a5NW Q1): the lone-peer caveats
+    /// after a send ("may still go through", "sent to one peer only") stay
+    /// until dismissed, like the wallet-file-changed toast, so a queued
+    /// warning can no longer replace them after 4 s. The texts are Core's,
+    /// unchanged (P6-X28 owns the wording). The plain Unconfirmed line and
+    /// other messages stay 4 s toasts. Red before: every `Message` was a
+    /// 4 s toast.
+    #[test]
+    fn the_lone_peer_caveats_after_a_send_are_sticky() {
+        use rl_core::broadcast::{SendNotes, send_warnings};
+        let caveats = send_warnings(&SendNotes {
+            unconfirmed: true,
+            one_peer: true,
+            reject_reason: Some("tx: bad-txns".into()),
+        });
+        assert_eq!(caveats.len(), 2);
+        for w in &caveats {
+            let t = warning_toast(w);
+            assert!(t.sticky, "{t:?}");
+            assert_eq!(t.kind, ToastKind::Info);
+            let CoreWarning::Message(m) = w else {
+                panic!("a message: {w:?}");
+            };
+            assert_eq!(&t.message, m, "Core's text, unchanged");
+        }
+        let plain_unconfirmed = send_warnings(&SendNotes {
+            unconfirmed: true,
+            one_peer: false,
+            reject_reason: None,
+        });
+        assert_eq!(plain_unconfirmed.len(), 1);
+        assert!(!warning_toast(&plain_unconfirmed[0]).sticky);
     }
 }

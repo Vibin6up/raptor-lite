@@ -1209,7 +1209,10 @@ fn confirmed_send_resets_the_stack_to_home() {
     // Then any `VmResult` through `pump_results` → still Home (the
     // finding's repro: a pump writing the route from the old stack would
     // have written the form's route 9 here).
-    let _ = tx.send(vm::VmResult::FiatPrice(None));
+    let _ = tx.send(vm::VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply::off(),
+    });
     assert!(
         app_vm.lock().unwrap().pump_results(),
         "the posted result pumped"
@@ -2798,6 +2801,10 @@ fn a_rejected_send_says_two_peers_refused_it_and_nothing_was_recorded() {
 /// like a success, never the failure path), and the warnings show one after
 /// the other before the user can start another send: the reason with "may
 /// still go through", then "Sent to one peer only", then "Sent …".
+///
+/// P6-X24 (Michael 11-25, Q1 = A): the two caveats stay until the user
+/// dismisses them (a 4 s wait leaves each on screen); only "Sent …" dwells
+/// its 4 s. Red before: each caveat went after 4 s.
 #[test]
 fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
     let (app, send, review, door, app_vm) = setup_app_vm();
@@ -2833,15 +2840,31 @@ fn an_unconfirmed_send_shows_the_reject_reason_and_the_one_peer_warning() {
     flush();
     assert_eq!(app.global::<Router>().get_route(), 5, "sent: Home");
 
-    // What the user sees by waiting: each toast dwells its 4 s, then the next.
+    // What the user sees: each caveat outlives a 4 s wait and goes on
+    // Escape (a real key press); then "Sent …" dwells its 4 s.
     let mut seen = Vec::new();
-    for _ in 0..5 {
-        if !app.get_toast_visible() {
-            break;
+    for _ in 0..2 {
+        assert!(app.get_toast_visible(), "a caveat shows (seen {seen:?})");
+        let caveat = app.get_toast_message().to_string();
+        for _ in 0..30 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+            flush();
         }
-        seen.push(app.get_toast_message().to_string());
-        wait_out_toast(&app);
+        assert!(app.get_toast_visible(), "{caveat:?} stays past 4 s");
+        assert_eq!(app.get_toast_message().to_string(), caveat, "it stays");
+        seen.push(caveat);
+        crate::support::input::press_key(app.as_ref(), slint::platform::Key::Escape);
+        flush();
     }
+    assert!(app.get_toast_visible(), "the Sent toast shows");
+    seen.push(app.get_toast_message().to_string());
+    wait_out_toast(&app);
+    assert!(!app.get_toast_visible(), "nothing else waits");
+    assert_eq!(
+        app.global::<Router>().get_route(),
+        5,
+        "Escape only dismissed toasts"
+    );
     assert_eq!(
         seen,
         [

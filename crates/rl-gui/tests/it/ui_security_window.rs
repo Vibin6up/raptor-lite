@@ -776,7 +776,7 @@ fn show_words_closes_the_turn_off_prompt_and_empties_it() {
     let (app, vm) = app_at(&handle, &dir, 1024.0, 1600.0);
     open_security(&app, &vm);
 
-    click(&*app, &button(&app, "Turn off two-step unlock"));
+    click(&*app, &button(&app, "Turn 2FA OFF"));
     pump();
     assert!(sec(&app).get_off_prompt_open(), "the prompt opens");
     type_into(&*app, &input(&app, "Wallet password"), PW);
@@ -844,7 +844,7 @@ fn turning_two_step_off_drops_the_code_boxes() {
     assert_eq!(sec(&app).get_change_code_error().as_str(), CODE_REQUIRED);
     assert_eq!(sec(&app).get_words_code_error().as_str(), CODE_REQUIRED);
 
-    click(&*app, &button(&app, "Turn off two-step unlock"));
+    click(&*app, &button(&app, "Turn 2FA OFF"));
     pump();
     type_into(&*app, &input(&app, "Wallet password"), PW);
     type_into(
@@ -852,7 +852,7 @@ fn turning_two_step_off_drops_the_code_boxes() {
         &input(&app, "Code from your app"),
         &code_at(&key, step + 1),
     );
-    click(&*app, &button(&app, "Turn off two-step unlock"));
+    click(&*app, &button(&app, "Turn 2FA OFF"));
     pump_until(&vm, |v| !v.security().off_in_flight());
     assert!(!status(&handle).second_factor, "Core: two-step is off");
     assert!(!vm.lock().expect("vm lock").security().second_factor());

@@ -1,0 +1,10 @@
+# P6-X35 (input consolidation wording: summary in Michael's words, destination box names the address + first/last six, review "To" block without the blank gap; backup section drops the watch-only line; tools ui-shots)
+.cards/P6-X35.owns
+crates/rl-gui/src/vm/tools.rs
+crates/rl-gui/ui/screens/tools.slint
+crates/rl-gui/ui/screens/tools-backup.slint
+crates/rl-gui/tests/it/ui_tools.rs
+crates/rl-gui/tests/it/ui_backup.rs
+crates/rl-gui/src/shots/mod.rs
+crates/rl-gui/src/shots/tools.rs
+docs/USER-GUIDE.md

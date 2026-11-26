@@ -59,6 +59,7 @@ pub mod assets_long; // P6-W6b
 pub mod futures;
 pub mod home;
 pub mod home_error; // P6-W6b
+pub mod home_price_unavailable; // P6-X39
 pub mod kit_1;
 pub mod kit_2;
 pub mod lock;
@@ -81,17 +82,19 @@ pub mod settings_busy; // P6-W6b
 pub mod settings_network;
 pub mod settings_security;
 pub mod settings_security_words; // P6-W6b
+pub mod tools; // P6-X35
 pub mod tx_detail;
 
 use rl_core::Chain;
 use rl_core::api::SyncPhase;
 use rl_gui::bootstrap::{RunningApp, bootstrap};
 use rl_gui::config::GuiConfig;
-use rl_gui::vm::AppVm;
 use rl_gui::vm::onboarding_create::Step;
 use rl_gui::vm::onboarding_restore::Step as RestoreStep;
 use rl_gui::vm::onboarding_services::LoadState;
+use rl_gui::vm::price::PriceSource;
 use rl_gui::vm::router::Screen;
+use rl_gui::vm::{AppVm, PRICE_REFRESH};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
@@ -314,6 +317,28 @@ pub const SCREENS: &[Shot] = &[
         render: about::render,
     },
     Shot {
+        // P6-X35: Tools → Input consolidation, the form and the review sheet
+        // (a stand-in door plans: the scripted wallet holds no coins).
+        name: "tools",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render,
+    },
+    Shot {
+        name: "tools-review",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_review,
+    },
+    Shot {
+        // P6-X44: the "run again" notice after a one-round run of a plan
+        // that had more rounds.
+        name: "tools-run-notice",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Mainnet,
+        render: tools::render_run_notice,
+    },
+    Shot {
         // P6-W6b empty states (the offline world: the list screens with a fresh
         // wallet and no chain data — "No activity yet" / the empty rows).
         name: "activity-empty",
@@ -379,6 +404,14 @@ pub const SCREENS: &[Shot] = &[
         phase: Phase::Unlocked,
         world: ShotWorld::Regtest,
         render: home::render,
+    },
+    // P6-X39: the funded Home while no price is available (`≈ —` in the fiat
+    // line's place); runs after `home`, so the funded balance is already there.
+    Shot {
+        name: "home-price-unavailable",
+        phase: Phase::Unlocked,
+        world: ShotWorld::Regtest,
+        render: home_price_unavailable::render,
     },
     // No `home-busy` scene: the pill's "Syncing N %" line exists only during a
     // cold-start IBD (the phase leaves SteadyState only then), which completes
@@ -1059,11 +1092,32 @@ impl ShotCtx {
         self.active_world().route_now()
     }
 
+    /// P6-X35: hand the app VM a Tools door (the consolidation scenes' fixed
+    /// plans: the scripted wallet holds no coins to plan with).
+    pub fn set_tools_door(
+        &self,
+        door: std::sync::Arc<dyn rl_gui::vm::tools::ToolsDoor>,
+    ) -> Result<(), ShotError> {
+        let vm = self.active_world().vm()?;
+        vm.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_tools_door(door);
+        Ok(())
+    }
+
     /// Switches the active world's fiat-price toggle OFF through the product's own
     /// onboarding-services setting (delegates to [`World::set_fiat_off`]) — no shot
     /// settles a live price.
     pub fn set_fiat_off(&mut self) -> Result<(), ShotError> {
         self.active_world_mut().set_fiat_off()
+    }
+
+    /// P6-X39: swaps the active world's price lookup (the VM's price seam — the
+    /// stand-in for the price server, never view-model state) and makes the next
+    /// lookup due, so the product's own schedule asks the new source on the next
+    /// pump (delegates to [`World::swap_price_source`]).
+    pub fn swap_price_source(&self, source: PriceSource) -> Result<(), ShotError> {
+        self.active_world().swap_price_source(source)
     }
 
     /// A fixed number of ticks — for screens whose offline result is deterministic
@@ -1856,6 +1910,16 @@ impl World {
             self.tick_once();
         }
         Err("could not get back to the create screen".into())
+    }
+
+    /// P6-X39: swaps this world's price lookup and moves the last lookup a full
+    /// refresh into the past, so the next pump on Home asks `source`.
+    fn swap_price_source(&self, source: PriceSource) -> Result<(), ShotError> {
+        let handle = self.vm()?;
+        let mut vm = handle.lock().unwrap_or_else(|p| p.into_inner());
+        vm.set_price_source(source);
+        vm.backdate_price_lookup(PRICE_REFRESH);
+        Ok(())
     }
 
     /// Switches the fiat price toggle OFF through the product's own setting on the

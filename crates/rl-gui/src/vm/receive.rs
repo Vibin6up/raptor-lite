@@ -35,7 +35,7 @@ use crate::clipboard::{Clipboard, ClipboardError};
 use crate::{App, Receive as ReceiveGlobal, ReceiveRow};
 
 use super::router::Screen;
-use super::send::{format_rtm, parse_rtm_to_sats};
+use super::send::parse_rtm_to_sats;
 use super::tx_detail::params_for;
 
 /// "Your addresses" loads this many rows per page (Fable 015: like Activity).
@@ -69,7 +69,8 @@ pub struct RowView {
     pub address_full: String,
     /// "Unused" / "Used · 1 payment" / "Used · 3 payments".
     pub status: String,
-    /// "Received 7.5 RTM" ("" when nothing was received).
+    /// "Received 7.50 RTM" (a browsed amount, P6-X37; "" when nothing was
+    /// received).
     pub meta: String,
     /// Whether part 1 shows this address.
     pub current: bool,
@@ -536,7 +537,8 @@ impl ReceiveVm {
                     format!("Used · {} payments", r.payments)
                 };
                 let meta = if r.received_sats > 0 {
-                    format!("Received {} RTM", format_rtm(r.received_sats))
+                    // P6-X37: the address total is a browsed amount.
+                    format!("Received {}", super::format::browse_amount(r.received_sats))
                 } else {
                     String::new()
                 };
@@ -791,7 +793,7 @@ mod tests {
         assert_eq!(v[0].address, "7eFgZY4h…G78HCLhx", "elided in the middle");
         assert_eq!(v[0].address_full, "7eFgZY4h5zwPea6aeYaHeAv1pfG78HCLhx");
         assert_eq!(v[1].status, "Used · 3 payments");
-        assert_eq!(v[1].meta, "Received 7.5 RTM");
+        assert_eq!(v[1].meta, "Received 7.50 RTM", "P6-X37: 2 decimals");
         assert!(v[1].current, "part 1 shows this one");
 
         let before = vm.qr_payload();

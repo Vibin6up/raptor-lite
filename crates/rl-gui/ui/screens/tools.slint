@@ -1,7 +1,7 @@
 // Tools screen (P6-V26 — consolidation spec §4 V26 row, finding 039 "The page"
 // and "The destination"): the rail's seventh row, above Settings. One card for
 // now, Input consolidation:
-//   - the form: the threshold ("Combine coins smaller than", 200 RTM), the
+//   - the form: the threshold ("Combine inputs smaller than", 200 RTM), the
 //     destination dropdown (own used or labelled receiving addresses, plus
 //     "Unused address"), the Send form's fee control, the live summary line
 //     (from Core's plan — the GUI does no coin or fee math) and the primary
@@ -12,8 +12,8 @@
 //     the whole run what the Send review sheet asks for (P6-V47): the row
 //     "Unlocked m:ss · Lock now" with the window open, else the code box
 //     (two-step unlock on) or the password box;
-//   - the progress view: "Sending 3 of 5…" with each txid, the next-block
-//     countdown for later rounds, Stop, the runner's last reason, the
+//   - the progress view: "Sending 3 of 5…" with each txid, Stop (a run is
+//     one round, P6-X44: no block is waited for), the runner's last reason, the
 //     one-peer warnings folded into one line with a count, the end text.
 //
 // Layout + bindings only (PLAN §7 rule 1): the state lives in the `Tools`
@@ -28,7 +28,7 @@ import { ToolsExport, ToolsExportCard, ToolsExportSheet } from "tools-export.sli
 
 /// One transaction of a running consolidation (the progress list).
 export struct ToolsTxRow {
-    /// "Round 1 · Sent".
+    /// "Sent".
     title: string,
     /// The txid, shortened (first and last eight).
     short: string,
@@ -41,8 +41,13 @@ export global Tools {
     // The threshold box (RTM; two-way with the field, the VM validates).
     in-out property<string> threshold: "200";
     in property<string> threshold-error: "";
-    // What the destination box shows: "Your first address", "label · R…",
-    // "Unused address · R…".
+    // P6-X35: the destination box's two lines — what the address is ("Your
+    // first address", its label, "Unused address") and the address itself,
+    // shortened to its first and last six ("REJf93…3anB3e"; "" while not
+    // known yet) — and both as one line, the box's accessible value
+    // ("Your first address · REJf93…3anB3e").
+    in property<string> destination-title: "Your first address";
+    in property<string> destination-short: "";
     in property<string> destination-text: "Your first address";
     // The dropdown is open, its rows (row 0 is "Your first address"), and
     // the chosen row (-1 = none of them: an unused address).
@@ -68,7 +73,7 @@ export global Tools {
     in property<string> review-fee: "";
     in property<string> review-address: "";
     in property<string> review-label: "";
-    // The rounds warning (more than one round), and one line per round.
+    // The one-run note (a plan of more than one round, P6-X44); the round rows stay empty.
     in property<string> review-rounds: "";
     in property<[string]> review-round-rows: [];
     in property<string> review-total: "";
@@ -102,6 +107,11 @@ export global Tools {
     in property<bool> close-warning-shown: false;
     in property<string> close-warning-text: "";
 
+    // ---- the "run again" notice (P6-X44; app.slint shows it over every route) ----
+    // After a run that sent every transaction while its plan had more rounds.
+    in property<bool> run-notice-shown: false;
+    in property<string> run-notice-text: "";
+
     callback threshold-edited(text: string);
     callback destination-toggled();
     callback destination-picked(row: int);
@@ -118,6 +128,8 @@ export global Tools {
     callback priority-pressed();
     callback close-kept();
     callback close-anyway();
+    // P6-X44: the notice's OK (Escape closes it through the router).
+    callback run-notice-closed();
 }
 
 /// A label-value row of the review sheet (the Send sheet's fee rows).
@@ -237,7 +249,7 @@ export component ToolsScreen inherits Rectangle {
                             accessible-label: self.text;
                         }
                         Text {
-                            text: "Combines many small coins into a few large ones, so large payments fit in one transaction.";
+                            text: "Combines many small inputs into a few large ones, so large payments fit in one transaction.";
                             wrap: word-wrap;
                             color: Theme.muted;
                             font-size: Theme.t-body;
@@ -257,7 +269,7 @@ export component ToolsScreen inherits Rectangle {
                                 spacing: Theme.s2;
                                 threshold-field := KitField {
                                     horizontal-stretch: 1;
-                                    label: "Combine coins smaller than";
+                                    label: "Combine inputs smaller than";
                                     value <=> Tools.threshold;
                                     error: Tools.threshold-error;
                                     edited(t) => {
@@ -278,67 +290,71 @@ export component ToolsScreen inherits Rectangle {
 
                             // The destination (039 "The destination"): a box
                             // that opens the list of own addresses, and
-                            // "Unused address" beside it. No free text.
+                            // "Unused address" under it. No free text.
+                            // P6-X35: the box spans the card and shows what
+                            // the address is over the short address, so
+                            // neither is cut off in a small window.
                             Text {
-                                text: "Send the combined coins to";
+                                text: "Send the combined inputs to";
                                 color: Theme.muted;
                                 font-size: Theme.t-caption;
                                 accessible-role: none;
                             }
-                            HorizontalLayout {
-                                spacing: Theme.s2;
-                                dest-box := Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: Theme.control-h;
-                                    background: Theme.bg;
-                                    border-radius: Theme.r-md;
-                                    border-width: 1px;
-                                    border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
-                                    accessible-role: AccessibleRole.combobox;
-                                    accessible-label: "Send the combined coins to";
-                                    accessible-value: Tools.destination-text;
-                                    accessible-expandable: true;
-                                    accessible-expanded: Tools.destination-open;
-                                    accessible-action-default => {
-                                        Tools.destination-toggled();
-                                    }
+                            dest-box := Rectangle {
+                                height: Math.max(Theme.control-h, dest-lines.preferred-height);
+                                background: Theme.bg;
+                                border-radius: Theme.r-md;
+                                border-width: 1px;
+                                border-color: dest-touch.has-hover ? Theme.accent : Theme.border;
+                                accessible-role: AccessibleRole.combobox;
+                                accessible-label: "Send the combined inputs to";
+                                accessible-value: Tools.destination-text;
+                                accessible-expandable: true;
+                                accessible-expanded: Tools.destination-open;
+                                accessible-action-default => {
+                                    Tools.destination-toggled();
+                                }
+                                dest-lines := VerticalLayout {
+                                    x: Theme.s3;
+                                    width: parent.width - 2 * Theme.s3 - Theme.s4;
+                                    height: parent.height;
+                                    padding-top: Theme.s2;
+                                    padding-bottom: Theme.s2;
+                                    spacing: Theme.s1 / 2;
+                                    alignment: center;
                                     Text {
-                                        x: Theme.s3;
-                                        width: parent.width - 2 * Theme.s3 - Theme.s4;
-                                        height: parent.height;
-                                        vertical-alignment: center;
                                         overflow: elide;
-                                        text: Tools.destination-text;
+                                        text: Tools.destination-title;
                                         color: Theme.text;
                                         font-size: Theme.t-body;
                                         accessible-role: none;
                                     }
-                                    // The chevron: a vector shape, never a
-                                    // font character (cookbook pattern 31).
-                                    Path {
-                                        x: parent.width - Theme.s3 - self.width;
-                                        y: (parent.height - self.height) / 2;
-                                        width: Theme.s3;
-                                        height: Theme.s3;
-                                        viewbox-width: 12;
-                                        viewbox-height: 12;
-                                        commands: Tools.destination-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
-                                        stroke: Theme.muted;
-                                        stroke-width: 1.5px;
+                                    if Tools.destination-short != "": Text {
+                                        overflow: elide;
+                                        text: Tools.destination-short;
+                                        color: Theme.muted;
+                                        font-size: Theme.t-caption;
                                         accessible-role: none;
-                                    }
-                                    dest-touch := TouchArea {
-                                        accessible-role: none;
-                                        clicked => {
-                                            Tools.destination-toggled();
-                                        }
                                     }
                                 }
-                                unused-btn := KitButton {
-                                    text: "Unused address";
-                                    secondary: true;
+                                // The chevron: a vector shape, never a
+                                // font character (cookbook pattern 31).
+                                Path {
+                                    x: parent.width - Theme.s3 - self.width;
+                                    y: (parent.height - self.height) / 2;
+                                    width: Theme.s3;
+                                    height: Theme.s3;
+                                    viewbox-width: 12;
+                                    viewbox-height: 12;
+                                    commands: Tools.destination-open ? "M 3 8 L 6 5 L 9 8" : "M 3 5 L 6 8 L 9 5";
+                                    stroke: Theme.muted;
+                                    stroke-width: 1.5px;
+                                    accessible-role: none;
+                                }
+                                dest-touch := TouchArea {
+                                    accessible-role: none;
                                     clicked => {
-                                        Tools.unused-pressed();
+                                        Tools.destination-toggled();
                                     }
                                 }
                             }
@@ -351,6 +367,16 @@ export component ToolsScreen inherits Rectangle {
                                     selected: i == Tools.destination-sel;
                                     clicked => {
                                         Tools.destination-picked(i);
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                unused-btn := KitButton {
+                                    text: "Unused address";
+                                    secondary: true;
+                                    clicked => {
+                                        Tools.unused-pressed();
                                     }
                                 }
                             }
@@ -427,7 +453,7 @@ export component ToolsScreen inherits Rectangle {
                             }
                         }
 
-                        // ---- the progress view (every round was signed at
+                        // ---- the progress view (the run was signed at
                         // confirm: a lock leaves it in place) ----
                         progress := VerticalLayout {
                             visible: Tools.progress-shown;
@@ -560,6 +586,10 @@ export component ToolsScreen inherits Rectangle {
                     y: 0;
                     padding: Theme.s4;
                     spacing: Theme.s2;
+                    // P6-X35: a tall panel's spare height goes below the
+                    // content; stretched, it opened gaps between the texts
+                    // (the blank lines under "To").
+                    alignment: start;
                     cross-axis-alignment: stretch;
 
                     Text {
@@ -572,7 +602,7 @@ export component ToolsScreen inherits Rectangle {
                         accessible-role: AccessibleRole.text;
                         accessible-label: self.text;
                     }
-                    ToolsReviewRow { name: "Coins"; value: Tools.review-coins; }
+                    ToolsReviewRow { name: "Inputs"; value: Tools.review-coins; }
                     ToolsReviewRow { name: "Total in"; value: Tools.review-total-in; }
                     ToolsReviewRow { name: "Transactions"; value: Tools.review-txs; }
                     for r in Tools.review-round-rows: Text {
@@ -590,13 +620,17 @@ export component ToolsScreen inherits Rectangle {
                         font-size: Theme.t-body;
                         accessible-role: none;
                     }
+                    // The label, else the destination's kind ("Your first
+                    // address", "Unused address"); none for an unlabelled
+                    // own address.
                     if Tools.review-label != "": Text {
                         text: Tools.review-label;
+                        wrap: word-wrap;
                         color: Theme.text;
                         font-size: Theme.t-body;
                         font-weight: 500;
                         accessible-role: AccessibleRole.text;
-                        accessible-label: "Label " + Tools.review-label;
+                        accessible-label: Tools.review-label;
                     }
                     // The full address: one unbreakable word (cookbook 26).
                     Text {
@@ -628,7 +662,7 @@ export component ToolsScreen inherits Rectangle {
                     }
 
                     Text {
-                        text: "Combining coins links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
+                        text: "Combining inputs links their addresses together on the blockchain. An unused address keeps the result apart from addresses you have already shared.";
                         wrap: word-wrap;
                         color: Theme.muted;
                         font-size: Theme.t-caption;
@@ -667,7 +701,7 @@ export component ToolsScreen inherits Rectangle {
                     accessible-label: Tools.review-total;
                 }
 
-                // Once for the whole run (every round is signed at
+                // Once for the whole run (it is signed at
                 // confirm), what the Send review sheet asks for (P6-V47):
                 // the window open (or the switch off) — no box; the row
                 // counts down and offers "Lock now".
@@ -723,6 +757,15 @@ export component ToolsScreen inherits Rectangle {
                     label: "Password";
                     password: true;
                     value <=> Tools.password;
+                    // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
+                    // refusal that keeps the sheet (a wrong code or password) the box
+                    // takes the focus back for the retry.
+                    disabled: Tools.confirming;
+                    changed disabled => {
+                        if (!self.disabled && root.visible) {
+                            self.focus();
+                        }
+                    }
                     error: Tools.confirm-error;
                     show-error-line: false;
                     submitted => {
@@ -733,7 +776,7 @@ export component ToolsScreen inherits Rectangle {
                 }
 
                 // The window shut, two-step unlock on: the code opens the
-                // window and the rounds are signed inside it (the Send
+                // window and the run is signed inside it (the Send
                 // sheet's box and words).
                 if !Tools.unlocked && Tools.code-shown : code-field := KitField {
                     // P6-W31: the sheet's box takes the focus (password-field above).
@@ -751,6 +794,15 @@ export component ToolsScreen inherits Rectangle {
                     }
                     label: "Code";
                     value <=> Tools.code;
+                    // P6-X24 (delta a1G F7): no typing while the confirm runs; after a
+                    // refusal that keeps the sheet (a wrong code or password) the box
+                    // takes the focus back for the retry.
+                    disabled: Tools.confirming;
+                    changed disabled => {
+                        if (!self.disabled && root.visible) {
+                            self.focus();
+                        }
+                    }
                     error: Tools.confirm-error;
                     placeholder: "6-digit code";
                     show-error-line: false;
@@ -808,7 +860,7 @@ export component ToolsScreen inherits Rectangle {
 }
 
 /// The close warning (spec §3.3, finding 039): the window is closing while
-/// the run still has rounds to send. app.slint lays it over every route.
+/// the run still has transactions to send. app.slint lays it over every route.
 export component ToolsCloseWarning inherits Rectangle {
     visible: Tools.close-warning-shown;
 
@@ -861,6 +913,91 @@ export component ToolsCloseWarning inherits Rectangle {
                     text: "Close anyway";
                     clicked => {
                         Tools.close-anyway();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The "run again" notice (P6-X44, Michael 11-26): a run sends one round. When
+/// the plan had more (some of the new outputs are still under the threshold),
+/// this says so once the run has ended having sent something (C4: a stopped or
+/// partly refused run too). app.slint lays it over every route (the user may
+/// have left the Tools page while the run went on) but the lock screen: while
+/// the wallet is locked the VM holds it back until the unlock (C2). The OK
+/// button takes the keyboard focus when the notice shows, so Enter or Space
+/// closes it; Escape closes it through the router; a screen reader reads the
+/// text and the button.
+export component ToolsRunNotice inherits Rectangle {
+    visible: Tools.run-notice-shown;
+    // What app.slint and the tests read: the OK button holds the focus.
+    out property<bool> ok-focused: ok-btn.has-focus;
+    out property<bool> shown: Tools.run-notice-shown;
+    changed shown => {
+        if (self.shown) {
+            ok-btn.focus();
+        }
+    }
+
+    // The scrim: presses behind the card go nowhere.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        opacity: 0.8;
+        TouchArea {
+            accessible-role: none;
+        }
+    }
+
+    notice-card := Rectangle {
+        width: Math.min(parent.width - 2 * Theme.s4, Theme.content-max-sheet);
+        height: notice-lay.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        // Keys the OK button does not take come here: Escape closes the
+        // notice, and Tab stays on OK (the notice's one control), so the
+        // focus cannot wander to the page behind the scrim.
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    Tools.run-notice-closed();
+                    return accept;
+                }
+                if (event.text == Key.Tab || event.text == Key.Backtab) {
+                    return accept;
+                }
+                return reject;
+            }
+
+            notice-lay := VerticalLayout {
+                width: parent.width;
+                padding: Theme.s4;
+                spacing: Theme.s3;
+
+                Text {
+                    text: Tools.run-notice-text;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: Theme.t-body;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: Tools.run-notice-shown ? Tools.run-notice-text : "";
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    ok-btn := KitButton {
+                        text: "OK";
+                        clicked => {
+                            Tools.run-notice-closed();
+                        }
                     }
                 }
             }

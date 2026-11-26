@@ -36,7 +36,7 @@ A useful report includes:
 
 ### Response target
 
-We aim to acknowledge receipt within **7 calendar days** and to keep you
+We aim to reply within **7 days** and to keep you
 updated as the investigation proceeds. We will work with you on a fix and
 on coordinated disclosure before publication.
 
@@ -67,9 +67,9 @@ on coordinated disclosure before publication.
   machine while the wallet is unlocked. The app limits what such a person
   can do, but these are mitigations, not guarantees: sending needs an open
   5-minute sending window, the "Ask again before sending" switch (on by
-  default) keeps that window, and two-step unlock (2FA) asks for an
-  authenticator code to unlock and to open the window. Two-step unlock
-  protects the app on this computer, not a copy of the wallet file (see
+  default) keeps that window, and Two-Factor Authentication (2FA) asks for
+  an authenticator code to unlock and to open the window. 2FA protects the
+  app on this computer, not a copy of the wallet file (see
   [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) §2 and §5.7);
 - behaviour that is unreachable on mainnet.
 

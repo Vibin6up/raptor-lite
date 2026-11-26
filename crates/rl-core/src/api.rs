@@ -1034,17 +1034,26 @@ pub struct ConsolidationPlan {
     pub coins: u32,
     /// Their total value in satoshi.
     pub total_in_sats: u64,
-    /// The miner fees of every round in satoshi: all that leaves the wallet.
+    /// The miner fees of every round of the plan in satoshi. P6-X44: a run
+    /// sends round 1 only, so THIS run's fee (all that leaves the wallet
+    /// now) is `rounds[0].fee_sats`; the later rounds' fees are paid by
+    /// later runs, estimated at today's rate.
     pub total_fee_sats: u64,
     /// The rounds in sending order; empty when there is nothing to do.
+    /// P6-X44: a confirm signs and sends `rounds[0]` only; the later rounds
+    /// say what later runs will do.
     pub rounds: Vec<ConsolidationRound>,
     /// Outputs no later round spends: the coins the wallet holds from the
-    /// plan once every round is in.
+    /// plan once every round is in, after the later runs (P6-X44). THIS run
+    /// makes `rounds[0].txs` outputs, one per transaction.
     pub result_coins: u32,
     /// Coins under the threshold left out because they cost at least their
     /// own value to spend at this rate.
     pub skipped_uneconomic: u32,
-    /// Spendable coins under the threshold that are not confirmed yet.
+    /// Coins under the threshold that are not confirmed yet: spendable ones
+    /// (`Pending` own change, `Instant`), and P6-X44 C3 every other unspent
+    /// `Pending` coin of the wallet — a run's own new outputs among them —
+    /// which joins a plan once it is in a block.
     pub skipped_unconfirmed: u32,
     /// Coins under the threshold past this run's cap (100 transactions in
     /// round 1): the smallest ones, for a later run.
@@ -1592,12 +1601,16 @@ impl Core {
     ///
     /// Row 531 (P3-B4-1): fee math from known inputs — `miner_fee_sats` is
     /// `sum(inputs) − sum(outputs)` when every input value is ledger-known.
-    /// No wallet reads as "unknown" (`None`); corrupt data fails loudly.
-    pub async fn tx_detail(&self, txid: Txid) -> Option<TxDetail> {
+    /// No wallet reads as "unknown" (`Ok(None)`).
+    ///
+    /// # Errors
+    /// The ledger's typed error (a stored row that no longer reads, such as
+    /// an undecodable tx body): P6-X24 (X23 review, AGENTS rule 5) made it
+    /// an error, not a panic.
+    pub async fn tx_detail(&self, txid: Txid) -> Result<Option<TxDetail>, CoreError> {
         match crate::core::with_runtime(|rt| crate::queries::tx_detail(rt, txid)) {
-            Ok(d) => d,
-            Err(CoreError::NoWallet) => None,
-            Err(e) => panic!("tx_detail failed (ledger data): {e}"),
+            Err(CoreError::NoWallet) => Ok(None),
+            other => other,
         }
     }
 
@@ -2009,8 +2022,11 @@ impl Core {
     }
 
     /// Confirm the pending plan with the password: sign and check every
-    /// transaction of every round now, inside one spending window, then
-    /// hand them to the run. The password rule is [`Self::confirm`]'s (a
+    /// transaction of ROUND 1 now, inside one spending window, then hand
+    /// them to the run. A run is one round (P6-X44, Michael 11-26): a later
+    /// round of the plan is information only and is never signed or sent;
+    /// when `rounds.len() > 1` the caller tells the user to run again once
+    /// a block has confirmed. The password rule is [`Self::confirm`]'s (a
     /// wrong password, a missing code or a closed window keeps the plan);
     /// a wallet with two-step unlock confirms through
     /// [`Self::confirm_consolidation_unlocked`].
@@ -2348,14 +2364,22 @@ impl Core {
     ///
     /// In order: the file is read bounded (a regular file under the
     /// store's size cap) and its envelope is authenticated with the
-    /// password (magic, version, length, then the HMAC over the whole
-    /// file) before any byte is written and before the database image is
-    /// opened — a file that is no backup, or was changed or damaged, is
-    /// `BackupDamaged`; a newer file format `BackupTooNew`; format version
-    /// 1 (test builds only, not authenticated) `BackupOldFormat`; a wrong
-    /// password `WrongPassword` (a change inside the first 72 header bytes
-    /// reads as a wrong password too); `name` must be
-    /// a valid wallet name; a wallet schema newer than this build is
+    /// password (magic, version, length, the KDF cost's bounds, then the
+    /// password check, then the HMAC over the whole file) before any byte
+    /// is written and before the database image is opened — a file that is
+    /// no backup, or was changed or damaged, is `BackupDamaged`; a newer
+    /// file format `BackupTooNew`; format version 1 (test builds only, not
+    /// authenticated) `BackupOldFormat`; a wrong password `WrongPassword`.
+    /// The structural checks come first, so for an edited header (rl-store
+    /// `backup` v2 layout): a changed magic (bytes 0..8), a version of 0, a
+    /// payload length (bytes 72..80) that no longer matches the file, or a
+    /// KDF cost moved outside its bounds is `BackupDamaged`; a version of 1
+    /// is `BackupOldFormat` and above 2 `BackupTooNew`; any other change to
+    /// the fields the password check covers or holds (the KDF cost, the
+    /// salt and the check itself, bytes 12..72) reads as `WrongPassword`,
+    /// since neither tag can tell it from a wrong password; a change after
+    /// the header (the payload or the file MAC) is `BackupDamaged`. `name`
+    /// must be a valid wallet name; a wallet schema newer than this build is
     /// `BackupTooNew`; the password must also open the backup's vault
     /// (`WrongPassword` otherwise; the code is not asked here); a wallet
     /// this data folder already has is `WalletAlreadyHere`; a taken name,

@@ -129,7 +129,8 @@ impl FuturesVm {
                 None => (String::new(), String::new()),
             };
             let row = FuturesRowView {
-                amount: format::amount_string(l.amount_sats),
+                // P6-X37: a browsed amount, at the decimals in force.
+                amount: format::browse_amount(l.amount_sats),
                 recipient,
                 recipient_full,
                 rule: rule_text(l),
@@ -436,7 +437,7 @@ mod tests {
         let v = vm.view();
         assert_eq!(v.incoming.len(), 1);
         assert_eq!(v.incoming[0].countdown, "in 5 blocks");
-        assert_eq!(v.incoming[0].amount, "1.5 RTM");
+        assert_eq!(v.incoming[0].amount, "1.50 RTM");
     }
 
     #[test]
@@ -549,10 +550,10 @@ mod tests {
         );
         let v = vm.view();
         assert_eq!(v.outgoing.len(), 1, "only the Outgoing row lands there");
-        assert_eq!(v.outgoing[0].amount, "2 RTM");
+        assert_eq!(v.outgoing[0].amount, "2.00 RTM");
         assert_eq!(v.incoming.len(), 2);
-        assert_eq!(v.incoming[0].amount, "1.5 RTM");
-        assert_eq!(v.incoming[1].amount, "0.5 RTM");
+        assert_eq!(v.incoming[0].amount, "1.50 RTM");
+        assert_eq!(v.incoming[1].amount, "0.50 RTM");
     }
 
     #[test]

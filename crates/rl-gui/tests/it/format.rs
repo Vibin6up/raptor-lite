@@ -299,15 +299,18 @@ fn peers_pill_text_and_tone_for_limit_8() {
     ] {
         let (text, t, _) = peers_pill(peers(n, 8, groups));
         assert_eq!(t, tone, "{n} of 8");
-        let pw = if n == 1 { "peer" } else { "peers" };
-        let gw = if groups == 1 { "group" } else { "groups" };
-        assert_eq!(text, format!("{n} {pw} · {groups} {gw}"));
+        // P6-X38 (Michael 11-26): "Peers" stays plural, "Subnet" is singular for 1.
+        let sw = if groups == 1 { "Subnet" } else { "Subnets" };
+        assert_eq!(text, format!("{n}/8 Peers - {groups} {sw}"));
     }
     let (text, tone, label) = peers_pill(peers(8, 8, 5));
-    assert_eq!(text, "8 peers · 5 groups");
+    assert_eq!(text, "8/8 Peers - 5 Subnets");
     assert_eq!(tone, Good);
-    assert_eq!(label, "8 of 8 peers connected, 5 network groups");
-    // Zero: "No peers", grey — never "0 peers · 0 groups".
+    assert_eq!(label, "8 of 8 peers connected, 5 subnets");
+    let (text, _, label) = peers_pill(peers(1, 8, 1));
+    assert_eq!(text, "1/8 Peers - 1 Subnet");
+    assert_eq!(label, "1 of 8 peers connected, 1 subnet");
+    // Zero: "No peers", grey — never "0/8 Peers - 0 Subnets".
     let (text, tone, label) = peers_pill(peers(0, 8, 0));
     assert_eq!((text.as_str(), tone), ("No peers", Off));
     assert_eq!(label, "No peers connected");
