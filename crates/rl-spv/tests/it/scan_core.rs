@@ -2527,6 +2527,59 @@ fn lag_walk_runs_at_most_once_per_clock_second() {
     );
 }
 
+/// P6-X33: a lag walk visits the OPEN heights only (the batches in
+/// flight), however far the scan has run. Before, it walked `mask`, which
+/// keeps every height of the pass, with a `pass_done` probe per entry: on a
+/// full-history mainnet scan one walk reached about a second by height
+/// ~1.41 M, so the once-per-second gate let a walk through on every step
+/// and the scan crawled at about 1 block/s (P5-G: 24.8 min for the whole
+/// history; the P6-G preflight was stopped after 38 min at h1,412,366).
+/// Here the clock ticks every 500 steps of a 40,000-block scan, so walks
+/// run from start to end; the largest must stay within the in-flight
+/// window, not grow with the heights already scanned.
+#[test]
+fn lag_walk_covers_the_open_heights_not_the_whole_pass() {
+    const N: u64 = 40_000;
+    let blocks = build_chain(N);
+    let (b, _blog) = FilterPeer::new(blocks.clone());
+    let (c, _clog) = FilterPeer::new(blocks.clone());
+    let time = Arc::new(AtomicU32::new(NOW));
+    let t = time.clone();
+    let mut scanner = TestScanner::new(
+        mem_headers(&blocks),
+        vec![Box::new(b), Box::new(c)],
+        watch_set(),
+        PART_KEY,
+        StdRng::seed_from_u64(33),
+        Box::new(move || t.load(Ordering::Relaxed)),
+        0,
+        ScanControl::default(),
+    )
+    .unwrap();
+    let mut sink = VecSink::default();
+    let mut steps = 0u64;
+    while !scanner.step(&mut sink).unwrap() {
+        steps += 1;
+        if steps.is_multiple_of(500) {
+            time.fetch_add(1, Ordering::Relaxed);
+        }
+        assert!(steps < 10_000_000, "the scan must finish");
+    }
+    assert!(
+        scanner.lag_walks() >= 20,
+        "walks ran through the whole scan: {} in {steps} steps",
+        scanner.lag_walks()
+    );
+    // Two peers, each with at most MAX_INFLIGHT_BATCHES batches of
+    // BATCH_SIZE heights in flight.
+    let window = 2 * rl_spv::scan::scanner::MAX_INFLIGHT_BATCHES as u64 * BATCH_SIZE;
+    assert!(
+        scanner.lag_walk_max() <= window,
+        "a lag walk visited {} heights; the in-flight window is {window} (pass: {N})",
+        scanner.lag_walk_max()
+    );
+}
+
 // --------------------------------------------------------------------
 // P6-F013 — quiet rounds: no walk, wake on the shared session inbox
 // --------------------------------------------------------------------
