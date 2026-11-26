@@ -10,8 +10,9 @@
 //! Data flow (PLAN §4.5): the pump's flushes carry the coalesced latest
 //! values — `apply_flush` takes the latest `Balances`/`SyncProgress` and
 //! applies EVERY `TxChanged` in order (decision 3: recent activity refreshes
-//! on `TxChanged`, never collapsed). `fiat_price` lands through
-//! [`HomeVm::set_fiat`] (decision 1: fiat only when a price was returned).
+//! on `TxChanged`, never collapsed). A price lookup lands through
+//! [`HomeVm::set_fiat_reply`] (P6-X39: a price shows the figure, a failed
+//! lookup the `≈ —` placeholder with its tip, lookups off hide the line).
 
 use std::cell::Cell;
 
@@ -47,17 +48,33 @@ pub struct Row {
     pub txid: String,
 }
 
-/// The home view model: the latest balances + sync progress, the last known
-/// fiat price and the recent rows (upserted per `TxChanged`, sorted
+/// What Home's fiat line under Available shows (P6-X39).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum FiatLine {
+    /// No line: no answer yet (the first lookup is on its way, or a node-less
+    /// app never sends one). Lookups may be off, so no placeholder either.
+    #[default]
+    Unknown,
+    /// No line: price lookups are off (Settings → Services).
+    Off,
+    /// `≈ —` with the tip: the last lookup found no price, or a currency
+    /// change's lookup is on its way. The line keeps its place, so the card
+    /// does not jump.
+    Unavailable,
+    /// The figure ("≈ $12.00").
+    Price(FiatPrice),
+}
+
+/// The home view model: the latest balances + sync progress, the fiat line
+/// and the recent rows (upserted per `TxChanged`, sorted
 /// (timestamp desc, txid), capped at [`RECENT_LIMIT`] — decision 3).
 pub struct HomeVm {
     /// The latest `Balances` (zero until the first event / snapshot).
     balances: Balances,
     /// The latest `SyncProgress` (none until the first sync / snapshot).
     sync: Option<SyncProgress>,
-    /// The last `fiat_price` result (`None` = the fiat line stays hidden —
-    /// decision 1).
-    fiat: Option<FiatPrice>,
+    /// The fiat line's state (P6-X39).
+    fiat: FiatLine,
     /// The last seen tip height (the "Confirmed n" badge reference — P5-B1-R
     /// finding 3: the Home rows match Activity's badges).
     tip: Option<u32>,
@@ -120,7 +137,7 @@ impl HomeVm {
         Self {
             balances: Balances::default(),
             sync: None,
-            fiat: None,
+            fiat: FiatLine::Unknown,
             tip: None,
             txs: Vec::new(),
             time_minute: 0,
@@ -143,10 +160,20 @@ impl HomeVm {
         self.sync.clone()
     }
 
-    /// The last known fiat price (`None` = the fiat line is hidden).
+    /// The shown fiat price (`None`: no figure — the line is hidden or shows
+    /// the placeholder, see [`Self::fiat_line`]).
     #[must_use]
     pub fn fiat(&self) -> Option<&FiatPrice> {
-        self.fiat.as_ref()
+        match &self.fiat {
+            FiatLine::Price(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The fiat line's state (P6-X39).
+    #[must_use]
+    pub fn fiat_line(&self) -> &FiatLine {
+        &self.fiat
     }
 
     /// Apply one pump flush: the latest balances + sync, then EVERY `TxChanged`
@@ -203,10 +230,30 @@ impl HomeVm {
         self.peers
     }
 
-    /// Store a `fiat_price` result (`None` clears the fiat line — decision 1:
-    /// hidden when no price).
-    pub fn set_fiat(&mut self, price: Option<FiatPrice>) {
-        self.fiat = price;
+    /// Store a price lookup's answer (P6-X39): lookups off hide the line; on,
+    /// a price shows the figure and no price the `≈ —` placeholder (before,
+    /// a failed lookup hid the line, so the card jumped and nothing said why).
+    pub fn set_fiat_reply(&mut self, lookups_on: bool, price: Option<FiatPrice>) {
+        self.fiat = match (lookups_on, price) {
+            (false, _) => FiatLine::Off,
+            (true, Some(p)) => FiatLine::Price(p),
+            (true, None) => FiatLine::Unavailable,
+        };
+    }
+
+    /// The wallet's currency changed (P6-X39): the shown figure is in the old
+    /// currency, so the placeholder holds the line until the new lookup lands.
+    /// A hidden line stays hidden (lookups off, or no answer yet).
+    pub fn set_fiat_pending(&mut self) {
+        if matches!(self.fiat, FiatLine::Price(_)) {
+            self.fiat = FiatLine::Unavailable;
+        }
+    }
+
+    /// The price setting could not be read (P6-X39 review C4): no line, as
+    /// before the first answer — it is not known that lookups are on.
+    pub fn set_fiat_unknown(&mut self) {
+        self.fiat = FiatLine::Unknown;
     }
 
     /// Pin the last seen tip height (the confirmation-count reference for
@@ -351,16 +398,25 @@ pub fn sync_to_global(app: &App, vm: &HomeVm, now: i64) {
     g.set_maturing_text(SharedString::from(format::browse_amount(
         vm.balances().maturing_sats,
     )));
-    match vm.fiat() {
-        Some(p) => {
+    // P6-X39: the figure, or the `≈ —` placeholder with its hover tip while
+    // no price is available (lookups on); no line while lookups are off.
+    match vm.fiat_line() {
+        FiatLine::Price(p) => {
             g.set_fiat_text(SharedString::from(format::fiat_line(
                 vm.balances().confirmed_sats,
                 p,
             )));
+            g.set_fiat_tip(SharedString::new());
             g.set_fiat_visible(true);
         }
-        None => {
+        FiatLine::Unavailable => {
+            g.set_fiat_text(SharedString::from(format::FIAT_PLACEHOLDER));
+            g.set_fiat_tip(SharedString::from(format::FIAT_UNAVAILABLE_TIP));
+            g.set_fiat_visible(true);
+        }
+        FiatLine::Unknown | FiatLine::Off => {
             g.set_fiat_text(SharedString::new());
+            g.set_fiat_tip(SharedString::new());
             g.set_fiat_visible(false);
         }
     }
@@ -574,13 +630,35 @@ mod tests {
     fn fiat_set_and_clear() {
         let mut vm = HomeVm::new();
         assert!(vm.fiat().is_none());
-        vm.set_fiat(Some(FiatPrice {
+        assert_eq!(vm.fiat_line(), &FiatLine::Unknown, "no answer yet: no line");
+        // No answer yet (lookups may be off): a currency change shows nothing.
+        vm.set_fiat_pending();
+        assert_eq!(vm.fiat_line(), &FiatLine::Unknown);
+        let usd = FiatPrice {
             price: 0.96,
             currency: "usd".into(),
-        }));
-        assert!(vm.fiat().is_some());
-        vm.set_fiat(None);
-        assert!(vm.fiat().is_none(), "a failed price hides the line");
+        };
+        vm.set_fiat_reply(true, Some(usd.clone()));
+        assert_eq!(vm.fiat(), Some(&usd));
+        // P6-X39: a failed lookup shows the placeholder, never an empty gap.
+        vm.set_fiat_reply(true, None);
+        assert!(vm.fiat().is_none());
+        assert_eq!(vm.fiat_line(), &FiatLine::Unavailable);
+        vm.set_fiat_pending();
+        assert_eq!(vm.fiat_line(), &FiatLine::Unavailable);
+        // A currency change drops the old figure for the placeholder.
+        vm.set_fiat_reply(true, Some(usd));
+        vm.set_fiat_pending();
+        assert_eq!(vm.fiat_line(), &FiatLine::Unavailable);
+        // Lookups off: no line, and a currency change keeps it hidden.
+        vm.set_fiat_reply(false, None);
+        assert_eq!(vm.fiat_line(), &FiatLine::Off);
+        vm.set_fiat_pending();
+        assert_eq!(vm.fiat_line(), &FiatLine::Off);
+        // The setting could not be read (review C4): no line, no placeholder.
+        vm.set_fiat_reply(true, None);
+        vm.set_fiat_unknown();
+        assert_eq!(vm.fiat_line(), &FiatLine::Unknown);
     }
 
     #[test]

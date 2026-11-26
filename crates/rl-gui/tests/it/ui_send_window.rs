@@ -630,7 +630,10 @@ fn go_to_send(s: &Setup) {
         .expect("Home's Send button");
     input::click(s.app.as_ref(), &button);
     flush();
-    let _ = s.tx().send(VmResult::FiatPrice(None));
+    let _ = s.tx().send(VmResult::FiatPrice {
+        epoch: 0,
+        reply: rl_gui::vm::price::PriceReply::off(),
+    });
     s.pump();
     assert_eq!(s.route(), 9, "the Send form");
 }

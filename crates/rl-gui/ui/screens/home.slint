@@ -16,6 +16,7 @@ import { KitButton, KitCard, KitHistoryRow, KitSyncPill, BadgeStatus } from "../
 import { KitStatusPill, StatusTone } from "../components/kit.slint"; // P6-V15
 import { KitScrollbar } from "../components/kit.slint"; // P6-MT1b
 import { KitRowNav, KitTextButton } from "../components/kit.slint"; // P6-V28
+import { KitTooltip } from "../components/kit.slint"; // P6-X39
 import { KitIconButton } from "../components/kit.slint"; // P6-X36: Maturing's "i"
 import { SecondFactor, TwoStepNudgeCard, TwoStepHomeLine } from "second-factor-setup.slint"; // P6-V21
 
@@ -38,9 +39,12 @@ export global Home {
     // The big Available amount, pre-formatted ("12.5 RTM" — format::rtm_amount).
     in property<string> available-text: "0 RTM";
     // The fiat line under Available ("≈ $12.00"); the card hides it when empty
-    // (decision 1: fiat only when `fiat_price` returned a price).
+    // (decision 1). P6-X39: while no price is available the VM writes the
+    // placeholder "≈ —" and its hover tip (`fiat-tip`, "" with a figure);
+    // with price lookups off the line stays empty.
     in property<string> fiat-text: "";
     in property<bool> fiat-visible: false;
+    in property<string> fiat-tip: "";
     // The small balances ("0.5 RTM" / "2 RTM").
     in property<string> pending-text: "0 RTM";
     in property<string> locked-text: "0 RTM";
@@ -87,6 +91,42 @@ export global Home {
     // the VM queues `LiveDriver::resume_scan` on the command thread (it
     // never takes the slot locks `restart` holds — requirement 4).
     callback resume-scan-requested;
+}
+
+// P6-X39: the fiat line under Available — the figure ("≈ $12.00") or, while
+// no price is available, the placeholder "≈ —" (same size, so the card does
+// not jump). It reports the pointer to the card, which draws the tip on top
+// (the tip must come after the amount and Pending row to sit over them).
+// Assistive tech reads the line and, for the placeholder, the tip as its
+// description.
+component HomeFiatLine inherits Rectangle {
+    in property<string> text: "";
+    in property<string> tip: "";
+    callback hover-changed(bool);
+
+    width: label.preferred-width;
+    height: label.preferred-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.tip;
+
+    label := Text {
+        width: self.preferred-width;
+        height: self.preferred-height;
+        accessible-role: none;
+        text: root.text;
+        color: Theme.muted;
+        font-size: Theme.t-caption;
+        font-weight: 400;
+    }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        changed has-hover => {
+            root.hover-changed(self.has-hover);
+        }
+    }
 }
 
 // P6-X36: one small balance on the card's second row — the muted `t-label`
@@ -176,6 +216,16 @@ component BalanceFigure inherits Rectangle {
 component AvailableCard inherits Rectangle {
     in property<string> amount: "";
     in property<string> fiat: "";
+    // P6-X39: the placeholder's hover tip ("" while a figure shows).
+    in property<string> fiat-tip: "";
+    // P6-X39: the pointer is on the fiat line (the line reports it; a line that
+    // goes away takes the hover with it).
+    property<bool> fiat-hovered: false;
+    changed fiat => {
+        if (root.fiat == "") {
+            root.fiat-hovered = false;
+        }
+    }
     in property<string> pending: "";
     in property<string> locked: "";
     // P6-X36: maturing rewards, and whether the Maturing note is open.
@@ -229,12 +279,12 @@ component AvailableCard inherits Rectangle {
                     font-weight: 500;
                 }
 
-                if fiat != "": Text {
-                    accessible-role: none;
+                if fiat != "": HomeFiatLine {
                     text: fiat;
-                    color: Theme.muted;
-                    font-size: Theme.t-caption;
-                    font-weight: 400;
+                    tip: fiat-tip;
+                    hover-changed(on) => {
+                        root.fiat-hovered = on;
+                    }
                 }
             }
 
@@ -327,6 +377,18 @@ component AvailableCard inherits Rectangle {
             accessible-role: AccessibleRole.content-info;
             accessible-label: self.text;
         }
+    }
+
+    // P6-X39: the fiat placeholder's tip (the kit tooltip, after its 300 ms delay),
+    // drawn here as the card's LAST child so it sits over the big amount and the
+    // Pending row instead of under them (a child draws before its later siblings).
+    // Under row 1, from the title column's left edge. Its explicit x/y keep it out
+    // of the card's size.
+    fiat-tip-box := KitTooltip {
+        x: Theme.s5;
+        y: body.y + body.height + Theme.s1;
+        text: root.fiat-tip;
+        shown: root.fiat-hovered && root.fiat != "";
     }
 }
 
@@ -531,6 +593,7 @@ export component HomeScreen inherits Rectangle {
                 available := AvailableCard {
                     amount: Home.available-text;
                     fiat: Home.fiat-text;
+                    fiat-tip: Home.fiat-tip;
                     pending: Home.pending-text;
                     locked: Home.locked-text;
                     maturing: Home.maturing-text;
