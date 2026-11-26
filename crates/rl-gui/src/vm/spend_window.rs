@@ -291,6 +291,8 @@ impl AppVm {
     /// could otherwise be Confirm (finding 011) — and the window state is
     /// forgotten (Core closed it). The tooltip falls back to its plain state
     /// line ("Wallet locked") and the next texts are written afresh.
+    /// P6-X21: a sheet whose Confirm is still in flight goes too, but the
+    /// send forms stay frozen until that send lands (`send_sheet_cancelled`).
     pub(super) fn spend_on_lock(&mut self) {
         if Self::sheet_route(self.router.current()) {
             self.send_sheet_cancelled();
