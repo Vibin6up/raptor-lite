@@ -884,6 +884,15 @@ fn scanned_height(db_path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// P6-X19: the stored growth floor (`scan_growth_floor`); empty is unset.
+fn growth_floor(db_path: &Path) -> Option<String> {
+    WalletDb::open(db_path)
+        .unwrap()
+        .settings_get("scan_growth_floor")
+        .unwrap()
+        .filter(|s| !s.is_empty())
+}
+
 /// The number of scan passes a round ran: each pass restarts its batches
 /// at the round's scan start, so the start's occurrence count is the pass
 /// count (a killed pass counts once — it restarted nothing).
@@ -974,6 +983,13 @@ fn mainnet_shape_kill_prune_then_two_more_rounds() {
         KILL_AT,
         "round 1's scan reached the kill"
     );
+    // P6-X19: the window grew mid-pass and the kill came before the
+    // pass-end re-cover — the growing batch stored the pass's floor.
+    assert_eq!(
+        growth_floor(db).as_deref(),
+        Some("0"),
+        "the cut pass leaves its growth floor (start - 1) on disk"
+    );
     marks = Marks::take(&profile);
 
     // ── round 2: relaunch on the same dir, 180,001..200,000 ───────────
@@ -984,10 +1000,31 @@ fn mainnet_shape_kill_prune_then_two_more_rounds() {
         r2.outcome
     );
     let starts2: Vec<u64> = r2.calls.iter().map(|c| c.1).collect();
+    // P6-X19: round 1's window grew mid-pass and the kill came before the
+    // pass-end re-cover, so the blocks it stored were never scanned with
+    // the addresses the growth added. Round 2 first re-checks 1..=KILL_AT
+    // ONCE with the grown window — the resume point is NOT moved (it stays
+    // at KILL_AT: Michael's P6-F011/F015 rule) — and then resumes at the
+    // persisted point + 1. Uninterrupted, the same restore runs its pass
+    // and one rescan over the whole range, so the kill costs no extra
+    // pass: the resumed restore only stops skipping this one.
+    let recheck = starts2.iter().take_while(|s| **s <= KILL_AT).count();
     assert_eq!(
-        starts2[0],
+        starts2[..recheck],
+        (0..KILL_AT / BATCH)
+            .map(|i| i * BATCH + 1)
+            .collect::<Vec<_>>(),
+        "round 2 first re-checks 1..=KILL_AT with the grown window, exactly once"
+    );
+    assert_eq!(
+        starts2[recheck],
         KILL_AT + 1,
         "round 2 resumes at the persisted point + 1"
+    );
+    assert_eq!(
+        growth_floor(db),
+        None,
+        "the finished re-check cleared the growth floor"
     );
     // Two passes: pass 1 finds the 28 addresses beyond the seeded window,
     // which widen it by the gap (last-used + 50) — the ONE end-of-pass
@@ -995,9 +1032,9 @@ fn mainnet_shape_kill_prune_then_two_more_rounds() {
     // instead of a new pass per widening (the pre-F011 shape, error after
     // eight). No cap warning: two passes is far below the eight.
     assert_eq!(
-        pass_count(&r2.calls),
+        pass_count(&r2.calls[recheck..]),
         2,
-        "round 2 is pass 1 plus its one rescan"
+        "round 2 (after the re-check) is pass 1 plus its one rescan"
     );
     assert!(
         r2.warnings.iter().all(|w| !w.contains("still growing")),
@@ -1017,11 +1054,16 @@ fn mainnet_shape_kill_prune_then_two_more_rounds() {
         .into_iter()
         .filter(|&h| h > KILL_AT)
         .collect::<Vec<_>>();
-    let mut expected: Vec<u64> = r2_fps.clone();
+    // P6-X19: the re-check verifies the candidates of 1..=KILL_AT once
+    // more, against the grown window (round 1 checked those blocks with
+    // the narrower one).
+    let mut expected: Vec<u64> = fp_heights(KILL_AT);
+    expected.extend(r2_fps.clone());
     expected.extend(r2_fps);
     assert_eq!(
         r2.fetched_heights, expected,
-        "round 2 fetches exactly the new false positives, once per pass (pass + rescan)"
+        "round 2 fetches the re-checked range's false positives once, then \
+         the new ones once per pass (pass + rescan)"
     );
     // The scan's end pruned the header store below the wallet's lowest
     // confirming block (the checkpoint window's 61,840 floor loses to
